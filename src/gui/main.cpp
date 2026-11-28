@@ -1,5 +1,7 @@
+#include <QAction>
 #include <QApplication>
 #include <QCheckBox>
+#include <QCloseEvent>
 #include <QClipboard>
 #include <QCommandLineParser>
 #include <QDialog>
@@ -8,6 +10,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHeaderView>
+#include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -20,6 +23,7 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QStandardPaths>
+#include <QStatusBar>
 #include <QTableWidget>
 #include <QTextStream>
 #include <QTimer>
@@ -345,24 +349,144 @@ private:
     QPushButton *action = nullptr;
 };
 
+class ProcessDialog final : public QDialog
+{
+public:
+    ProcessDialog(QString appid, const QString &name, QWidget *parent)
+        : QDialog(parent), appid(std::move(appid))
+    {
+        setWindowTitle(QStringLiteral("%1 的容器进程").arg(name));
+        resize(590, 360);
+        auto *layout = new QVBoxLayout(this);
+        table = new QTableWidget(0, 3, this);
+        table->setHorizontalHeaderLabels({QStringLiteral("进程"), QStringLiteral("PID"),
+                                          QStringLiteral("操作权限")});
+        table->horizontalHeader()->setStretchLastSection(true);
+        table->setSelectionBehavior(QAbstractItemView::SelectRows);
+        table->setSelectionMode(QAbstractItemView::SingleSelection);
+        table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        layout->addWidget(table);
+        status = new QLabel(this);
+        layout->addWidget(status);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
+        close = buttons->button(QDialogButtonBox::Close);
+        reload = buttons->addButton(QStringLiteral("刷新进程"), QDialogButtonBox::ActionRole);
+        terminate = buttons->addButton(QStringLiteral("结束进程"), QDialogButtonBox::ActionRole);
+        layout->addWidget(buttons);
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        connect(reload, &QPushButton::clicked, this, [this] { refresh(); });
+        connect(terminate, &QPushButton::clicked, this, [this] { endProcess(); });
+        connect(table, &QTableWidget::itemSelectionChanged, this, [this] { updateActions(); });
+        refresh();
+    }
+
+    void reject() override
+    {
+        if (!busy)
+            QDialog::reject();
+    }
+
+private:
+    void updateActions()
+    {
+        const QTableWidgetItem *item = table->item(table->currentRow(), 0);
+        table->setEnabled(!busy);
+        reload->setEnabled(!busy);
+        close->setEnabled(!busy);
+        terminate->setEnabled(!busy && item && item->isSelected() && item->data(Qt::UserRole).toBool());
+    }
+
+    void refresh()
+    {
+        busy = true;
+        status->setText(QStringLiteral("正在读取进程…"));
+        updateActions();
+        runBackend({QStringLiteral("--json"), QStringLiteral("processes"), appid}, this,
+                   [this](const ProcessResult &result) {
+            busy = false;
+            const QJsonDocument data = result.json();
+            if (!result.error.isEmpty() || !data.isArray()) {
+                table->setRowCount(0);
+                status->setText(result.error.isEmpty() ? QStringLiteral("进程记录格式无效。") : result.error);
+                updateActions();
+                return;
+            }
+            const QJsonArray rows = data.array();
+            table->setRowCount(rows.size());
+            for (int row = 0; row < rows.size(); ++row) {
+                const QJsonObject process = rows.at(row).toObject();
+                const bool allowed = process.value(QStringLiteral("terminable")).toBool();
+                auto *item = new QTableWidgetItem(value(process, "name"));
+                item->setData(Qt::UserRole, allowed);
+                table->setItem(row, 0, item);
+                table->setItem(row, 1, new QTableWidgetItem(
+                    QString::number(process.value(QStringLiteral("pid")).toVariant().toLongLong())));
+                table->setItem(row, 2, new QTableWidgetItem(
+                    allowed ? QStringLiteral("可结束") : QStringLiteral("受保护")));
+            }
+            table->clearSelection();
+            status->setText(rows.isEmpty() ? QStringLiteral("容器中没有运行的进程。") : QString());
+            updateActions();
+        });
+    }
+
+    void endProcess()
+    {
+        const int row = table->currentRow();
+        const QString image = table->item(row, 0)->text();
+        const QString pid = table->item(row, 1)->text();
+        if (QMessageBox::question(this, QStringLiteral("结束进程"),
+                QStringLiteral("结束 %1（PID %2）？未保存的数据可能丢失。").arg(image, pid))
+                != QMessageBox::Yes)
+            return;
+        busy = true;
+        updateActions();
+        runBackend({QStringLiteral("terminate"), appid, pid, image, QStringLiteral("--yes")},
+                   this, [this](const ProcessResult &result) {
+            if (!result.error.isEmpty())
+                QMessageBox::warning(this, QStringLiteral("结束进程失败"), result.error);
+            refresh();
+        });
+    }
+
+    const QString appid;
+    QTableWidget *table = nullptr;
+    QLabel *status = nullptr;
+    QPushButton *reload = nullptr;
+    QPushButton *terminate = nullptr;
+    QPushButton *close = nullptr;
+    bool busy = false;
+};
+
 class MainWindow final : public QMainWindow
 {
 public:
     MainWindow()
     {
         setWindowTitle(QStringLiteral("ExeHarbor"));
-        resize(850, 520);
+        resize(960, 540);
         auto *central = new QWidget(this);
         auto *layout = new QVBoxLayout(central);
-        auto *buttons = new QDialogButtonBox(central);
-        layout->addWidget(buttons);
-        auto *open = buttons->addButton(QStringLiteral("安装 exe…"), QDialogButtonBox::ActionRole);
-        auto *run = buttons->addButton(QStringLiteral("启动"), QDialogButtonBox::ActionRole);
-        auto *folder = buttons->addButton(QStringLiteral("打开容器目录"), QDialogButtonBox::ActionRole);
-        auto *remove = buttons->addButton(QStringLiteral("卸载"), QDialogButtonBox::ActionRole);
-        table = new QTableWidget(0, 3, central);
-        table->setHorizontalHeaderLabels({QStringLiteral("名称"), QStringLiteral("应用 ID"),
+        auto *buttons = new QHBoxLayout;
+        layout->addLayout(buttons);
+        auto addButton = [central, buttons](const QString &label) {
+            auto *button = new QPushButton(label, central);
+            buttons->addWidget(button);
+            return button;
+        };
+        open = addButton(QStringLiteral("安装 EXE…"));
+        run = addButton(QStringLiteral("启动"));
+        folder = addButton(QStringLiteral("打开程序目录"));
+        drive = addButton(QStringLiteral("打开 C 盘"));
+        processes = addButton(QStringLiteral("查看进程"));
+        stop = addButton(QStringLiteral("关闭容器"));
+        remove = addButton(QStringLiteral("卸载"));
+        buttons->addStretch();
+        table = new QTableWidget(0, 4, central);
+        table->setHorizontalHeaderLabels({QStringLiteral("名称"), QStringLiteral("容器配置"),
+                                          QStringLiteral("容器状态"),
                                           QStringLiteral("程序入口")});
+        table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
         table->horizontalHeader()->setStretchLastSection(true);
         table->setSelectionBehavior(QAbstractItemView::SelectRows);
         table->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -375,14 +499,28 @@ public:
             if (!file.isEmpty())
                 installFile(file);
         });
-        connect(run, &QPushButton::clicked, this, [this] { appCommand(QStringLiteral("run")); });
-        connect(folder, &QPushButton::clicked, this, [this] { appCommand(QStringLiteral("open")); });
-        connect(remove, &QPushButton::clicked, this, [this] {
-            if (selectedApp().isEmpty())
-                return;
-            if (QMessageBox::question(this, QStringLiteral("卸载"), QStringLiteral("卸载选中的程序？"))
-                == QMessageBox::Yes)
-                appCommand(QStringLiteral("uninstall"), {QStringLiteral("--yes")});
+        connect(run, &QPushButton::clicked, this, [this] {
+            operate({QStringLiteral("run"), appId(), QStringLiteral("--exact")});
+        });
+        connect(folder, &QPushButton::clicked, this, [this] { openFolder(true); });
+        connect(drive, &QPushButton::clicked, this, [this] { openFolder(false); });
+        connect(processes, &QPushButton::clicked, this, [this] {
+            ProcessDialog dialog(appId(), value(selectedApp(), "name"), this);
+            dialog.exec();
+            refresh();
+        });
+        connect(stop, &QPushButton::clicked, this, [this] {
+            const QString name = value(selectedApp(), "name");
+            if (QMessageBox::question(this, QStringLiteral("关闭容器"),
+                    QStringLiteral("关闭 %1 所在的容器并结束其中所有进程？").arg(name))
+                    == QMessageBox::Yes)
+                operate({QStringLiteral("stop"), appId(), QStringLiteral("--yes")});
+        });
+        connect(remove, &QPushButton::clicked, this, [this] { uninstall(); });
+        connect(table, &QTableWidget::itemSelectionChanged, this, [this] { updateActions(); });
+        connect(table, &QTableWidget::cellDoubleClicked, this, [this](int, int) {
+            if (run->isEnabled())
+                run->click();
         });
         auto *tools = menuBar()->addMenu(QStringLiteral("工具"));
         auto *mime = tools->addAction(QStringLiteral("注册 .exe 双击处理器"));
@@ -395,8 +533,16 @@ public:
                     QMessageBox::warning(this, QStringLiteral("失败"), result.error);
             });
         });
-        auto *reload = tools->addAction(QStringLiteral("刷新"));
+        closeAll = tools->addAction(QStringLiteral("关闭全部容器"));
+        connect(closeAll, &QAction::triggered, this, [this] {
+            if (QMessageBox::question(this, QStringLiteral("关闭全部容器"),
+                    QStringLiteral("关闭 ExeHarbor 的全部容器并结束其中所有进程？"))
+                    == QMessageBox::Yes)
+                operate({QStringLiteral("stop"), QStringLiteral("--all"), QStringLiteral("--yes")});
+        });
+        reload = tools->addAction(QStringLiteral("刷新"));
         connect(reload, &QAction::triggered, this, [this] { refresh(); });
+        updateActions();
     }
 
     void installFile(const QString &file)
@@ -408,45 +554,163 @@ public:
 
     void refresh()
     {
-        runBackend({QStringLiteral("--json"), QStringLiteral("list")}, this,
-                   [this](const ProcessResult &result) {
-            if (!result.error.isEmpty()) {
-                QMessageBox::warning(this, QStringLiteral("失败"), result.error);
+        if (busy)
+            return;
+        const QString selected = appId();
+        setBusy(true, QStringLiteral("正在读取已安装应用…"));
+        runBackend({QStringLiteral("--json"), QStringLiteral("list"), QStringLiteral("--status")},
+                   this, [this, selected](const ProcessResult &result) {
+            const QJsonDocument data = result.json();
+            if (!result.error.isEmpty() || !data.isArray()) {
+                setBusy(false, QStringLiteral("无法读取应用列表"));
+                QMessageBox::warning(this, QStringLiteral("刷新失败"),
+                    result.error.isEmpty() ? QStringLiteral("应用列表格式无效。") : result.error);
                 return;
             }
-            const QJsonArray apps = result.json().array();
+            const QJsonArray apps = data.array();
+            table->clearContents();
             table->setRowCount(apps.size());
+            int selectedRow = -1;
             for (int row = 0; row < apps.size(); ++row) {
                 const QJsonObject app = apps.at(row).toObject();
-                table->setItem(row, 0, new QTableWidgetItem(value(app, "name")));
-                table->setItem(row, 1, new QTableWidgetItem(value(app, "appid")));
-                table->setItem(row, 2, new QTableWidgetItem(value(app, "entry")));
+                auto *name = new QTableWidgetItem(value(app, "name"));
+                name->setData(Qt::UserRole, app);
+                name->setToolTip(value(app, "appid"));
+                table->setItem(row, 0, name);
+                const QString version = value(app, "win_version");
+                const QJsonValue state = app.value(QStringLiteral("container_running"));
+                table->setItem(row, 1, new QTableWidgetItem(
+                    version.isEmpty() ? QStringLiteral("—") : version + QLatin1Char('-') + value(app, "arch")));
+                table->setItem(row, 2, new QTableWidgetItem(!state.isBool() ? QStringLiteral("不可用")
+                    : state.toBool() ? QStringLiteral("运行中") : QStringLiteral("已关闭")));
+                table->setItem(row, 3, new QTableWidgetItem(value(app, "entry")));
+                if (value(app, "appid") == selected)
+                    selectedRow = row;
             }
+            if (selectedRow >= 0)
+                table->selectRow(selectedRow);
+            else {
+                table->setCurrentItem(nullptr);
+                table->clearSelection();
+            }
+            setBusy(false, apps.isEmpty() ? QStringLiteral("尚未安装应用。") : QString());
         });
     }
 
-private:
-    QString selectedApp() const
+protected:
+    void closeEvent(QCloseEvent *event) override
     {
-        const QTableWidgetItem *item = table->item(table->currentRow(), 1);
-        return item ? item->text() : QString();
+        if (busy)
+            event->ignore();
+        else
+            QMainWindow::closeEvent(event);
     }
 
-    void appCommand(const QString &command, const QStringList &options = {})
+private:
+    QJsonObject selectedApp() const
     {
-        const QString app = selectedApp();
-        if (app.isEmpty())
+        const QTableWidgetItem *item = table->item(table->currentRow(), 0);
+        return item && item->isSelected() ? item->data(Qt::UserRole).toJsonObject() : QJsonObject();
+    }
+
+    QString appId() const { return value(selectedApp(), "appid"); }
+
+    void updateActions()
+    {
+        const QJsonObject app = selectedApp();
+        const bool selected = !busy && !app.isEmpty();
+        const bool hasContainer = selected && !value(app, "container_path").isEmpty();
+        table->setEnabled(!busy);
+        open->setEnabled(!busy);
+        run->setEnabled(hasContainer && !value(app, "entry").isEmpty());
+        folder->setEnabled(hasContainer && !value(app, "install_dir").isEmpty());
+        drive->setEnabled(hasContainer);
+        processes->setEnabled(hasContainer);
+        stop->setEnabled(hasContainer);
+        remove->setEnabled(selected);
+        closeAll->setEnabled(!busy);
+        reload->setEnabled(!busy);
+    }
+
+    void setBusy(bool value, const QString &status = {})
+    {
+        busy = value;
+        statusBar()->showMessage(status);
+        updateActions();
+    }
+
+    void openFolder(bool appFolder)
+    {
+        QStringList args{QStringLiteral("open"), appId(), QStringLiteral("--exact")};
+        if (appFolder)
+            args << QStringLiteral("--app");
+        operate(args);
+    }
+
+    void uninstall()
+    {
+        const QJsonObject app = selectedApp();
+        const QString id = value(app, "appid");
+        QMessageBox confirm(QMessageBox::Question, QStringLiteral("确认卸载"),
+                            QStringLiteral("卸载 %1？").arg(value(app, "name")),
+                            QMessageBox::NoButton, this);
+        auto *purge = new QCheckBox(QStringLiteral("同时删除 Wine 容器及其中的数据"), &confirm);
+        purge->setEnabled(app.value(QStringLiteral("can_purge")).toBool());
+        confirm.setCheckBox(purge);
+        if (!purge->isEnabled() && !value(app, "container_path").isEmpty())
+            confirm.setInformativeText(QStringLiteral("此容器仍有其他应用，将保留容器。"));
+        auto *apply = confirm.addButton(QStringLiteral("确认卸载"), QMessageBox::AcceptRole);
+        auto *cancel = confirm.addButton(QMessageBox::Cancel);
+        confirm.setDefaultButton(cancel);
+        confirm.exec();
+        if (confirm.clickedButton() != apply)
             return;
-        runBackend(QStringList{command, app} + options, this,
-                   [this, command](const ProcessResult &result) {
-            if (!result.error.isEmpty())
-                QMessageBox::warning(this, QStringLiteral("失败"), result.error);
-            else if (command == QStringLiteral("uninstall"))
-                refresh();
+        QStringList args{QStringLiteral("--json"), QStringLiteral("uninstall"), id, QStringLiteral("--yes")};
+        if (purge->isChecked())
+            args << QStringLiteral("--purge");
+        operate(args, true);
+    }
+
+    void operate(const QStringList &args, bool showRemoval = false)
+    {
+        setBusy(true, QStringLiteral("正在处理…"));
+        runBackend(args, this, [this, showRemoval](const ProcessResult &result) {
+            setBusy(false);
+            if (!result.error.isEmpty()) {
+                QMessageBox::warning(this, QStringLiteral("操作失败"), result.error);
+            } else if (showRemoval) {
+                const QJsonObject report = result.json().object();
+                QMessageBox message(QMessageBox::Information, QStringLiteral("卸载完成"),
+                    report.value(QStringLiteral("purged")).toBool() ? QStringLiteral("应用和 Wine 容器已删除。")
+                        : QStringLiteral("应用已从列表移除。保留项可在卸载详情中查看。"),
+                    QMessageBox::Ok, this);
+                QStringList details;
+                for (const QJsonValue &file : report.value(QStringLiteral("removed")).toArray())
+                    details << QStringLiteral("已删除 %1").arg(file.toString());
+                for (const QJsonValue &file : report.value(QStringLiteral("missing")).toArray())
+                    details << QStringLiteral("不存在 %1").arg(file.toString());
+                for (const QJsonValue &item : report.value(QStringLiteral("retained")).toArray()) {
+                    const QJsonObject entry = item.toObject();
+                    details << QStringLiteral("已保留 %1（%2）").arg(value(entry, "path"), value(entry, "reason"));
+                }
+                message.setDetailedText(details.join(QLatin1Char('\n')));
+                message.exec();
+            }
+            refresh();
         });
     }
 
     QTableWidget *table = nullptr;
+    QPushButton *open = nullptr;
+    QPushButton *run = nullptr;
+    QPushButton *folder = nullptr;
+    QPushButton *drive = nullptr;
+    QPushButton *processes = nullptr;
+    QPushButton *stop = nullptr;
+    QPushButton *remove = nullptr;
+    QAction *closeAll = nullptr;
+    QAction *reload = nullptr;
+    bool busy = false;
 };
 
 } // namespace

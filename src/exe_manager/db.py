@@ -331,6 +331,9 @@ class Database:
             "SELECT * FROM containers WHERE id = ?", (container_id,)
         ).fetchone()
 
+    def list_containers(self) -> List[sqlite3.Row]:
+        return self.conn.execute("SELECT * FROM containers ORDER BY id").fetchall()
+
     def delete_container(self, container_id: int) -> None:
         with self.conn:
             self.conn.execute("DELETE FROM containers WHERE id = ?", (container_id,))
@@ -357,7 +360,10 @@ class Database:
             "ORDER BY id DESC LIMIT 1", (key, "%" + key + "%"),
         ).fetchone()
 
-    def list_apps(self) -> List[sqlite3.Row]:
+    def list_apps(self, container_id: Optional[int] = None) -> List[sqlite3.Row]:
+        if container_id is not None:
+            return self.conn.execute("SELECT * FROM apps WHERE container_id = ? ORDER BY id DESC",
+                                     (container_id,)).fetchall()
         return self.conn.execute("SELECT * FROM apps ORDER BY id DESC").fetchall()
 
     def add_app(self, appid: str, name: str, exe_sha256: str, container_id: int,
@@ -377,9 +383,11 @@ class Database:
             )
         return int(self.get_app(appid)["id"])
 
-    def delete_app(self, appid: str) -> None:
+    def delete_app(self, appid: str, purge_container_id: Optional[int] = None) -> None:
         with self.conn:
             self.conn.execute("DELETE FROM apps WHERE appid = ?", (appid,))
+            if purge_container_id is not None:
+                self.conn.execute("DELETE FROM containers WHERE id = ?", (purge_container_id,))
 
     # ---------- 指纹原型 ----------
 

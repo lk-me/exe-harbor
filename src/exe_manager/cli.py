@@ -128,7 +128,7 @@ def cmd_install(args, service: InstallerService) -> int:
 
 
 def cmd_list(args, service: InstallerService) -> int:
-    apps = service.list_apps()
+    apps = service.list_apps(include_status=args.status)
     if args.json:
         print(json.dumps(apps, ensure_ascii=False, indent=2))
         return 0
@@ -143,7 +143,7 @@ def cmd_list(args, service: InstallerService) -> int:
 
 def cmd_run(args, service: InstallerService) -> int:
     try:
-        app = service.run_app(args.appid)
+        app = service.run_app(args.appid, exact=args.exact)
     except InstallError as exc:
         print(str(exc), file=sys.stderr)
         return 1
@@ -166,6 +166,55 @@ def cmd_uninstall(args, service: InstallerService) -> int:
         print("已卸载: %s" % result["appid"])
         if result["purged"]:
             print("容器已删除")
+        for path in result["removed"]:
+            print("已删除 %s" % path)
+        for path in result["missing"]:
+            print("不存在 %s" % path)
+        for item in result["retained"]:
+            print("已保留 %s（%s）" % (item["path"], item["reason"]))
+    return 0
+
+
+def cmd_processes(args, service: InstallerService) -> int:
+    try:
+        processes = service.app_processes(args.appid)
+    except InstallError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(processes, ensure_ascii=False))
+    else:
+        for process in processes:
+            print("%s  %s%s" % (process["pid"], process["name"],
+                                 "" if process["terminable"] else "（受保护）"))
+    return 0
+
+
+def cmd_terminate(args, service: InstallerService) -> int:
+    if not args.yes and not _confirm("确认结束进程 %s（PID %s）? [y/N] " % (args.image, args.pid)):
+        return 3
+    try:
+        service.terminate_app_process(args.appid, args.pid, args.image)
+    except InstallError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print("已结束进程 %s" % args.pid)
+    return 0
+
+
+def cmd_stop(args, service: InstallerService) -> int:
+    target = "全部容器" if args.all else "容器 %s" % args.appid
+    if not args.yes and not _confirm("确认关闭%s? [y/N] " % target):
+        return 3
+    try:
+        if args.all:
+            service.close_all_containers()
+        else:
+            service.close_container(args.appid)
+    except InstallError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print("已关闭%s" % target)
     return 0
 
 
@@ -232,7 +281,8 @@ def cmd_mime(args) -> int:
 
 def cmd_open(args, service: InstallerService) -> int:
     try:
-        target = service.open_container(args.appid, mode="app" if args.app else "c")
+        target = service.open_container(args.appid, mode="app" if args.app else "c",
+                                        exact=args.exact)
     except InstallError as exc:
         print(str(exc), file=sys.stderr)
         return 1
@@ -304,17 +354,37 @@ def build_parser() -> argparse.ArgumentParser:
     install.set_defaults(func=cmd_install)
 
     list_cmd = sub.add_parser("list", help="列出已安装程序")
+    list_cmd.add_argument("--status", action="store_true", help="读取容器状态")
     list_cmd.set_defaults(func=cmd_list)
 
     run = sub.add_parser("run", help="启动已安装程序")
     run.add_argument("appid")
+    run.add_argument("--exact", action="store_true", help="只匹配完整应用 ID")
     run.set_defaults(func=cmd_run)
 
     uninstall = sub.add_parser("uninstall", help="卸载当前程序（不误删共享容器）")
-    uninstall.add_argument("appid")
+    uninstall.add_argument("appid", help="完整应用 ID")
     uninstall.add_argument("-y", "--yes", action="store_true")
     uninstall.add_argument("--purge", action="store_true", help="同时删除该程序的容器")
     uninstall.set_defaults(func=cmd_uninstall)
+
+    processes = sub.add_parser("processes", help="读取所选应用所在容器的进程")
+    processes.add_argument("appid", help="完整应用 ID")
+    processes.set_defaults(func=cmd_processes)
+
+    terminate = sub.add_parser("terminate", help="结束所选应用的进程")
+    terminate.add_argument("appid", help="完整应用 ID")
+    terminate.add_argument("pid", type=int)
+    terminate.add_argument("image", help="列表中的程序文件名")
+    terminate.add_argument("-y", "--yes", action="store_true")
+    terminate.set_defaults(func=cmd_terminate)
+
+    stop = sub.add_parser("stop", help="关闭所选或全部已登记的 Wine 容器")
+    stop_target = stop.add_mutually_exclusive_group(required=True)
+    stop_target.add_argument("appid", nargs="?", help="完整应用 ID")
+    stop_target.add_argument("--all", action="store_true")
+    stop.add_argument("-y", "--yes", action="store_true")
+    stop.set_defaults(func=cmd_stop)
 
     doctor = sub.add_parser("doctor", help="检查 Wine、Winetricks 与 REA 环境")
     doctor.set_defaults(func=cmd_doctor)
@@ -337,6 +407,7 @@ def build_parser() -> argparse.ArgumentParser:
     open_cmd = sub.add_parser("open", help="打开程序容器目录")
     open_cmd.add_argument("appid")
     open_cmd.add_argument("--app", action="store_true", help="打开程序安装目录")
+    open_cmd.add_argument("--exact", action="store_true", help="只匹配完整应用 ID")
     open_cmd.set_defaults(func=cmd_open)
 
     gui = sub.add_parser("gui", help="启动图形界面")

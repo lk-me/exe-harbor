@@ -5,11 +5,13 @@ project_dir=$(cd -- "$(dirname -- "$0")/.." && pwd)
 run_wine=false
 run_gui=false
 run_analysis=false
-while [[ ${1:-} == --wine || ${1:-} == --gui || ${1:-} == --analysis ]]; do
+run_management=false
+while [[ ${1:-} == --wine || ${1:-} == --gui || ${1:-} == --analysis || ${1:-} == --management ]]; do
     case $1 in
         --wine) run_wine=true ;;
         --gui) run_gui=true ;;
         --analysis) run_analysis=true ;;
+        --management) run_management=true ;;
     esac
     shift
 done
@@ -60,6 +62,9 @@ ctest --test-dir "$run_dir/build" --output-on-failure
 if $run_analysis; then
     python3 "$project_dir/tests/analysis_p0.py" "$run_dir" \
         "$run_dir/deployment/libexec/exeharbor/scripts/exe-manager"
+fi
+if $run_management; then
+    bash "$project_dir/tests/run-management-session.sh" "$run_dir"
 fi
 if $run_wine || $run_gui; then
     Xvfb -displayfd 3 -screen 0 1024x768x24 -nolisten tcp -ac \

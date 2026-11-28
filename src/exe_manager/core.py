@@ -8,13 +8,14 @@ import os
 import shutil
 import subprocess
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
 
 from . import analyzer, deps, desktop, fingerprint, local_ai, preinstall, rea, security
 from .config import Paths, default_win_version
-from .container import ContainerError, ContainerInfo, ContainerManager
+from .container import SYSTEM_IMAGES, ContainerError, ContainerInfo, ContainerManager
 from .db import Database
 from .pe import sha256_file
 
@@ -228,9 +229,10 @@ class InstallerService:
                 )
             if prepared.hit == "installed":
                 raise InstallError("已安装状态发生变化，请重新打开安装向导。")
-            return self._install_prepared(prepared, plan_digest, install_dependencies,
-                                          run_installer, interactive, do_preinstall,
-                                          launch, timeout)
+            with self._management_lock(prepared.appid):
+                return self._install_prepared(prepared, plan_digest, install_dependencies,
+                                              run_installer, interactive, do_preinstall,
+                                              launch, timeout)
 
     def _install_prepared(self, prepared, plan_digest, install_dependencies,
                           run_installer, interactive, do_preinstall, launch, timeout):
@@ -450,67 +452,242 @@ class InstallerService:
 
     # ---------- 管理 ----------
 
-    def list_apps(self) -> List[Dict[str, object]]:
-        return [dict(row) for row in self.db.list_apps()]
+    @contextmanager
+    def _management_lock(self, owner: str):
+        root = self.paths.root / "locks"
+        root.mkdir(exist_ok=True)
+        lock_name = "managed-" + fingerprint.digest_json(owner)
+        with (root / lock_name).open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise InstallError("此程序或容器正在被其他操作使用，请稍后重试。") from exc
+            yield
 
-    def run_app(self, key: str) -> Dict[str, object]:
-        app = self.db.find_app(key)
+    def _container_info(self, row) -> ContainerInfo:
+        owner, version, arch = row["appid"], row["win_version"], row["arch"]
+        config = "%s-%s" % (version, arch)
+        for part in (owner, config):
+            if not part or part in (".", "..") or Path(part).name != part:
+                raise InstallError("容器记录中的路径无效。")
+        path = self.containers.prefix_path(owner, version, arch)
+        try:
+            if (Path(row["path"]).absolute() == path.absolute()
+                    and path.resolve() == self.paths.containers.resolve() / owner / config):
+                return ContainerInfo(row["id"], owner, version, arch, path, row["status"])
+        except (OSError, RuntimeError, ValueError):
+            pass
+        raise InstallError("容器路径超出 ExeHarbor 管理范围: %s" % row["path"])
+
+    @contextmanager
+    def _managed_app(self, key: str, exact: bool = True):
+        app = self.db.get_app(key) if exact else self.db.find_app(key)
         if not app:
             raise InstallError("未找到已安装程序: %s" % key)
-        if not app["entry"]:
-            raise InstallError("程序缺少启动入口，请重新安装或手动指定 exe")
-        container = self.db.get_container_by_id(int(app["container_id"]))
+        row = self.db.get_container_by_id(app["container_id"]) if app["container_id"] else None
+        with self._management_lock(row["appid"] if row else app["appid"]):
+            current = self.db.get_app(app["appid"])
+            if not current or current["id"] != app["id"] or current["container_id"] != app["container_id"]:
+                raise InstallError("程序记录发生变化，请刷新列表后重试。")
+            yield current, self._container_info(row) if row else None
+
+    @staticmethod
+    def _drive_path(container: ContainerInfo, raw: str) -> Path:
+        drive = container.path.absolute() / "drive_c"
+        target = Path(raw).absolute() if raw else drive
+        try:
+            relative = target.relative_to(drive)
+            if (drive.resolve() == container.path.resolve() / "drive_c"
+                    and target.resolve() == drive.resolve() / relative
+                    and (not relative.parts or relative.parts[0].casefold() != "windows")):
+                return target
+        except (OSError, RuntimeError, ValueError):
+            pass
+        raise InstallError("路径超出应用容器的可管理范围: %s" % target)
+
+    def list_apps(self, include_status: bool = False) -> List[Dict[str, object]]:
+        apps = [dict(row) for row in self.db.list_apps()]
+        if not include_status:
+            return apps
+        states = {}
+        for app in apps:
+            container_id = app["container_id"]
+            if container_id not in states:
+                row = self.db.get_container_by_id(container_id) if container_id else None
+                try:
+                    info = self._container_info(row) if row else None
+                except InstallError:
+                    info = None
+                states[container_id] = self._management_status(info)
+            app.update(states[container_id])
+        return apps
+
+    def _management_status(self, container: Optional[ContainerInfo]) -> dict:
         if not container:
-            raise InstallError("容器记录缺失")
-        info = ContainerInfo(int(container["id"]), container["appid"],
-                             container["win_version"], container["arch"],
-                             Path(container["path"]), container["status"])
-        self._launch(info, str(app["entry"]))
-        return dict(app)
+            return {"container_path": "", "container_running": None, "can_purge": False}
+        running = None
+        try:
+            if self.containers.health(container.path):
+                running = self.containers.running(container)
+        except ContainerError:
+            pass
+        return {"container_path": str(container.path), "container_running": running,
+                "win_version": container.win_version, "arch": container.arch,
+                "can_purge": len(self.db.list_apps(container.id)) == 1}
+
+    def run_app(self, key: str, exact: bool = False) -> Dict[str, object]:
+        with self._managed_app(key, exact=exact) as (app, container):
+            if not container or not app["entry"]:
+                raise InstallError("程序缺少容器或启动入口，请重新安装。")
+            self._launch(container, str(app["entry"]))
+            return dict(app)
+
+    @staticmethod
+    def _terminable(app, image: str) -> bool:
+        name = image.casefold()
+        return (name == Path(app["entry"] or "").name.casefold()
+                and name not in SYSTEM_IMAGES and not name.startswith("wine"))
+
+    def _can_end(self, app, container: ContainerInfo, image: str) -> bool:
+        return self._terminable(app, image) and not any(
+            peer["appid"] != app["appid"] and Path(peer["entry"] or "").name.casefold() == image.casefold()
+            for peer in self.db.list_apps(container.id))
+
+    def app_processes(self, key: str) -> List[dict]:
+        with self._managed_app(key) as (app, container):
+            if not container:
+                return []
+            try:
+                return [dict(process, terminable=self._can_end(app, container, process["name"]))
+                        for process in self.containers.processes(container)]
+            except (ContainerError, subprocess.TimeoutExpired) as exc:
+                raise InstallError("无法读取容器进程: %s" % exc) from exc
+
+    def terminate_app_process(self, key: str, pid: int, image: str) -> None:
+        with self._managed_app(key) as (app, container):
+            audit = {"pid": pid, "name": image}
+            try:
+                if not container or not self._can_end(app, container, image):
+                    raise InstallError("只能结束所选应用的已登记程序进程。")
+                if not any(process["pid"] == pid and process["name"].casefold() == image.casefold()
+                           for process in self.containers.processes(container)):
+                    raise InstallError("进程已退出或发生变化，请刷新。")
+                self.containers.terminate(container, pid)
+            except (ContainerError, subprocess.TimeoutExpired, InstallError) as exc:
+                self.db.audit("process.terminate", key, dict(audit, error=str(exc)), "failed")
+                raise InstallError(str(exc)) from exc
+            self.db.audit("process.terminate", key, audit)
+
+    def _stop_container(self, container: ContainerInfo) -> None:
+        try:
+            self.containers.stop(container)
+        except (ContainerError, subprocess.TimeoutExpired) as exc:
+            self.db.audit("container.stop", container.appid, {"error": str(exc)}, "failed")
+            raise InstallError("关闭容器失败: %s" % exc) from exc
+        self.db.audit("container.stop", container.appid, {"path": str(container.path)})
+
+    def close_container(self, key: str) -> None:
+        with self._managed_app(key) as (_app, container):
+            if not container:
+                raise InstallError("容器记录缺失")
+            self._stop_container(container)
+
+    def close_all_containers(self) -> None:
+        errors = []
+        for item in self.db.list_containers():
+            try:
+                with self._management_lock(item["appid"]):
+                    row = self.db.get_container_by_id(item["id"])
+                    if row:
+                        self._stop_container(self._container_info(row))
+            except InstallError as exc:
+                errors.append("%s: %s" % (item["appid"], exc))
+        self.db.audit("container.stop_all", detail={"errors": errors},
+                      result="failed" if errors else "ok")
+        if errors:
+            raise InstallError("\n".join(errors))
 
     def uninstall(self, key: str, purge: bool = False) -> Dict[str, object]:
-        app = self.db.find_app(key)
-        if not app:
-            raise InstallError("未找到已安装程序: %s" % key)
-        appid = str(app["appid"])
-        removed: List[str] = []
-        container = self.db.get_container_by_id(int(app["container_id"])) \
-            if app["container_id"] else None
-        if container and app["install_dir"]:
-            install_dir = Path(str(app["install_dir"]))
-            prefix = Path(str(container["path"])) / "drive_c"
-            try:
-                if prefix in install_dir.parents and install_dir.is_dir():
-                    shutil.rmtree(str(install_dir), ignore_errors=True)
-                    removed.append(str(install_dir))
-            except OSError:
-                pass
-        desktop.remove_app_entry(self.paths, app["desktop_file"], appid)
-        self.db.delete_app(appid)
-        if purge and container:
-            info = ContainerInfo(int(container["id"]), appid,
-                                 container["win_version"], container["arch"],
-                                 Path(container["path"]), container["status"])
-            self.containers.kill(info)
-            shutil.rmtree(str(container["path"]), ignore_errors=True)
-            self.db.delete_container(int(container["id"]))
-            removed.append(str(container["path"]))
-        self.db.audit("app.uninstall", appid, {"purge": purge, "removed": removed})
-        return {"appid": appid, "removed": removed, "purged": purge}
+        report = {"appid": key, "purged": False, "removed": [], "missing": [], "retained": []}
+        try:
+            with self._managed_app(key) as (app, container):
+                if Path(key).name != key or key in ("", ".", ".."):
+                    raise InstallError("应用 ID 无效。")
+                peers = [other for other in self.db.list_apps(container.id) if other["appid"] != key] \
+                    if container else []
+                if purge and peers:
+                    raise InstallError("此容器还有其他已安装程序，不能删除整个容器。")
+                targets = self._uninstall_targets(app, container, peers, purge, report)
+                for target, directory in targets:
+                    try:
+                        if directory:
+                            shutil.rmtree(target)
+                        else:
+                            target.unlink()
+                    except FileNotFoundError:
+                        report["missing"].append(str(target))
+                        continue
+                    report["removed"].append(str(target))
+                purged = bool(container and purge)
+                self.db.delete_app(key, container.id if purged else None)
+                report["purged"] = purged
+        except (ContainerError, InstallError, OSError, subprocess.TimeoutExpired) as exc:
+            self.db.audit("app.uninstall", key, dict(report, error=str(exc)), "failed")
+            raise InstallError("卸载未完成: %s" % exc) from exc
+        self.db.audit("app.uninstall", key, report)
+        return report
 
-    def open_container(self, appid: str, mode: str = "c") -> str:
-        app = self.db.find_app(appid)
-        if not app or not app["container_id"]:
-            raise InstallError("未找到程序容器: %s" % appid)
-        container = self.db.get_container_by_id(int(app["container_id"]))
+    def _uninstall_targets(self, app, container, peers, purge, report) -> List[tuple[Path, bool]]:
+        shortcut_paths = dict.fromkeys(desktop.app_entry_paths(self.paths, app["appid"]))
+        shortcuts = [(path, False) for path in shortcut_paths]
+        registered = app["desktop_file"]
+        if registered and Path(registered) not in shortcut_paths:
+            report["retained"].append({"path": registered, "reason": "原快捷方式位于当前桌面目录之外"})
         if not container:
-            raise InstallError("容器记录缺失")
-        prefix = Path(container["path"])
-        target = prefix / "drive_c"
-        if mode == "app" and app["install_dir"]:
-            target = Path(str(app["install_dir"]))
-        self.containers.open_path(target)
-        return str(target)
+            return shortcuts
+        if not peers:
+            self._stop_container(container)
+        elif any(self._terminable(app, process["name"])
+                 for process in self.containers.processes(container)):
+            raise InstallError("请先结束所选应用的进程，再从共享容器中卸载。")
+        if purge:
+            return [(container.path, True), *shortcuts]
+
+        report["retained"].append({"path": str(container.path), "reason": "保留 Wine 前缀和注册表"})
+        if not app["entry"]:
+            return shortcuts
+        drive = self._drive_path(container, "")
+        entry = self._drive_path(container, app["entry"])
+        folder = self._drive_path(container, app["install_dir"]) if app["install_dir"] else entry.parent
+        peer_entries = [Path(item["entry"]).resolve() for item in peers if item["entry"]]
+        peer_folders = [Path(item["install_dir"]).resolve() for item in peers if item["install_dir"]]
+        if entry.resolve() in peer_entries:
+            report["retained"].append({"path": str(entry), "reason": "其他应用引用同一程序入口"})
+            return shortcuts
+        relative = folder.relative_to(drive)
+        broad = (not relative.parts or relative.parts[0].casefold() in ("users", "programdata")
+                 or (len(relative.parts) == 1 and relative.parts[0].casefold() in
+                     ("program files", "program files (x86)")))
+        overlaps = any(path.is_relative_to(folder.resolve()) for path in peer_entries) or any(
+            path.is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(path)
+            for path in peer_folders)
+        if broad or overlaps or entry.parent != folder:
+            report["retained"].append({"path": str(folder), "reason": "保留公共目录，仅移除该应用入口"})
+            return [(entry, False), *shortcuts]
+        return [(folder, True), *shortcuts]
+
+    def open_container(self, appid: str, mode: str = "c", exact: bool = False) -> str:
+        with self._managed_app(appid, exact=exact) as (app, container):
+            if not container:
+                raise InstallError("容器记录缺失")
+            target = self._drive_path(container, app["install_dir"] if mode == "app" else "")
+            if not target.is_dir():
+                raise InstallError("目录不存在: %s" % target)
+            try:
+                self.containers.open_path(target)
+            except ContainerError as exc:
+                raise InstallError(str(exc)) from exc
+            return str(target)
 
     # ---------- 自检 ----------
 

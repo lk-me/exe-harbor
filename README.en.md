@@ -90,6 +90,12 @@ The package is named `exe_manager` in Python, and the command is `exe-manager`. 
 
 The native UI lives in [`src/gui/`](src/gui/). The Qt and terminal entry points share the local Python installation backend in `src/exe_manager/`. CMake installs both components. [Module and process interface map](docs/00-框架架构.md#9-源码布局与桌面调用接口)
 
+### Manage installed applications
+
+Select an app in the Qt manager to launch it, open its program folder or C drive, view processes, or stop its container. Use the Tools menu to stop all registered containers. The process dialog allows you to end a registered process for the selected app after confirmation. It displays protected system and Wine processes as read-only.
+
+The uninstall dialog shows the selected app. By default, it removes the app files and shortcuts and keeps the Wine prefix and registry. You can also delete a dedicated prefix and its data. Shared prefixes and other apps are preserved. The uninstall report lists removed, missing, and retained paths.
+
 ### Deploy local analysis components
 
 With compatible Node.js, npm, and a 64-bit JDK 25 available, `./scripts/deploy "$HOME/.local"` builds the app, provisions and verifies pinned REA and Ghidra versions, then installs ExeHarbor. Set `GHIDRA_INSTALL_DIR` to reuse an existing Ghidra installation, or set `EXEHARBOR_GHIDRA_ARCHIVE` to use a downloaded official archive. The deployment verifies its SHA-256 digest. [Deployment details](scripts/README.md)

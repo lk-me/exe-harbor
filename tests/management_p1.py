@@ -1,0 +1,207 @@
+"""Exercise native Qt app management with two installed Windows programs."""
+
+import configparser
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+
+from desktop_p0 import Atspi, accessible, click, wait_for
+
+
+def install_sample(run_directory, name, backend):
+    sources = Path(__file__).parent / "fixtures/p0"
+    work = run_directory / name
+    work.mkdir()
+    program = (sources / "program.c").read_text().replace("ExeHarbor P0 Windows fixture", name)
+    (work / "program.c").write_text(program)
+    installer = (sources / "setup.nsi").read_text().replace("ExeHarbor P0", name)
+    (work / "setup.nsi").write_text(installer)
+    subprocess.run(["i686-w64-mingw32-gcc", "-Os", "-mwindows", "program.c", "-o", "payload.exe"],
+                   cwd=work, check=True)
+    filename = name + " Setup.exe"
+    subprocess.run(["makensis", "-V2", "-DOUTPUT=" + filename, "setup.nsi"], cwd=work, check=True)
+    outcome = json.loads(subprocess.check_output([
+        backend, "--json", "install", "--yes", "--no-launch", "--no-deps", "--", str(work / filename),
+    ], timeout=180))
+    assert outcome["status"] == "installed", outcome
+    return outcome
+
+
+def ui(names, role=None):
+    if isinstance(names, str):
+        names = {names}
+    return wait_for(", ".join(sorted(names)),
+                    lambda: accessible(names, app_name="exeharbor", role=role), timeout=35)
+
+
+def press(name):
+    click(ui(name, Atspi.Role.PUSH_BUTTON))
+
+
+def confirm():
+    press({"Yes", "是"})
+
+
+def manager_focus():
+    windows = wait_for("ExeHarbor", lambda: titled_windows(r"^exeharbor$", "ExeHarbor"))
+    subprocess.run(["xdotool", "windowactivate", "--sync", windows[0]], check=True)
+
+
+def select_app(name):
+    manager_focus()
+    ui("安装 EXE…", Atspi.Role.PUSH_BUTTON)
+    click(ui(name))
+
+    def selected():
+        item = accessible({name}, app_name="exeharbor")
+        return item and item.get_state_set().contains(Atspi.StateType.SELECTED)
+
+    wait_for(name + " selection", selected)
+
+
+def open_and_check(button, folder):
+    press(button)
+    wait_for("Dolphin opened " + folder, lambda: accessible(
+        {folder + " — Dolphin", folder}, app_name="dolphin", role=Atspi.Role.FRAME
+    ))
+    manager_focus()
+
+
+def wait_started(title):
+    wait_for(title + " window", lambda: windows_app(title), timeout=80)
+
+
+def wait_closed(title):
+    wait_for(title + " closed", lambda: not windows_app(title), timeout=35)
+
+
+def windows_app(title):
+    return titled_windows(r"^harborsample\.exe$", title)
+
+
+def titled_windows(window_class, title):
+    result = subprocess.run(["xdotool", "search", "--onlyvisible", "--class", window_class],
+                            capture_output=True, text=True)
+    return [window for window in result.stdout.split()
+            if subprocess.run(["xdotool", "getwindowname", window], capture_output=True,
+                              text=True).stdout.strip() == title]
+
+
+def dismiss_dialog(title, key):
+    windows = wait_for(title, lambda: titled_windows(r"^exeharbor$", title))
+    subprocess.run(["xdotool", "windowactivate", "--sync", windows[0], "key", key], check=True)
+    wait_for(title + " closed", lambda: not titled_windows(r"^exeharbor$", title))
+
+
+def main(run_directory, deployment):
+    backend = deployment / "libexec/exeharbor/scripts/exe-manager"
+    app = deployment / "bin/exeharbor"
+
+    def command(*args):
+        return json.loads(subprocess.check_output([backend, "--json", *args], timeout=45))
+
+    def rows():
+        return {row["appid"]: row for row in command("list", "--status")}
+
+    alpha = "Harbor Alpha"
+    bravo = "Harbor Bravo"
+    first = install_sample(run_directory, alpha, backend)
+    second = install_sample(run_directory, bravo, backend)
+    first_id, second_id = first["appid"], second["appid"]
+    key = command("key", "init")["key"]
+    subprocess.run([backend, "key", "verify"], input=key + "\n", text=True, check=True)
+    subprocess.run([app, "--register-mime"], check=True)
+    associations = Path(os.environ["XDG_CONFIG_HOME"]) / "mimeapps.list"
+    parser = configparser.ConfigParser(interpolation=None)
+    parser.optionxform = str
+    parser.read(associations, encoding="utf-8")
+    parser["Default Applications"]["inode/directory"] = "org.kde.dolphin.desktop;"
+    with associations.open("w", encoding="utf-8") as handle:
+        parser.write(handle)
+
+    Atspi.init()
+    subprocess.Popen([app])
+    select_app(alpha + " Setup")
+    open_and_check("打开程序目录", alpha)
+    open_and_check("打开 C 盘", "drive_c")
+
+    press("启动")
+    wait_started(alpha)
+    select_app(bravo + " Setup")
+    press("启动")
+    wait_started(bravo)
+    assert rows()[first_id]["container_running"] and rows()[second_id]["container_running"]
+
+    select_app(alpha + " Setup")
+    press("查看进程")
+    click(ui("services.exe"))
+    assert not accessible({"结束进程"}, app_name="exeharbor", role=Atspi.Role.PUSH_BUTTON)
+    click(ui("HarborSample.exe"))
+    press("结束进程")
+    confirm()
+    wait_closed(alpha)
+    assert windows_app(bravo)
+    ui("刷新进程", Atspi.Role.PUSH_BUTTON)
+    subprocess.run(["xdotool", "key", "Escape"], check=True)
+    print("Management passed: opened both real folders and ended only the selected application.", flush=True)
+
+    select_app(alpha + " Setup")
+    press("启动")
+    wait_started(alpha)
+    manager_focus()
+    press("关闭容器")
+    confirm()
+    wait_closed(alpha)
+    assert windows_app(bravo)
+    assert rows()[first_id]["container_running"] is False
+
+    manager_focus()
+    press("启动")
+    wait_started(alpha)
+    manager_focus()
+    click(ui("工具"))
+    click(ui("关闭全部容器"))
+    confirm()
+    wait_closed(alpha)
+    wait_closed(bravo)
+    assert all(row["container_running"] is False for row in rows().values())
+
+    select_app(alpha + " Setup")
+    press("卸载")
+    dismiss_dialog("确认卸载", "Escape")
+    assert set(rows()) == {first_id, second_id}
+    press("卸载")
+    keep_option = ui("同时删除 Wine 容器及其中的数据", Atspi.Role.CHECK_BOX)
+    assert not keep_option.get_state_set().contains(Atspi.StateType.CHECKED)
+    press("确认卸载")
+    dismiss_dialog("卸载完成", "Return")
+    assert first_id not in rows() and second_id in rows()
+    assert not Path(first["entry"]).parent.exists() and Path(first["container_path"]).is_dir()
+    assert Path(second["entry"]).is_file() and Path(second["desktop_file"]).is_file()
+
+    select_app(bravo + " Setup")
+    press("卸载")
+    click(ui("同时删除 Wine 容器及其中的数据", Atspi.Role.CHECK_BOX))
+    press("确认卸载")
+    dismiss_dialog("卸载完成", "Return")
+    assert not rows() and not Path(second["container_path"]).exists()
+    for item in (first, second):
+        shortcut = Path(item["desktop_file"])
+        assert not shortcut.exists() and not (Path(os.environ["XDG_DESKTOP_DIR"]) / shortcut.name).exists()
+    assert (Path(os.environ["XDG_DATA_HOME"]) / "applications/exe-manager.desktop").is_file()
+    for name in (alpha, bravo):
+        assert (run_directory / name / (name + " Setup.exe")).is_file()
+    database = Path(os.environ["EXE_MANAGER_HOME"]) / "manager.db"
+    with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
+        audited = connection.execute("SELECT action FROM audit WHERE result='ok'").fetchall()
+    actions = [row[0] for row in audited]
+    assert actions.count("app.uninstall") == 2 and "container.stop_all" in actions
+    assert "container.stop" in actions and "process.terminate" in actions
+    print("Management passed: stopped one/all, canceled uninstall, kept/deleted the intended prefix, and verified audit.")
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]), Path(sys.argv[2]))

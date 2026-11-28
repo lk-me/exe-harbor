@@ -7,7 +7,7 @@ import os
 import shlex
 import shutil
 from pathlib import Path
-from typing import List, Optional
+from typing import List
 
 HANDLED_MIMES = (
     "application/vnd.microsoft.portable-executable",
@@ -77,7 +77,7 @@ def create_manager_entry(paths, gui: Optional[str] = None) -> Path:
 
 
 def create_app_entry(paths, appid: str, name: str) -> Path:
-    filename = "exe-manager-%s.desktop" % appid
+    entry, desktop = app_entry_paths(paths, appid)
     content = "\n".join([
         "[Desktop Entry]",
         "Type=Application",
@@ -90,8 +90,7 @@ def create_app_entry(paths, appid: str, name: str) -> Path:
         "X-EXE-Manager-AppId=%s" % appid,
         "",
     ])
-    entry = _write_desktop(paths.applications_dir / filename, content)
-    desktop = paths.desktop_dir / filename
+    _write_desktop(entry, content)
     try:
         desktop.parent.mkdir(parents=True, exist_ok=True)
         desktop.write_text(content, encoding="utf-8")
@@ -101,20 +100,9 @@ def create_app_entry(paths, appid: str, name: str) -> Path:
     return entry
 
 
-def remove_app_entry(paths, desktop_file: Optional[str] = None,
-                     appid: str = "") -> None:
-    candidates = []
-    if desktop_file:
-        candidates.append(Path(desktop_file))
-    if appid:
-        candidates.append(paths.applications_dir / ("exe-manager-%s.desktop" % appid))
-        candidates.append(paths.desktop_dir / ("exe-manager-%s.desktop" % appid))
-    for path in candidates:
-        try:
-            if path.is_file():
-                path.unlink()
-        except OSError:
-            pass
+def app_entry_paths(paths, appid: str) -> tuple[Path, Path]:
+    filename = "exe-manager-%s.desktop" % appid
+    return paths.applications_dir / filename, paths.desktop_dir / filename
 
 
 def register_mime(paths, gui: Optional[str] = None) -> Path:

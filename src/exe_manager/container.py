@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import os
 import shlex
 import shutil
@@ -12,6 +14,14 @@ from pathlib import Path
 from typing import List, Optional, Sequence
 
 from .db import Database
+
+
+SYSTEM_IMAGES = frozenset({
+    "cmd.exe", "conhost.exe", "csrss.exe", "dllhost.exe", "dwm.exe", "explorer.exe",
+    "lsass.exe", "plugplay.exe", "reg.exe", "rpcss.exe", "rundll32.exe", "services.exe",
+    "smss.exe", "spoolsv.exe", "start.exe", "svchost.exe", "system", "taskhostw.exe",
+    "taskkill.exe", "tasklist.exe", "wininit.exe", "winlogon.exe",
+})
 
 
 class ContainerError(RuntimeError):
@@ -194,20 +204,62 @@ class ContainerManager:
         except Exception:
             return False
 
-    def processes(self, container: ContainerInfo) -> List[str]:
+    def running(self, container: ContainerInfo) -> bool:
+        if not self.health(container.path):
+            return False
         try:
-            completed = subprocess.run(
-                ["wine", "tasklist"], env=self._env(container.path, container.arch),
-                capture_output=True, text=True, timeout=60,
-            )
-        except Exception:
+            self._control(container, ["wineserver", "-w"], timeout=0.25)
+        except subprocess.TimeoutExpired:
+            return True
+        return False
+
+    def stop(self, container: ContainerInfo) -> None:
+        if not self.running(container):
+            return
+        try:
+            self._control(container, ["wineserver", "-k"], timeout=15)
+        except ContainerError:
+            if self.running(container):
+                raise
+        self._control(container, ["wineserver", "-w"], timeout=15)
+
+    def processes(self, container: ContainerInfo) -> List[dict]:
+        if not self.running(container):
             return []
-        lines = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
-        return lines[1:] if lines else []
+        output = self._control(container,
+                               ["wine", r"C:\windows\system32\tasklist.exe", "/FO", "CSV", "/NH"], 15)
+        return [
+            {"name": row[0], "pid": int(row[1])}
+            for row in csv.reader(io.StringIO(output))
+            if len(row) >= 2 and row[1].isascii() and row[1].isdecimal() and int(row[1]) > 0
+        ]
+
+    def terminate(self, container: ContainerInfo, pid: int) -> None:
+        self._control(container, ["wine", r"C:\windows\system32\taskkill.exe",
+                                  "/PID", str(pid), "/F"], 15)
+
+    def _control(self, container: ContainerInfo, argv: List[str], timeout: float) -> str:
+        try:
+            result = subprocess.run(argv, env=self._env(container.path, container.arch),
+                                    capture_output=True, encoding="utf-8", errors="replace",
+                                    timeout=timeout)
+        except OSError as exc:
+            raise ContainerError("%s 执行失败: %s" % (argv[0], exc)) from exc
+        if result.returncode:
+            detail = (result.stderr or result.stdout).strip()[-500:]
+            raise ContainerError("%s 退出码 %d: %s" % (argv[0], result.returncode, detail))
+        return result.stdout
 
     def open_path(self, path: Path) -> bool:
         try:
-            subprocess.Popen(["xdg-open", str(path)], start_new_session=True)
+            with (self.paths.logs / "open.log").open("ab") as log:
+                process = subprocess.Popen(["xdg-open", str(path)], start_new_session=True,
+                                           stdout=log, stderr=log, stdin=subprocess.DEVNULL)
+            code = process.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
             return True
-        except Exception:
-            return False
+        except OSError as exc:
+            raise ContainerError("无法打开目录: %s" % exc) from exc
+        if code:
+            raise ContainerError("文件管理器打开失败（退出码 %d），请查看 open.log。" % code)
+        return True
