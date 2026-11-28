@@ -14,7 +14,7 @@
 - 从命令行或图形界面安装、启动、打开应用目录和卸载。定位到主程序后生成桌面入口。
 - 图形向导会为有静默参数的安装器默认启用预安装，记录文件变更、发生变化的注册表文件和实际加载的 DLL。
 
-压缩包需要先手动解压，再选择内部安装器。REA 与本地 AI 的自动部署、远程后端和 deb 打包仍在路线图中。
+压缩包需要先手动解压，再选择内部安装器。部署脚本可准备 REA 与 Ghidra，本机模型通过 Ollama 提供。远程后端和 deb 打包在路线图中。
 
 已在 Debian 13、Dolphin、Qt 6.8 和 Wine 10.0 上验证 32 位 NSIS 安装器的双击安装、再次启动和快捷方式。本机规则分析用于这次测试。 [复现步骤与测试样例](tests/README.md)
 
@@ -89,6 +89,12 @@ cmake --build build
 项目对外名称为 ExeHarbor，Python 包和命令仍使用现有的 `exe_manager` 和 `exe-manager`。想将命令装入 Python 环境，也可在仓库根目录运行 `python3 -m pip install .`。
 
 原生界面位于 [`src/gui/`](src/gui/)，`src/exe_manager/` 提供 Qt 和终端共用的本机 Python 安装后端。CMake 安装同时部署原生程序和后端。 [模块与调用接口](docs/00-框架架构.md#9-源码布局与桌面调用接口)
+
+### 部署本机分析组件
+
+已有兼容 Node.js、npm 和 64 位 JDK 25 时，`./scripts/deploy "$HOME/.local"` 会构建程序、部署和验证固定版本的 REA 与 Ghidra，再安装应用。已有 Ghidra 可以通过 `GHIDRA_INSTALL_DIR` 复用。也可以通过 `EXEHARBOR_GHIDRA_ARCHIVE` 指定已下载的官方发布包，脚本会核验 SHA-256。 [部署说明](scripts/README.md)
+
+如已运行本机 Ollama，可在 `~/.config/exe-manager/ollama.json` 写入 `{"model":"本机已安装的模型名","port":11434}`。从文件管理器双击 EXE 时也会读取此配置。默认端口为 `11434`，环境变量 `EXEHARBOR_OLLAMA_MODEL` 和 `EXEHARBOR_OLLAMA_PORT` 可以覆盖文件设置。首次打开 Qt 界面可在校验页生成并复制本机 API Key，粘贴校验后进入管理器。
 
 ## 路线图
 

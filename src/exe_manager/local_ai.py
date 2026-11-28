@@ -1,0 +1,81 @@
+"""Structured dependency suggestions from a loopback Ollama server."""
+
+from __future__ import annotations
+
+import http.client
+import json
+import os
+from typing import Dict, Optional
+
+from .config import Paths
+
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "dlls_to_confirm": {"type": "array", "items": {"type": "string"}},
+        "runtime_hints": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["dlls_to_confirm", "runtime_hints"],
+    "additionalProperties": False,
+}
+
+
+def configured_model() -> str:
+    model = _setting("model", "EXEHARBOR_OLLAMA_MODEL", "")
+    return model.strip() if isinstance(model, str) else ""
+
+
+def _setting(name: str, variable: str, default):
+    if variable in os.environ:
+        return os.environ[variable]
+    path = Paths.default().config / "ollama.json"
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+    return config.get(name, default) if isinstance(config, dict) else default
+
+
+def suggest(model: str, evidence: Dict[str, object], timeout: int
+            ) -> Optional[Dict[str, object]]:
+    try:
+        port = int(_setting("port", "EXEHARBOR_OLLAMA_PORT", 11434))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not 1 <= port <= 65535:
+        return None
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": (
+                "Review Windows dependency evidence. Only return DLL names observed in "
+                "the imports that the user may need to confirm, and runtime identifiers "
+                "from known_runtimes. Never return commands, file paths or URLs."
+            )},
+            {"role": "user", "content": json.dumps(evidence, ensure_ascii=False)},
+        ],
+        "stream": False,
+        "format": SCHEMA,
+        "options": {"temperature": 0},
+    }
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=min(timeout, 45))
+    try:
+        connection.request("POST", "/api/chat", json.dumps(payload).encode("utf-8"),
+                           {"Content-Type": "application/json"})
+        response = connection.getresponse()
+        if response.status != 200:
+            return None
+        body = response.read(65537)
+        if len(body) > 65536:
+            return None
+        envelope = json.loads(body)
+        suggestions = json.loads(envelope["message"]["content"])
+        if not isinstance(suggestions, dict):
+            return None
+        if not all(isinstance(suggestions.get(key), list) for key in SCHEMA["required"]):
+            return None
+        return suggestions
+    except (OSError, http.client.HTTPException, KeyError, TypeError, ValueError):
+        return None
+    finally:
+        connection.close()

@@ -14,7 +14,7 @@ ExeHarbor helps you install and manage Windows programs on Debian. It analyzes `
 - Installs and launches programs, opens application directories, and removes installed programs from the GUI or CLI. It creates desktop entries when it locates the installed executable.
 - Enables trial installation by default in the GUI for installers with known silent arguments. It records file changes, changed registry files, and DLLs loaded during the trial.
 
-Extract archives before opening the enclosed installer. Automatic REA and local AI setup, a remote backend, and deb packaging are on the roadmap.
+Extract archives before opening the enclosed installer. The deployment script can set up REA and Ghidra, and a local Ollama instance can provide model suggestions. The remote backend and deb packaging are on the roadmap.
 
 Double-click installation, relaunch, and shortcut launch passed with a 32-bit NSIS fixture on Debian 13 with Dolphin, Qt 6.8, and Wine 10.0. This run used local rule-based analysis. [Reproduction steps and test fixtures](tests/README.md)
 
@@ -89,6 +89,12 @@ If KDE Dolphin shows an **Execute** confirmation, accepting it opens the ExeHarb
 The package is named `exe_manager` in Python, and the command is `exe-manager`. To install the command into a Python environment, run `python3 -m pip install .` from the repository root.
 
 The native UI lives in [`src/gui/`](src/gui/). The Qt and terminal entry points share the local Python installation backend in `src/exe_manager/`. CMake installs both components. [Module and process interface map](docs/00-框架架构.md#9-源码布局与桌面调用接口)
+
+### Deploy local analysis components
+
+With compatible Node.js, npm, and a 64-bit JDK 25 available, `./scripts/deploy "$HOME/.local"` builds the app, provisions and verifies pinned REA and Ghidra versions, then installs ExeHarbor. Set `GHIDRA_INSTALL_DIR` to reuse an existing Ghidra installation, or set `EXEHARBOR_GHIDRA_ARCHIVE` to use a downloaded official archive. The deployment verifies its SHA-256 digest. [Deployment details](scripts/README.md)
+
+For an existing local Ollama installation, save `{"model":"your-installed-model","port":11434}` in `~/.config/exe-manager/ollama.json`. The file manager’s double-click handler reads this configuration. Port `11434` is the default. `EXEHARBOR_OLLAMA_MODEL` and `EXEHARBOR_OLLAMA_PORT` override the file settings. On first launch, the Qt dialog can generate and copy a local API key for verification.
 
 ## Roadmap
 

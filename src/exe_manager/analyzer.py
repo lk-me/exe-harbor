@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
-from . import fingerprint, rea
+from . import fingerprint, local_ai, rea
 from .config import default_win_version
 from .pe import PEFormatError, PEInfo, is_pe, parse_pe, sha256_file
 
@@ -46,6 +46,8 @@ RUNTIME_RULES = (
     (("xinput1_3.dll",), "xinput", "XInput 手柄支持"),
     (("msxml3.dll", "msxml6.dll"), "msxml6", "MSXML 运行库"),
 )
+WINETRICKS_VERBS = frozenset({verb for _dlls, verb, _reason in RUNTIME_RULES} | {"dotnet48"})
+DLL_NAME = re.compile(r"[a-z0-9_.+-]{1,76}\.dll")
 
 
 class AnalysisError(RuntimeError):
@@ -217,10 +219,12 @@ class AnalysisResult:
     needs_manual: bool = False
     silent_args: str = ""
     backend: str = "rules"
+    model: str = ""
     pe: Optional[PEInfo] = None
+    rea_imports: List[str] = field(default_factory=list)
 
     def plan(self) -> Dict[str, object]:
-        return {
+        plan = {
             "schema_version": 1,
             "appid": self.appid,
             "name": self.name,
@@ -236,10 +240,14 @@ class AnalysisResult:
             "needs_extraction": self.needs_extraction,
             "needs_manual": self.needs_manual,
             "dependencies": self.deps,
+            "evidence": self.evidence,
             "notes": self.notes + self.warnings,
             "confidence": self.confidence,
             "backend": self.backend,
         }
+        if self.model:
+            plan["model"] = self.model
+        return plan
 
     def binary_record(self) -> Dict[str, object]:
         pe = self.pe
@@ -272,9 +280,7 @@ class AnalysisResult:
         }
 
     def to_dict(self) -> Dict[str, object]:
-        data = self.plan()
-        data["evidence"] = self.evidence
-        return data
+        return self.plan()
 
 
 def _archive_result(path: str, label: str) -> AnalysisResult:
@@ -297,36 +303,76 @@ def _merge_rea(result: AnalysisResult, data: Optional[Dict[str, object]]) -> Non
         return
     result.backend = "rea+rules"
     result.evidence.append("rea:json")
-    for key, attr in (("kind", "kind"), ("framework", "framework"),
-                      ("arch", "arch"),
-                      ("packaging", "installer"), ("installer", "installer")):
-        value = data.get(key)
-        if isinstance(value, str) and value.strip():
-            setattr(result, attr, value.strip())
-    confidence = data.get("confidence")
-    if isinstance(confidence, (int, float)):
-        result.confidence = max(result.confidence, float(confidence))
     rea_deps = data.get("dependencies")
     if isinstance(rea_deps, list):
         existing = {dep["name"] for dep in result.deps}
-        for item in rea_deps:
-            if isinstance(item, str):
-                dep = _dep(item, "rea", "", "REA 识别的依赖", required=False)
-            elif isinstance(item, dict) and item.get("name"):
-                dep = _dep(
-                    str(item.get("name")), str(item.get("source") or "rea"),
-                    str(item.get("install_cmd") or ""),
-                    str(item.get("reason") or "REA 识别的依赖"),
-                    kind=str(item.get("kind") or "runtime"),
-                    version=str(item.get("version") or ""),
-                    silent_args=str(item.get("silent_args") or ""),
-                    required=bool(item.get("required", False)),
-                )
-            else:
+        for item in rea_deps[:100]:
+            name = item.get("name") if isinstance(item, dict) else item
+            if isinstance(name, str):
+                name = name.strip().lower()
+                if (name in WINETRICKS_VERBS or DLL_NAME.fullmatch(name)) and name not in existing:
+                    existing.add(name)
+                    result.deps.append(_dep(name, "manual", "", "REA 提示，需确认",
+                                            required=False))
+                    result.needs_manual = True
+
+
+def _merge_rea_imports(result: AnalysisResult, data: Optional[Dict[str, object]]) -> None:
+    imports = (data or {}).get("normalized_result")
+    if not isinstance(imports, dict):
+        return
+    normal = imports.get("imports")
+    delayed = imports.get("delay_imports")
+    if not isinstance(normal, list) or not isinstance(delayed, list):
+        return
+    result.backend = "rea+rules"
+    result.evidence.append("rea:pe-imports")
+    existing = {str(dep["name"]).lower() for dep in result.deps}
+    for rows, delay_load in ((normal, False), (delayed, True)):
+        for entry in rows[:256]:
+            name = entry.get("name") if isinstance(entry, dict) else None
+            if not isinstance(name, str) or not DLL_NAME.fullmatch(name.lower()):
                 continue
-            if dep["name"] not in existing:
-                existing.add(dep["name"])
-                result.deps.append(dep)
+            name = name.lower()
+            result.rea_imports.append(name)
+            if delay_load and name not in existing:
+                existing.add(name)
+                result.deps.append(_dep(name, "manual", "", "REA 检测到延迟加载，需确认",
+                                        kind="dll", required=False))
+                result.needs_manual = True
+
+
+def _apply_local_ai(result: AnalysisResult, timeout: int) -> None:
+    model = local_ai.configured_model()
+    if not model:
+        return
+    observed = sorted({name.lower() for name in set(result.pe.imports).union(result.rea_imports)
+                       if DLL_NAME.fullmatch(name.lower())})[:100]
+    names = {str(dep["name"]).lower() for dep in result.deps}
+    data = local_ai.suggest(model, {
+        "architecture": result.arch, "installer": result.installer,
+        "framework": result.framework, "imports": observed,
+        "identified_dependencies": sorted(names),
+        "known_runtimes": sorted(WINETRICKS_VERBS), "rea_used": result.backend.startswith("rea"),
+    }, timeout)
+    if data is None:
+        result.notes.append("本机模型不可用，继续采用现有分析结果。")
+        return
+    result.model = model
+    result.backend += "+ollama"
+    result.evidence.append("ollama:dependency-suggestions")
+    observed_names = set(observed)
+    suggested = {
+        name for name in data["dlls_to_confirm"][:100]
+        if isinstance(name, str) and name in observed_names
+    } | {
+        name for name in data["runtime_hints"][:100]
+        if isinstance(name, str) and name in WINETRICKS_VERBS
+    }
+    for name in sorted(suggested - names):
+        result.deps.append(_dep(name, "manual", "", "本机模型建议检查，需确认",
+                                required=False))
+        result.needs_manual = True
 
 
 def analyze(path: str, use_rea: bool = True, timeout: int = 600) -> AnalysisResult:
@@ -340,8 +386,6 @@ def analyze(path: str, use_rea: bool = True, timeout: int = 600) -> AnalysisResu
     is_archive, archive_label = detect_archive(path)
     if is_archive:
         result = _archive_result(path, archive_label)
-        if use_rea:
-            _merge_rea(result, rea.analyze(path, timeout=timeout))
         return result
 
     suffix = os.path.splitext(path)[1].lower()
@@ -392,6 +436,8 @@ def analyze(path: str, use_rea: bool = True, timeout: int = 600) -> AnalysisResu
     if framework:
         result.evidence.append("framework:%s" % framework)
 
-    if use_rea:
+    if use_rea and pe:
         _merge_rea(result, rea.analyze(path, timeout=timeout))
+        _merge_rea_imports(result, rea.inspect_pe_imports(path, timeout=min(timeout, 30)))
+        _apply_local_ai(result, timeout)
     return result

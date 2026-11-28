@@ -4,10 +4,8 @@ from __future__ import annotations
 
 from typing import Dict, List, Optional
 
-from .analyzer import RUNTIME_RULES
+from .analyzer import WINETRICKS_VERBS
 from .container import ContainerError, ContainerInfo, ContainerManager
-
-ALLOWED_VERBS = frozenset({verb for _dlls, verb, _reason in RUNTIME_RULES} | {"dotnet48"})
 
 
 class DependencyError(RuntimeError):
@@ -22,7 +20,7 @@ def winetricks_verbs(plan: Dict[str, object]) -> List[str]:
         name = str(dep.get("name") or "").strip()
         if not name:
             continue
-        if name not in ALLOWED_VERBS:
+        if name not in WINETRICKS_VERBS:
             raise DependencyError("依赖名不在白名单内: %s" % name)
         if name not in verbs:
             verbs.append(name)

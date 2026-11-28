@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+project_dir=$(cd -- "$(dirname -- "$0")/.." && pwd)
+prefix=${1:-"$HOME/.local"}
+if [[ $# -gt 0 ]]; then
+    shift
+fi
+build_dir=$(mktemp -d "${TMPDIR:-/tmp}/exeharbor-build.XXXXXXXX")
+trap 'rm -rf -- "$build_dir"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+cmake -S "$project_dir" -B "$build_dir" "$@"
+cmake --build "$build_dir"
+analysis_options=()
+if [[ -n ${EXEHARBOR_GHIDRA_ARCHIVE:-} ]]; then
+    analysis_options+=(--ghidra-archive "$EXEHARBOR_GHIDRA_ARCHIVE")
+elif [[ -n ${GHIDRA_INSTALL_DIR:-} ]]; then
+    analysis_options+=(--ghidra-dir "$GHIDRA_INSTALL_DIR")
+fi
+"$project_dir/scripts/exe-manager" setup-analysis "${analysis_options[@]}"
+cmake --install "$build_dir" --prefix "$prefix"

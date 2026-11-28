@@ -4,12 +4,13 @@ set -euo pipefail
 project_dir=$(cd -- "$(dirname -- "$0")/.." && pwd)
 run_wine=false
 run_gui=false
-while [[ ${1:-} == --wine || ${1:-} == --gui ]]; do
-    if [[ $1 == --wine ]]; then
-        run_wine=true
-    else
-        run_gui=true
-    fi
+run_analysis=false
+while [[ ${1:-} == --wine || ${1:-} == --gui || ${1:-} == --analysis ]]; do
+    case $1 in
+        --wine) run_wine=true ;;
+        --gui) run_gui=true ;;
+        --analysis) run_analysis=true ;;
+    esac
     shift
 done
 
@@ -19,6 +20,10 @@ cleanup() {
     local status=$?
     if $run_wine && [[ -d $run_dir/state ]]; then
         while IFS= read -r -d '' registry; do
+            if [[ -n ${EXEHARBOR_TEST_ALT_WINE_BIN:-} ]]; then
+                WINEPREFIX="${registry%/system.reg}" timeout 10 \
+                    "$EXEHARBOR_TEST_ALT_WINE_BIN/wineserver" -k >/dev/null 2>&1 || true
+            fi
             WINEPREFIX="${registry%/system.reg}" timeout 10 wineserver -k >/dev/null 2>&1 || true
         done < <(find "$run_dir/state" -type f -name system.reg -print0)
     fi
@@ -43,7 +48,8 @@ export XDG_DATA_HOME="$run_dir/share" XDG_CONFIG_HOME="$run_dir/config"
 export XDG_CACHE_HOME="$run_dir/cache" XDG_DESKTOP_DIR="$run_dir/desktop"
 export XDG_RUNTIME_DIR="$run_dir/runtime" TMPDIR="$run_dir/tmp"
 export PYTHONDONTWRITEBYTECODE=1
-mkdir -m 700 -- "$XDG_RUNTIME_DIR" "$TMPDIR"
+mkdir -m 700 -- "$XDG_RUNTIME_DIR" "$TMPDIR" "$XDG_DESKTOP_DIR"
+cd -- "$run_dir"
 
 cmake -S "$project_dir" -B "$run_dir/build" "$@"
 cmake --build "$run_dir/build" --parallel 2
@@ -51,6 +57,10 @@ cmake --install "$run_dir/build" --prefix "$run_dir/deployment"
 PYTHONPATH="$project_dir/src" python3 -m unittest discover -s "$project_dir/tests" -v
 ctest --test-dir "$run_dir/build" --output-on-failure
 
+if $run_analysis; then
+    python3 "$project_dir/tests/analysis_p0.py" "$run_dir" \
+        "$run_dir/deployment/libexec/exeharbor/scripts/exe-manager"
+fi
 if $run_wine || $run_gui; then
     Xvfb -displayfd 3 -screen 0 1024x768x24 -nolisten tcp -ac \
         3>"$run_dir/display" >"$run_dir/xvfb.log" 2>&1 &
@@ -69,7 +79,7 @@ if $run_gui; then
     python3 "$project_dir/tests/gui_p0.py" "$run_dir/deployment"
 fi
 if $run_wine; then
-    export WINEDLLOVERRIDES='mscoree,mshtml='
+    export WINEDLLOVERRIDES='mscoree,mshtml,winemenubuilder.exe='
     python3 "$project_dir/tests/wine_p0.py" "$run_dir" \
         "$run_dir/deployment/libexec/exeharbor/scripts/exe-manager"
 fi

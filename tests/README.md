@@ -8,25 +8,16 @@
 ./tests/run-p0.sh
 ./tests/run-p0.sh --gui
 ./tests/run-p0.sh --wine
+./tests/run-p0.sh --analysis
 ```
 
-默认运行 CMake、安装、Python 回归及 CTest。 `--gui` 额外使用 Xvfb 和 xdotool 验证首次 Key 校验与重启。 `--wine` 额外用 Xvfb、Wine（含 32 位支持）、MinGW-w64 i686 编译器和 NSIS 验证同配置缓存复用以及 Windows 10 切换到 Windows 7 后的重新试装。两个选项可合并使用，也可在末尾追加 CMake 参数。
+默认运行 CMake、安装、Python 回归及 CTest。 `--gui` 额外使用 Xvfb 和 xdotool 验证首次 Key 校验与重启。 `--wine` 额外用 Xvfb、Wine（含 32 位支持）、MinGW-w64 i686 编译器和 NSIS 验证同配置缓存复用以及 Windows 10 切换到 Windows 7 后的重新试装。 `--analysis` 使用 MinGW-w64 x86_64 样例验证组件部署回滚与发现、回环 Ollama 请求、建议过滤和降级。该选项使用模拟组件和协议服务。选项可合并使用，也可在末尾追加 CMake 参数。
+
+为 `--wine` 设置 `EXEHARBOR_TEST_ALT_WINE_BIN` 可以额外验收 Wine 版本变化。将其设为包含另一个版本的 `wine`、`wineboot` 和 `wineserver` 的绝对目录。
 
 ## 桌面验收样例
 
-需要 CMake 构建的 ExeHarbor、Wine（含 32 位支持）、MinGW-w64 i686 编译器和 NSIS。从仓库根目录生成测试样例，构建产物保留在临时目录。
-
-```bash
-fixture_dir=$(mktemp -d)
-cp tests/fixtures/p0/{program.c,setup.nsi} "$fixture_dir/"
-(
-  cd "$fixture_dir"
-  i686-w64-mingw32-gcc -Os -mwindows program.c -o payload.exe
-  makensis -V2 setup.nsi
-  makensis -V2 -DFAIL=1 -DOUTPUT=Fails.exe setup.nsi
-)
-printf '%s\n' "$fixture_dir"
-```
+样例源文件位于 [fixtures/p0](fixtures/p0)。独立桌面验收使用对应回归步骤，样例、部署和用户数据都归入同一个临时目录，关闭测试进程后清理。既有桌面实测结果见验收清单 §6.6。
 
 1. 在测试桌面注册 ExeHarbor 的 MIME 关联，双击 `安装 P0 Setup.exe`。若文件管理器提示「执行」，确认后应打开安装向导。
 2. 保持预安装和自动启动勾选，点击「开始安装」。应出现标题为 `ExeHarbor P0 Windows fixture` 的 Windows 窗口。

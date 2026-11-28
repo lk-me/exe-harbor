@@ -264,7 +264,10 @@ private:
             QStringList notes;
             for (const QJsonValue &dep : plan.value(QStringLiteral("dependencies")).toArray()) {
                 const QJsonObject item = dep.toObject();
-                notes << QStringLiteral("%1 [%2]").arg(value(item, "name"), value(item, "source"));
+                const QString source = value(item, "source");
+                const QString label = source == QStringLiteral("manual")
+                    ? QStringLiteral("需确认") : source;
+                notes << QStringLiteral("%1 [%2]").arg(value(item, "name"), label);
             }
             const QString silent = value(plan, "silent_args");
             const bool canTrial = value(plan, "kind") == QStringLiteral("installer") && !silent.isEmpty();

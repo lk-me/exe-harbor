@@ -37,6 +37,25 @@ def main(run_directory: Path, backend: str) -> None:
     assert Path(repeated["entry"]).is_file(), repeated
     execute("uninstall", "--yes", "--purge", repeated["appid"])
 
+    alternate = env.get("EXEHARBOR_TEST_ALT_WINE_BIN")
+    if alternate:
+        original_version = subprocess.check_output(["wine", "--version"], env=env, text=True).strip()
+        original_path = env["PATH"]
+        env["PATH"] = alternate + os.pathsep + original_path
+        alternate_version = subprocess.check_output(["wine", "--version"], env=env, text=True).strip()
+        assert alternate_version != original_version, alternate_version
+        upgraded = execute(*install_options)
+        assert upgraded["status"] == "installed" and upgraded["appid"] == first["appid"], upgraded
+        assert upgraded["plan"]["win_version"] == "win10", upgraded
+        assert upgraded["preinstall"]["status"] == "ok", upgraded
+        assert Path(upgraded["entry"]).is_file(), upgraded
+        execute("uninstall", "--yes", "--purge", upgraded["appid"])
+        repeated_upgrade = execute(*install_options)
+        assert repeated_upgrade["preinstall"]["status"] == "reused", repeated_upgrade
+        execute("uninstall", "--yes", "--purge", repeated_upgrade["appid"])
+        env["PATH"] = original_path
+        print("Wine version change passed: %s -> %s." % (original_version, alternate_version))
+
     env["EXE_MANAGER_WIN_VERSION"] = "win7"
     changed = execute(*install_options)
     assert changed["preinstall"]["status"] == "ok", changed

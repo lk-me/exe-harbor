@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from . import __version__, analyzer, desktop
+from .analysis_setup import SetupError, install as install_analysis
 from .config import Paths
 from .core import ApprovalRequired, InstallError, InstallerService
 
@@ -256,6 +257,17 @@ def cmd_gui(args) -> int:
         return 2
 
 
+def cmd_setup_analysis(args) -> int:
+    try:
+        runtime = install_analysis(Paths.default(), args.ghidra_dir, args.ghidra_archive)
+    except (OSError, SetupError, ValueError) as exc:
+        print("分析组件部署失败: %s" % exc, file=sys.stderr)
+        return 1
+    print(json.dumps({"ready": True, "path": str(runtime)}) if args.json
+          else "本机 REA 和 Ghidra 已就绪: %s" % runtime)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="exe-manager",
@@ -307,6 +319,11 @@ def build_parser() -> argparse.ArgumentParser:
     doctor = sub.add_parser("doctor", help="检查 Wine、Winetricks 与 REA 环境")
     doctor.set_defaults(func=cmd_doctor)
 
+    setup = sub.add_parser("setup-analysis", help="部署并验证本机 REA 和 Ghidra")
+    ghidra = setup.add_mutually_exclusive_group()
+    ghidra.add_argument("--ghidra-dir", default="", help="复用现有 Ghidra 目录")
+    ghidra.add_argument("--ghidra-archive", default="", help="使用已下载的 Ghidra 发布包")
+
     key = sub.add_parser("key", help="本机 API Key")
     key.add_argument("action", choices=("init", "show", "status", "verify"), nargs="?",
                      default="show")
@@ -340,6 +357,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return cmd_mime(args)
     if args.command == "key":
         return cmd_key(args)
+    if args.command == "setup-analysis":
+        return cmd_setup_analysis(args)
     if not getattr(args, "command", None):
         if _native_gui():
             return cmd_gui(args)

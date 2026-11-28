@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from . import analyzer, deps, desktop, fingerprint, preinstall, rea, security
+from . import analyzer, deps, desktop, fingerprint, local_ai, preinstall, rea, security
 from .config import Paths, default_win_version
 from .container import ContainerError, ContainerInfo, ContainerManager
 from .db import Database
@@ -154,7 +154,12 @@ class InstallerService:
         if binary:
             windows_version = default_win_version(str(binary["arch"] or ""))
             cached_plan = self.db.latest_plan(int(binary["id"]), windows_version=windows_version)
-            if cached_plan:
+            external_analysis = use_rea_flag and bool(binary["pe_machine"])
+            model = local_ai.configured_model() if external_analysis else ""
+            expect_rea = external_analysis and rea.available()
+            cached_rea = bool(cached_plan and str(cached_plan.get("backend", "")).startswith("rea"))
+            if (cached_plan and str(cached_plan.get("model") or "") == model
+                    and cached_rea == expect_rea and (not cached_rea or cached_plan.get("evidence"))):
                 plan = dict(cached_plan)
                 plan["source_exe"] = path
                 return Prepared(sha, str(plan.get("appid")), str(plan.get("name")),
@@ -162,8 +167,8 @@ class InstallerService:
 
         analysis = analyzer.analyze(path, use_rea=use_rea_flag)
         binary_id = self.db.upsert_binary(analysis.binary_record())
-        self.db.save_analysis(binary_id, "rea" if analysis.backend.startswith("rea")
-                              else "rules", analysis.to_dict(),
+        self.db.save_analysis(binary_id, analysis.backend, analysis.to_dict(),
+                              model=analysis.model,
                               confidence=analysis.confidence)
         self.db.audit("analyze", analysis.appid, {
             "sha256": analysis.sha256, "hit": "new",
