@@ -169,26 +169,23 @@ class InstallerService:
             "installer": analysis.installer, "framework": analysis.framework,
         })
 
-        similar = self.db.find_binary_by_key_hash(analysis.key_hash)
-        if similar and similar["sha256"] != sha:
-            cached_plan = self.db.latest_plan(int(similar["id"]))
-            if cached_plan:
-                plan = dict(cached_plan)
-                plan.update({
-                    "appid": analysis.appid,
-                    "name": analysis.name,
-                    "sha256": analysis.sha256,
-                    "size": analysis.size,
-                    "source_exe": path,
-                })
-                self.db.save_plan(binary_id, analysis.windows_version, analysis.arch, plan)
-                return Prepared(sha, analysis.appid, analysis.name, plan,
-                                binary_id, "key_hash", analysis=analysis)
-
         plan = analysis.plan()
-        self.db.save_plan(binary_id, analysis.windows_version, analysis.arch, plan)
+        similar = self.db.latest_similar_plan(binary_id, analysis.windows_version, analysis.arch)
+        if similar:
+            previous_id, previous_plan = similar
+            previous_names = {dep["name"] for dep in previous_plan.get("dependencies", [])}
+            current_names = {dep["name"] for dep in analysis.deps}
+            notes = plan["notes"]
+            notes.append("找到结构相同且目标配置一致的历史安装计划。")
+            historical_names = sorted(previous_names - current_names)
+            if historical_names:
+                notes.append("历史计划中的其他依赖（仅供参考）：%s" % ", ".join(historical_names))
+            self.db.audit("plan.similar", analysis.appid, {"previous_binary_id": previous_id})
+
+        source = "key_hash" if similar else "local"
+        self.db.save_plan(binary_id, analysis.windows_version, analysis.arch, plan, source=source)
         return Prepared(sha, analysis.appid, analysis.name, plan, binary_id,
-                        "new", analysis=analysis)
+                        "key_hash" if similar else "new", analysis=analysis)
 
     # ---------- 安装 ----------
 

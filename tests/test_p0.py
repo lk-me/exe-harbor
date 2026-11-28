@@ -3,12 +3,13 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
-from exe_manager import analyzer, desktop, preinstall
+from exe_manager import analyzer, desktop, fingerprint, preinstall
 from exe_manager.config import Paths
-from exe_manager.container import ContainerInfo
+from exe_manager.container import ContainerError, ContainerInfo
 from exe_manager.core import InstallError, InstallerService
 from exe_manager.pe import sha256_file
 
@@ -84,6 +85,68 @@ class P0Tests(unittest.TestCase):
                         self.service.install(str(self.sample), assume_yes=True, do_preinstall=True)
                     ensure.assert_not_called()
         self.assertEqual(self.service.list_apps(), [])
+
+    def test_structure_lookup_uses_compatible_history_without_copying_execution(self):
+        db = self.service.db
+        old = replace(self.analysis, sha256="a" * 64, appid="old-app", silent_args="/OLD",
+                      deps=[{"name": "dotnet48", "source": "winetricks"}])
+        wrong_os = replace(old, sha256="b" * 64, windows_version="win7",
+                           deps=[{"name": "vb6run", "source": "winetricks"}])
+        for previous in (old, wrong_os):
+            binary_id = db.upsert_binary(previous.binary_record())
+            db.save_plan(binary_id, previous.windows_version, previous.arch, previous.plan())
+        analysis = replace(self.analysis, deps=[{"name": "vcrun2022", "source": "winetricks"}])
+
+        with mock.patch.object(analyzer, "analyze", return_value=analysis) as analyze:
+            prepared = self.service.prepare(str(self.sample))
+            again = self.service.prepare(str(self.sample))
+
+        self.assertEqual(prepared.hit, "key_hash")
+        self.assertEqual(prepared.plan["source_exe"], str(self.sample))
+        self.assertEqual(prepared.plan["appid"], analysis.appid)
+        self.assertEqual(prepared.plan["silent_args"], "/S")
+        self.assertEqual(prepared.plan["dependencies"], analysis.deps)
+        self.assertIn("dotnet48", "\n".join(prepared.plan["notes"]))
+        self.assertNotIn("vb6run", "\n".join(prepared.plan["notes"]))
+        self.assertEqual(again.hit, "sha256")
+        self.assertEqual(again.plan["_source"], "key_hash")
+        analyze.assert_called_once()
+
+    def test_preinstall_cache_is_scoped_to_the_binary_and_wine_environment(self):
+        db = self.service.db
+        old = replace(self.analysis, sha256="a" * 64, appid="old-app")
+        previous_id = db.upsert_binary(old.binary_record())
+        db.save_plan(previous_id, old.windows_version, old.arch, old.plan())
+        environment = fingerprint.digest_json({
+            "version": 1, "wine": "wine-10.0", "win_version": "win10", "arch": "x86",
+            "verbs": [], "installer": "nsis", "args": ["/S"],
+        })
+        db.save_preinstall(previous_id, None, {"environment": environment}, 0, 1, "ok")
+        install_options = dict(assume_yes=True, do_preinstall=True, launch=False)
+        failed_trial = preinstall.PreinstallResult(status="failed", exit_code=17)
+
+        with mock.patch.object(analyzer, "analyze", return_value=self.analysis), \
+                mock.patch.object(preinstall, "preinstall", return_value=failed_trial) as trial, \
+                mock.patch.object(self.service.containers, "ensure",
+                                  side_effect=ContainerError("未进入正式安装")) as ensure:
+            with self.assertRaisesRegex(InstallError, "预安装失败"):
+                self.service.install(str(self.sample), **install_options)
+            trial.assert_called_once()
+            ensure.assert_not_called()
+
+            current_id = db.get_binary(self.analysis.sha256)["id"]
+            self.assertEqual(db.get_preinstall(current_id)["result"], "failed")
+            db.save_preinstall(current_id, None, {"environment": environment}, 0, 1, "ok")
+            with self.assertRaisesRegex(InstallError, "未进入正式安装"):
+                self.service.install(str(self.sample), **install_options)
+            trial.assert_called_once()
+            ensure.assert_called_once()
+
+            self.service.containers.wine_version = "wine-10.1"
+            with self.assertRaisesRegex(InstallError, "预安装失败"):
+                self.service.install(str(self.sample), **install_options)
+            self.assertEqual(trial.call_count, 2)
+            ensure.assert_called_once()
 
 if __name__ == "__main__":
     unittest.main()

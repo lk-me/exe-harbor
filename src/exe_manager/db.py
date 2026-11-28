@@ -6,7 +6,7 @@ import json
 import sqlite3
 import time
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 SCHEMA_VERSION = 1
 
@@ -219,12 +219,6 @@ class Database:
             "SELECT * FROM binaries WHERE sha256 = ?", (sha256,)
         ).fetchone()
 
-    def find_binary_by_key_hash(self, key_hash: str) -> Optional[sqlite3.Row]:
-        return self.conn.execute(
-            "SELECT * FROM binaries WHERE key_hash = ? ORDER BY id DESC LIMIT 1",
-            (key_hash,),
-        ).fetchone()
-
     def save_analysis(self, binary_id: int, backend: str, result: Dict[str, object],
                       confidence: float = 0.0, model: str = "",
                       prompt_version: str = "v1", duration_ms: int = 0) -> int:
@@ -270,8 +264,26 @@ class Database:
             params.append(arch)
         sql += " ORDER BY id DESC LIMIT 1"
         row = self.conn.execute(sql, params).fetchone()
+        return self._read_plan(row) if row else None
+
+    def latest_similar_plan(self, binary_id: int, windows_version: str, arch: str
+                            ) -> Optional[Tuple[int, Dict[str, object]]]:
+        row = self.conn.execute(
+            "SELECT p.* FROM binaries AS sample "
+            "JOIN binaries AS previous ON previous.key_hash = sample.key_hash "
+            "AND previous.id <> sample.id AND previous.file_type = sample.file_type "
+            "AND previous.installer = sample.installer AND previous.framework = sample.framework "
+            "JOIN plans AS p ON p.binary_id = previous.id "
+            "WHERE sample.id = ? AND p.windows_version = ? AND p.arch = ? "
+            "ORDER BY p.id DESC LIMIT 1",
+            (binary_id, windows_version, arch),
+        ).fetchone()
         if not row:
             return None
+        return int(row["binary_id"]), self._read_plan(row)
+
+    @staticmethod
+    def _read_plan(row: sqlite3.Row) -> Dict[str, object]:
         plan = json.loads(row["plan_json"])
         plan["_plan_id"] = row["id"]
         plan["_created_at"] = row["created_at"]
