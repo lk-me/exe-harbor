@@ -11,11 +11,13 @@
 #include <QFileInfo>
 #include <QHeaderView>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMainWindow>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -29,6 +31,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <functional>
 #include <utility>
 
@@ -194,6 +197,24 @@ public:
         details = new QPlainTextEdit(this);
         details->setReadOnly(true);
         layout->addWidget(details);
+        localPanel = new QWidget(this);
+        auto *localLayout = new QVBoxLayout(localPanel);
+        localLayout->setContentsMargins(0, 0, 0, 0);
+        auto *localButtons = new QHBoxLayout;
+        addLocal = new QPushButton(QStringLiteral("添加本地依赖…"), this);
+        editLocal = new QPushButton(QStringLiteral("设置安装参数…"), this);
+        removeLocal = new QPushButton(QStringLiteral("移除依赖"), this);
+        localButtons->addWidget(addLocal);
+        localButtons->addWidget(editLocal);
+        localButtons->addWidget(removeLocal);
+        localButtons->addStretch();
+        localLayout->addLayout(localButtons);
+        localList = new QListWidget(this);
+        localList->setAccessibleName(QStringLiteral("本地依赖清单"));
+        localList->setMaximumHeight(94);
+        localList->hide();
+        localLayout->addWidget(localList);
+        layout->addWidget(localPanel);
         dependencies = new QCheckBox(QStringLiteral("安装检测到的运行库（Winetricks）"), this);
         dependencies->setChecked(true);
         layout->addWidget(dependencies);
@@ -207,12 +228,20 @@ public:
         action = buttons->addButton(QStringLiteral("开始安装"), QDialogButtonBox::ActionRole);
         layout->addWidget(buttons);
         connect(buttons, &QDialogButtonBox::rejected, this, &InstallDialog::reject);
+        connect(addLocal, &QPushButton::clicked, this, [this] { addLocalFiles(); });
+        connect(editLocal, &QPushButton::clicked, this, [this] { editArguments(); });
+        connect(removeLocal, &QPushButton::clicked, this, [this] {
+            custom.removeAt(localList->currentRow());
+            refreshLocalList();
+        });
+        connect(localList, &QListWidget::currentRowChanged, this, [this] { updateActions(); });
         connect(action, &QPushButton::clicked, this, [this] {
             if (prepared.isEmpty())
                 prepare();
             else
                 install();
         });
+        updateActions();
         QTimer::singleShot(0, this, [this] { prepare(); });
     }
 
@@ -228,6 +257,173 @@ private:
         busy = running;
         status->setText(message);
         action->setEnabled(!running);
+        updateActions();
+    }
+
+    static bool interactiveDependency(const QJsonObject &entry)
+    {
+        return value(entry, "kind") != QStringLiteral("dll")
+            && entry.value(QStringLiteral("args")).toArray().isEmpty();
+    }
+
+    void updateActions()
+    {
+        const QJsonObject plan = prepared.value(QStringLiteral("plan")).toObject();
+        const bool editable = !busy && !plan.isEmpty()
+            && !plan.value(QStringLiteral("needs_extraction")).toBool();
+        const int row = localList->currentRow();
+        addLocal->setEnabled(editable);
+        localList->setEnabled(editable);
+        removeLocal->setEnabled(editable && row >= 0);
+        editLocal->setEnabled(editable && row >= 0
+            && value(custom.at(row).toObject(), "kind") != QStringLiteral("dll"));
+        const bool interactive = std::any_of(custom.begin(), custom.end(), [](const QJsonValue &item) {
+            return interactiveDependency(item.toObject());
+        });
+        trial->setEnabled(!busy && trialAvailable && !interactive);
+        trial->setText(trialAvailable && interactive
+            ? QStringLiteral("交互运行库将在正式安装时运行，跳过试装")
+            : QStringLiteral("使用临时 Wine 前缀试装"));
+        dependencies->setEnabled(!busy);
+        launch->setEnabled(!busy);
+    }
+
+    static QString argumentText(const QJsonObject &entry)
+    {
+        QStringList lines;
+        for (const QJsonValue &arg : entry.value(QStringLiteral("args")).toArray())
+            lines << arg.toString();
+        return lines.join(QLatin1Char('\n'));
+    }
+
+    void refreshLocalList(int selected = -1)
+    {
+        localList->clear();
+        for (const QJsonValue &item : custom) {
+            const QJsonObject entry = item.toObject();
+            const QString kind = value(entry, "kind");
+            const QString arch = value(entry, "arch") == QStringLiteral("unknown")
+                ? QStringLiteral("由安装器判断") : value(entry, "arch");
+            const QString mode = kind == QStringLiteral("dll") ? QStringLiteral("复制到程序目录")
+                : interactiveDependency(entry) ? QStringLiteral("交互安装") : QStringLiteral("带参数运行");
+            auto *row = new QListWidgetItem(QStringLiteral("%1  [%2 · %3 · %4]")
+                .arg(value(entry, "name"), kind.toUpper(), arch, mode), localList);
+            row->setToolTip(QStringLiteral("%1\nSHA-256 %2\n%3")
+                .arg(value(entry, "path"), value(entry, "sha256"), argumentText(entry)));
+        }
+        localList->setVisible(!custom.isEmpty());
+        localList->setCurrentRow(selected);
+        updateActions();
+    }
+
+    void addLocalFiles()
+    {
+        const QStringList files = QFileDialog::getOpenFileNames(this,
+            QStringLiteral("选择本地 DLL 或运行库安装包"), QFileInfo(file).absolutePath(),
+            QStringLiteral("Windows 依赖 (*.dll *.DLL *.exe *.EXE *.msi *.MSI)"));
+        if (files.isEmpty())
+            return;
+        const QString previousStatus = status->text();
+        setBusy(true, QStringLiteral("正在读取本地依赖和 SHA-256…"));
+        runBackend(QStringList{QStringLiteral("--json"), QStringLiteral("inspect-dependencies"),
+                              QStringLiteral("--")} + files, this,
+                   [this, previousStatus](const ProcessResult &result) {
+            setBusy(false, previousStatus);
+            if (!result.error.isEmpty() || !result.json().isArray()) {
+                QMessageBox::warning(this, QStringLiteral("无法添加本地依赖"),
+                    result.error.isEmpty() ? QStringLiteral("依赖信息格式无效。") : result.error);
+                return;
+            }
+            QJsonArray pending = custom;
+            for (const QJsonValue &item : result.json().array()) {
+                const QJsonObject entry = item.toObject();
+                const bool dll = value(entry, "kind") == QStringLiteral("dll");
+                const QString arch = value(entry, "arch");
+                QString target = value(prepared.value(QStringLiteral("plan")).toObject(), "arch");
+                if (target == QStringLiteral("unknown") || target.isEmpty())
+                    target = QStringLiteral("x64");
+                if ((dll && arch != target) || (arch == QStringLiteral("x64") && target == QStringLiteral("x86"))) {
+                    QMessageBox::warning(this, QStringLiteral("无法添加本地依赖"),
+                        QStringLiteral("%1 的架构 %2 与目标容器 %3 不兼容。")
+                            .arg(value(entry, "name"), arch, target));
+                    return;
+                }
+                const bool duplicate = std::any_of(pending.begin(), pending.end(), [&](const QJsonValue &old) {
+                    const QJsonObject other = old.toObject();
+                    if (dll)
+                        return value(other, "kind") == QStringLiteral("dll")
+                            && value(other, "name").compare(value(entry, "name"), Qt::CaseInsensitive) == 0;
+                    return value(other, "sha256") == value(entry, "sha256");
+                });
+                if (duplicate || pending.size() >= 32) {
+                    QMessageBox::warning(this, QStringLiteral("无法添加本地依赖"),
+                        duplicate ? QStringLiteral("依赖重复或 DLL 同名：%1").arg(value(entry, "name"))
+                                  : QStringLiteral("最多可以添加 32 个本地依赖。"));
+                    return;
+                }
+                pending.append(item);
+            }
+            const int firstAdded = custom.size();
+            custom = pending;
+            refreshLocalList(firstAdded);
+        });
+    }
+
+    void editArguments()
+    {
+        const int row = localList->currentRow();
+        QJsonObject entry = custom.at(row).toObject();
+        bool accepted = false;
+        const QString text = QInputDialog::getMultiLineText(this, QStringLiteral("运行库安装参数"),
+            QStringLiteral("每行一个参数。留空时运行安装程序的交互界面。"), argumentText(entry), &accepted);
+        if (!accepted)
+            return;
+        QJsonArray args;
+        for (const QString &line : text.split(QLatin1Char('\n'))) {
+            if (!line.isEmpty())
+                args.append(line);
+        }
+        entry.insert(QStringLiteral("args"), args);
+        custom.replace(row, entry);
+        refreshLocalList(row);
+    }
+
+    bool confirmLocalDependencies()
+    {
+        QDialog confirm(this);
+        confirm.setWindowTitle(QStringLiteral("确认本地依赖"));
+        confirm.resize(650, 430);
+        auto *layout = new QVBoxLayout(&confirm);
+        auto *label = new QLabel(QStringLiteral(
+            "运行库先在当前应用的 Wine 容器中执行，DLL 随后复制到程序目录。请核对文件和参数。"), &confirm);
+        label->setWordWrap(true);
+        layout->addWidget(label);
+        auto *review = new QPlainTextEdit(&confirm);
+        review->setReadOnly(true);
+        QStringList entries;
+        for (bool dll : {false, true}) {
+            for (const QJsonValue &item : custom) {
+                const QJsonObject dep = item.toObject();
+                if ((value(dep, "kind") == QStringLiteral("dll")) != dll)
+                    continue;
+                const QString mode = dll ? QStringLiteral("DLL")
+                    : value(dep, "kind").toUpper() + (interactiveDependency(dep)
+                          ? QStringLiteral("（交互运行）") : QStringLiteral("（带参数运行）"));
+                const QString parameters = QString::fromUtf8(
+                    QJsonDocument(dep.value(QStringLiteral("args")).toArray()).toJson(QJsonDocument::Compact));
+                entries << QStringLiteral("%1  %2\n架构 %3  SHA-256 %4\n参数 %5").arg(
+                    mode, value(dep, "path"), value(dep, "arch"), value(dep, "sha256"), parameters);
+            }
+        }
+        review->setPlainText(entries.join(QStringLiteral("\n\n")));
+        layout->addWidget(review);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &confirm);
+        auto *apply = buttons->addButton(QStringLiteral("确认安装"), QDialogButtonBox::AcceptRole);
+        buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
+        connect(apply, &QPushButton::clicked, &confirm, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &confirm, &QDialog::reject);
+        layout->addWidget(buttons);
+        return confirm.exec() == QDialog::Accepted;
     }
 
     void showFailure(const QString &message)
@@ -257,6 +453,7 @@ private:
                 setBusy(false, QStringLiteral("该文件已安装：") + value(prepared, "name"));
                 details->setPlainText(value(prepared.value(QStringLiteral("app")).toObject(), "entry"));
                 details->setMaximumHeight(80);
+                localPanel->hide();
                 dependencies->hide();
                 trial->hide();
                 launch->hide();
@@ -274,9 +471,8 @@ private:
                 notes << QStringLiteral("%1 [%2]").arg(value(item, "name"), label);
             }
             const QString silent = value(plan, "silent_args");
-            const bool canTrial = value(plan, "kind") == QStringLiteral("installer") && !silent.isEmpty();
-            trial->setEnabled(canTrial);
-            trial->setChecked(canTrial);
+            trialAvailable = value(plan, "kind") == QStringLiteral("installer") && !silent.isEmpty();
+            trial->setChecked(trialAvailable);
             const QString dependencyNames = notes.isEmpty() ? QStringLiteral("无") : notes.join(", ");
             const QString mode = value(plan, "backend");
             QString text = QStringLiteral("文件：%1\nSHA-256：%2\n分析：%3 / %4\n"
@@ -306,8 +502,15 @@ private:
             });
             return;
         }
+        if (!custom.isEmpty() && !confirmLocalDependencies())
+            return;
         QStringList args{QStringLiteral("--json"), QStringLiteral("install"), QStringLiteral("--yes"),
                          QStringLiteral("--expected-sha"), value(prepared, "sha256")};
+        QByteArray input;
+        if (!custom.isEmpty()) {
+            args << QStringLiteral("--local-dependencies-stdin");
+            input = QJsonDocument(custom).toJson(QJsonDocument::Compact);
+        }
         if (!dependencies->isChecked())
             args << QStringLiteral("--no-deps");
         if (trial->isChecked())
@@ -330,19 +533,35 @@ private:
                 return;
             }
             QString message = QStringLiteral("已安装 %1\n%2").arg(value(installed, "name"), entry);
+            const QJsonArray results = installed.value(QStringLiteral("deps")).toObject()
+                .value(QStringLiteral("custom")).toArray();
+            for (const QJsonValue &item : results) {
+                const QJsonObject dep = item.toObject();
+                const QString outcome = value(dep, "status");
+                const QString label = outcome == QStringLiteral("copied") ? QStringLiteral("已复制")
+                    : outcome == QStringLiteral("reused") ? QStringLiteral("已复用") : QStringLiteral("安装成功");
+                message += QStringLiteral("\n%1：%2").arg(value(dep, "name"), label);
+            }
             for (const QJsonValue &note : installed.value(QStringLiteral("notes")).toArray())
                 message += QStringLiteral("\n") + note.toString();
             busy = false;
             QMessageBox::information(this, QStringLiteral("完成"), message);
             accept();
-        });
+        }, input);
     }
 
     const QString file;
     QJsonObject prepared;
+    QJsonArray custom;
     bool busy = false;
+    bool trialAvailable = false;
     QLabel *status = nullptr;
     QPlainTextEdit *details = nullptr;
+    QWidget *localPanel = nullptr;
+    QListWidget *localList = nullptr;
+    QPushButton *addLocal = nullptr;
+    QPushButton *editLocal = nullptr;
+    QPushButton *removeLocal = nullptr;
     QCheckBox *dependencies = nullptr;
     QCheckBox *trial = nullptr;
     QCheckBox *launch = nullptr;

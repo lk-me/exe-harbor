@@ -422,6 +422,16 @@ class Database:
                 (prototype_id, binary_id, similarity_value, outcome, _now()),
             )
 
+    def remember_dep_artifact(self, artifact: dict, local_path: str) -> None:
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO dep_artifacts (sha256, name, kind, arch, local_path, size, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(sha256) DO UPDATE SET local_path=excluded.local_path",
+                (artifact["sha256"], artifact["name"], artifact["kind"], artifact["arch"],
+                 local_path, artifact["size"], _now()),
+            )
+
     # ---------- 审计与设置 ----------
 
     def audit(self, action: str, target: str = "",

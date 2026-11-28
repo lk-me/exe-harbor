@@ -4,7 +4,8 @@ set -euo pipefail
 project_dir=$(cd -- "$(dirname -- "$0")/.." && pwd)
 if [[ $1 != --session ]]; then
     root=$1
-    session="$root/management"
+    scenario=$2
+    session="$root/$scenario"
     mkdir -m 700 -- "$session" "$session/home" "$session/user-run" "$session/shm"
     bounds=()
     if [[ -n ${EXEHARBOR_TEST_TOOL_ROOT:-} ]]; then
@@ -18,17 +19,19 @@ if [[ $1 != --session ]]; then
         --ro-bind "$project_dir" "$project_dir" --bind "$root" "$isolated" \
         --bind "$session/shm" /dev/shm --bind "$session/user-run" "/run/user/$(id -u)" \
         "${bounds[@]}" --chdir "$isolated" --setenv TMPDIR /tmp \
-        dbus-run-session -- bash "$project_dir/tests/run-management-session.sh" --session "$isolated" \
+        --setenv XDG_RUNTIME_DIR "/run/user/$(id -u)" \
+        dbus-run-session -- bash "$project_dir/tests/run-desktop-session.sh" --session "$isolated" "$scenario" \
         > "$session/session.log" 2>&1; then
         tail -n 50 "$session/session.log" >&2
         exit 1
     fi
-    grep -F 'Management passed:' "$session/session.log"
+    grep -E '^(Management|Local dependencies) passed:' "$session/session.log"
     exit 0
 fi
 
 root=$2
-session="$root/management"
+scenario=$3
+session="$root/$scenario"
 export EXE_MANAGER_HOME="$session/state" XDG_DATA_HOME="$session/share"
 export XDG_CONFIG_HOME="$session/config" XDG_CACHE_HOME="$session/cache"
 export XDG_STATE_HOME="$session/xdg-state" XDG_DESKTOP_DIR="$session/desktop"
@@ -69,4 +72,4 @@ dbus-update-activation-environment DISPLAY QT_QPA_PLATFORM XDG_RUNTIME_DIR \
     XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME
 openbox > "$session/openbox.log" 2>&1 &
 wm_pid=$!
-python3 "$project_dir/tests/management_p1.py" "$session" "$root/deployment"
+python3 "$project_dir/tests/${scenario}_p1.py" "$session" "$root/deployment"

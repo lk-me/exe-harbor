@@ -11,10 +11,11 @@ import sys
 from pathlib import Path
 from typing import List, Optional
 
-from . import __version__, analyzer, desktop
+from . import __version__, analyzer, desktop, local_deps
 from .analysis_setup import SetupError, install as install_analysis
 from .config import Paths
 from .core import ApprovalRequired, InstallError, InstallerService
+from .deps import DependencyError
 
 
 def _print_plan(plan) -> None:
@@ -28,6 +29,10 @@ def _print_plan(plan) -> None:
     for dep in plan.get("dependencies", []):
         dep_lines.append("%s[%s]" % (dep.get("name"), dep.get("source")))
     print("依赖    : %s" % (", ".join(dep_lines) or "无"))
+    for item in plan.get("local_dependencies", []):
+        print("本地依赖 %s (%s, %s) SHA-256 %s 参数 %s" %
+              (item["path"], item["kind"], item["arch"], item["sha256"],
+               json.dumps(item["args"], ensure_ascii=False)))
     for note in plan.get("notes", []):
         print("备注    : %s" % note)
 
@@ -74,6 +79,16 @@ def cmd_prepare(args, service: InstallerService) -> int:
     return 0
 
 
+def cmd_inspect_dependencies(args) -> int:
+    try:
+        items = [local_deps.inspect(path).manifest() for path in args.files]
+    except DependencyError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print(json.dumps(items, ensure_ascii=False, indent=2))
+    return 0
+
+
 def cmd_install(args, service: InstallerService) -> int:
     options = {
         "install_dependencies": not args.no_deps,
@@ -83,6 +98,19 @@ def cmd_install(args, service: InstallerService) -> int:
         "launch": not args.no_launch,
         "timeout": args.timeout,
     }
+    if args.local_dependencies_stdin:
+        try:
+            limit = 256 * 1024
+            data = sys.stdin.buffer.read(limit + 1)
+            if len(data) > limit:
+                raise ValueError("清单不能超过 256 KiB。")
+            items = json.loads(data)
+            if not isinstance(items, list):
+                raise ValueError("清单必须是 JSON 数组。")
+        except (OSError, ValueError) as exc:
+            print("无法读取本地依赖清单: %s" % exc, file=sys.stderr)
+            return 1
+        options["local_dependencies"] = items
     try:
         outcome = service.install(args.file, assume_yes=args.yes,
                                   expected_sha=args.expected_sha, **options)
@@ -122,6 +150,8 @@ def cmd_install(args, service: InstallerService) -> int:
             if outcome.desktop_file:
                 print("快捷方式: %s" % outcome.desktop_file)
         print("启动  : %s" % ("已启动" if outcome.launched else "未启动"))
+        for item in (outcome.deps_result or {}).get("custom", []):
+            print("本地依赖 %s [%s]" % (item["name"], item["status"]))
         for note in outcome.notes:
             print("提示  : %s" % note)
     return 0
@@ -337,11 +367,16 @@ def build_parser() -> argparse.ArgumentParser:
     prepare.add_argument("file")
     prepare.set_defaults(func=cmd_prepare)
 
+    inspect = sub.add_parser("inspect-dependencies", help="读取本机 DLL、EXE 或 MSI 依赖元数据")
+    inspect.add_argument("files", nargs="+")
+
     install = sub.add_parser("install", help="分析并安装 exe")
     install.add_argument("file")
     install.add_argument("-y", "--yes", action="store_true", help="跳过交互确认")
     install.add_argument("--expected-sha", help="指定用户已确认的安装文件 SHA-256")
     install.add_argument("--no-deps", action="store_true", help="不安装 winetricks 依赖")
+    install.add_argument("--local-dependencies-stdin", action="store_true",
+                         help="从标准输入读取已确认的本地依赖 JSON 数组")
     install.add_argument("--no-run-installer", action="store_true",
                          help="只建容器与计划，不运行安装程序")
     install.add_argument("--interactive", action="store_true",
@@ -430,6 +465,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return cmd_key(args)
     if args.command == "setup-analysis":
         return cmd_setup_analysis(args)
+    if args.command == "inspect-dependencies":
+        return cmd_inspect_dependencies(args)
     if not getattr(args, "command", None):
         if _native_gui():
             return cmd_gui(args)

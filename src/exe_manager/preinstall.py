@@ -11,9 +11,10 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from .container import ContainerError, ContainerInfo, ContainerManager
+from .deps import DependencyError
 from .pe import sha256_file
 
 LOADED_DLL = re.compile(r':loaddll:[^ ]+ Loaded L"([^"]+\.dll)"', re.IGNORECASE)
@@ -66,7 +67,9 @@ def _diff(before, after, registry_before, registry_after, limit=2000):
 
 def preinstall(exe_path: str, installer: str, args: Sequence[str],
                manager: ContainerManager, arch: str, win_version: str,
-               verbs: Sequence[str], timeout: int = 900) -> PreinstallResult:
+               verbs: Sequence[str], timeout: int = 900,
+               run_install: Optional[Callable[[ContainerInfo], subprocess.CompletedProcess]] = None
+               ) -> PreinstallResult:
     temp_root = manager.paths.cache / "preinstall"
     temp_root.mkdir(parents=True, exist_ok=True)
     prefix = Path(tempfile.mkdtemp(prefix="trial-", dir=str(temp_root)))
@@ -78,8 +81,8 @@ def preinstall(exe_path: str, installer: str, args: Sequence[str],
         manager.install_verbs(container, verbs, timeout=timeout)
         before = _snapshot(prefix)
         registry_before = _registry(prefix)
-        completed = manager.run_exe(container, exe_path, args=args, timeout=timeout,
-                                    installer=installer, trace_dlls=True)
+        completed = run_install(container) if run_install else manager.run_exe(
+            container, exe_path, args=args, timeout=timeout, installer=installer, trace_dlls=True)
         manager.kill(container)
         result.exit_code = completed.returncode
         result.status = "ok" if completed.returncode == 0 else "failed"
@@ -90,7 +93,7 @@ def preinstall(exe_path: str, installer: str, args: Sequence[str],
     except subprocess.TimeoutExpired:
         result.status = "timeout"
         result.log_tail = "预安装超时（%s 秒）" % timeout
-    except (ContainerError, OSError) as exc:
+    except (ContainerError, DependencyError, OSError) as exc:
         result.log_tail = str(exc)
     finally:
         manager.kill(container)

@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 import shutil
+import stat
 import subprocess
 import time
 from contextlib import contextmanager
@@ -13,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from . import analyzer, deps, desktop, fingerprint, local_ai, preinstall, rea, security
+from . import analyzer, deps, desktop, fingerprint, local_ai, local_deps, preinstall, rea, security
 from .config import Paths, default_win_version
 from .container import SYSTEM_IMAGES, ContainerError, ContainerInfo, ContainerManager
 from .db import Database
@@ -79,15 +80,13 @@ def _safe_name(value: str) -> str:
     return cleaned.strip() or "app"
 
 
-def find_entry(prefix: Path, name: str) -> str:
-    """在 prefix 中寻找最可能的程序主 exe。"""
+def _entry_candidates(prefix: Path, name: str):
     drive_c = prefix / "drive_c"
     if not drive_c.is_dir():
-        return ""
+        return
     target = name.lower()
     blocked = ("unins", "uninstall", "setup.exe", "install.exe", "update.exe",
                "vc_redist", "msiexec", "helper.exe")
-    candidates: List[tuple] = []
     for base, dirs, files in os.walk(str(drive_c)):
         if base == str(drive_c):
             dirs[:] = [part for part in dirs if part.lower() != "windows"]
@@ -100,7 +99,13 @@ def find_entry(prefix: Path, name: str) -> str:
             if lower.startswith("wine") or lower == "explorer.exe":
                 continue
             full = os.path.join(base, filename)
-            if os.path.islink(full) or not os.path.isfile(full):
+            if os.path.islink(full):
+                continue
+            try:
+                info = os.stat(full)
+            except OSError:
+                continue
+            if not stat.S_ISREG(info.st_mode):
                 continue
             stem = os.path.splitext(lower)[0]
             score = 0
@@ -112,10 +117,19 @@ def find_entry(prefix: Path, name: str) -> str:
                 score += 2
             if "program files" in base.lower():
                 score += 2
-            candidates.append((score, full))
-    if not candidates:
-        return ""
-    return min(candidates, key=lambda item: (-item[0], item[1]))[1]
+            stamp = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+            yield score, full, stamp
+
+
+def _entry_snapshot(prefix: Path) -> dict:
+    return {path: stamp for _score, path, stamp in _entry_candidates(prefix, "")}
+
+
+def find_entry(prefix: Path, name: str, before: Optional[dict] = None) -> str:
+    """选择最可能的主程序，可排除主安装器运行前已存在的入口。"""
+    candidates = ((-score, path) for score, path, stamp in _entry_candidates(prefix, name)
+                  if before is None or before.get(path) != stamp)
+    return min(candidates, default=(0, ""))[1]
 
 
 def _entry_is_in_prefix(prefix: Path, entry: str) -> bool:
@@ -200,11 +214,22 @@ class InstallerService:
                 install_dependencies: bool = True, run_installer: bool = True,
                 interactive: bool = False, do_preinstall: bool = False,
                 launch: bool = True, timeout: int = 1800,
-                expected_sha: Optional[str] = None) -> InstallOutcome:
+                expected_sha: Optional[str] = None,
+                local_dependencies: Optional[list] = None) -> InstallOutcome:
         prepared = self.prepare(path)
         if expected_sha is not None and expected_sha != prepared.sha256:
             raise InstallError("安装文件在分析后已发生变化，请关闭向导并重新打开。")
         plan = prepared.plan
+        target_arch = str(plan.get("arch") or "unknown")
+        try:
+            custom = local_deps.review(local_dependencies if local_dependencies is not None else [],
+                                       "x64" if target_arch == "unknown" else target_arch)
+        except deps.DependencyError as exc:
+            raise InstallError(str(exc)) from exc
+        if custom:
+            if prepared.hit == "installed" or not run_installer:
+                raise InstallError("本地依赖只能在安装应用时添加。")
+            plan["local_dependencies"] = [dep.manifest() for dep in custom]
         plan_digest = fingerprint.plan_hash(plan)
         if not assume_yes and prepared.hit != "installed":
             token = security.issue_approval(self.paths, plan_digest)
@@ -219,6 +244,8 @@ class InstallerService:
                 raise InstallError("此安装文件正在另一个窗口中处理，请等待它完成。") from exc
             app = self._installed_app(prepared.sha256)
             if app:
+                if custom:
+                    raise InstallError("此应用已安装，未执行本地依赖。请刷新安装状态。")
                 if launch:
                     self.run_app(str(app["appid"]))
                 return InstallOutcome(
@@ -232,10 +259,10 @@ class InstallerService:
             with self._management_lock(prepared.appid):
                 return self._install_prepared(prepared, plan_digest, install_dependencies,
                                               run_installer, interactive, do_preinstall,
-                                              launch, timeout)
+                                              launch, timeout, custom)
 
     def _install_prepared(self, prepared, plan_digest, install_dependencies,
-                          run_installer, interactive, do_preinstall, launch, timeout):
+                          run_installer, interactive, do_preinstall, launch, timeout, custom):
         plan = prepared.plan
         if plan.get("needs_extraction"):
             raise InstallError("请先解压压缩包，再打开其中的 Windows 安装程序。")
@@ -258,14 +285,25 @@ class InstallerService:
         if not security.verify_approval(self.paths, token, plan_digest):
             raise InstallError("放行令牌校验失败")
         self.db.audit("approve", prepared.appid, {"plan_hash": plan_digest})
+        if custom:
+            try:
+                custom = local_deps.cache_artifacts(self.paths.root, self.db, custom)
+            except (deps.DependencyError, OSError) as exc:
+                self.db.audit("deps.custom.prepare", prepared.appid, {"error": str(exc)}, "failed")
+                raise InstallError(str(exc)) from exc
+            self.db.audit("deps.custom.approve", prepared.appid, {
+                "win_version": win_version, "arch": arch, "items": plan["local_dependencies"],
+            })
 
         notes: List[str] = []
         preinstall_result = None
         if do_preinstall and run_installer and not portable:
-            if args:
+            if any(dep.interactive for dep in custom):
+                notes.append("本地运行库需要交互安装，此次直接进行正式安装。")
+            elif args:
                 preinstall_result = self._preinstall(
                     prepared, path, installer, args, arch, win_version,
-                    install_dependencies, min(timeout, 900))
+                    install_dependencies, min(timeout, 900), custom)
             else:
                 notes.append("此安装器没有已知的静默参数，已直接使用交互安装。")
 
@@ -285,18 +323,25 @@ class InstallerService:
         try:
             deps_result = self._install_dependencies(container, prepared, timeout) \
                 if install_dependencies else None
+            packages = [dep for dep in custom if dep.kind != "dll"]
+            libraries = [dep for dep in custom if dep.kind == "dll"]
+            custom_result = self._apply_custom(prepared, container, packages, "install", timeout)
             if portable:
                 entry = self._install_portable(container, Path(path), prepared.name)
             elif run_installer:
+                before = _entry_snapshot(container.path) if packages else None
                 self._run_installer(container, path, args, timeout, installer)
-                entry = find_entry(container.path, prepared.name)
+                entry = find_entry(container.path, prepared.name, before)
             else:
                 return InstallOutcome("prepared", prepared.appid, prepared.name, plan,
                                       container_path=str(container.path), deps_result=deps_result)
 
             if not _entry_is_in_prefix(container.path, entry):
                 raise InstallError("未在 Wine 前缀中找到可启动的程序，请检查安装输出后重试。")
-        except (InstallError, OSError) as exc:
+            custom_result += self._apply_custom(prepared, container, libraries, "install", timeout, entry)
+            if custom:
+                deps_result = dict(deps_result or {}, custom=custom_result)
+        except (InstallError, deps.DependencyError, OSError) as exc:
             if not prefix_existed and container.created:
                 self.containers.kill(container)
                 try:
@@ -349,17 +394,54 @@ class InstallerService:
         self.db.audit("deps.install", prepared.appid, {"verbs": result["verbs"]})
         return result
 
+    def _apply_custom(self, prepared, container, items, phase, timeout, entry=""):
+        results = []
+        for dep in items:
+            record = dict(dep.manifest(), origin="user", provider="local", phase=phase,
+                          prefix=str(container.path), container_id=container.id or None)
+            try:
+                if dep.kind == "dll":
+                    if not _entry_is_in_prefix(container.path, entry):
+                        raise deps.DependencyError("没有可用于放置 DLL 的应用入口。")
+                    record.update(local_deps.copy_dll(container.path, Path(entry), dep))
+                else:
+                    if dep.cached.is_symlink() or sha256_file(str(dep.cached)) != dep.sha256:
+                        raise deps.DependencyError("缓存安装包摘要不符。")
+                    completed = self.containers.run_exe(
+                        container, str(dep.cached), args=dep.args, timeout=timeout, installer=dep.kind)
+                    record["exit_code"] = completed.returncode
+                    if completed.returncode:
+                        detail = (completed.stderr or completed.stdout).strip()[-800:]
+                        raise deps.DependencyError("退出码 %d%s" % (
+                            completed.returncode, "\n" + detail if detail else ""))
+                    record["status"] = "installed"
+            except (deps.DependencyError, ContainerError, OSError, subprocess.TimeoutExpired) as exc:
+                if isinstance(exc, subprocess.TimeoutExpired):
+                    self.containers.kill(container)
+                record.update(status="failed", error=str(exc))
+                self.db.audit("deps.custom.install", prepared.appid, record, "failed")
+                raise deps.DependencyError("本地依赖 %s 安装失败: %s" %
+                                           (dep.path.name, exc)) from exc
+            self.db.audit("deps.custom.install", prepared.appid, record)
+            results.append(record)
+        return results
+
     def _preinstall(self, prepared, path, installer, args, arch, win_version,
-                    install_dependencies, timeout):
+                    install_dependencies, timeout, custom):
         try:
             verbs = deps.winetricks_verbs(prepared.plan) if install_dependencies else []
         except deps.DependencyError as exc:
             raise InstallError(str(exc)) from exc
-        environment = fingerprint.digest_json({
+        settings = {
             "version": 1, "wine": self.containers.wine_version,
             "win_version": win_version, "arch": arch, "verbs": verbs,
             "installer": installer, "args": args,
-        })
+        }
+        if custom:
+            settings["local_dependencies"] = [
+                (item.kind, item.path.name, item.sha256, item.args) for item in custom
+            ]
+        environment = fingerprint.digest_json(settings)
         cached = self.db.get_preinstall(prepared.binary_id)
         if cached and cached["result"] == "ok":
             diff = json.loads(cached["diff_json"] or "{}")
@@ -367,8 +449,23 @@ class InstallerService:
                 self.db.audit("preinstall.cache", prepared.appid)
                 return {"status": "reused", "exit_code": cached["exit_code"], "diff": diff}
 
+        run_install = None
+        if custom:
+            def run_install(container):
+                packages = [dep for dep in custom if dep.kind != "dll"]
+                libraries = [dep for dep in custom if dep.kind == "dll"]
+                self._apply_custom(prepared, container, packages, "trial", timeout)
+                before = _entry_snapshot(container.path) if packages else None
+                completed = self.containers.run_exe(
+                    container, path, args=args, timeout=timeout, installer=installer, trace_dlls=True)
+                if libraries and completed.returncode == 0:
+                    entry = find_entry(container.path, prepared.name, before)
+                    self._apply_custom(prepared, container, libraries, "trial", timeout, entry)
+                return completed
+
         result = preinstall.preinstall(path, installer, args, self.containers,
-                                       arch, win_version, verbs, timeout=timeout)
+                                       arch, win_version, verbs, timeout=timeout,
+                                       run_install=run_install)
         self.db.save_preinstall(prepared.binary_id, None, dict(result.diff, environment=environment),
                                 result.exit_code, result.duration_ms, result.status,
                                 result.runtime_dlls)

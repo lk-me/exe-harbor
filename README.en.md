@@ -90,6 +90,12 @@ The package is named `exe_manager` in Python, and the command is `exe-manager`. 
 
 The native UI lives in [`src/gui/`](src/gui/). The Qt and terminal entry points share the local Python installation backend in `src/exe_manager/`. CMake installs both components. [Module and process interface map](docs/00-框架架构.md#9-源码布局与桌面调用接口)
 
+### Add local dependencies
+
+Choose **Add local dependencies** in the install wizard to select DLL files or EXE and MSI runtime packages. You can remove a selection or enter one installer argument per line. The confirmation screen shows each file path, SHA-256, architecture, and arguments.
+
+Runtime packages run in the selected app’s Wine prefix before the main application installs. DLLs are copied beside the app executable. Packages with arguments can run during the trial, and interactive packages run during the final installation. The wizard shows each result, and SQLite records approval and installation outcomes. [Local dependency tests](tests/README.md#p1-本地自定义依赖)
+
 ### Manage installed applications
 
 Select an app in the Qt manager to launch it, open its program folder or C drive, view processes, or stop its container. Use the Tools menu to stop all registered containers. The process dialog allows you to end a registered process for the selected app after confirmation. It displays protected system and Wine processes as read-only.

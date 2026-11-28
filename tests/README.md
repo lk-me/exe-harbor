@@ -10,6 +10,7 @@
 ./tests/run-p0.sh --wine
 ./tests/run-p0.sh --analysis
 ./tests/run-p0.sh --management
+./tests/run-p0.sh --dependencies
 ```
 
 默认运行 CMake、安装、Python 回归及 CTest。 `--gui` 额外使用 Xvfb 和 xdotool 验证首次 Key 校验与重启。 `--wine` 额外用 Xvfb、Wine（含 32 位支持）、MinGW-w64 i686 编译器和 NSIS 验证同配置缓存复用以及 Windows 10 切换到 Windows 7 后的重新试装。 `--analysis` 使用 MinGW-w64 x86_64 样例验证组件部署回滚与发现、回环 Ollama 请求、建议过滤和降级。该选项使用模拟组件和协议服务。选项可合并使用，也可在末尾追加 CMake 参数。
@@ -21,6 +22,10 @@
 `--management` 在私有 X11、D-Bus 和 Wine 运行目录内安装两个 NSIS 样例，再操作原生 Qt 管理窗口。需要 Bubblewrap、Openbox、Dolphin、Python GObject 和 AT-SPI 2，以及 `--gui`、`--wine` 所需的工具。如果测试工具从 `/tmp` 下的外部前缀运行，可通过 `EXEHARBOR_TEST_TOOL_ROOT` 将该前缀按原路径只读挂载。
 
 测试检查目录打开、应用启动、受保护进程、关闭单个和全部容器、取消卸载、保留或删除专用前缀，以及后续应用、快捷方式和审计记录。窗口会话、Wine 套接字和生成文件都在本轮临时目录内，并随测试退出清理。
+
+### P1 本地自定义依赖
+
+`--dependencies` 使用同一套私有 X11 和 Wine 测试环境。从 Qt 向导选择本地 DLL 和 NSIS 运行库安装包，编辑参数，取消后再确认。真实 Windows 程序启动时会加载该 DLL 并检查运行库写入的标记。测试还核对 SHA-256 制品缓存、试装与正式安装的审计记录，以及真实非零退出码触发的新前缀回收。
 
 ## 真实分析组件联调
 
