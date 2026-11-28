@@ -88,6 +88,8 @@ If KDE Dolphin shows an **Execute** confirmation, accepting it opens the ExeHarb
 
 The package is named `exe_manager` in Python, and the command is `exe-manager`. To install the command into a Python environment, run `python3 -m pip install .` from the repository root.
 
+The native UI lives in [`src/gui/`](src/gui/). The Qt and terminal entry points share the local Python installation backend in `src/exe_manager/`. CMake installs both components. [Module and process interface map](docs/00-框架架构.md#9-源码布局与桌面调用接口)
+
 ## Roadmap
 
 | Milestone | Scope |

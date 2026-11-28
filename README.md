@@ -88,6 +88,8 @@ cmake --build build
 
 项目对外名称为 ExeHarbor，Python 包和命令仍使用现有的 `exe_manager` 和 `exe-manager`。想将命令装入 Python 环境，也可在仓库根目录运行 `python3 -m pip install .`。
 
+原生界面位于 [`src/gui/`](src/gui/)，`src/exe_manager/` 提供 Qt 和终端共用的本机 Python 安装后端。CMake 安装同时部署原生程序和后端。 [模块与调用接口](docs/00-框架架构.md#9-源码布局与桌面调用接口)
+
 ## 路线图
 
 | 阶段 | 范围 |
