@@ -9,15 +9,18 @@ from typing import Dict, Optional
 
 from .config import Paths
 
-SCHEMA = {
-    "type": "object",
-    "properties": {
-        "dlls_to_confirm": {"type": "array", "items": {"type": "string"}},
-        "runtime_hints": {"type": "array", "items": {"type": "string"}},
-    },
-    "required": ["dlls_to_confirm", "runtime_hints"],
-    "additionalProperties": False,
-}
+def _suggestion_schema(evidence: Dict[str, object]) -> dict:
+    properties = {}
+    for field, source in (("dlls_to_confirm", "imports"), ("runtime_hints", "known_runtimes")):
+        candidates = evidence[source]
+        items = {"type": "string"}
+        if candidates:
+            items["enum"] = candidates
+        properties[field] = {"type": "array", "items": items, "maxItems": min(8, len(candidates))}
+    return {
+        "type": "object", "properties": properties, "required": list(properties),
+        "additionalProperties": False,
+    }
 
 
 def configured_model() -> str:
@@ -44,19 +47,20 @@ def suggest(model: str, evidence: Dict[str, object], timeout: int
         return None
     if not 1 <= port <= 65535:
         return None
+    schema = _suggestion_schema(evidence)
     payload = {
         "model": model,
         "messages": [
             {"role": "system", "content": (
                 "Review Windows dependency evidence. Only return DLL names observed in "
                 "the imports that the user may need to confirm, and runtime identifiers "
-                "from known_runtimes. Never return commands, file paths or URLs."
+                "from known_runtimes. Return empty arrays when no suggestion is needed."
             )},
             {"role": "user", "content": json.dumps(evidence, ensure_ascii=False)},
         ],
         "stream": False,
-        "format": SCHEMA,
-        "options": {"temperature": 0},
+        "format": schema,
+        "options": {"temperature": 0, "num_predict": 256},
     }
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=min(timeout, 45))
     try:
@@ -72,7 +76,7 @@ def suggest(model: str, evidence: Dict[str, object], timeout: int
         suggestions = json.loads(envelope["message"]["content"])
         if not isinstance(suggestions, dict):
             return None
-        if not all(isinstance(suggestions.get(key), list) for key in SCHEMA["required"]):
+        if not all(isinstance(suggestions.get(key), list) for key in schema["required"]):
             return None
         return suggestions
     except (OSError, http.client.HTTPException, KeyError, TypeError, ValueError):

@@ -127,6 +127,13 @@ def main(run_directory: Path, backend: str) -> None:
     path, payload = requests[0]
     assert path == "/api/chat" and payload["model"] == "fixture-model"
     assert payload["format"]["required"] == ["dlls_to_confirm", "runtime_hints"]
+    evidence = json.loads(payload["messages"][-1]["content"])
+    for field, source in (("dlls_to_confirm", "imports"),
+                          ("runtime_hints", "known_runtimes")):
+        schema = payload["format"]["properties"][field]
+        assert schema["items"]["enum"] == evidence[source]
+        assert schema["maxItems"] == min(8, len(evidence[source]))
+    assert payload["options"]["num_predict"] == 256
     assert str(sample) not in json.dumps(payload, ensure_ascii=False)
     env["EXEHARBOR_OLLAMA_MODEL"] = "another-model"
     fallback = json.loads(subprocess.check_output(command, env=env))

@@ -16,7 +16,7 @@ ExeHarbor helps you install and manage Windows programs on Debian. It analyzes `
 
 Extract archives before opening the enclosed installer. The deployment script can set up REA and Ghidra, and a local Ollama instance can provide model suggestions. The remote backend and deb packaging are on the roadmap.
 
-Double-click installation, relaunch, and shortcut launch passed with a 32-bit NSIS fixture on Debian 13 with Dolphin, Qt 6.8, and Wine 10.0. This run used local rule-based analysis. [Reproduction steps and test fixtures](tests/README.md)
+On Debian 13 with Dolphin, Qt 6.8, and Wine 10.0, double-clicking a 32-bit NSIS fixture opened the wizard, ran the trial and final installations, and launched the Windows program with REA/Ghidra and a local Ollama model enabled. Relaunch and desktop shortcut checks also passed in rule-based mode. [Reproduction steps and test fixtures](tests/README.md)
 
 ## Architecture
 

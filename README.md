@@ -16,7 +16,7 @@
 
 压缩包需要先手动解压，再选择内部安装器。部署脚本可准备 REA 与 Ghidra，本机模型通过 Ollama 提供。远程后端和 deb 打包在路线图中。
 
-已在 Debian 13、Dolphin、Qt 6.8 和 Wine 10.0 上验证 32 位 NSIS 安装器的双击安装、再次启动和快捷方式。本机规则分析用于这次测试。 [复现步骤与测试样例](tests/README.md)
+已在 Debian 13、Dolphin、Qt 6.8 和 Wine 10.0 上验证 32 位 NSIS 安装器。启用 REA/Ghidra 和 Ollama 本机模型时，双击进入向导，试装和正式安装成功，Windows 程序自动启动。本机规则模式也通过了再次启动和快捷方式回归。 [复现步骤与测试样例](tests/README.md)
 
 ## 架构
 

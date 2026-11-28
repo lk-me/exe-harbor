@@ -15,6 +15,18 @@
 
 为 `--wine` 设置 `EXEHARBOR_TEST_ALT_WINE_BIN` 可以额外验收 Wine 版本变化。将其设为包含另一个版本的 `wine`、`wineboot` 和 `wineserver` 的绝对目录。
 
+## 真实分析组件联调
+
+[`desktop_p0.py`](desktop_p0.py) 在独立的 X11 和 D-Bus 会话中操作 Dolphin、ExeHarbor 和测试程序。需要 Xvfb、窗口管理器、xdotool、Dolphin、Python GObject 和 AT-SPI 2，以及 `--wine` 所需的 Wine 和编译工具。
+
+在一次性测试目录中构建并部署应用，用 `setup-analysis` 准备 REA/Ghidra，在回环地址启动 Ollama 并加载真实模型。把模型名和端口写入该测试用户的 `ollama.json`。为桌面会话设置独立的 XDG 目录和 `EXE_MANAGER_HOME`，启用 `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1`，在测试显示上运行以下驱动。
+
+```bash
+python3 tests/desktop_p0.py "$test_root/desktop" "$test_root/deployment" 'smollm:135m'
+```
+
+`$test_root/desktop` 是已创建的桌面测试目录。驱动会双击样例并确认安装，检查分析记录、试装记录、快捷方式、Windows 窗口和程序写出的启动记录。把模型缓存、运行日志、Wine 前缀和套接字都留在 `$test_root` 内。如果使用只读挂载隔离宿主文件系统，为 Wine 的 `/run/user/$(id -u)` 提供位于该测试目录内的可写挂载。会话退出后停止测试进程并删除整个目录。
+
 ## 桌面验收样例
 
 样例源文件位于 [fixtures/p0](fixtures/p0)。独立桌面验收使用对应回归步骤，样例、部署和用户数据都归入同一个临时目录，关闭测试进程后清理。既有桌面实测结果见验收清单 §6.6。
