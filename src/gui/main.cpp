@@ -1,5 +1,6 @@
 #include <QApplication>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QCommandLineParser>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -11,6 +12,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMainWindow>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -52,7 +54,8 @@ struct ProcessResult {
 
 using Completion = std::function<void(ProcessResult)>;
 
-void runBackend(const QStringList &arguments, QObject *context, Completion complete)
+void runBackend(const QStringList &arguments, QObject *context, Completion complete,
+                const QByteArray &input = {})
 {
     auto *process = new QProcess(context);
     QObject::connect(process, &QProcess::errorOccurred, context, [process, complete](auto error) {
@@ -74,6 +77,11 @@ void runBackend(const QStringList &arguments, QObject *context, Completion compl
         process->deleteLater();
         complete({output, error});
     });
+    QObject::connect(process, &QProcess::started, context, [process, input] {
+        if (!input.isEmpty())
+            process->write(input);
+        process->closeWriteChannel();
+    });
     process->start(backendPath(), arguments);
 }
 
@@ -87,6 +95,86 @@ QStringList registerArguments()
     return {QStringLiteral("mime"), QStringLiteral("install"), QStringLiteral("--gui"),
             QCoreApplication::applicationFilePath()};
 }
+
+class FirstRunDialog final : public QDialog
+{
+public:
+    explicit FirstRunDialog(QWidget *parent)
+        : QDialog(parent)
+    {
+        setWindowTitle(QStringLiteral("首次启动 · 本机 API Key"));
+        resize(460, 150);
+        auto *layout = new QVBoxLayout(this);
+        layout->addWidget(new QLabel(QStringLiteral("复制本机 API Key，粘贴后校验。"), this));
+        key = new QLineEdit(this);
+        key->setEchoMode(QLineEdit::Password);
+        key->setMaxLength(256);
+        layout->addWidget(key);
+        status = new QLabel(this);
+        layout->addWidget(status);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
+        copy = buttons->addButton(QStringLiteral("复制本机 Key"), QDialogButtonBox::ActionRole);
+        verify = buttons->addButton(QStringLiteral("校验"), QDialogButtonBox::AcceptRole);
+        verify->setDefault(true);
+        verify->setEnabled(false);
+        layout->addWidget(buttons);
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        connect(key, &QLineEdit::textChanged, this, [this] { updateButtons(false); });
+        connect(copy, &QPushButton::clicked, this, [this] { copyKey(); });
+        connect(verify, &QPushButton::clicked, this, [this] { verifyKey(); });
+        key->setFocus();
+    }
+
+private:
+    void updateButtons(bool busy)
+    {
+        key->setEnabled(!busy);
+        copy->setEnabled(!busy);
+        verify->setEnabled(!busy && !key->text().trimmed().isEmpty());
+    }
+
+    void copyKey()
+    {
+        updateButtons(true);
+        runBackend({QStringLiteral("--json"), QStringLiteral("key"), QStringLiteral("init")},
+                   this, [this](const ProcessResult &result) {
+            updateButtons(false);
+            const QString generated = value(result.json().object(), "key");
+            if (!result.error.isEmpty() || generated.isEmpty()) {
+                status->setText(QStringLiteral("无法读取本机 API Key。"));
+                return;
+            }
+            QApplication::clipboard()->setText(generated);
+            status->setText(QStringLiteral("已复制本机 API Key。"));
+            key->setFocus();
+        });
+    }
+
+    void verifyKey()
+    {
+        if (!verify->isEnabled())
+            return;
+        const QByteArray input = key->text().trimmed().toUtf8() + '\n';
+        updateButtons(true);
+        runBackend({QStringLiteral("--json"), QStringLiteral("key"), QStringLiteral("verify")},
+                   this, [this](const ProcessResult &result) {
+            if (result.error.isEmpty() && result.json().object().value("verified").toBool()) {
+                key->clear();
+                accept();
+                return;
+            }
+            updateButtons(false);
+            status->setText(QStringLiteral("本机 API Key 校验失败，请重新输入。"));
+            key->setFocus();
+            key->selectAll();
+        }, input);
+    }
+
+    QLineEdit *key = nullptr;
+    QLabel *status = nullptr;
+    QPushButton *copy = nullptr;
+    QPushButton *verify = nullptr;
+};
 
 class InstallDialog final : public QDialog
 {
@@ -385,12 +473,32 @@ int main(int argc, char **argv)
         return QProcess::execute(program, registerArguments());
     }
     MainWindow window;
-    window.show();
-    if (files.isEmpty())
-        window.refresh();
-    else
-        QTimer::singleShot(0, &window, [&] {
-            window.installFile(QFileInfo(files.first()).absoluteFilePath());
+    app.setQuitOnLastWindowClosed(false);
+    QTimer::singleShot(0, &window, [&] {
+        runBackend({QStringLiteral("--json"), QStringLiteral("key"), QStringLiteral("status")},
+                   &window, [&](const ProcessResult &result) {
+            const QJsonValue verified = result.json().object().value("verified");
+            if (!result.error.isEmpty() || !verified.isBool()) {
+                const QString message = result.error.isEmpty()
+                    ? QStringLiteral("安装服务未返回本机 API Key 状态。") : result.error;
+                QMessageBox::warning(&window, QStringLiteral("启动失败"), message);
+                app.exit(1);
+                return;
+            }
+            if (!verified.toBool()) {
+                FirstRunDialog setup(&window);
+                if (setup.exec() != QDialog::Accepted) {
+                    app.exit(1);
+                    return;
+                }
+            }
+            app.setQuitOnLastWindowClosed(true);
+            window.show();
+            if (files.isEmpty())
+                window.refresh();
+            else
+                window.installFile(QFileInfo(files.first()).absoluteFilePath());
         });
+    });
     return app.exec();
 }

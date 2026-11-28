@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import base64
+import fcntl
 import hashlib
 import hmac
 import json
 import os
 import secrets
+import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
@@ -24,11 +27,24 @@ def _read(path: Path) -> Dict[str, object]:
 
 def _write(path: Path, data: Dict[str, object]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    with open(tmp, "w", encoding="utf-8") as handle:
-        json.dump(data, handle, ensure_ascii=False, indent=2)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix=".credentials-",
+                                     dir=str(path.parent), delete=False) as handle:
+        try:
+            json.dump(data, handle, ensure_ascii=False, indent=2)
+            handle.close()
+            os.replace(handle.name, path)
+        finally:
+            if os.path.exists(handle.name):
+                os.unlink(handle.name)
+
+
+@contextmanager
+def _credentials_lock(paths):
+    path = paths.credentials.with_suffix(".lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
 
 
 def load_credentials(paths) -> Dict[str, object]:
@@ -37,15 +53,30 @@ def load_credentials(paths) -> Dict[str, object]:
 
 def ensure_local_key(paths) -> Tuple[str, bool]:
     """本地模式：首次运行生成并保存 Key；返回 (key, 是否新建)。"""
-    data = load_credentials(paths)
-    if data.get("api_key"):
-        return str(data["api_key"]), False
-    data["api_key"] = secrets.token_urlsafe(32)
-    data["mode"] = data.get("mode") or "local"
-    data["created_at"] = time.time()
-    data.setdefault("approval_secret", secrets.token_hex(32))
-    _write(paths.credentials, data)
-    return str(data["api_key"]), True
+    with _credentials_lock(paths):
+        data = load_credentials(paths)
+        if data.get("api_key"):
+            return str(data["api_key"]), False
+        data["api_key"] = secrets.token_urlsafe(32)
+        data["mode"] = data.get("mode") or "local"
+        data["created_at"] = time.time()
+        data.pop("desktop_verified", None)
+        data.setdefault("approval_secret", secrets.token_hex(32))
+        _write(paths.credentials, data)
+        return str(data["api_key"]), True
+
+
+def verify_desktop_key(paths, key: str) -> bool:
+    with _credentials_lock(paths):
+        data = load_credentials(paths)
+        expected = data.get("api_key")
+        if not isinstance(expected, str) or not key:
+            return False
+        if not hmac.compare_digest(expected.encode("utf-8"), key.encode("utf-8")):
+            return False
+        data["desktop_verified"] = True
+        _write(paths.credentials, data)
+        return True
 
 
 def verify_key(paths, key: Optional[str] = None, base_url: str = "") -> bool:
@@ -69,11 +100,12 @@ def verify_key(paths, key: Optional[str] = None, base_url: str = "") -> bool:
 
 
 def _secret(paths) -> bytes:
-    data = load_credentials(paths)
-    if not data.get("approval_secret"):
-        data["approval_secret"] = secrets.token_hex(32)
-        _write(paths.credentials, data)
-    return str(data["approval_secret"]).encode("utf-8")
+    with _credentials_lock(paths):
+        data = load_credentials(paths)
+        if not data.get("approval_secret"):
+            data["approval_secret"] = secrets.token_hex(32)
+            _write(paths.credentials, data)
+        return str(data["approval_secret"]).encode("utf-8")
 
 
 def issue_approval(paths, plan_hash: str, ttl: int = 600) -> str:

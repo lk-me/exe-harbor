@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
-from exe_manager import analyzer, desktop, fingerprint, preinstall
+from exe_manager import analyzer, desktop, fingerprint, preinstall, security
 from exe_manager.config import Paths
 from exe_manager.container import ContainerError, ContainerInfo
 from exe_manager.core import InstallError, InstallerService
@@ -147,6 +147,15 @@ class P0Tests(unittest.TestCase):
                 self.service.install(str(self.sample), **install_options)
             self.assertEqual(trial.call_count, 2)
             ensure.assert_called_once()
+
+    def test_desktop_key_verification_persists_without_replacing_the_approval_secret(self):
+        before = security.load_credentials(self.paths)
+        self.assertNotIn("desktop_verified", before)
+        self.assertFalse(security.verify_desktop_key(self.paths, "错误的 Key"))
+        self.assertEqual(security.load_credentials(self.paths), before)
+        self.assertTrue(security.verify_desktop_key(self.paths, before["api_key"]))
+        self.assertEqual(security.load_credentials(self.paths), dict(before, desktop_verified=True))
+        self.assertEqual(self.paths.credentials.stat().st_mode & 0o777, 0o600)
 
 if __name__ == "__main__":
     unittest.main()

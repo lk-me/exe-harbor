@@ -6,10 +6,11 @@
 
 ```bash
 ./tests/run-p0.sh
+./tests/run-p0.sh --gui
 ./tests/run-p0.sh --wine
 ```
 
-第一条命令运行 CMake、安装、Python 回归及 CTest。第二条另外用 Xvfb、Wine（含 32 位支持）、MinGW-w64 i686 编译器和 NSIS 重装测试程序，验证同配置缓存复用以及 Windows 10 切换到 Windows 7 后的重新试装。可以在末尾追加 CMake 参数。
+默认运行 CMake、安装、Python 回归及 CTest。 `--gui` 额外使用 Xvfb 和 xdotool 验证首次 Key 校验与重启。 `--wine` 额外用 Xvfb、Wine（含 32 位支持）、MinGW-w64 i686 编译器和 NSIS 验证同配置缓存复用以及 Windows 10 切换到 Windows 7 后的重新试装。两个选项可合并使用，也可在末尾追加 CMake 参数。
 
 ## 桌面验收样例
 

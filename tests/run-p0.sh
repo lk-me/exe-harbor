@@ -3,10 +3,15 @@ set -euo pipefail
 
 project_dir=$(cd -- "$(dirname -- "$0")/.." && pwd)
 run_wine=false
-if [[ ${1:-} == --wine ]]; then
-    run_wine=true
+run_gui=false
+while [[ ${1:-} == --wine || ${1:-} == --gui ]]; do
+    if [[ $1 == --wine ]]; then
+        run_wine=true
+    else
+        run_gui=true
+    fi
     shift
-fi
+done
 
 run_dir=$(mktemp -d "${EXEHARBOR_TEST_PARENT:-/tmp}/exeharbor-p0.XXXXXXXX")
 xvfb_pid=
@@ -46,7 +51,7 @@ cmake --install "$run_dir/build" --prefix "$run_dir/deployment"
 PYTHONPATH="$project_dir/src" python3 -m unittest discover -s "$project_dir/tests" -v
 ctest --test-dir "$run_dir/build" --output-on-failure
 
-if $run_wine; then
+if $run_wine || $run_gui; then
     Xvfb -displayfd 3 -screen 0 1024x768x24 -nolisten tcp -ac \
         3>"$run_dir/display" >"$run_dir/xvfb.log" 2>&1 &
     xvfb_pid=$!
@@ -59,6 +64,11 @@ if $run_wine; then
         exit 1
     fi
     export DISPLAY=":$(cat "$run_dir/display")"
+fi
+if $run_gui; then
+    python3 "$project_dir/tests/gui_p0.py" "$run_dir/deployment"
+fi
+if $run_wine; then
     export WINEDLLOVERRIDES='mscoree,mshtml='
     python3 "$project_dir/tests/wine_p0.py" "$run_dir" \
         "$run_dir/deployment/libexec/exeharbor/scripts/exe-manager"

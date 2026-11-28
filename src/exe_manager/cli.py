@@ -181,18 +181,32 @@ def cmd_doctor(args, service: InstallerService) -> int:
     return 0 if report.get("ok") else 1
 
 
-def cmd_key(args, service: InstallerService) -> int:
+def cmd_key(args) -> int:
     from . import security
 
-    if args.action == "init":
-        key, created = security.ensure_local_key(service.paths)
-        print("本机 Key 已%s: %s" % ("生成" if created else "存在", key))
-    else:
-        data = security.load_credentials(service.paths)
-        if not data.get("api_key"):
-            print("尚未初始化，执行 `exe-manager key init`。")
+    paths = Paths.default()
+    if args.action == "verify":
+        key = sys.stdin.readline(4097).strip()
+        if len(key) > 4096 or not security.verify_desktop_key(paths, key):
+            print("本机 API Key 校验失败。", file=sys.stderr)
             return 1
-        print(data["api_key"])
+        result, message = {"verified": True}, "本机 API Key 已校验。"
+    elif args.action == "init":
+        key, created = security.ensure_local_key(paths)
+        result = {"key": key, "created": created}
+        message = "本机 Key 已%s: %s" % ("生成" if created else "存在", key)
+    else:
+        data = security.load_credentials(paths)
+        if args.action == "status":
+            verified = bool(data.get("api_key") and data.get("desktop_verified") is True)
+            result, message = {"verified": verified}, "已校验" if verified else "待校验"
+        elif not data.get("api_key"):
+            print("尚未初始化，请执行 exe-manager key init。", file=sys.stderr)
+            return 1
+        else:
+            key = str(data["api_key"])
+            result, message = {"key": key}, key
+    print(json.dumps(result, ensure_ascii=False) if args.json else message)
     return 0
 
 
@@ -294,7 +308,8 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.set_defaults(func=cmd_doctor)
 
     key = sub.add_parser("key", help="本机 API Key")
-    key.add_argument("action", choices=("init", "show"), nargs="?", default="show")
+    key.add_argument("action", choices=("init", "show", "status", "verify"), nargs="?",
+                     default="show")
     key.set_defaults(func=cmd_key)
 
     mime = sub.add_parser("mime", help="注册 .exe 双击处理器")
@@ -323,6 +338,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return cmd_gui(args)
     if args.command == "mime":
         return cmd_mime(args)
+    if args.command == "key":
+        return cmd_key(args)
     if not getattr(args, "command", None):
         if _native_gui():
             return cmd_gui(args)
