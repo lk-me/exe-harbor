@@ -2,12 +2,14 @@
 
 ## 自动回归
 
-在仓库根目录运行后端测试。如果已用 CMake 构建桌面程序，也可运行 CTest 验证原生入口。
+在仓库根目录使用统一入口。每轮会建立独有的 `exeharbor-p0.*` 临时目录，把构建、部署、运行数据、样例和临时文件都放在该目录。成功、失败或常规中断退出时自动清理。可以用 `EXEHARBOR_TEST_PARENT` 指定临时目录的父目录。
 
 ```bash
-PYTHONPATH=src python3 -m unittest discover -s tests -v
-ctest --test-dir build --output-on-failure
+./tests/run-p0.sh
+./tests/run-p0.sh --wine
 ```
+
+第一条命令运行 CMake、安装、Python 回归及 CTest。第二条另外用 Xvfb、Wine（含 32 位支持）、MinGW-w64 i686 编译器和 NSIS 重装测试程序，验证同配置缓存复用以及 Windows 10 切换到 Windows 7 后的重新试装。可以在末尾追加 CMake 参数。
 
 ## 桌面验收样例
 

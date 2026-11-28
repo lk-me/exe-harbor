@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+project_dir=$(cd -- "$(dirname -- "$0")/.." && pwd)
+run_wine=false
+if [[ ${1:-} == --wine ]]; then
+    run_wine=true
+    shift
+fi
+
+run_dir=$(mktemp -d "${EXEHARBOR_TEST_PARENT:-/tmp}/exeharbor-p0.XXXXXXXX")
+xvfb_pid=
+cleanup() {
+    local status=$?
+    if $run_wine && [[ -d $run_dir/state ]]; then
+        while IFS= read -r -d '' registry; do
+            WINEPREFIX="${registry%/system.reg}" timeout 10 wineserver -k >/dev/null 2>&1 || true
+        done < <(find "$run_dir/state" -type f -name system.reg -print0)
+    fi
+    if [[ -n $xvfb_pid ]]; then
+        kill "$xvfb_pid" 2>/dev/null || true
+        wait "$xvfb_pid" 2>/dev/null || true
+    fi
+    if ! rm -rf -- "$run_dir"; then
+        printf 'Failed to remove test directory: %s\n' "$run_dir" >&2
+        exit 1
+    fi
+    printf 'Removed test directory: %s\n' "$run_dir"
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+printf 'P0 test directory: %s\n' "$run_dir"
+export EXE_MANAGER_HOME="$run_dir/state"
+export XDG_DATA_HOME="$run_dir/share" XDG_CONFIG_HOME="$run_dir/config"
+export XDG_CACHE_HOME="$run_dir/cache" XDG_DESKTOP_DIR="$run_dir/desktop"
+export XDG_RUNTIME_DIR="$run_dir/runtime" TMPDIR="$run_dir/tmp"
+export PYTHONDONTWRITEBYTECODE=1
+mkdir -m 700 -- "$XDG_RUNTIME_DIR" "$TMPDIR"
+
+cmake -S "$project_dir" -B "$run_dir/build" "$@"
+cmake --build "$run_dir/build" --parallel 2
+cmake --install "$run_dir/build" --prefix "$run_dir/deployment"
+PYTHONPATH="$project_dir/src" python3 -m unittest discover -s "$project_dir/tests" -v
+ctest --test-dir "$run_dir/build" --output-on-failure
+
+if $run_wine; then
+    Xvfb -displayfd 3 -screen 0 1024x768x24 -nolisten tcp -ac \
+        3>"$run_dir/display" >"$run_dir/xvfb.log" 2>&1 &
+    xvfb_pid=$!
+    for attempt in {1..50}; do
+        [[ ! -s $run_dir/display ]] || break
+        sleep 0.1
+    done
+    if [[ ! -s $run_dir/display ]]; then
+        cat "$run_dir/xvfb.log" >&2
+        exit 1
+    fi
+    export DISPLAY=":$(cat "$run_dir/display")"
+    export WINEDLLOVERRIDES='mscoree,mshtml='
+    python3 "$project_dir/tests/wine_p0.py" "$run_dir" \
+        "$run_dir/deployment/libexec/exeharbor/scripts/exe-manager"
+fi

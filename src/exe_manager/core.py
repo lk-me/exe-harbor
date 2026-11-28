@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from . import analyzer, deps, desktop, fingerprint, preinstall, rea, security
-from .config import Paths
+from .config import Paths, default_win_version
 from .container import ContainerError, ContainerInfo, ContainerManager
 from .db import Database
 from .pe import sha256_file
@@ -152,7 +152,8 @@ class InstallerService:
 
         binary = self.db.get_binary(sha)
         if binary:
-            cached_plan = self.db.latest_plan(int(binary["id"]))
+            windows_version = default_win_version(str(binary["arch"] or ""))
+            cached_plan = self.db.latest_plan(int(binary["id"]), windows_version=windows_version)
             if cached_plan:
                 plan = dict(cached_plan)
                 plan["source_exe"] = path

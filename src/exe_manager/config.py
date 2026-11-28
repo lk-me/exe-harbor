@@ -74,5 +74,7 @@ class Paths:
             path.mkdir(parents=True, exist_ok=True)
 
 
-def default_win_version() -> str:
+def default_win_version(arch: str = "") -> str:
+    if arch == "x86" and os.environ.get("EXE_MANAGER_WIN7_X86") == "1":
+        return "win7"
     return os.environ.get("EXE_MANAGER_WIN_VERSION", "win10")

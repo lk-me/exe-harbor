@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 from . import fingerprint, rea
+from .config import default_win_version
 from .pe import PEFormatError, PEInfo, is_pe, parse_pe, sha256_file
 
 ARCHIVE_MAGIC = (
@@ -283,7 +284,7 @@ def _archive_result(path: str, label: str) -> AnalysisResult:
     return AnalysisResult(
         path=os.path.abspath(path), sha256=sha, size=os.path.getsize(path),
         kind="archive", installer=label, framework="unknown", arch="unknown",
-        windows_version=os.environ.get("EXE_MANAGER_WIN_VERSION", "win10"),
+        windows_version=default_win_version(),
         key_hash=fingerprint.digest_json({"sha256": sha, "archive": label}),
         appid="%s-%s" % (slugify(stem), sha[:8]), name=stem,
         confidence=0.3, notes=notes, needs_extraction=True, needs_manual=True,
@@ -297,7 +298,7 @@ def _merge_rea(result: AnalysisResult, data: Optional[Dict[str, object]]) -> Non
     result.backend = "rea+rules"
     result.evidence.append("rea:json")
     for key, attr in (("kind", "kind"), ("framework", "framework"),
-                      ("arch", "arch"), ("windows_version", "windows_version"),
+                      ("arch", "arch"),
                       ("packaging", "installer"), ("installer", "installer")):
         value = data.get(key)
         if isinstance(value, str) and value.strip():
@@ -366,9 +367,7 @@ def analyze(path: str, use_rea: bool = True, timeout: int = 600) -> AnalysisResu
         kind = "archive"
 
     arch = pe.arch if pe else "unknown"
-    win_version = os.environ.get("EXE_MANAGER_WIN_VERSION", "win10")
-    if arch == "x86" and os.environ.get("EXE_MANAGER_WIN7_X86") == "1":
-        win_version = "win7"
+    win_version = default_win_version(arch)
 
     sha = pe.sha256 if pe else sha256_file(path)
     stem = os.path.splitext(os.path.basename(path))[0]
