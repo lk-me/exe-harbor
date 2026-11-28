@@ -1,13 +1,33 @@
-# tests
+# 测试
 
-验收与环境矩阵记录。当前为占位目录，尚未实现。
+## 自动回归
 
-规划内容：
+在仓库根目录运行后端测试。如果已用 CMake 构建桌面程序，也可运行 CTest 验证原生入口。
 
-| 路径 | 说明 |
-| --- | --- |
-| `matrix.md` | 各环境的发行版、架构、Wine 版本、结果 |
-| `cases/` | 每个用例的可复现步骤与日志片段（按 T01–T18 编号） |
-| `fixtures/` | 损坏载荷、中文路径、空间不足等测试素材 |
+```bash
+PYTHONPATH=src python3 -m unittest discover -s tests -v
+ctest --test-dir build --output-on-failure
+```
 
-用例与通过标准见 [../docs/05-测试与验收清单.md](../docs/05-测试与验收清单.md)。
+## 桌面验收样例
+
+需要 CMake 构建的 ExeHarbor、Wine（含 32 位支持）、MinGW-w64 i686 编译器和 NSIS。从仓库根目录生成测试样例，构建产物保留在临时目录。
+
+```bash
+fixture_dir=$(mktemp -d)
+cp tests/fixtures/p0/{program.c,setup.nsi} "$fixture_dir/"
+(
+  cd "$fixture_dir"
+  i686-w64-mingw32-gcc -Os -mwindows program.c -o payload.exe
+  makensis -V2 setup.nsi
+  makensis -V2 -DFAIL=1 -DOUTPUT=Fails.exe setup.nsi
+)
+printf '%s\n' "$fixture_dir"
+```
+
+1. 在测试桌面注册 ExeHarbor 的 MIME 关联，双击 `安装 P0 Setup.exe`。若文件管理器提示「执行」，确认后应打开安装向导。
+2. 保持预安装和自动启动勾选，点击「开始安装」。应出现标题为 `ExeHarbor P0 Windows fixture` 的 Windows 窗口。
+3. 关闭测试程序后再次双击同一安装器，点击「再次启动」。再从应用菜单或生成的快捷方式启动一次。应用前缀 `drive_c/ExeHarbor P0 launches.txt` 应有三行 `started`，同一个安装器应只有一次分析、一次试装和一条已装记录。
+4. 使用 `Fails.exe` 验证失败分支。该安装器复制文件后以 17 退出。启用试装时应在创建正式前缀前中止。关闭试装时，正式安装应报告失败并回收本次新建的前缀。程序列表和快捷方式应保持原状。
+
+完整环境矩阵和验收范围见 [测试与验收清单](../docs/05-测试与验收清单.md)。

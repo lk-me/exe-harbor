@@ -57,6 +57,10 @@ class Paths:
         return _xdg("XDG_DATA_HOME", "~/.local/share") / "applications"
 
     @property
+    def mimeapps(self) -> Path:
+        return _xdg("XDG_CONFIG_HOME", "~/.config") / "mimeapps.list"
+
+    @property
     def desktop_dir(self) -> Path:
         desktop = _xdg("XDG_DESKTOP_DIR", "~/Desktop")
         if desktop.is_dir():

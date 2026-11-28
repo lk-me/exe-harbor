@@ -75,29 +75,35 @@ class ContainerManager:
             raise ContainerError("未找到 wine，可执行 `exe-manager doctor` 查看环境")
         prefix = self.prefix_path(appid, win_version, arch)
         row = self.db.get_container(appid, win_version, arch)
-        if row and Path(row["path"]) == prefix and self.health(prefix):
+        if (row and row["status"] == "ready" and Path(row["path"]) == prefix
+                and self.health(prefix)):
             return ContainerInfo(int(row["id"]), appid, win_version, arch, prefix,
                                  row["status"], created=False)
 
+        prefix_existed = prefix.exists()
         prefix.mkdir(parents=True, exist_ok=True)
         self._log("创建 prefix %s (%s/%s)" % (prefix, win_version, arch))
         try:
-            self._wineboot(prefix, arch, init=True)
-            self._set_windows_version(prefix, arch, win_version)
+            self.initialize_prefix(prefix, arch, win_version)
         except Exception as exc:
-            self.db.upsert_container(appid, win_version, arch, str(prefix),
-                                     self.wine_version, "error", reason)
+            if not prefix_existed:
+                self.kill(ContainerInfo(0, appid, win_version, arch, prefix, "error"))
+                shutil.rmtree(str(prefix), ignore_errors=True)
+            if prefix.exists():
+                self.db.upsert_container(appid, win_version, arch, str(prefix),
+                                         self.wine_version, "error", reason)
             raise ContainerError("容器创建失败: %s" % exc)
-
-        if not self.health(prefix):
-            self.db.upsert_container(appid, win_version, arch, str(prefix),
-                                     self.wine_version, "error", reason)
-            raise ContainerError("prefix 初始化后仍不健康: %s" % prefix)
 
         container_id = self.db.upsert_container(
             appid, win_version, arch, str(prefix), self.wine_version, "ready", reason)
         return ContainerInfo(container_id, appid, win_version, arch, prefix,
                              "ready", created=True)
+
+    def initialize_prefix(self, prefix: Path, arch: str, win_version: str) -> None:
+        self._wineboot(prefix, arch)
+        self._set_windows_version(prefix, arch, win_version)
+        if not self.health(prefix):
+            raise ContainerError("Wine 前缀初始化不完整: %s" % prefix)
 
     def _wineboot(self, prefix: Path, arch: str, init: bool = True,
                   timeout: int = 600) -> None:
@@ -110,11 +116,14 @@ class ContainerManager:
             raise ContainerError((result.stderr or result.stdout or "").strip()[:500])
 
     def _set_windows_version(self, prefix: Path, arch: str, win_version: str) -> None:
-        subprocess.run(
+        result = subprocess.run(
             ["wine", "reg", "add", r"HKCU\Software\Wine", "/v", "Version",
              "/d", win_version, "/f"],
-            env=self._env(prefix, arch), capture_output=True, timeout=120,
+            env=self._env(prefix, arch), capture_output=True, text=True, timeout=120,
         )
+        if result.returncode:
+            raise ContainerError("配置 Windows 版本失败: %s" %
+                                 (result.stderr or result.stdout).strip()[-500:])
 
     # ---------- 依赖与执行 ----------
 
@@ -126,7 +135,7 @@ class ContainerManager:
         if not shutil.which("winetricks"):
             raise ContainerError("未找到 winetricks，无法安装依赖: %s"
                                  % ", ".join(verbs))
-        command = ["winetricks", "-q", "--force"] + list(verbs)
+        command = ["winetricks", "-q"] + list(verbs)
         self._log("winetricks: %s" % " ".join(verbs))
         result = subprocess.run(command, env=self._env(container.path, container.arch),
                                 capture_output=True, text=True, timeout=timeout)
@@ -140,7 +149,7 @@ class ContainerManager:
 
     def run_exe(self, container: ContainerInfo, exe_path: str,
                 args: Optional[Sequence[str]] = None, timeout: Optional[int] = None,
-                installer: str = "") -> subprocess.CompletedProcess:
+                installer: str = "", trace_dlls: bool = False) -> subprocess.CompletedProcess:
         argv: List[str] = ["wine"]
         if installer == "msi":
             argv += ["msiexec", "/i", exe_path]
@@ -148,8 +157,12 @@ class ContainerManager:
             argv.append(exe_path)
         argv += list(args or [])
         self._log("run: %s" % " ".join(shlex.quote(part) for part in argv))
-        return subprocess.run(argv, env=self._env(container.path, container.arch),
-                              capture_output=True, text=True, timeout=timeout)
+        env = self._env(container.path, container.arch)
+        if trace_dlls:
+            env["WINEDEBUG"] = "-all,+loaddll"
+        return subprocess.run(argv, env=env, stdin=subprocess.DEVNULL,
+                              capture_output=True, encoding="utf-8", errors="replace",
+                              timeout=timeout)
 
     def launch(self, prefix: Path, arch: str, entry: str,
                args: Optional[Sequence[str]] = None) -> subprocess.Popen:
@@ -157,19 +170,27 @@ class ContainerManager:
         self.paths.logs.mkdir(parents=True, exist_ok=True)
         log = open(self.paths.logs / "launch.log", "ab")
         try:
-            return subprocess.Popen(
+            process = subprocess.Popen(
                 argv, env=self._env(prefix, arch), stdout=log, stderr=log,
-                start_new_session=True,
+                stdin=subprocess.DEVNULL, start_new_session=True,
             )
         finally:
             log.close()
+        try:
+            exit_code = process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            return process
+        if exit_code:
+            raise ContainerError("Wine 启动退出码 %d，日志：%s" %
+                                 (exit_code, self.paths.logs / "launch.log"))
+        return process
 
     def kill(self, container: ContainerInfo) -> bool:
         try:
-            subprocess.run(["wineserver", "-k"],
-                           env=self._env(container.path, container.arch),
-                           capture_output=True, timeout=60)
-            return True
+            result = subprocess.run(["wineserver", "-k"],
+                                    env=self._env(container.path, container.arch),
+                                    capture_output=True, timeout=60)
+            return result.returncode == 0
         except Exception:
             return False
 

@@ -1,0 +1,117 @@
+# ExeHarbor
+
+[简体中文](README.md) · **English**
+
+ExeHarbor helps you install and manage Windows programs on Debian. It analyzes `.exe` and `.msi` files, builds a dependency plan, and uses a dedicated Wine prefix for each application.
+
+**v0.1.0 is a development prototype** with a command-line interface and a native C++ Qt Widgets desktop application. The current milestone is to install and launch a Windows program from a double-click. Compatibility depends on the target program, Wine, and its runtime libraries.
+
+## Current features
+
+- Classifies PE files, MSI packages, and common archives. Local rules infer installer types and runtime dependencies. ExeHarbor can call [REA](https://github.com/morluto/rea) when available and falls back to local rules if it fails.
+- Stores analysis and installation plans in SQLite. SHA-256 lookups identify installed files and reuse cached plans.
+- Creates or reuses a Wine prefix keyed by application ID, Windows version, and architecture. Winetricks can install recognized dependencies.
+- Installs and launches programs, opens application directories, and removes installed programs from the GUI or CLI. It creates desktop entries when it locates the installed executable.
+- Enables trial installation by default in the GUI for installers with known silent arguments. It records file changes, changed registry files, and DLLs loaded during the trial.
+
+Extract archives before opening the enclosed installer. Automatic REA and local AI setup, a remote backend, and deb packaging are on the roadmap.
+
+Double-click installation, relaunch, and shortcut launch passed with a 32-bit NSIS fixture on Debian 13 with Dolphin, Qt 6.8, and Wine 10.0. This run used local rule-based analysis. [Reproduction steps and test fixtures](tests/README.md)
+
+## Architecture
+
+```mermaid
+flowchart LR
+    File["Double-click .exe / .msi"] --> MIME["User-level MIME association"]
+    MIME --> Qt["C++ Qt Widgets installation wizard"]
+    Qt --> Service["Installation service (Python CLI / JSON)"]
+    CLI["exe-manager CLI"] --> Service
+    Service --> Analysis["PE analysis and dependency plan"]
+    Analysis -.-> REA["Optional REA"]
+    Service --> DB[("SQLite<br/>Analysis, plans, fingerprints, apps")]
+    Service --> Trial["Trial in a temporary Wine prefix"]
+    Service --> Prefix["Dedicated application Wine prefix"]
+    Prefix --> Wine["Wine launches the Windows program"]
+    Service --> Shortcut["Application menu and desktop entries"]
+    Shortcut --> Service
+```
+
+| Component | Responsibility |
+| --- | --- |
+| Desktop entry and CLI | The MIME handler passes the file to the native wizard. The wizard calls the Python CLI through QProcess and reads its JSON responses. |
+| Installation service and analysis | Checks installed records and the SHA-256 cache before running local rules and optional REA analysis. Execution starts after confirmation. |
+| Wine execution and trial evidence | Silent trials run in a temporary prefix. The final installation uses a dedicated prefix. Trial evidence is tied to the installation environment. |
+| SQLite and shortcuts | Store analysis and installation state. The original installer or a shortcut can launch an installed app again. |
+
+A Wine prefix keeps each application's Windows files and configuration separate. Programs run with the current user's permissions.
+
+The planned local AI service and remote backend share a `/v1` API. The remote backend will provide analysis, trial installation, fingerprint lookup, and dependency delivery. deb packages will be built from a snapshot of the selected application's prefix. [v2.8 architecture design](docs/00-框架架构.md) · [Remote backend design](docs/06-远程服务端设计.md)
+
+## Quick start
+
+Rule-based analysis needs Python 3.7 or later. Installing or launching Windows programs needs Wine and architecture support for the target. Winetricks is used when a plan requests a supported dependency. Building the GUI requires a C++17 compiler, CMake, and Qt Widgets development files.
+
+### Run from source
+
+```bash
+git clone git@github.com:lk-me/exe-harbor.git
+cd exe-harbor
+./scripts/exe-manager --help
+./scripts/exe-manager doctor
+```
+
+Replace the sample path with your installer. The `analyze` command inspects the file. The `install` command shows the plan and asks for confirmation.
+
+```bash
+./scripts/exe-manager analyze --no-rea "/path/to/setup.exe"
+./scripts/exe-manager install --preinstall "/path/to/setup.exe"
+./scripts/exe-manager list
+```
+
+If the installer has no known silent arguments, use `--interactive` in place of `--preinstall` to open its installation window.
+
+### Use the GUI
+
+On Debian 13, install the build tools and compile the application with CMake. Select a file in ExeHarbor or pass its path directly.
+
+```bash
+sudo apt install build-essential cmake qt6-base-dev python3
+cmake -S . -B build
+cmake --build build
+./build/exeharbor
+./build/exeharbor "/path/to/setup.exe"
+```
+
+To use double-click, enable the file handler from the Tools menu or run `./build/exeharbor --register-mime`. This changes the current user's default application for the registered file types.
+
+If KDE Dolphin shows an **Execute** confirmation, accepting it opens the ExeHarbor wizard, where you can confirm installation. You can also use **Open With → ExeHarbor**.
+
+The package is named `exe_manager` in Python, and the command is `exe-manager`. To install the command into a Python environment, run `python3 -m pip install .` from the repository root.
+
+## Roadmap
+
+| Milestone | Scope |
+| --- | --- |
+| P0 | Double-click installation, REA and local AI analysis, trial installation, fingerprint reuse, and app launch |
+| P1 | Application management, uninstall improvements, custom dependencies, and auditing |
+| P2 | Remote analysis, fingerprint queries, trial installation, and dependency delivery |
+| P3 | deb packaging, snapshot trimming, and diagnostics |
+
+## Project documentation
+
+The detailed design documents are in Chinese.
+
+| Document | Contents |
+| --- | --- |
+| [Architecture](docs/00-框架架构.md) | v2.8 design, requirements, components, and installation flow |
+| [Remote backend](docs/06-远程服务端设计.md) | Proposed backend and `/v1` interfaces |
+| [Testing and acceptance](docs/05-测试与验收清单.md) | Environment matrix, regression cases, and P0 acceptance criteria |
+| [Change log](docs/变更记录.md) | Design and implementation history |
+
+The v1 reference designs cover [requirements](docs/01-需求与总体架构.md), the [self-installing EXE](docs/02-exe安装器设计.md), [Wine prefixes](docs/03-Wine前缀容器规范.md), and [build and packaging](docs/04-构建与打包流程.md).
+
+See [`src/exe_manager/`](src/exe_manager/) for implementation, [`scripts/`](scripts/) for the source launcher, and [`tests/`](tests/) for test materials.
+
+## Feedback
+
+Report issues with your Debian and Wine versions, reproduction steps, and an error log with sensitive information removed. [GitHub Issues](https://github.com/lk-me/exe-harbor/issues)

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 from typing import Dict, Optional
@@ -49,9 +50,9 @@ def analyze(path: str, timeout: int = 600) -> Optional[Dict[str, object]]:
     binary = find_rea()
     if not binary:
         return None
-    template = os.environ.get("EXE_MANAGER_REA_ARGS", "analyze {file} --json")
-    args = template.format(file=path).split()
     try:
+        template = os.environ.get("EXE_MANAGER_REA_ARGS", "analyze {file} --json")
+        args = [arg.replace("{file}", path) for arg in shlex.split(template)]
         completed = subprocess.run(
             [binary] + args, capture_output=True, text=True,
             timeout=timeout, env=_env(),

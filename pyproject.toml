@@ -9,9 +9,6 @@ description = "Linux 上的 exe 一键安装与 Wine 容器管理器"
 requires-python = ">=3.7"
 dependencies = []
 
-[project.optional-dependencies]
-gui = ["PyQt5>=5.15"]
-
 [project.scripts]
 exe-manager = "exe_manager.cli:main"
 

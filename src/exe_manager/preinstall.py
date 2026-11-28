@@ -1,16 +1,22 @@
-"""一次性容器预安装：快照 diff 采集真实文件变化（v0 可选步骤）。"""
+"""在一次性 Wine 前缀中试装并记录行为证据。"""
 
 from __future__ import annotations
 
+import ntpath
 import os
+import re
 import shutil
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Sequence, Tuple
 
+from .container import ContainerError, ContainerInfo, ContainerManager
 from .pe import sha256_file
+
+LOADED_DLL = re.compile(r':loaddll:[^ ]+ Loaded L"([^"]+\.dll)"', re.IGNORECASE)
 
 
 @dataclass
@@ -19,83 +25,75 @@ class PreinstallResult:
     exit_code: int = -1
     duration_ms: int = 0
     diff: Dict[str, List[str]] = field(default_factory=dict)
+    runtime_dlls: List[str] = field(default_factory=list)
     log_tail: str = ""
 
 
-def _snapshot(prefix: Path, limit: int = 50000) -> List[str]:
-    files: List[str] = []
-    drive_c = prefix / "drive_c"
-    if not drive_c.is_dir():
-        return files
-    for root, _dirs, names in os.walk(str(drive_c)):
-        for name in names:
-            path = os.path.join(root, name)
-            files.append(os.path.relpath(path, str(prefix)))
+def _snapshot(prefix: Path, limit: int = 50000) -> Dict[str, Tuple[int, int]]:
+    files = {}
+    for root, dirs, names in os.walk(str(prefix / "drive_c")):
+        dirs.sort()
+        for name in sorted(names):
+            path = Path(root) / name
+            if path.is_symlink():
+                continue
+            try:
+                stat = path.stat()
+            except FileNotFoundError:
+                continue
+            files[str(path.relative_to(prefix))] = (stat.st_size, stat.st_mtime_ns)
             if len(files) >= limit:
                 return files
     return files
 
 
-def _diff(before: List[str], after: List[str], limit: int = 2000) -> Dict[str, List[str]]:
-    before_set, after_set = set(before), set(after)
-    added = sorted(after_set - before_set)[:limit]
-    removed = sorted(before_set - after_set)[:limit]
-    return {"added": added, "removed": removed}
+def _registry(prefix: Path) -> Dict[str, str]:
+    return {name: sha256_file(str(prefix / name))
+            for name in ("system.reg", "user.reg", "userdef.reg")
+            if (prefix / name).is_file()}
 
 
-def preinstall(exe_path: str, installer: str, silent_args: str,
-               paths, timeout: int = 900, keep: bool = False,
-               arch: str = "x64", win_version: str = "win10") -> PreinstallResult:
-    if not silent_args:
-        return PreinstallResult(status="skipped", log_tail="无静默参数，跳过自动预安装")
-    if not shutil.which("wine"):
-        return PreinstallResult(status="skipped", log_tail="未找到 wine")
+def _diff(before, after, registry_before, registry_after, limit=2000):
+    return {
+        "added": sorted(after.keys() - before.keys())[:limit],
+        "removed": sorted(before.keys() - after.keys())[:limit],
+        "modified": sorted(key for key in before.keys() & after.keys()
+                           if before[key] != after[key])[:limit],
+        "registry_changed": sorted(key for key in registry_before.keys() | registry_after.keys()
+                                   if registry_before.get(key) != registry_after.get(key)),
+    }
 
-    digest = sha256_file(exe_path)[:12]
-    prefix = paths.cache / "preinstall" / ("%s-%d" % (digest, int(time.time())))
-    prefix.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ)
-    env["WINEPREFIX"] = str(prefix)
-    env["WINEDEBUG"] = "-all"
-    if arch == "x86":
-        env["WINEARCH"] = "win32"
 
-    started = time.time()
+def preinstall(exe_path: str, installer: str, args: Sequence[str],
+               manager: ContainerManager, arch: str, win_version: str,
+               verbs: Sequence[str], timeout: int = 900) -> PreinstallResult:
+    temp_root = manager.paths.cache / "preinstall"
+    temp_root.mkdir(parents=True, exist_ok=True)
+    prefix = Path(tempfile.mkdtemp(prefix="trial-", dir=str(temp_root)))
+    container = ContainerInfo(0, "", win_version, arch, prefix, "temporary")
+    started = time.monotonic()
+    result = PreinstallResult(status="failed")
     try:
-        subprocess.run(["wineboot", "--init"], env=env, capture_output=True,
-                       timeout=600)
-        subprocess.run(
-            ["wine", "reg", "add", r"HKCU\Software\Wine", "/v", "Version",
-             "/d", win_version, "/f"],
-            env=env, capture_output=True, timeout=120,
-        )
+        manager.initialize_prefix(prefix, arch, win_version)
+        manager.install_verbs(container, verbs, timeout=timeout)
         before = _snapshot(prefix)
-        argv = ["wine"]
-        if installer == "msi":
-            argv += ["msiexec", "/i", exe_path]
-        else:
-            argv.append(exe_path)
-        argv += silent_args.split()
-        try:
-            completed = subprocess.run(argv, env=env, capture_output=True,
-                                       text=True, timeout=timeout)
-            exit_code = completed.returncode
-            output = (completed.stdout or "") + (completed.stderr or "")
-            status = "ok" if exit_code == 0 else "failed"
-        except subprocess.TimeoutExpired:
-            subprocess.run(["wineserver", "-k"], env=env, capture_output=True,
-                           timeout=60)
-            exit_code = -1
-            output = "timeout"
-            status = "timeout"
-        after = _snapshot(prefix)
-        return PreinstallResult(
-            status=status, exit_code=exit_code,
-            duration_ms=int((time.time() - started) * 1000),
-            diff=_diff(before, after), log_tail=output[-2000:],
-        )
+        registry_before = _registry(prefix)
+        completed = manager.run_exe(container, exe_path, args=args, timeout=timeout,
+                                    installer=installer, trace_dlls=True)
+        manager.kill(container)
+        result.exit_code = completed.returncode
+        result.status = "ok" if completed.returncode == 0 else "failed"
+        result.log_tail = (completed.stdout + completed.stderr)[-2000:]
+        result.runtime_dlls = sorted({ntpath.basename(match).lower()
+                                      for match in LOADED_DLL.findall(completed.stderr)})
+        result.diff = _diff(before, _snapshot(prefix), registry_before, _registry(prefix))
+    except subprocess.TimeoutExpired:
+        result.status = "timeout"
+        result.log_tail = "预安装超时（%s 秒）" % timeout
+    except (ContainerError, OSError) as exc:
+        result.log_tail = str(exc)
     finally:
-        if not keep:
-            subprocess.run(["wineserver", "-k"], env=env, capture_output=True,
-                           timeout=60)
-            shutil.rmtree(str(prefix), ignore_errors=True)
+        manager.kill(container)
+        shutil.rmtree(str(prefix), ignore_errors=True)
+    result.duration_ms = int((time.monotonic() - started) * 1000)
+    return result

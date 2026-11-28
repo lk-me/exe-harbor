@@ -5,10 +5,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
+import subprocess
 import sys
+from pathlib import Path
 from typing import List, Optional
 
-from . import __version__, desktop
+from . import __version__, analyzer, desktop
 from .config import Paths
 from .core import ApprovalRequired, InstallError, InstallerService
 
@@ -38,8 +41,6 @@ def _confirm(prompt: str) -> bool:
 
 
 def cmd_analyze(args, service: InstallerService) -> int:
-    from . import analyzer
-
     try:
         result = analyzer.analyze(args.file, use_rea=not args.no_rea)
     except Exception as exc:
@@ -54,15 +55,36 @@ def cmd_analyze(args, service: InstallerService) -> int:
     return 0
 
 
-def cmd_install(args, service: InstallerService) -> int:
+def cmd_prepare(args, service: InstallerService) -> int:
     try:
-        outcome = service.install(
-            args.file, assume_yes=args.yes,
-            install_dependencies=not args.no_deps,
-            run_installer=not args.no_run_installer,
-            interactive=args.interactive, do_preinstall=args.preinstall,
-            launch=not args.no_launch, timeout=args.timeout,
-        )
+        prepared = service.prepare(args.file)
+    except (analyzer.AnalysisError, InstallError, OSError, ValueError) as exc:
+        print("分析失败: %s" % exc, file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps({
+            "sha256": prepared.sha256, "appid": prepared.appid, "name": prepared.name,
+            "hit": prepared.hit, "plan": prepared.plan, "app": prepared.installed_app,
+        }, ensure_ascii=False, indent=2))
+    elif prepared.installed_app:
+        print("已安装: %s (%s)" % (prepared.name, prepared.appid))
+    else:
+        _print_plan(prepared.plan)
+    return 0
+
+
+def cmd_install(args, service: InstallerService) -> int:
+    options = {
+        "install_dependencies": not args.no_deps,
+        "run_installer": not args.no_run_installer,
+        "interactive": args.interactive,
+        "do_preinstall": args.preinstall,
+        "launch": not args.no_launch,
+        "timeout": args.timeout,
+    }
+    try:
+        outcome = service.install(args.file, assume_yes=args.yes,
+                                  expected_sha=args.expected_sha, **options)
     except ApprovalRequired as exc:
         if args.json:
             print(json.dumps({
@@ -75,13 +97,12 @@ def cmd_install(args, service: InstallerService) -> int:
         if not _confirm("确认安装? [y/N] "):
             print("已取消；非交互环境请加 --yes。")
             return 3
-        outcome = service.install(
-            args.file, assume_yes=True,
-            install_dependencies=not args.no_deps,
-            run_installer=not args.no_run_installer,
-            interactive=args.interactive, do_preinstall=args.preinstall,
-            launch=not args.no_launch, timeout=args.timeout,
-        )
+        try:
+            outcome = service.install(args.file, assume_yes=True,
+                                      expected_sha=exc.plan["sha256"], **options)
+        except InstallError as exc:
+            print("安装失败: %s" % exc, file=sys.stderr)
+            return 1
     except InstallError as exc:
         print("安装失败: %s" % exc, file=sys.stderr)
         return 1
@@ -91,6 +112,8 @@ def cmd_install(args, service: InstallerService) -> int:
     else:
         if outcome.status == "already-installed":
             print("已安装: %s (%s)" % (outcome.name, outcome.appid))
+        elif outcome.status == "prepared":
+            print("已准备 Wine 前缀: %s" % outcome.container_path)
         else:
             print("完成: %s (%s)" % (outcome.name, outcome.appid))
             print("入口  : %s" % (outcome.entry or "未定位"))
@@ -152,7 +175,7 @@ def cmd_doctor(args, service: InstallerService) -> int:
     else:
         for key in ("wine", "winetricks", "rea", "node", "npm", "display"):
             print("%-10s: %s" % (key, report.get(key) or "未检测到"))
-        print("%-10s: %s" % ("PyQt5", "可用" if report.get("pyqt5") else "未安装"))
+        print("%-10s: %s" % ("GUI", _native_gui() or "未找到"))
         print("%-10s: %.1f GB" % ("磁盘剩余", report.get("disk_free_gb", 0)))
         print("%-10s: %s" % ("数据目录", report["paths"]["root"]))
     return 0 if report.get("ok") else 1
@@ -173,8 +196,20 @@ def cmd_key(args, service: InstallerService) -> int:
     return 0
 
 
-def cmd_mime(args, service: InstallerService) -> int:
-    path = desktop.register_mime(service.paths)
+def _native_gui() -> str:
+    override = os.environ.get("EXEHARBOR_GUI")
+    if override:
+        return override
+    source = Path(__file__).resolve().parents[2] / "build" / "exeharbor"
+    return shutil.which("exeharbor") or (str(source) if source.is_file() else "")
+
+
+def cmd_mime(args) -> int:
+    gui = args.gui or _native_gui()
+    if not gui or not os.access(gui, os.X_OK) or not Path(gui).is_file():
+        print("找不到 ExeHarbor 桌面程序，请先用 CMake 构建。", file=sys.stderr)
+        return 2
+    path = desktop.register_mime(Paths.default(), str(Path(gui).resolve()))
     print("已注册 .exe 处理器: %s" % path)
     print("如未立即生效，注销重新登录或执行 update-desktop-database。")
     return 0
@@ -190,15 +225,21 @@ def cmd_open(args, service: InstallerService) -> int:
     return 0
 
 
-def cmd_gui(args, service: InstallerService) -> int:
-    try:
-        from .gui.app import run_gui
-    except Exception as exc:
-        print("GUI 不可用: %s" % exc, file=sys.stderr)
-        print("请安装 PyQt5（Debian/Ubuntu: sudo apt install python3-pyqt5），"
-              "或使用命令行子命令。", file=sys.stderr)
+def cmd_gui(args) -> int:
+    gui = _native_gui()
+    if not gui:
+        print("找不到 ExeHarbor 桌面程序，请先用 CMake 构建。", file=sys.stderr)
         return 2
-    return run_gui(install_path=args.file)
+    env = dict(os.environ)
+    entry = os.path.abspath(sys.argv[0])
+    if os.access(entry, os.X_OK):
+        env.setdefault("EXEHARBOR_BACKEND", entry)
+    file = getattr(args, "file", None)
+    try:
+        return subprocess.call([gui] + (["--", file] if file else []), env=env)
+    except OSError as exc:
+        print("无法启动 ExeHarbor: %s" % exc, file=sys.stderr)
+        return 2
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -216,9 +257,14 @@ def build_parser() -> argparse.ArgumentParser:
     analyze.add_argument("--no-rea", action="store_true", help="跳过 REA，仅用本地规则")
     analyze.set_defaults(func=cmd_analyze)
 
+    prepare = sub.add_parser("prepare", help="检查已安装记录并生成安装计划")
+    prepare.add_argument("file")
+    prepare.set_defaults(func=cmd_prepare)
+
     install = sub.add_parser("install", help="分析并安装 exe")
     install.add_argument("file")
     install.add_argument("-y", "--yes", action="store_true", help="跳过交互确认")
+    install.add_argument("--expected-sha", help="指定用户已确认的安装文件 SHA-256")
     install.add_argument("--no-deps", action="store_true", help="不安装 winetricks 依赖")
     install.add_argument("--no-run-installer", action="store_true",
                          help="只建容器与计划，不运行安装程序")
@@ -244,7 +290,7 @@ def build_parser() -> argparse.ArgumentParser:
     uninstall.add_argument("--purge", action="store_true", help="同时删除该程序的容器")
     uninstall.set_defaults(func=cmd_uninstall)
 
-    doctor = sub.add_parser("doctor", help="检查 wine/winetricks/REA/PyQt5 环境")
+    doctor = sub.add_parser("doctor", help="检查 Wine、Winetricks 与 REA 环境")
     doctor.set_defaults(func=cmd_doctor)
 
     key = sub.add_parser("key", help="本机 API Key")
@@ -253,6 +299,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     mime = sub.add_parser("mime", help="注册 .exe 双击处理器")
     mime.add_argument("action", choices=("install",), nargs="?", default="install")
+    mime.add_argument("--gui", help="原生 ExeHarbor 桌面程序路径")
     mime.set_defaults(func=cmd_mime)
 
     open_cmd = sub.add_parser("open", help="打开程序容器目录")
@@ -272,13 +319,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
     if args.home:
         os.environ["EXE_MANAGER_HOME"] = args.home
+    if args.command == "gui":
+        return cmd_gui(args)
+    if args.command == "mime":
+        return cmd_mime(args)
     if not getattr(args, "command", None):
-        try:
-            from .gui.app import run_gui
-        except Exception:
-            parser.print_help()
-            return 0
-        return run_gui()
+        if _native_gui():
+            return cmd_gui(args)
+        parser.print_help()
+        return 0
 
     service = InstallerService(Paths.default())
     try:

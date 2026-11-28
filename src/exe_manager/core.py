@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import fcntl
+import json
 import os
 import shutil
+import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -84,42 +87,46 @@ def find_entry(prefix: Path, name: str) -> str:
     blocked = ("unins", "uninstall", "setup.exe", "install.exe", "update.exe",
                "vc_redist", "msiexec", "helper.exe")
     candidates: List[tuple] = []
-    roots = [drive_c / "Program Files", drive_c / "Program Files (x86)", drive_c]
-    seen = set()
-    for root in roots:
-        if not root.is_dir():
-            continue
-        for base, dirs, files in os.walk(str(root)):
-            if base.count(os.sep) - str(root).count(os.sep) > 4:
-                dirs[:] = []
+    for base, dirs, files in os.walk(str(drive_c)):
+        if base == str(drive_c):
+            dirs[:] = [part for part in dirs if part.lower() != "windows"]
+        if base.count(os.sep) - str(drive_c).count(os.sep) >= 6:
+            dirs[:] = []
+        for filename in files:
+            lower = filename.lower()
+            if not lower.endswith(".exe") or any(b in lower for b in blocked):
                 continue
-            for filename in files:
-                lower = filename.lower()
-                if not lower.endswith(".exe") or any(b in lower for b in blocked):
-                    continue
-                if lower.startswith("wine") or lower in ("explorer.exe",):
-                    continue
-                full = os.path.join(base, filename)
-                if full in seen:
-                    continue
-                seen.add(full)
-                stem = os.path.splitext(lower)[0]
-                score = 0
-                if stem == target:
-                    score += 5
-                elif target and target in stem:
-                    score += 3
-                if target and target in base.lower():
-                    score += 2
-                if "program files" in base.lower():
-                    score += 2
-                candidates.append((score, full))
+            if lower.startswith("wine") or lower == "explorer.exe":
+                continue
+            full = os.path.join(base, filename)
+            if os.path.islink(full) or not os.path.isfile(full):
+                continue
+            stem = os.path.splitext(lower)[0]
+            score = 0
+            if stem == target:
+                score += 5
+            elif target and target in stem:
+                score += 3
+            if target and target in base.lower():
+                score += 2
+            if "program files" in base.lower():
+                score += 2
+            candidates.append((score, full))
     if not candidates:
         return ""
-    candidates.sort(key=lambda item: item[0], reverse=True)
-    if candidates[0][0] <= 0:
-        return ""
-    return candidates[0][1]
+    return min(candidates, key=lambda item: (-item[0], item[1]))[1]
+
+
+def _entry_is_in_prefix(prefix: Path, entry: str) -> bool:
+    if not entry:
+        return False
+    path = Path(entry)
+    try:
+        relative = path.resolve().relative_to((prefix / "drive_c").resolve())
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return (bool(relative.parts) and relative.parts[0].lower() != "windows"
+            and path.is_file())
 
 
 class InstallerService:
@@ -138,7 +145,7 @@ class InstallerService:
             raise InstallError("文件不存在: %s" % path)
         sha = sha256_file(path)
 
-        app = self.db.get_app_by_sha(sha)
+        app = self._installed_app(sha)
         if app:
             return Prepared(sha, app["appid"], app["name"], {}, None, "installed",
                             installed_app=dict(app))
@@ -174,6 +181,7 @@ class InstallerService:
                     "size": analysis.size,
                     "source_exe": path,
                 })
+                self.db.save_plan(binary_id, analysis.windows_version, analysis.arch, plan)
                 return Prepared(sha, analysis.appid, analysis.name, plan,
                                 binary_id, "key_hash", analysis=analysis)
 
@@ -187,109 +195,120 @@ class InstallerService:
     def install(self, path: str, assume_yes: bool = False,
                 install_dependencies: bool = True, run_installer: bool = True,
                 interactive: bool = False, do_preinstall: bool = False,
-                launch: bool = True, timeout: int = 1800) -> InstallOutcome:
+                launch: bool = True, timeout: int = 1800,
+                expected_sha: Optional[str] = None) -> InstallOutcome:
         prepared = self.prepare(path)
-        if prepared.hit == "installed" and prepared.installed_app:
-            app = prepared.installed_app
-            launched = self._launch_app(app) if launch else False
-            return InstallOutcome(
-                status="already-installed", appid=str(app["appid"]),
-                name=str(app["name"]), plan={}, entry=str(app["entry"] or ""),
-                desktop_file=str(app["desktop_file"] or ""),
-                container_path=self._container_path_for(app),
-                launched=launched,
-            )
-
+        if expected_sha is not None and expected_sha != prepared.sha256:
+            raise InstallError("安装文件在分析后已发生变化，请关闭向导并重新打开。")
         plan = prepared.plan
         plan_digest = fingerprint.plan_hash(plan)
-        token = security.issue_approval(self.paths, plan_digest)
-        if not assume_yes:
+        if not assume_yes and prepared.hit != "installed":
+            token = security.issue_approval(self.paths, plan_digest)
             raise ApprovalRequired(plan, token, plan_digest)
+
+        lock_dir = self.paths.root / "locks"
+        lock_dir.mkdir(exist_ok=True)
+        with (lock_dir / prepared.sha256).open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise InstallError("此安装文件正在另一个窗口中处理，请等待它完成。") from exc
+            app = self._installed_app(prepared.sha256)
+            if app:
+                if launch:
+                    self.run_app(str(app["appid"]))
+                return InstallOutcome(
+                    status="already-installed", appid=str(app["appid"]),
+                    name=str(app["name"]), plan={}, entry=str(app["entry"]),
+                    desktop_file=str(app["desktop_file"] or ""),
+                    container_path=self._container_path_for(app), launched=launch,
+                )
+            if prepared.hit == "installed":
+                raise InstallError("已安装状态发生变化，请重新打开安装向导。")
+            return self._install_prepared(prepared, plan_digest, install_dependencies,
+                                          run_installer, interactive, do_preinstall,
+                                          launch, timeout)
+
+    def _install_prepared(self, prepared, plan_digest, install_dependencies,
+                          run_installer, interactive, do_preinstall, launch, timeout):
+        plan = prepared.plan
+        if plan.get("needs_extraction"):
+            raise InstallError("请先解压压缩包，再打开其中的 Windows 安装程序。")
+
+        path = str(plan["source_exe"])
+        installer = str(plan.get("installer") or "none")
+        kind = str(plan.get("kind") or "executable")
+        arch = str(plan.get("arch") or "unknown")
+        if arch == "unknown":
+            arch = "x64"
+        if arch not in ("x86", "x64"):
+            raise InstallError("当前 Wine 安装流程尚未支持此架构: %s" % arch)
+        win_version = str(plan.get("win_version") or "win10")
+        args = deps.runtime_command(plan, path)
+        portable = kind == "executable" and installer in ("none", "pyinstaller")
+        if not portable and run_installer and not args and not interactive:
+            raise InstallError("没有已知的静默安装参数，请使用 --interactive 运行安装界面。")
+
+        token = security.issue_approval(self.paths, plan_digest)
         if not security.verify_approval(self.paths, token, plan_digest):
             raise InstallError("放行令牌校验失败")
         self.db.audit("approve", prepared.appid, {"plan_hash": plan_digest})
 
         notes: List[str] = []
         preinstall_result = None
-        if do_preinstall and plan.get("kind") != "archive":
-            result = preinstall.preinstall(
-                path, str(plan.get("installer") or ""),
-                str(plan.get("silent_args") or ""), self.paths,
-                timeout=min(timeout, 900), arch=str(plan.get("arch") or "x64"),
-                win_version=str(plan.get("win_version") or "win10"),
-            )
-            preinstall_result = {
-                "status": result.status, "exit_code": result.exit_code,
-                "duration_ms": result.duration_ms, "diff": result.diff,
-            }
-            self.db.save_preinstall(prepared.binary_id or 0, None, result.diff,
-                                    result.exit_code, result.duration_ms,
-                                    result.status)
-            self.db.audit("preinstall", prepared.appid, preinstall_result)
-            if result.status in ("failed", "timeout"):
-                notes.append("预安装未成功（%s），继续按计划安装" % result.status)
+        if do_preinstall and run_installer and not portable:
+            if args:
+                preinstall_result = self._preinstall(
+                    prepared, path, installer, args, arch, win_version,
+                    install_dependencies, min(timeout, 900))
+            else:
+                notes.append("此安装器没有已知的静默参数，已直接使用交互安装。")
 
-        if plan.get("needs_extraction"):
-            raise InstallError("压缩/自解压包在 v0 中未自动展开，请先解压后选择内部 exe")
-
-        container = self.containers.ensure(
-            prepared.appid, str(plan.get("win_version") or "win10"),
-            str(plan.get("arch") or "x64"), reason="install")
+        if sha256_file(path) != prepared.sha256:
+            raise InstallError("安装文件在确认后已发生变化，请重新打开安装向导。")
+        prefix_existed = self.containers.prefix_path(prepared.appid, win_version, arch).exists()
+        try:
+            container = self.containers.ensure(
+                prepared.appid, win_version, arch, reason="install")
+        except (ContainerError, OSError) as exc:
+            raise InstallError(str(exc)) from exc
         self.db.audit("container.ensure", prepared.appid, {
             "container_id": container.id, "path": str(container.path),
             "created": container.created,
         })
 
-        deps_result = None
-        if install_dependencies:
-            try:
-                deps_result = deps.install(self.containers, container, plan,
-                                           timeout=timeout)
-                self.db.audit("deps.install", prepared.appid,
-                              {"verbs": deps_result.get("verbs", [])})
-            except Exception as exc:
-                self.db.audit("deps.install", prepared.appid,
-                              {"error": str(exc)}, result="failed")
-                raise InstallError("依赖安装失败: %s" % exc)
+        try:
+            deps_result = self._install_dependencies(container, prepared, timeout) \
+                if install_dependencies else None
+            if portable:
+                entry = self._install_portable(container, Path(path), prepared.name)
+            elif run_installer:
+                self._run_installer(container, path, args, timeout, installer)
+                entry = find_entry(container.path, prepared.name)
+            else:
+                return InstallOutcome("prepared", prepared.appid, prepared.name, plan,
+                                      container_path=str(container.path), deps_result=deps_result)
 
-        entry = ""
-        installer = str(plan.get("installer") or "none")
-        kind = str(plan.get("kind") or "executable")
-        silent_args = str(plan.get("silent_args") or "")
+            if not _entry_is_in_prefix(container.path, entry):
+                raise InstallError("未在 Wine 前缀中找到可启动的程序，请检查安装输出后重试。")
+        except (InstallError, OSError) as exc:
+            if not prefix_existed and container.created:
+                self.containers.kill(container)
+                try:
+                    shutil.rmtree(str(container.path))
+                except OSError as cleanup_error:
+                    self.db.set_container_status(container.id, "error")
+                    self.db.audit("container.cleanup", prepared.appid,
+                                  {"error": str(cleanup_error)}, result="failed")
+                else:
+                    self.db.delete_container(container.id)
+            if isinstance(exc, InstallError):
+                raise
+            raise InstallError(str(exc)) from exc
 
-        if kind == "executable" and installer in ("none", "pyinstaller"):
-            entry = self._install_portable(container, Path(path), prepared.name)
-        elif run_installer and silent_args:
-            argv = deps.runtime_command(plan, path)
-            try:
-                completed = self.containers.run_exe(
-                    container, path, args=argv, timeout=timeout,
-                    installer=installer)
-                if completed.returncode != 0:
-                    notes.append("安装程序退出码 %d" % completed.returncode)
-            except Exception as exc:
-                notes.append("安装程序执行异常: %s" % exc)
-            entry = find_entry(container.path, prepared.name)
-        elif run_installer and interactive:
-            try:
-                self.containers.run_exe(container, path, timeout=timeout,
-                                        installer=installer)
-            except Exception as exc:
-                notes.append("交互安装结束异常: %s" % exc)
-            entry = find_entry(container.path, prepared.name)
-        else:
-            notes.append("未检测到静默参数，安装程序未自动运行；稍后可手动运行")
-
-        if not entry:
-            entry = find_entry(container.path, prepared.name)
-        if not entry and kind != "executable":
-            notes.append("未定位到已安装程序的主 exe，可手动运行后补充")
-
-        desktop_file = ""
-        if entry:
-            desktop_file = str(desktop.create_app_entry(
-                self.paths, prepared.appid, prepared.name))
-        install_dir = os.path.dirname(entry) if entry else ""
+        desktop_file = str(desktop.create_app_entry(
+            self.paths, prepared.appid, prepared.name))
+        install_dir = os.path.dirname(entry)
 
         self.db.add_app(prepared.appid, prepared.name, prepared.sha256,
                         container.id, install_dir, entry, desktop_file, path)
@@ -299,18 +318,78 @@ class InstallerService:
         })
 
         if prepared.analysis is not None and prepared.binary_id:
-            self._record_prototype(prepared, plan, bool(entry))
+            self._record_prototype(prepared, plan, True)
 
         launched = False
-        if launch and entry:
-            launched = self._launch(container, entry)
+        if launch:
+            try:
+                self._launch(container, entry)
+                launched = True
+            except InstallError as exc:
+                notes.append(str(exc))
         return InstallOutcome(
-            status="installed" if entry else "installed-needs-entry",
+            status="installed",
             appid=prepared.appid, name=prepared.name, plan=plan, entry=entry,
             desktop_file=desktop_file, container_path=str(container.path),
             launched=launched, notes=notes,
             preinstall_result=preinstall_result, deps_result=deps_result,
         )
+
+    def _install_dependencies(self, container, prepared, timeout):
+        try:
+            result = deps.install(self.containers, container, prepared.plan, timeout=timeout)
+        except (deps.DependencyError, ContainerError, OSError, subprocess.TimeoutExpired) as exc:
+            self.db.audit("deps.install", prepared.appid, {"error": str(exc)}, result="failed")
+            raise InstallError("依赖安装失败: %s" % exc) from exc
+        self.db.audit("deps.install", prepared.appid, {"verbs": result["verbs"]})
+        return result
+
+    def _preinstall(self, prepared, path, installer, args, arch, win_version,
+                    install_dependencies, timeout):
+        try:
+            verbs = deps.winetricks_verbs(prepared.plan) if install_dependencies else []
+        except deps.DependencyError as exc:
+            raise InstallError(str(exc)) from exc
+        environment = fingerprint.digest_json({
+            "version": 1, "wine": self.containers.wine_version,
+            "win_version": win_version, "arch": arch, "verbs": verbs,
+            "installer": installer, "args": args,
+        })
+        cached = self.db.get_preinstall(prepared.binary_id)
+        if cached and cached["result"] == "ok":
+            diff = json.loads(cached["diff_json"] or "{}")
+            if self.containers.wine_version and diff.pop("environment", None) == environment:
+                self.db.audit("preinstall.cache", prepared.appid)
+                return {"status": "reused", "exit_code": cached["exit_code"], "diff": diff}
+
+        result = preinstall.preinstall(path, installer, args, self.containers,
+                                       arch, win_version, verbs, timeout=timeout)
+        self.db.save_preinstall(prepared.binary_id, None, dict(result.diff, environment=environment),
+                                result.exit_code, result.duration_ms, result.status,
+                                result.runtime_dlls)
+        report = {
+            "status": result.status, "exit_code": result.exit_code,
+            "duration_ms": result.duration_ms, "diff": result.diff,
+            "runtime_dlls": result.runtime_dlls,
+        }
+        self.db.audit("preinstall", prepared.appid, report, result=result.status)
+        if result.status != "ok":
+            raise InstallError("预安装失败（%s，退出码 %s）。\n%s" %
+                               (result.status, result.exit_code, result.log_tail.strip()))
+        return report
+
+    def _run_installer(self, container, path, args, timeout, installer):
+        try:
+            result = self.containers.run_exe(container, path, args=args,
+                                             timeout=timeout, installer=installer)
+        except subprocess.TimeoutExpired as exc:
+            self.containers.kill(container)
+            raise InstallError("安装程序超过 %s 秒未完成，请重试。" % timeout) from exc
+        except OSError as exc:
+            raise InstallError("无法运行安装程序: %s" % exc) from exc
+        if result.returncode:
+            raise InstallError("安装程序退出码 %d。\n%s" %
+                               (result.returncode, (result.stderr or result.stdout).strip()[-1000:]))
 
     def _install_portable(self, container: ContainerInfo, source: Path,
                           name: str) -> str:
@@ -341,13 +420,15 @@ class InstallerService:
         except Exception:
             pass
 
-    def _launch(self, container: ContainerInfo, entry: str) -> bool:
+    def _launch(self, container: ContainerInfo, entry: str) -> None:
+        if not _entry_is_in_prefix(container.path, entry):
+            raise InstallError("程序入口已丢失或无效，请重新安装。")
         try:
             self.containers.launch(container.path, container.arch, entry)
-            self.db.audit("app.launch", entry)
-            return True
-        except Exception:
-            return False
+        except (ContainerError, OSError) as exc:
+            self.db.audit("app.launch", entry, {"error": str(exc)}, result="failed")
+            raise InstallError("启动失败: %s" % exc) from exc
+        self.db.audit("app.launch", entry)
 
     def _container_path_for(self, app) -> str:
         if not app["container_id"]:
@@ -355,18 +436,14 @@ class InstallerService:
         row = self.db.get_container_by_id(int(app["container_id"]))
         return str(row["path"]) if row else ""
 
-    def _launch_app(self, app) -> bool:
-        if not app["entry"] or not app["container_id"]:
-            return False
+    def _installed_app(self, sha: str):
+        app = self.db.get_app_by_sha(sha)
+        if not app or not app["entry"] or not app["container_id"]:
+            return None
         container = self.db.get_container_by_id(int(app["container_id"]))
-        if not container:
-            return False
-        return self._launch(
-            ContainerInfo(int(container["id"]), container["appid"],
-                          container["win_version"], container["arch"],
-                          Path(container["path"]), container["status"]),
-            str(app["entry"]),
-        )
+        if container and _entry_is_in_prefix(Path(container["path"]), str(app["entry"])):
+            return app
+        return None
 
     # ---------- 管理 ----------
 
@@ -443,11 +520,6 @@ class InstallerService:
         checks["rea"] = rea.find_rea() or ""
         checks["rea_version"] = rea.version() if checks["rea"] else ""
         checks["display"] = os.environ.get("DISPLAY", "")
-        try:
-            import PyQt5  # noqa: F401
-            checks["pyqt5"] = True
-        except Exception:
-            checks["pyqt5"] = False
         try:
             usage = shutil.disk_usage(str(self.paths.root))
             checks["disk_free_gb"] = round(usage.free / (1024 ** 3), 1)

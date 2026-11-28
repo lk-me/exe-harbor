@@ -1,8 +1,10 @@
 # ExeHarbor
 
+**简体中文** · [English](README.en.md)
+
 面向 Debian 的 Windows 程序安装与管理工具。ExeHarbor 分析 `.exe` 和 `.msi`，生成依赖计划，并通过每个应用独立的 Wine 前缀安装和启动程序。
 
-当前版本为 **v0.1.0（开发原型）**，已提供命令行和 PyQt5 界面。当前优先验证从双击 `.exe` 到安装可启动的流程，实际兼容性取决于目标程序、Wine 和运行库。
+当前版本为 **v0.1.0（开发原型）**，已提供命令行和原生 C++ Qt Widgets 界面。当前优先验证从双击 `.exe` 到安装可启动的流程，实际兼容性取决于目标程序、Wine 和运行库。
 
 ## 当前功能
 
@@ -10,13 +12,44 @@
 - 用 SQLite 保存分析结果和安装计划。同一文件可以按 SHA-256 查找已安装记录或复用已有计划。
 - 按 `(appid, Windows 版本, 架构)` 创建或复用 Wine 前缀，支持通过 Winetricks 安装检测到的依赖。
 - 从命令行或图形界面安装、启动、打开应用目录和卸载。定位到主程序后生成桌面入口。
-- 可选用临时 Wine 前缀进行预安装，记录 `drive_c` 中新增、删除的文件路径。当前需要安装器有静默参数。
+- 图形向导会为有静默参数的安装器默认启用预安装，记录文件变更、发生变化的注册表文件和实际加载的 DLL。
 
-压缩包需要先手动解压，再选择内部安装器。REA 与本地 AI 的自动部署、完整的预安装验证、远程后端和 deb 打包仍在路线图中。
+压缩包需要先手动解压，再选择内部安装器。REA 与本地 AI 的自动部署、远程后端和 deb 打包仍在路线图中。
+
+已在 Debian 13、Dolphin、Qt 6.8 和 Wine 10.0 上验证 32 位 NSIS 安装器的双击安装、再次启动和快捷方式。本机规则分析用于这次测试。 [复现步骤与测试样例](tests/README.md)
+
+## 架构
+
+```mermaid
+flowchart LR
+    File["双击 .exe / .msi"] --> MIME["用户级 MIME 关联"]
+    MIME --> Qt["C++ Qt Widgets 安装向导"]
+    Qt --> Service["安装服务（Python CLI / JSON）"]
+    CLI["exe-manager CLI"] --> Service
+    Service --> Analysis["PE 分析与依赖计划"]
+    Analysis -.-> REA["可选 REA"]
+    Service --> DB[("SQLite<br/>分析、计划、指纹、应用")]
+    Service --> Trial["临时 Wine 前缀试装"]
+    Service --> Prefix["应用专用 Wine 前缀"]
+    Prefix --> Wine["Wine 启动 Windows 程序"]
+    Service --> Shortcut["应用菜单和桌面快捷方式"]
+    Shortcut --> Service
+```
+
+| 模块 | 职责 |
+| --- | --- |
+| 桌面入口与 CLI | 用户级 MIME 关联把文件路径交给 C++ Qt 向导。向导通过 QProcess 调用 Python CLI 的 JSON 接口。 |
+| 安装服务与分析 | 先查已装记录和 SHA-256 缓存，再做规则分析和可选的 REA 分析。用户确认后才执行安装。 |
+| Wine 执行与证据 | 静默试装使用临时前缀，正式安装使用应用专用前缀。试装记录与安装环境关联。 |
+| SQLite 与快捷方式 | 保存分析和安装状态，已安装程序可从同一安装文件或快捷方式再次启动。 |
+
+Wine 前缀为每个应用保存独立的 Windows 文件和配置，进程仍以当前用户权限运行。
+
+设计中的本机 AI 服务与远程后端共用 `/v1` 接口。远程后端将提供分析、试装、指纹查询和依赖制品分发，deb 打包则从选中应用的前缀快照构建。 [v2.8 架构文档](docs/00-框架架构.md) · [远程服务端设计](docs/06-远程服务端设计.md)
 
 ## 快速开始
 
-纯规则分析需要 Python 3.7 或更新版本。安装和启动 Windows 程序需要 Wine，以及与目标程序位数匹配的运行环境。依赖安装按需使用 Winetricks。图形界面需要可导入 PyQt5 的 Python 和桌面会话。
+纯规则分析需要 Python 3.7 或更新版本。安装和启动 Windows 程序需要 Wine，以及与目标程序位数匹配的运行环境。依赖安装按需使用 Winetricks。构建图形界面需要 C++17 编译器、CMake 和 Qt Widgets 开发包。
 
 ### 从源码运行
 
@@ -31,22 +64,27 @@ cd exe-harbor
 
 ```bash
 ./scripts/exe-manager analyze --no-rea "/path/to/setup.exe"
-./scripts/exe-manager install "/path/to/setup.exe"
+./scripts/exe-manager install --preinstall "/path/to/setup.exe"
 ./scripts/exe-manager list
 ```
 
-若安装器没有已识别的静默参数，可以在首次安装时加上 `--interactive` 运行其安装界面。试装选项为 `--preinstall`。
+若安装器没有已识别的静默参数，可以去掉 `--preinstall`，改用 `--interactive` 打开其安装界面。
 
 ### 使用图形界面
 
-在 Debian 上可以通过系统包 `python3-pyqt5` 安装 PyQt5。启动管理器后可选择文件，或直接把文件路径传给 `gui`。
+在 Debian 13 上安装构建依赖并用 CMake 构建。启动管理器后可选择安装文件，也可以直接传入路径。
 
 ```bash
-./scripts/exe-manager gui
-./scripts/exe-manager gui "/path/to/setup.exe"
+sudo apt install build-essential cmake qt6-base-dev python3
+cmake -S . -B build
+cmake --build build
+./build/exeharbor
+./build/exeharbor "/path/to/setup.exe"
 ```
 
-桌面上的双击关联由用户主动注册。可在管理器的**工具 → 注册 .exe 双击处理器**中启用，或执行 `./scripts/exe-manager mime install`。注册会修改当前用户对相关文件类型的默认打开方式。
+桌面上的双击关联由用户主动注册。可在管理器的**工具 → 注册 .exe 双击处理器**中启用，或执行 `./build/exeharbor --register-mime`。注册会修改当前用户对相关文件类型的默认打开方式。
+
+如果 KDE Dolphin 显示「执行」确认，点击后会进入 ExeHarbor 向导，再由你确认安装。也可以右键选择「打开方式 → ExeHarbor」。
 
 项目对外名称为 ExeHarbor，Python 包和命令仍使用现有的 `exe_manager` 和 `exe-manager`。想将命令装入 Python 环境，也可在仓库根目录运行 `python3 -m pip install .`。
 
@@ -63,7 +101,7 @@ cd exe-harbor
 
 | 文档 | 内容 |
 | --- | --- |
-| [框架架构](docs/00-框架架构.md) | 当前 v2.7 总纲、需求、组件、安装流程和容器策略 |
+| [框架架构](docs/00-框架架构.md) | 当前 v2.8 总纲、需求、组件、安装流程和容器策略 |
 | [远程服务端设计](docs/06-远程服务端设计.md) | 后续服务端和 `/v1` 接口设计 |
 | [测试与验收清单](docs/05-测试与验收清单.md) | 环境矩阵、安装与管理回归、P0 验收门槛 |
 | [变更记录](docs/变更记录.md) | 设计和实施记录 |
@@ -74,4 +112,4 @@ cd exe-harbor
 
 ## 反馈
 
-可在 GitHub Issues 提交问题，附上 Debian 版本、Wine 版本、触发问题的命令或操作步骤，以及脱敏后的报错。 [项目 Issues](https://github.com/lk-me/exe-harbor/issues)
+可在 GitHub Issues 提交问题，附上 Debian 版本、Wine 版本、复现步骤和脱敏后的报错。 [项目 Issues](https://github.com/lk-me/exe-harbor/issues)

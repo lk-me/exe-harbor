@@ -10,10 +10,13 @@ from pathlib import Path
 from typing import List, Optional
 
 HANDLED_MIMES = (
+    "application/vnd.microsoft.portable-executable",
     "application/x-ms-dos-executable",
     "application/x-msi",
     "application/x-msi-file",
 )
+
+EXEC_RESERVED = frozenset(" \t\n\"'\\><~|&;$*?#()`")
 
 
 def manager_argv() -> List[str]:
@@ -29,8 +32,21 @@ def manager_argv() -> List[str]:
     return ["exe-manager"]
 
 
+def _string_value(value: str) -> str:
+    return (value.replace("\\", "\\\\").replace("\n", "\\n")
+            .replace("\r", "\\r").replace("\t", "\\t"))
+
+
+def _exec_argument(arg: str) -> str:
+    arg = arg.replace("%", "%%")
+    if not arg or EXEC_RESERVED.intersection(arg):
+        escaped = "".join("\\" + char if char in '\\"$`' else char for char in arg)
+        arg = '"' + escaped + '"'
+    return _string_value(arg)
+
+
 def _exec_line(parts: List[str]) -> str:
-    return " ".join(shlex.quote(part) for part in parts)
+    return " ".join(_exec_argument(part) for part in parts)
 
 
 def _write_desktop(path: Path, content: str) -> Path:
@@ -43,13 +59,14 @@ def _write_desktop(path: Path, content: str) -> Path:
     return path
 
 
-def create_manager_entry(paths) -> Path:
+def create_manager_entry(paths, gui: Optional[str] = None) -> Path:
+    command = [gui] if gui else manager_argv() + ["gui"]
     content = "\n".join([
         "[Desktop Entry]",
         "Type=Application",
-        "Name=EXE Manager",
+        "Name=ExeHarbor",
         "Comment=双击 exe 一键安装与 Wine 容器管理",
-        "Exec=%s gui %%f" % _exec_line(manager_argv()),
+        "Exec=%s %%f" % _exec_line(command),
         "Terminal=false",
         "Categories=Utility;",
         "MimeType=%s;" % ";".join(HANDLED_MIMES),
@@ -64,9 +81,9 @@ def create_app_entry(paths, appid: str, name: str) -> Path:
     content = "\n".join([
         "[Desktop Entry]",
         "Type=Application",
-        "Name=%s" % name,
-        "Comment=由 EXE Manager 安装",
-        "Exec=%s run %s" % (_exec_line(manager_argv()), appid),
+        "Name=%s" % _string_value(name),
+        "Comment=由 ExeHarbor 安装",
+        "Exec=%s" % _exec_line(manager_argv() + ["run", appid]),
         "Terminal=false",
         "Icon=application-x-executable",
         "Categories=Utility;",
@@ -100,9 +117,9 @@ def remove_app_entry(paths, desktop_file: Optional[str] = None,
             pass
 
 
-def register_mime(paths) -> Path:
-    create_manager_entry(paths)
-    mime_file = paths.config.parent / "mimeapps.list"
+def register_mime(paths, gui: Optional[str] = None) -> Path:
+    create_manager_entry(paths, gui)
+    mime_file = paths.mimeapps
     parser = configparser.ConfigParser(interpolation=None, strict=False)
     parser.optionxform = str
     try:
@@ -110,11 +127,14 @@ def register_mime(paths) -> Path:
     except (OSError, configparser.Error):
         parser = configparser.ConfigParser(interpolation=None, strict=False)
         parser.optionxform = str
-    section = "Default Applications"
-    if not parser.has_section(section):
-        parser.add_section(section)
-    for mime in HANDLED_MIMES:
-        parser.set(section, mime, "exe-manager.desktop")
+    entry = "exe-manager.desktop"
+    for section in ("Default Applications", "Added Associations"):
+        if not parser.has_section(section):
+            parser.add_section(section)
+        for mime in HANDLED_MIMES:
+            previous = parser.get(section, mime, fallback="").split(";")
+            entries = [entry] + [item for item in previous if item and item != entry]
+            parser.set(section, mime, ";".join(entries) + ";")
     mime_file.parent.mkdir(parents=True, exist_ok=True)
     with open(mime_file, "w", encoding="utf-8") as handle:
         parser.write(handle)

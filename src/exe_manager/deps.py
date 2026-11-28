@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import re
 from typing import Dict, List, Optional
 
+from .analyzer import RUNTIME_RULES
 from .container import ContainerError, ContainerInfo, ContainerManager
 
-VERB_PATTERN = re.compile(r"^[a-zA-Z0-9_.+-]+$")
+ALLOWED_VERBS = frozenset({verb for _dlls, verb, _reason in RUNTIME_RULES} | {"dotnet48"})
 
 
 class DependencyError(RuntimeError):
@@ -22,7 +22,7 @@ def winetricks_verbs(plan: Dict[str, object]) -> List[str]:
         name = str(dep.get("name") or "").strip()
         if not name:
             continue
-        if not VERB_PATTERN.match(name):
+        if name not in ALLOWED_VERBS:
             raise DependencyError("依赖名不在白名单内: %s" % name)
         if name not in verbs:
             verbs.append(name)
