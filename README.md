@@ -52,6 +52,16 @@ Wine 前缀为每个应用保存独立的 Windows 文件和配置，进程仍以
 
 桌面、CLI 和自托管服务均由 C++17、Qt 6 和 CMake 构建。运行时需要 Qt Core、Widgets、Network、Sql 的 SQLite 驱动和 zlib。可选桌面集成测试使用 Python 驱动。安装和启动 Windows 程序需要 Wine 及匹配的位数支持。依赖安装按需使用 Winetricks。
 
+### Debian 13 一键部署
+
+从仓库根目录以桌面账号运行以下命令。脚本按需通过 `sudo` 安装 Qt 构建依赖和 32/64 位 Wine，将原生程序安装到 `~/.local/bin`，并为当前用户注册 `.exe` 和 `.msi` 的默认打开方式。
+
+```bash
+./scripts/deploy-debian
+```
+
+部署后可从应用菜单打开 ExeHarbor，或在文件管理器双击 EXE/MSI。首次启动在界面复制本机 Key、粘贴并校验。该命令默认使用内置分析规则，已具备 REA/Ghidra 的部署前置条件时可加 `--with-analysis`。 [部署选项](scripts/README.md)
+
 ### 从源码运行
 
 ```bash

@@ -2,6 +2,10 @@
 
 在仓库根目录执行 `cmake -S . -B build` 和 `cmake --build build`，再用 `./build/exe-manager --help` 查看原生命令。[`scripts/exe-manager`](exe-manager) 为既有源码树快捷方式提供兼容入口，直接转交给编译后的程序。
 
+[`deploy-debian`](deploy-debian) 为 Debian 13 amd64 提供一键部署。从仓库根目录使用桌面账号执行 `./scripts/deploy-debian`。缺少依赖时，脚本通过 `sudo` 安装 Qt 构建组件、32/64 位 Wine 和桌面集成工具。APT 已有 Winetricks 候选版本时一并安装。程序安装到 `~/.local/bin`，当前用户的 EXE/MSI 默认打开方式会设为 ExeHarbor。脚本会刷新桌面缓存并检查关联结果。
+
+日常部署默认使用本地规则。现有 Node.js、npm 和 JDK 满足下文要求时，可运行 `./scripts/deploy-debian --with-analysis` 一并部署 REA 和 Ghidra。
+
 [`deploy`](deploy) 是包含本机分析组件的部署入口。从仓库根目录执行 `./scripts/deploy "$HOME/.local"`。它将 CMake 构建放在退出即清理的临时目录，先通过 `setup-analysis` 部署并校验组件，再执行 CMake 安装。可在安装前缀之后追加 CMake 配置参数。
 
 当前固定 REA 6.10.1 和 Ghidra 12.2。部署前需已有兼容的 Node.js 与 npm、64 位 JDK 25 或更新版本，以及用于自动下载和解包的 `curl`、`unzip`。现有 Ghidra 目录可以通过 `GHIDRA_INSTALL_DIR` 复用。设置 `EXEHARBOR_GHIDRA_ARCHIVE` 可使用已下载的 Ghidra 官方发布包。部署后，原生后端在当前用户的数据目录下自动发现已安装的分析组件。 [REA 安装要求](https://github.com/morluto/rea/blob/main/docs/getting-started/installation.md) · [Ghidra 12.2 发布页](https://github.com/NationalSecurityAgency/ghidra/releases/tag/Ghidra_12.2_build)

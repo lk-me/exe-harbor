@@ -52,6 +52,16 @@ The self-hosted backend provides feature analysis, controlled trials, fingerprin
 
 Build the desktop app, CLI, and self-hosted service with C++17, Qt 6, and CMake. They use Qt Core, Widgets, Network, the Qt SQLite driver, and zlib. The optional desktop integration tests use Python drivers. Installing or launching Windows programs needs Wine and architecture support for the target. Winetricks runs when a plan requests a supported dependency.
 
+### One-command setup on Debian 13
+
+Run the following from the repository root as your desktop user. The script uses `sudo` when Debian packages need to be installed. It builds the native binaries, installs them under `~/.local/bin`, and registers ExeHarbor as the current user's default handler for `.exe` and `.msi`.
+
+```bash
+./scripts/deploy-debian
+```
+
+Open ExeHarbor from the app menu or double-click an EXE or MSI in your file manager. On first launch, copy the local key from the dialog, paste it into the field, and verify it. The default setup uses the built-in analysis rules. Add `--with-analysis` if the REA and Ghidra prerequisites are available. [Deployment options](scripts/README.md)
+
 ### Run from source
 
 ```bash
