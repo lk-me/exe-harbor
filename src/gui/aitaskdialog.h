@@ -17,6 +17,7 @@ class AiTaskDialog final : public QDialog
 public:
     AiTaskDialog(const QString &file, const QString &backend, QWidget *parent);
     bool useRules() const { return useBuiltinRules; }
+    bool needsInteractiveInstaller() const { return interactiveInstaller; }
 
     void reject() override;
 
@@ -38,9 +39,9 @@ private:
     QComboBox *provider;
     QLineEdit *model;
     QLineEdit *key;
-    QLineEdit *windowTitle;
     QCheckBox *allowSummary;
     QCheckBox *rememberProfile;
+    QCheckBox *requireLogin;
     QPlainTextEdit *conversation;
     QPushButton *submit;
     QPushButton *cancel;
@@ -48,7 +49,7 @@ private:
     QPushButton *exportDialogue;
     QJsonObject modelProfile;
     bool useBuiltinRules = false;
-    bool waitingForWindow = false;
+    bool interactiveInstaller = false;
     bool terminal = false;
     bool auditWarning = false;
 };

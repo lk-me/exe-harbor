@@ -1,6 +1,7 @@
 #include "remote.h"
 #include "lifecycle.h"
 #include "network.h"
+#include "readiness.h"
 #include "wineruntime.h"
 
 #include <QCoreApplication>
@@ -68,12 +69,14 @@ QJsonObject summary(const QJsonObject &plan)
     return {{"installer",plan["installer"]},{"framework",plan["framework"]},{"dependencies",jsonArray(result)}};
 }
 
-QJsonObject spec(const QJsonObject &request)
+QJsonObject spec(const QJsonObject &request,bool allowPortable=false)
 {
     if (request.size()!=4)
         throw Error("invalid_trial",400);
     hashValue(request,"sha256");
     environmentHash(request["environment"].toObject());
+    if (allowPortable && (request["installer"]=="none" || request["installer"]=="pyinstaller") && request["args"]==QJsonArray{})
+        return request;
     const auto arguments = silentArguments(value(request,"installer"));
     if (arguments.isEmpty() || request["args"] != jsonArray(arguments.split(' ',Qt::SkipEmptyParts)))
         throw Error("unsupported_silent_profile",400);
@@ -278,6 +281,14 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
         if (QFileInfo(shared).isDir() && containedPath(QFileInfo(shared).canonicalFilePath(),runtime))
             args << "--ro-bind" << shared << mount+"/share/wine";
         args << "--setenv" << "EXEHARBOR_TRIAL_WINE" << "1";
+    }
+    if (detectsWindow(window)) {
+        for (const auto *arch : {"x86","x64"}) {
+            const auto probe=windowProbePath(QString::fromLatin1(arch));
+            if (probe.isEmpty())
+                throw Error(QStringLiteral("安装缺少 Windows 窗口探针。"));
+            args << "--ro-bind" << probe << "/opt/probes/"+QFileInfo(probe).fileName();
+        }
     }
     args << "/opt/exe-manager" << "_trial-worker" << "--" << target << compact(request) << "/opt/harbor-xvfb";
     if (!window.isEmpty())
@@ -774,7 +785,7 @@ QJsonObject runLocalModelTrial(const QString &file, const QJsonObject &plan, con
         {"args",jsonArray(installerArguments(plan))},{"environment",QJsonObject{
             {"arch",arch=="unknown"?QStringLiteral("x64"):arch},{"win_version",plan["win_version"]},{"wine",wine}}}};
     try {
-        return sandbox(file,suffix,spec(request),xvfb,expectedWindow,runtimeVerbs(plan));
+        return sandbox(file,suffix,spec(request,true),xvfb,expectedWindow,runtimeVerbs(plan));
     } catch (const Error &error) {
         throw Error(QStringLiteral("无法运行隔离试装。%1").arg(QString::fromUtf8(error.what())));
     }
@@ -783,7 +794,7 @@ QJsonObject runLocalModelTrial(const QString &file, const QJsonObject &plan, con
 QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requested, const QString &xvfb,
                            const QString &expectedWindow, const QStringList &verbs)
 {
-    const auto trial=spec(requested);
+    const auto trial=spec(requested,!expectedWindow.isEmpty());
     const auto env=trial["environment"].toObject();
     const Paths paths=Paths::under("/work/state");
     paths.ensure();
@@ -791,8 +802,10 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
     auto analysis=analyze(paths,installer,false).plan;
     const bool wow64=!expectedWindow.isEmpty() && analysis["installer"]=="nsis"
         && analysis["arch"]=="x86" && env["arch"]=="x64";
+    const bool portable=!expectedWindow.isEmpty() && analysis["kind"]=="executable"
+        && (analysis["installer"]=="none" || analysis["installer"]=="pyinstaller");
     if (analysis["sha256"]!=trial["sha256"] || analysis["installer"]!=trial["installer"]
-            || analysis["kind"]!="installer" || (!wow64 && analysis["arch"]!="unknown" && analysis["arch"]!=env["arch"])
+            || (!portable && analysis["kind"]!="installer") || (!wow64 && analysis["arch"]!="unknown" && analysis["arch"]!=env["arch"])
             || jsonArray(installerArguments(analysis))!=trial["args"] || wineVersion()!=value(env,"wine"))
         return {{"status","failed"},{"reason","installer_or_environment_mismatch"}};
     QProcess display;
@@ -851,7 +864,8 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
         if (outcome["status"]!="ok")
             result["detail"]=value(outcome,"log_tail").right(1200);
         for (const auto *key : {"verified_entry","profile_entry","entry_sha256","reason","observed_window_titles",
-                               "missing_dlls","launch_exit_code","launch_log_tail","attempted_entry"})
+                               "missing_dlls","launch_exit_code","launch_log_tail","attempted_entry",
+                               "mode","window","windows","registry_install_records","installer_error_log"})
             if (outcome.contains(key))
                 result[key]=outcome[key];
     }

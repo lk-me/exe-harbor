@@ -10,6 +10,7 @@
 #include <QSaveFile>
 #include <QSqlError>
 #include <QSqlRecord>
+#include <QStandardPaths>
 #include <QUuid>
 #include <sys/file.h>
 
@@ -83,7 +84,8 @@ QString Paths::applications() const { return xdg("XDG_DATA_HOME", ".local/share"
 QString Paths::mimeapps() const { return xdg("XDG_CONFIG_HOME", ".config") + "/mimeapps.list"; }
 QString Paths::desktop() const
 {
-    const auto configured = xdg("XDG_DESKTOP_DIR", "Desktop");
+    const auto configured=qEnvironmentVariableIsSet("XDG_DESKTOP_DIR")?xdg("XDG_DESKTOP_DIR","Desktop"):
+                            QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
     const auto localized = QDir::home().filePath(QStringLiteral("桌面"));
     return !QFileInfo(configured).isDir() && QFileInfo(localized).isDir() ? localized : configured;
 }
@@ -97,7 +99,7 @@ void Paths::ensure() const
 QString windowsVersion(const QString &arch)
 {
     return arch == "x86" && qEnvironmentVariable("EXE_MANAGER_WIN7_X86") == "1"
-        ? QStringLiteral("win7") : qEnvironmentVariable("EXE_MANAGER_WIN_VERSION", QStringLiteral("win10"));
+        ? QStringLiteral("win7") : qEnvironmentVariable("EXE_MANAGER_WIN_VERSION", QStringLiteral("win7"));
 }
 
 void makeDirectory(const QString &path)

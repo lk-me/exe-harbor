@@ -122,11 +122,11 @@ void setupParser(QCommandLineParser &parser)
     parser.addVersionOption();
     parser.addPositionalArgument("command", "analyze, prepare, inspect-dependencies, install, list, run, uninstall, processes, terminate, stop, "
         "open, key, mime, gui, audit, export-logs, setup-analysis, doctor, analysis-provider, serve-analysis, "
-        "remote-artifact, publish-fingerprint, ai-profile, wine-runtime, task-stream, export-task");
+        "remote-artifact, publish-fingerprint, ai-profile, wine-runtime, task-stream, export-task, repair-shortcuts");
     parser.addPositionalArgument("arguments",QStringLiteral("命令的文件、应用 ID 或其他位置参数。"),"[arguments...]");
     const QStringList switches{"json","no-rea","offer-remote","no-deps","local-dependencies-stdin",
-        "no-run-installer","interactive","preinstall","no-launch","status","exact","purge","all",
-        "overwrite","for-trial","app"};
+        "no-run-installer","interactive","force-installer","preinstall","no-launch","status","exact","purge","all",
+        "overwrite","for-trial","app","verify-window"};
     for (const auto &name : switches)
         parser.addOption(QCommandLineOption(name,name));
     parser.addOption(QCommandLineOption(QStringList{"y","yes"},QStringLiteral("确认执行命令")));
@@ -347,6 +347,7 @@ int dispatch(const QCommandLineParser &parser)
         options.dependencies=!parser.isSet("no-deps");
         options.trial=parser.isSet("preinstall");
         options.interactive=parser.isSet("interactive");
+        options.forceInstaller=options.interactive && parser.isSet("force-installer");
         options.launch=!parser.isSet("no-launch");
         options.runInstaller=!parser.isSet("no-run-installer");
         options.timeout=number(parser,"timeout",1,86400);
@@ -381,6 +382,9 @@ int dispatch(const QCommandLineParser &parser)
             lines.append(QStringLiteral("%1  %2  %3").arg(value(app,"appid"),value(app,"name"),value(app,"entry")));
         }
         print(apps,json,lines.join('\n'));
+    } else if (operation=="repair-shortcuts") {
+        require(0);
+        print(QJsonObject{{"repaired",lifecycle.repairShortcuts()}},true);
     } else if (operation=="doctor") {
         require(0);
         const auto result=lifecycle.doctor();
@@ -391,6 +395,15 @@ int dispatch(const QCommandLineParser &parser)
         print(lifecycle.publishFingerprint(target,planId(parser),parser.value("expected-url")),true);
     } else if (operation=="run" || operation=="open" || operation=="processes") {
         require(1);
+        if (operation=="run" && parser.isSet("verify-window")) {
+            try {
+                print(lifecycle.verifyLaunch(target),true);
+            } catch (const Error &error) {
+                command("notify-send",{QStringLiteral("ExeHarbor 启动未通过"),QString::fromUtf8(error.what())},2000);
+                throw;
+            }
+            return 0;
+        }
         const auto result=lifecycle.manage(operation,target,parser.isSet("exact"),0,parser.isSet("app")?"app":QString{});
         if (operation=="processes")
             print(result["processes"],true);

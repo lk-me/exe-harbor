@@ -30,8 +30,9 @@ winetricks_available() {
         awk '$1 == "Candidate:" && $2 != "(none)" { found = 1 } END { exit !found }'
 }
 packages=(build-essential cmake qt6-base-dev libqt6sql6-sqlite zlib1g-dev
+          g++-mingw-w64-i686-posix g++-mingw-w64-x86-64-posix
           wine wine64 wine32:i386 desktop-file-utils shared-mime-info xdg-utils
-          bubblewrap xvfb x11-utils)
+          bubblewrap xvfb x11-utils libnotify-bin)
 missing=()
 for package in "${packages[@]}"; do
     if [[ $(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null || true) != installed ]]; then

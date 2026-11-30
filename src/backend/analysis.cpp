@@ -510,8 +510,8 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
     if (installer != "none")
         evidence.append("installer:" + installer);
     evidence.append("framework:" + runtime);
-    const bool extraction = !archive.isEmpty() || installer == "pyinstaller" || installer == "7z-sfx";
-    const QString kind = extraction ? "archive" : installer == "none" ? "executable" : "installer";
+    const bool extraction = !archive.isEmpty() || installer == "7z-sfx";
+    const QString kind = extraction ? "archive" : (installer=="none" || installer=="pyinstaller")?"executable":"installer";
     const bool manual = std::any_of(deps.begin(), deps.end(), [](const auto &entry) {
         return value(entry.toObject(), "source") == "manual";
     });

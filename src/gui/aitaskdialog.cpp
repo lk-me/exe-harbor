@@ -23,6 +23,10 @@ QString stageName(const QString &stage)
         {"analyze",QObject::tr("分析安装程序")},{"review_dependencies",QObject::tr("核对依赖")},
         {"trial",QObject::tr("隔离静默试装")},{"reuse_trial",QObject::tr("复用验证结果")},
         {"diagnose_trial",QObject::tr("分析试装失败")},
+        {"diagnose_formal",QObject::tr("分析正式安装失败")},
+        {"verify_trial",QObject::tr("验收试装日志、注册表和窗口")},
+        {"verify_formal",QObject::tr("验收正式安装")},
+        {"formal_verification",QObject::tr("核对正式安装证据")},
         {"record",QObject::tr("记录验证指纹")},{"install",QObject::tr("正式安装")},
         {"reuse_installed",QObject::tr("检查已安装程序")},
         {"formal_prefix",QObject::tr("准备正式 Wine 前缀")},{"formal_dependencies",QObject::tr("安装正式依赖")},
@@ -86,10 +90,8 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
     form->addRow(profileActions);
     allowSummary=new QCheckBox(tr("允许向 DeepSeek 发送脱敏后的分析摘要"),this);
     form->addRow(allowSummary);
-    windowTitle=new QLineEdit(this);
-    windowTitle->setAccessibleName(tr("目标窗口标题输入"));
-    windowTitle->setPlaceholderText(tr("可留空，试装前再填写"));
-    form->addRow(tr("目标登录窗口标题"),windowTitle);
+    requireLogin=new QCheckBox(tr("必须验证登录输入框"),this);
+    form->addRow(requireLogin);
     layout->addLayout(form);
 
     conversation=new QPlainTextEdit(this);
@@ -179,15 +181,7 @@ void AiTaskDialog::updateModelFields()
 
 void AiTaskDialog::acceptInput()
 {
-    if (waitingForWindow) {
-        if (windowTitle->text().trimmed().isEmpty()) {
-            windowTitle->setFocus();
-            return;
-        }
-        waitingForWindow=false;
-        windowTitle->setEnabled(false);
-        writeFrame("input",{{"ready_window",windowTitle->text().trimmed()}});
-    } else if (!planToken.isEmpty()) {
+    if (!planToken.isEmpty()) {
         writeFrame("approve",{{"plan_token",planToken}});
         planToken.clear();
         process.closeWriteChannel();
@@ -205,9 +199,9 @@ void AiTaskDialog::acceptInput()
             configuration["allow_external_summary"]=true;
         }
         process.start(backend,{"task-stream"});
-        writeFrame("start",{{"file",file},{"model",configuration},{"ready_window",windowTitle->text().trimmed()}});
+        writeFrame("start",{{"file",file},{"model",configuration},{"require_login",requireLogin->isChecked()}});
         key->clear();
-        for (auto *field : QList<QWidget *>{provider,model,key,allowSummary,windowTitle,rememberProfile,forgetKey})
+        for (auto *field : QList<QWidget *>{provider,model,key,allowSummary,requireLogin,rememberProfile,forgetKey})
             field->setEnabled(false);
     }
     submit->setEnabled(false);
@@ -285,12 +279,14 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
     } else if (type=="evidence" && stage=="trial") {
         const auto report=payload["report"].toObject();
         conversation->appendPlainText(report["window_observed"]==true
-            ?tr("试装已观察到指定窗口。") : tr("试装未观察到指定窗口。"));
+            ?tr("试装已验证应用窗口。") : tr("试装未通过窗口验证。"));
     } else if (type=="diagnosis") {
         conversation->appendPlainText(tr("试装诊断 · %1").arg(payload["message"].toString()));
         const auto action=payload["action"].toString();
         if (action=="retry_x64")
             conversation->appendPlainText(tr("AI 选择使用 64 位 Wine 前缀重新试装。"));
+        else if (action=="retry_win10")
+            conversation->appendPlainText(tr("AI 选择改用 Windows 10 兼容配置进行隔离复验。"));
         else if (action=="retry_timeout")
             conversation->appendPlainText(tr("AI 选择重新试装一次，以排除临时超时。"));
         else if (action=="confirm_window_title")
@@ -299,20 +295,13 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
             conversation->appendPlainText(tr("Wine 报告缺少 · %1").arg(dll.toString()));
         for (const auto &runtime : payload["runtime_hints"].toArray())
             conversation->appendPlainText(tr("可核对的运行库 · %1").arg(runtime.toString()));
-    } else if (type=="input_required") {
-        waitingForWindow=true;
-        windowTitle->setEnabled(true);
-        const auto titles=payload["observed_window_titles"].toArray();
-        for (const auto &title : titles)
-            conversation->appendPlainText(tr("观察到的窗口 · %1").arg(title.toString()));
-        if (titles.size()==1)
-            windowTitle->setText(titles.first().toString());
-        windowTitle->setFocus();
-        windowTitle->selectAll();
-        submit->setText(tr("提交窗口标题"));
-        submit->setEnabled(true);
-        cancel->setEnabled(true);
-        conversation->appendPlainText(payload["message"].toString());
+    } else if (type=="readiness") {
+        conversation->appendPlainText(payload["mode"]=="login"
+            ?(payload["server"]==true?tr("已验证登录界面的服务器地址输入框。"):tr("已验证登录界面的账号和密码输入框。"))
+            :tr("已验证程序主窗口。"));
+        const auto records=payload["uninstall_registry_records"].toInt();
+        conversation->appendPlainText(records>0?tr("检查到 %1 条卸载注册记录。").arg(records)
+                                             :tr("本次没有新写入卸载注册项。"));
     } else if (type=="approval_required") {
         planToken=payload["plan_token"].toString();
         const auto plan=payload["plan"].toObject();
@@ -326,7 +315,12 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
         cancel->setEnabled(true);
     } else if (type=="result") {
         const auto status=payload["status"].toString();
-        if (status=="installed" && payload["window_verified"]==true) {
+        if (status=="interactive-required") {
+            QMessageBox::information(this,tr("交互安装"),tr("此安装器需要在 Windows 安装界面完成操作。接下来将打开交互安装向导。"));
+            useBuiltinRules=true;
+            interactiveInstaller=true;
+            QDialog::reject();
+        } else if (status=="installed" && payload["window_verified"]==true) {
             auto message=tr("安装完成，已验证正式启动的目标窗口并创建桌面启动项。\n%1").arg(payload["entry"].toString());
             for (const auto &note : payload["notes"].toArray())
                 message+='\n'+note.toString();
@@ -354,10 +348,9 @@ void AiTaskDialog::reject()
 {
     if (process.state()==QProcess::NotRunning || terminal) {
         QDialog::reject();
-    } else if (waitingForWindow || !planToken.isEmpty()) {
+    } else if (!planToken.isEmpty()) {
         writeFrame("cancel");
         process.closeWriteChannel();
-        waitingForWindow=false;
         planToken.clear();
         submit->setEnabled(false);
         cancel->setEnabled(false);

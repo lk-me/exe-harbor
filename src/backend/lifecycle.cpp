@@ -1,5 +1,6 @@
 #include "lifecycle.h"
 #include "remote.h"
+#include "readiness.h"
 #include "wineruntime.h"
 
 #include <QCryptographicHash>
@@ -16,6 +17,8 @@
 #include <QTemporaryFile>
 #include <QThread>
 #include <algorithm>
+#include <memory>
+#include <optional>
 #include <unistd.h>
 
 namespace ExeHarbor {
@@ -96,6 +99,12 @@ QProcessEnvironment wineEnv(const QString &prefix, const QString &arch, bool tra
     auto env = QProcessEnvironment::systemEnvironment();
     env.insert("WINEPREFIX", prefix);
     env.insert("WINEDEBUG", trace ? "-all,+loaddll" : env.value("WINEDEBUG", "-all"));
+    auto overrides=env.value("WINEDLLOVERRIDES");
+    if (!overrides.contains("winemenubuilder",Qt::CaseInsensitive)) {
+        if (!overrides.isEmpty())
+            overrides+=';';
+        env.insert("WINEDLLOVERRIDES",overrides+"winemenubuilder.exe=");
+    }
     env.insert("WINEARCH",arch=="x86" && !wineRuntimeWow64(prefix)?QStringLiteral("win32"):QStringLiteral("win64"));
     const auto directory=wineRuntimeDirectory(prefix);
     if (!directory.isEmpty()) {
@@ -249,6 +258,18 @@ QString findEntry(const QString &prefix, const QString &name, const QMap<QString
     return entry;
 }
 
+QString portableDestination(const QString &prefix,const QJsonObject &plan,const QString &source,bool unique)
+{
+    QString directory=value(plan,"name");
+    directory.replace(QRegularExpression("[^\\p{L}\\p{N} ._-]"),"_");
+    directory=directory.trimmed();
+    if (!safeComponent(directory))
+        directory="app";
+    if (unique)
+        directory+='-'+value(plan,"sha256").left(8);
+    return prefix+"/drive_c/Program Files/"+directory+'/'+QFileInfo(source).fileName();
+}
+
 bool visibleApplicationWindow(const QString &entry, const QString &title, const QProcessEnvironment &env,
                               bool verifyPrefix, QStringList *observed = nullptr)
 {
@@ -290,10 +311,11 @@ bool visibleApplicationWindow(const QString &entry, const QString &title, const 
     return false;
 }
 
-QJsonObject observeTrialWindow(const QString &entry, const QString &title, const QProcessEnvironment &env)
+QJsonObject observeTrialWindow(const QString &entry,const QString &title,const QString &arch,const QProcessEnvironment &env)
 {
     // Windows apps under Wine can expect inherited standard error to be a file or console.
     const auto prefix=env.value("WINEPREFIX");
+    const bool automatic=detectsWindow(title);
     QTemporaryFile logFile(prefix+"/.trial-launch-XXXXXX");
     if (!logFile.open())
         return {{"reason","launch_unavailable"}};
@@ -305,24 +327,46 @@ QJsonObject observeTrialWindow(const QString &entry, const QString &title, const
     application.setStandardInputFile(QProcess::nullDevice());
     application.setStandardOutputFile(QProcess::nullDevice());
     application.setStandardErrorFile(logFile.fileName());
-    application.start(wineTool("wine",prefix),{entry});
+    application.start(wineTool("wine",prefix),{automatic?windowsEntry(prefix,entry):entry});
     if (!application.waitForStarted(5000))
         return {{"reason","launch_unavailable"}};
     QElapsedTimer wait;
     wait.start();
     bool observed = false;
     QStringList titles;
+    QJsonObject readiness;
     while (wait.elapsed()<18000 && !observed) {
-        observed=visibleApplicationWindow(entry,title,env,false,&titles);
+        if (automatic) {
+            readiness=inspectReadiness(entry,arch,env);
+            observed=(readiness["mode"]=="login" && wait.elapsed()>=1000)
+                || (title!=DetectLogin && readiness["mode"]=="main" && wait.elapsed()>=5500);
+            if (readiness["reason"]=="application_error_window")
+                break;
+        } else {
+            observed=visibleApplicationWindow(entry,title,env,false,&titles);
+        }
         if (!observed && (application.state()==QProcess::NotRunning || application.waitForFinished(200)))
             QThread::msleep(200);
     }
     const bool exited=application.state()==QProcess::NotRunning;
     const int exitCode=application.exitCode();
+    if (automatic)
+        logFile.seek(qMax<qint64>(0,logFile.size()-16384));
+    const auto startup=automatic?logFile.read(16384):QByteArray{};
     command(wineTool("wineserver",prefix),{"-k"},15000,env);
     if (!application.waitForFinished(2000) && application.state()!=QProcess::NotRunning) {
         application.kill();
         application.waitForFinished(2000);
+    }
+    if (automatic) {
+        readiness["window_observed"]=observed && !startupError(startup);
+        if (startupError(startup))
+            readiness["reason"]="launch_error_log";
+        else if (!observed && title==DetectLogin && readiness["mode"]=="main")
+            readiness["reason"]="login_controls_unverified";
+        if (readiness["window_observed"]!=true)
+            readiness["launch_log_tail"]=QString::fromUtf8(startup).trimmed().right(1200);
+        return readiness;
     }
     if (observed)
         return {{"window_observed",true}};
@@ -363,6 +407,43 @@ void verifyInstalledWindow(const Paths &paths, const QString &entry, const QStri
     }
     throw Error(QStringLiteral("正式安装后未在目标 Wine 前缀观察到「%1」。请查看审计和 launch.log。")
         .arg(title));
+}
+
+QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const QString &prefix,
+                                 const QString &arch,const QString &mode,bool reuseRunning=false)
+{
+    QTemporaryFile log(paths.logs()+"/formal-startup-XXXXXX");
+    if (!log.open())
+        throw Error(QStringLiteral("无法创建正式启动日志。"));
+    auto env=wineEnv(prefix,arch);
+    env.insert("WINEDEBUG","-all,err+module");
+    const bool alreadyVisible=reuseRunning && running(prefix,arch)
+        && !inspectReadiness(entry,arch,env)["windows"].toArray().isEmpty();
+    if (!alreadyVisible)
+        detached(paths,wineTool("wine",prefix),{windowsEntry(prefix,entry)},QFileInfo(log.fileName()).fileName(),
+                 env,QFileInfo(entry).absolutePath());
+    QElapsedTimer wait;
+    wait.start();
+    QJsonObject evidence;
+    while (wait.elapsed()<45000) {
+        evidence=inspectReadiness(entry,arch,env);
+        log.seek(qMax<qint64>(0,log.size()-16384));
+        const auto output=log.read(16384);
+        if (startupError(output) || evidence["reason"]=="application_error_window") {
+            appendLog(paths,"launch.log",output);
+            throw Error(QStringLiteral("正式启动检测到错误。请检查 launch.log。"));
+        }
+        const auto observed=value(evidence,"mode");
+        if (!observed.isEmpty() && (observed==mode || mode.isEmpty()) && (observed=="login" || wait.elapsed()>=5500)) {
+            appendLog(paths,"launch.log",output);
+            return evidence;
+        }
+        QThread::msleep(350);
+    }
+    if (evidence["reason"]=="blank_window")
+        throw Error(QStringLiteral("正式启动后应用持续白屏，安装未通过验收。"));
+    throw Error(mode=="login"?QStringLiteral("正式启动未验证登录所需的输入控件。"):
+                              QStringLiteral("正式启动未验证应用主窗口。"));
 }
 
 QJsonArray reviewDependencies(const QJsonArray &items, const QString &arch)
@@ -585,11 +666,21 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         installVerbs(paths,prefix,arch,verbs,timeout);
         const auto before = snapshot(prefix);
         const auto beforeRegistry = registry(prefix);
+        const auto beforeRecords=detectsWindow(expectedWindow)?installationRecords(prefix):QStringList{};
         if (db)
             applyDependencies(*db,paths,prefix,plan,custom,"trial",timeout);
         const auto entries = custom.isEmpty() ? QMap<QString,QString>{} : snapshot(prefix);
         trialPhase="installer_failed";
-        const auto execution = runInstaller(paths,prefix,arch,file,installer,installerArguments(plan),timeout,true);
+        const bool portable=plan["kind"]=="executable" && (installer=="none" || installer=="pyinstaller");
+        QString copied;
+        CommandResult execution;
+        if (portable) {
+            copied=portableDestination(prefix,plan,file,true);
+            verifiedCopy(file,copied,value(plan,"sha256"));
+            execution.exitCode=0;
+        } else {
+            execution=runInstaller(paths,prefix,arch,file,installer,installerArguments(plan),timeout,true);
+        }
         if (execution.exitCode == 0 && db && !custom.isEmpty()) {
             const auto entry = findEntry(prefix,value(plan,"name"),&entries);
             if (!entry.isEmpty())
@@ -597,14 +688,14 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         }
         if (execution.exitCode==0 && !expectedWindow.isEmpty()) {
             trialPhase="launch_unavailable";
-            const auto entry=findEntry(prefix,value(plan,"name"),&before);
+            const auto entry=portable?copied:findEntry(prefix,value(plan,"name"),&before);
             if (entry.isEmpty()) {
                 result["reason"]="no_program_entry";
             } else {
                 const auto relative=QDir(prefix).relativeFilePath(entry);
                 result["attempted_entry"]=relative;
                 const auto entrySha=sha256(entry);
-                const auto observation=observeTrialWindow(entry,expectedWindow,env);
+                const auto observation=observeTrialWindow(entry,expectedWindow,arch,env);
                 for (auto it=observation.constBegin();it!=observation.constEnd();++it)
                     result.insert(it.key(),it.value());
                 if (result["window_observed"]==true) {
@@ -634,6 +725,16 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                 changed.append(key);
         result["diff"] = QJsonObject{{"added",jsonArray(added.mid(0,2000))},{"removed",jsonArray(removed.mid(0,2000))},
             {"modified",jsonArray(modified.mid(0,2000))},{"registry_changed",jsonArray(changed)}};
+        if (detectsWindow(expectedWindow)) {
+            QStringList records;
+            for (const auto &item : installationRecords(prefix))
+                if (!beforeRecords.contains(item))
+                    records.append(item);
+            result["registry_install_records"]=jsonArray(records);
+            result["installer_error_log"]=startupError(execution.output+execution.error);
+            if (result["installer_error_log"]==true && execution.exitCode==0)
+                result["reason"]="installer_error_log";
+        }
         QSet<QString> dlls;
         auto matches = QRegularExpression(R"rea(:loaddll:[^ ]+ Loaded L"([^"]+\.dll)")rea",
             QRegularExpression::CaseInsensitiveOption).globalMatch(QString::fromUtf8(execution.error));
@@ -730,7 +831,7 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
             const bool match=options.modelOperated ? (!pe || evidence.contains("rea:json"))
                 : value(plan,"model")== (pe ? modelName(paths) : QString{})
                     && usesRea==(pe && !findRea(paths).isEmpty()) && (!usesRea || !evidence.isEmpty());
-            if (match)
+            if (match && !(plan["installer"]=="pyinstaller" && plan["kind"]=="archive"))
                 return prepared(plan,"sha256",identifier(stored));
         }
     }
@@ -836,14 +937,27 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         plan["arch"]=verifiedArch;
     }
     const auto arch = archFor(plan);
+    const auto verifiedVersion=value(options.verifiedWindow,"win_version");
+    if (!verifiedVersion.isEmpty() && verifiedVersion!=plan["win_version"].toString()) {
+        if (!options.reviewed.modelOperated || plan["win_version"]!="win7" || verifiedVersion!="win10")
+            throw Error(QStringLiteral("正式安装的 Windows 版本与试装不一致。"));
+        plan["win_version"]=verifiedVersion;
+    }
     const auto version = value(plan,"win_version");
     const auto installer = value(plan,"installer");
-    const auto args = installerArguments(plan);
-    const auto prefix = prefixPath(paths,appid,version,arch);
+    const auto args = options.forceInstaller?QStringList{}:installerArguments(plan);
+    const bool shared=wineRuntimeWow64() && options.remoteTrialUrl.isEmpty();
+    const auto owner=shared?QStringLiteral("shared-wow64"):appid;
+    const auto prefixArch=shared?QStringLiteral("x64"):arch;
+    const auto prefix = prefixPath(paths,owner,version,prefixArch);
+    std::optional<FileLock> sharedLock;
+    if (shared)
+        sharedLock.emplace(applicationLockPath(paths,owner),false);
     const auto custom = reviewDependencies(options.custom,arch);
     const auto verbs = options.dependencies && (options.reviewed.modelOperated || value(provider(paths),"provider") != "offline")
         ? runtimeVerbs(plan) : QStringList{};
-    const bool portable = value(plan,"kind")=="executable" && (installer=="none" || installer=="pyinstaller");
+    const bool portable = !options.forceInstaller && value(plan,"kind")=="executable"
+        && (installer=="none" || installer=="pyinstaller");
     if (!portable && options.runInstaller && args.isEmpty() && !options.interactive)
         throw Error(QStringLiteral("无已知的静默安装参数，请使用交互安装。"));
     if (!custom.isEmpty() && !options.runInstaller)
@@ -930,7 +1044,8 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         throw Error(QStringLiteral("安装文件在确认后已发生变化。"));
 
     const bool existed = QFileInfo::exists(prefix);
-    const bool requiresWindow=!options.verifiedWindow.isEmpty();
+    const bool requiresWindow=!options.verifiedWindow.isEmpty() || (options.forceInstaller && options.launch);
+    const auto readinessMode=value(options.verifiedWindow,"mode");
     const auto name=value(plan,"name");
     QString entry;
     QString desktop;
@@ -942,6 +1057,12 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     };
     QJsonArray customResult;
     QJsonObject dependencyResult;
+    QStringList beforeInstallRecords;
+    QMap<QString,QString> beforeInstallRegistry;
+    std::unique_ptr<QTemporaryDir> rollback;
+    bool backupReady=false;
+    const auto previousContainer=shared?db.one("SELECT * FROM containers WHERE appid=? AND win_version=? AND arch=?",
+                                              {owner,version,prefixArch}):QJsonObject{};
     qint64 containerId = 0;
     try {
         reportStage("formal_prefix");
@@ -949,6 +1070,15 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             throw Error(QStringLiteral("无法读取正式桌面上的窗口。请在已登录的桌面会话里运行 ExeHarbor。"));
         if (QFileInfo(prefix).isSymLink() || QFileInfo(QFileInfo(prefix).absolutePath()).isSymLink())
             throw Error(QStringLiteral("容器路径包含符号链接。"));
+        if (shared && existed) {
+            if (running(prefix,arch))
+                throw Error(QStringLiteral("请先关闭此共用 Wine 容器内正在运行的程序，以便安全安装和回滚。"));
+            rollback=std::make_unique<QTemporaryDir>(QFileInfo(prefix).absolutePath()+"/.install-XXXXXX");
+            if (!rollback->isValid())
+                throw Error(QStringLiteral("无法为共用容器创建安装回滚目录。"));
+            checkedCommand("cp",{"-a","--reflink=auto","--",prefix,rollback->filePath("saved")},180000);
+            backupReady=true;
+        }
         if (!healthy(prefix)) {
             appendLog(paths,"container.log",("Create prefix " + prefix + '\n').toUtf8());
             initialize(prefix,arch,version);
@@ -956,9 +1086,9 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         db.query("INSERT INTO containers(appid,win_version,arch,path,wine_version,status,created_at,reason) "
                  "VALUES(?,?,?,?,?,'ready',?,'install') ON CONFLICT(appid,win_version,arch) "
                  "DO UPDATE SET path=excluded.path,wine_version=excluded.wine_version,status='ready'",
-                 {appid,version,arch,prefix,wine,now()});
+                 {owner,version,prefixArch,prefix,wine,now()});
         containerId = identifier(db.one("SELECT id FROM containers WHERE appid=? AND win_version=? AND arch=?",
-                                       {appid,version,arch}));
+                                       {owner,version,prefixArch}));
         db.audit("container.ensure",appid,{{"container_id",double(containerId)},{"path",prefix},{"created",!existed}});
         reportStage("formal_dependencies");
         installVerbs(paths,prefix,arch,verbs,timeout);
@@ -968,23 +1098,25 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         }
         customResult = applyDependencies(db,paths,prefix,plan,custom,"install",timeout,{},containerId);
         reportStage("formal_installer");
+        if (!readinessMode.isEmpty()) {
+            beforeInstallRecords=installationRecords(prefix);
+            beforeInstallRegistry=registry(prefix);
+        }
         if (portable) {
-            QString folder = value(plan,"name");
-            folder.replace(QRegularExpression("[^\\p{L}\\p{N} ._-]"),"_");
-            folder=folder.trimmed();
-            if (!safeComponent(folder))
-                folder = "app";
-            entry = prefix + "/drive_c/Program Files/" + folder + '/' + QFileInfo(path).fileName();
+            entry=portableDestination(prefix,plan,path,shared || requiresWindow);
             verifiedCopy(path,entry,hash);
         } else if (options.runInstaller) {
-            const auto previous = custom.isEmpty() ? QMap<QString,QString>{} : snapshot(prefix);
-            failInstaller(runInstaller(paths,prefix,arch,path,installer,args,timeout));
-            entry = findEntry(prefix,value(plan,"name"),custom.isEmpty() ? nullptr : &previous);
+            const auto previous = custom.isEmpty() && !shared && !options.forceInstaller?QMap<QString,QString>{}:snapshot(prefix);
+            const auto execution=runInstaller(paths,prefix,arch,path,installer,args,timeout);
+            failInstaller(execution);
+            if ((!readinessMode.isEmpty() || options.forceInstaller) && startupError(execution.output+execution.error))
+                throw Error(QStringLiteral("安装器退出后仍检测到错误。请检查 container.log。"));
+            entry = findEntry(prefix,value(plan,"name"),custom.isEmpty() && !shared && !options.forceInstaller?nullptr:&previous);
         } else {
             return outcome("prepared",plan,plan,prefix,false,notes,trial,dependencyResult);
         }
         reportStage("formal_entry");
-        if (requiresWindow) {
+        if (!options.verifiedWindow.isEmpty()) {
             auto verifiedEntry=value(options.verifiedWindow,"verified_entry");
             // A sandbox profile and the desktop user's profile have different directory names.
             const auto suffix=value(options.verifiedWindow,"profile_entry");
@@ -1004,18 +1136,62 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         }
         if (entry.isEmpty() || !QFileInfo(drivePath(prefix,entry)).isFile())
             throw Error(QStringLiteral("未在 Wine 前缀中找到可启动的程序。"));
+        if (shared && !db.one("SELECT id FROM apps WHERE container_id=? AND lower(entry)=lower(?) AND appid<>?",
+                              {containerId,entry,appid}).isEmpty())
+            throw Error(QStringLiteral("此安装器会覆盖共用前缀内的其他已安装应用，已停止安装。"));
         for (const auto &item : applyDependencies(db,paths,prefix,plan,custom,"install",timeout,entry,containerId))
             customResult.append(item);
         if (!custom.isEmpty())
             dependencyResult.insert("custom",customResult);
         if (requiresWindow) {
             reportStage("formal_window");
-            verifyInstalledWindow(paths,entry,value(options.verifiedWindow,"title"),prefix,arch);
-            db.audit("app.window",appid,{{"entry",entry},{"title",options.verifiedWindow["title"]},{"container",prefix}});
+            QJsonObject evidence;
+            if (options.forceInstaller) {
+                evidence=verifyDetectedWindow(paths,entry,prefix,arch,{});
+            } else if (readinessMode.isEmpty()) {
+                verifyInstalledWindow(paths,entry,value(options.verifiedWindow,"title"),prefix,arch);
+            } else {
+                evidence=verifyDetectedWindow(paths,entry,prefix,arch,readinessMode);
+                reportStage("formal_verification");
+                const auto installed=strings(evidence["installed_records"].toArray());
+                QStringList records;
+                for (const auto &item : installed)
+                    if (!beforeInstallRecords.contains(item))
+                        records.append(item);
+                evidence["registry_install_records"]=jsonArray(records);
+                QJsonArray changed;
+                const auto after=registry(prefix);
+                for (auto hive=after.cbegin();hive!=after.cend();++hive)
+                    if (beforeInstallRegistry.value(hive.key())!=hive.value())
+                        changed.append(hive.key());
+                evidence["diff"]=QJsonObject{{"registry_changed",changed}};
+                for (const auto &expected : options.verifiedWindow["registry_install_records"].toArray())
+                    if (!installed.contains(expected.toString()))
+                        throw Error(QStringLiteral("正式安装缺少试装时写入的卸载注册项。"));
+                if (options.verifyFormal)
+                    options.verifyFormal(evidence);
+            }
+            db.audit("app.window",appid,{{"entry",entry},{"title",options.verifiedWindow["title"]},
+                     {"container",prefix},{"readiness",evidence}});
         }
         reportStage("formal_shortcut");
         desktop=appShortcut(paths,appid,name);
     } catch (const Error &error) {
+        if (backupReady) {
+            command(wineTool("wineserver",prefix),{"-k"},15000,wineEnv(prefix,arch));
+            command(wineTool("wineserver",prefix),{"-w"},15000,wineEnv(prefix,arch));
+            const auto failed=rollback->filePath("failed");
+            if (QDir().rename(prefix,failed) && QDir().rename(rollback->filePath("saved"),prefix)) {
+                if (containerId && !previousContainer.isEmpty())
+                    db.query("UPDATE containers SET wine_version=?,status=? WHERE id=?",
+                             {field(previousContainer,"wine_version"),field(previousContainer,"status"),containerId});
+            } else {
+                if (!QFileInfo::exists(prefix))
+                    QDir().rename(failed,prefix);
+                rollback->setAutoRemove(false);
+                db.audit("container.rollback",owner,{{"backup",rollback->path()}},"failed");
+            }
+        }
         if (!existed && QFileInfo(prefix).isDir() && !QFileInfo(prefix).isSymLink()) {
             command(wineTool("wineserver",prefix),{"-k"},15000,wineEnv(prefix,arch));
             const bool removed = QDir(prefix).removeRecursively();
@@ -1060,7 +1236,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     bool launched = requiresWindow;
     if (options.launch && !requiresWindow) {
         try {
-            detached(paths,wineTool("wine",prefix),{entry},"launch.log",wineEnv(prefix,arch));
+            detached(paths,wineTool("wine",prefix),{entry},"launch.log",wineEnv(prefix,arch),QFileInfo(entry).absolutePath());
             db.audit("app.launch",entry);
             launched = true;
         } catch (const Error &error) {
@@ -1073,6 +1249,50 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     if (requiresWindow)
         result["window_verified"]=true;
     return result;
+}
+
+QJsonObject Lifecycle::verifyLaunch(const QString &appid,bool requireLogin)
+{
+    const auto app=findApp(db,appid,true);
+    if (app.isEmpty())
+        throw Error(QStringLiteral("找不到此桌面图标对应的已安装程序。"));
+    const auto container=db.one("SELECT * FROM containers WHERE id=?",{field(app,"container_id")});
+    const FileLock lock(applicationLockPath(paths,value(container,"appid")),false);
+    const auto prefix=validatedPrefix(paths,container);
+    const auto entry=drivePath(prefix,value(app,"entry"));
+    if (!QFileInfo(entry).isFile())
+        throw Error(QStringLiteral("程序入口已丢失或无效。"));
+    const auto previous=db.one("SELECT detail_json FROM audit WHERE action='app.window' AND target=? ORDER BY id DESC LIMIT 1",
+                              {appid});
+    const auto detail=previous.isEmpty()?QJsonObject{}:parseJson(value(previous,"detail_json").toUtf8()).toObject();
+    const bool login=requireLogin || detail["readiness"].toObject()["mode"]=="login";
+    try {
+        auto evidence=verifyDetectedWindow(paths,entry,prefix,value(container,"arch"),
+                                           login?QStringLiteral("login"):QString{},true);
+        db.audit("app.launch_verify",appid,evidence);
+        return evidence;
+    } catch (const Error &error) {
+        db.audit("app.launch_verify",appid,{{"error",QString::fromUtf8(error.what())}},"failed");
+        throw;
+    }
+}
+
+int Lifecycle::repairShortcuts()
+{
+    int repaired=0;
+    for (const auto &item : db.all("SELECT * FROM apps")) {
+        const auto app=item.toObject();
+        const auto container=db.one("SELECT * FROM containers WHERE id=?",{field(app,"container_id")});
+        const auto id=value(app,"appid");
+        if (!safeComponent(id) || container.isEmpty())
+            continue;
+        if (!QFileInfo(drivePath(validatedPrefix(paths,container),value(app,"entry"))).isFile())
+            continue;
+        db.query("UPDATE apps SET desktop_file=? WHERE id=?",
+                 {appShortcut(paths,id,value(app,"name")),field(app,"id")});
+        ++repaired;
+    }
+    return repaired;
 }
 
 QJsonArray Lifecycle::list(bool status)
@@ -1161,7 +1381,7 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
             const auto program = drivePath(prefix,entry);
             if (!QFileInfo(program).isFile())
                 throw Error(QStringLiteral("程序入口已丢失或无效。"));
-            try { detached(paths,wineTool("wine",prefix),{program},"launch.log",wineEnv(prefix,arch)); }
+            try { detached(paths,wineTool("wine",prefix),{program},"launch.log",wineEnv(prefix,arch),QFileInfo(program).absolutePath()); }
             catch (const Error &error) {
                 db.audit("app.launch",program,{{"error",QString::fromUtf8(error.what())}},"failed");
                 throw;

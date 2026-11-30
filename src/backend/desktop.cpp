@@ -77,16 +77,25 @@ QString appShortcut(const Paths &paths, const QString &id, const QString &name)
     const auto launcher = qEnvironmentVariable("EXE_MANAGER_CMD");
     QStringList process = launcher.isEmpty() ? QStringList{QCoreApplication::applicationFilePath()}
                                             : QProcess::splitCommand(launcher);
-    process << "run" << id;
+    const auto executable=process.isEmpty()?QString{}:process.first();
+    if (executable.isEmpty())
+        throw Error(QStringLiteral("找不到应用快捷方式的启动入口。"));
+    if (!qEnvironmentVariableIsEmpty("EXE_MANAGER_HOME"))
+        process << "--home" << paths.root;
+    process << "run" << "--exact" << "--verify-window" << "--" << id;
     for (auto &part : process)
         part = argument(part);
-    const auto content = QString("[Desktop Entry]\nType=Application\nName=%1\nExec=%2\n"
+    const auto content = QString("[Desktop Entry]\nType=Application\nName=%1\nExec=%2\nTryExec=%4\n"
                                  "Terminal=false\nIcon=application-x-executable\nCategories=Utility;\n"
-                                 "X-EXE-Manager-AppId=%3\n").arg(entryString(name), process.join(' '), id);
+                                 "X-EXE-Manager-AppId=%3\n").arg(entryString(name),process.join(' '),id,entryString(executable));
     const auto path = paths.applications() + '/' + filename;
     writeFile(path, content.toUtf8(), Executable);
-    try { writeFile(paths.desktop() + '/' + filename, content.toUtf8(), Executable); }
-    catch (const Error &) {}
+    try {
+        const auto desktop=paths.desktop()+'/'+filename;
+        writeFile(desktop,content.toUtf8(),Executable);
+        if (qEnvironmentVariableIsSet("DBUS_SESSION_BUS_ADDRESS"))
+            command("gio",{"set","--type=string",desktop,"metadata::trusted","true"},2000);
+    } catch (const Error &) {}
     return path;
 }
 

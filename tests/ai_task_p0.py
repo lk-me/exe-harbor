@@ -120,11 +120,10 @@ esac
             assert all(event["type"] != "tool" for event in events)
             assert process.wait(timeout=5) == 1
         with task(cli, sample, home) as (send, until, events, process):
-            assert until("input_required")["field"] == "ready_window"
-            send("input", ready_window=title)
             approval = until("approval_required")
             trial = next(item["payload"] for item in events if item["type"] == "evidence" and item["stage"] == "trial")
             assert trial["report"]["window_observed"] and not trial["reused"], trial
+            assert trial["report"]["mode"] == "main" and not any(e["type"] == "input_required" for e in events)
             assert approval["plan"]["installer"] == "nsis"
             assert "rea:json" in approval["plan"]["evidence"]
             send("cancel")
@@ -134,7 +133,7 @@ esac
         cancelled_export = work / "cancelled AI task.json"
         subprocess.run([cli, "--home", home, "export-task", first_id, cancelled_export], check=True, timeout=10)
         transcript = json.loads(cancelled_export.read_text())
-        assert transcript["rules_version"] == 2 and transcript["task_id"] == first_id
+        assert transcript["rules_version"] == 3 and transcript["task_id"] == first_id
         assert transcript["messages"][0]["role"] == "system"
         assert transcript["events"][-1]["payload"]["status"] == "cancelled"
         assert approval["plan_token"] not in cancelled_export.read_text()
@@ -146,12 +145,12 @@ esac
             log = db.execute("SELECT detail_json FROM audit WHERE action='ai.task.approval_required'").fetchone()[0]
             assert "plan_token" not in json.loads(log)["payload"]
         first = [history for model, history in server.requests if model == "task-model"]
-        assert [len(history) for history in first] == [2, 4, 6, 8, 10], first
+        assert [len(history) for history in first] == [2, 4, 6, 8, 10, 12], first
         for earlier, later in zip(first, first[1:]):
             assert later[:len(earlier)] == earlier
         assert all(str(work) not in json.dumps(history) for history in first)
 
-        with task(cli, sample, home, title=title) as (send, until, events, process):
+        with task(cli, sample, home) as (send, until, events, process):
             until("approval_required")
             assert any(item["stage"] == "reuse_trial" and item["type"] == "tool" for item in events)
             send("approve", plan_token="wrong-token")
@@ -165,7 +164,7 @@ esac
             evidence = json.loads(report)
             evidence["entry_sha256"] = "0" * 64
             altered.execute("UPDATE verified_installations SET result_json=?", (json.dumps(evidence),))
-        with task(cli, sample, wrong_entry, title=title) as (send, until, events, process):
+        with task(cli, sample, wrong_entry) as (send, until, events, process):
             approval = until("approval_required")
             send("approve", plan_token=approval["plan_token"])
             assert "程序入口与试装" in until("error")["message"]
@@ -194,9 +193,6 @@ esac
             window = wait_window("^AI 安装", process)
             subprocess.run(["xdotool", "windowactivate", "--sync", window, "key", "End"], check=True)
             press("开始 AI 分析")
-            ui("提交窗口标题", Atspi.Role.PUSH_BUTTON)
-            subprocess.run(["xdotool", "type", "--clearmodifiers", title], check=True)
-            press("提交窗口标题")
             press("确认正式安装")
             wait_for("installed Windows window", lambda: find_window("^ExeHarbor P0 Windows fixture$"), timeout=140)
             wait_for("durable formal launch result", formal_result, timeout=55)
@@ -209,7 +205,7 @@ esac
             subprocess.run(["xdotool", "key", "Return"], check=True)
             wait_window("^AI 对话已导出$", process)
             exported = json.loads(destination.read_text())
-            assert exported["task_id"] != first_id and exported["rules_version"] == 2
+            assert exported["task_id"] != first_id and exported["rules_version"] == 3
             assert exported["messages"][0]["content"] == transcript["messages"][0]["content"]
             assert exported["events"][-1]["payload"]["window_verified"] is True
 
@@ -222,6 +218,26 @@ esac
             results = db.execute("SELECT detail_json FROM audit WHERE action='ai.task.result'").fetchall()
             assert any(json.loads(result[0])["payload"].get("window_verified") is True for result in results)
         subprocess.run([cli, "--home", home, "stop", "--all", "--yes"], check=True, timeout=30)
+
+        login_work = work / "login-evidence"
+        login_work.mkdir()
+        login = build_fixture(login_work, ("-DREGISTER_APP",), ("-DLOGIN_FIELDS",))
+        with task(cli, login, work / "login-state") as (send, until, events, process):
+            proof = until("readiness")
+            assert proof["mode"] == "login" and proof["account"] and proof["password"]
+            assert proof["editable"] == 2 and proof["uninstall_registry_records"] == 1
+            until("approval_required")
+            send("cancel")
+            assert until("result")["status"] == "cancelled"
+            assert process.wait(timeout=5) == 0
+
+        title_work = work / "login-title-only"
+        title_work.mkdir()
+        title_only = build_fixture(title_work, (), ("-DLOGIN_TITLE_ONLY",))
+        with task(cli, title_only, work / "title-only-state") as (_, until, events, process):
+            assert "输入框" in until("error")["message"]
+            assert not any(event["type"] == "approval_required" for event in events)
+            assert process.wait(timeout=5) == 1
 
         mixed_work = work / "mixed-architecture"
         mixed_work.mkdir()

@@ -2,6 +2,7 @@
 #include "aiprofile.h"
 #include "lifecycle.h"
 #include "remote.h"
+#include "readiness.h"
 #include "wineruntime.h"
 
 #include <QFileInfo>
@@ -37,6 +38,26 @@ class BackendTest : public QObject
 
 private slots:
     void initTestCase() { Q_INIT_RESOURCE(backend); }
+
+    void startupVerificationDetectsErrorsAndRealUninstallRecords()
+    {
+        QVERIFY(startupError("wine: Unhandled exception in thread 123"));
+        QVERIFY(startupError("err:module:import_dll Library named.dll not found"));
+        QVERIFY(!startupError("fixme:ntdll:Win32 routine note\nerr:service:sample"));
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        writeFile(temp.filePath("user.reg"),
+            R"reg([Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Program] 0
+"DisplayName"="Sample Program"
+"UninstallString"="C:\\Program Files\\Sample\\uninstall.exe"
+[Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Incomplete] 0
+"DisplayName"="Missing uninstall command"
+[Software\\OtherApp] 0
+"DisplayName"="Ordinary registry value"
+"UninstallString"="not an uninstall record"
+)reg");
+        QCOMPARE(installationRecords(temp.path()),QStringList{digest(QByteArray("sample program"))});
+    }
 
     void wineRuntimeUsesConfiguredToolsAndKeepsExistingWin32Prefixes()
     {

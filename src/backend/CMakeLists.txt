@@ -1,5 +1,24 @@
 qt_add_resources(backend_resources backend.qrc)
 
+find_program(MINGW_CXX_X86 i686-w64-mingw32-g++)
+find_program(MINGW_CXX_X64 x86_64-w64-mingw32-g++)
+if(NOT MINGW_CXX_X86 OR NOT MINGW_CXX_X64)
+    message(FATAL_ERROR "The window probe requires the i686 and x86_64 MinGW C++ compilers.")
+endif()
+foreach(arch IN ITEMS X86 X64)
+    string(TOLOWER "${arch}" name)
+    set(probe "${PROJECT_BINARY_DIR}/probes/window-probe-${name}.exe")
+    add_custom_command(OUTPUT "${probe}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${PROJECT_BINARY_DIR}/probes"
+        COMMAND "${MINGW_CXX_${arch}}" -std=c++17 -Os -static -municode
+                "${CMAKE_CURRENT_SOURCE_DIR}/windowprobe.cpp" -o "${probe}" -lole32 -loleaut32 -luuid -luser32 -lgdi32 -ladvapi32
+        DEPENDS windowprobe.cpp
+        VERBATIM)
+    list(APPEND window_probes "${probe}")
+endforeach()
+add_custom_target(exeharbor_window_probes ALL DEPENDS ${window_probes})
+install(FILES ${window_probes} DESTINATION "${CMAKE_INSTALL_LIBEXECDIR}/exeharbor/probes")
+
 add_library(exeharbor_backend STATIC
     common.cpp
     common.h
@@ -19,8 +38,11 @@ add_library(exeharbor_backend STATIC
     aiprofile.h
     wineruntime.cpp
     wineruntime.h
+    readiness.cpp
+    readiness.h
     ${backend_resources}
 )
+add_dependencies(exeharbor_backend exeharbor_window_probes)
 target_compile_features(exeharbor_backend PUBLIC cxx_std_17)
 target_include_directories(exeharbor_backend PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(exeharbor_backend PUBLIC EXEHARBOR_VERSION="${PROJECT_VERSION}")

@@ -74,7 +74,9 @@ exe-manager wine-runtime reset
 
 ### 使用本机 AI 安装
 
-默认本地模式下双击 EXE/MSI，选择 DeepSeek 或本机 Ollama。使用 DeepSeek 时输入模型服务的 API Key 并确认发送分析摘要。勾选「记住模型设置和 API Key」后下次可以复用。首次分析 EXE 前请准备 REA/Ghidra。进度、依赖复核、补充目标窗口和正式安装都在同一个对话里。应用从正式 Wine 前缀打开指定窗口后显示成功并创建桌面启动项。当前对话和「工具 → 审计与日志」均可导出 AI 对话。 [本机 AI 与统一消息流](docs/07-本机AI安装任务设计.md)
+默认本地模式下双击 EXE/MSI，选择 DeepSeek 或本机 Ollama。使用 DeepSeek 时输入模型服务的 API Key 并确认发送分析摘要。勾选「记住模型设置和 API Key」后下次可以复用。首次分析 EXE 前请准备 REA/Ghidra。
+
+向导自动检查安装日志、卸载注册项和程序窗口。可选「必须验证登录输入框」要求看到账号密码或可编辑的服务器地址输入框。持续白屏和明确的启动错误会阻止成功登记。普通 EXE 可按便携应用试跑，需要人工操作的安装器可进入交互向导。WoW64 的新应用共用 Windows 7 前缀，Windows 7 试装遇到兼容性问题时可在 Windows 10 隔离复验，通过后使用单独的 Windows 10 共用前缀。当前对话和「工具 → 审计与日志」均可导出 AI 对话。[本机 AI 与统一消息流](docs/07-本机AI安装任务设计.md)
 
 ### 从源码运行
 
@@ -102,7 +104,7 @@ cmake --build build
 在 Debian 13 上安装构建依赖并用 CMake 构建。启动管理器后可选择安装文件，也可以直接传入路径。
 
 ```bash
-sudo apt install build-essential cmake qt6-base-dev libqt6sql6-sqlite zlib1g-dev
+sudo apt install build-essential cmake qt6-base-dev libqt6sql6-sqlite zlib1g-dev g++-mingw-w64-i686-posix g++-mingw-w64-x86-64-posix
 cmake -S . -B build
 cmake --build build
 ./build/exeharbor

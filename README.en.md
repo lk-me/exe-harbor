@@ -74,7 +74,9 @@ exe-manager wine-runtime reset
 
 ### Install with the local AI workflow
 
-In the default local mode, double-click an EXE or MSI and choose DeepSeek or a local Ollama model. DeepSeek uses the model provider's API key and asks for permission to send an analysis summary. You can remember the model settings and key for later tasks. Set up REA and Ghidra before the first analysis of an EXE. The app must open the expected window from its final Wine prefix before ExeHarbor reports success and creates a shortcut. Export the AI dialogue from the task window or from Audit and Logs. [Local AI tasks and the message stream](docs/07-本机AI安装任务设计.md)
+In the default local mode, double-click an EXE or MSI and choose DeepSeek or a local Ollama model. DeepSeek uses the model provider's API key and asks for permission to send an analysis summary. You can remember the model settings and key for later tasks. Set up REA and Ghidra before the first analysis of an EXE.
+
+The wizard checks installation logs, uninstall registry entries, and the application window. Select **Require login fields** to require account and password fields or an editable server address. A persistent white window or a clear startup error blocks successful registration. Portable EXEs can run in a trial prefix. Installers that need user interaction open a guided workflow. With WoW64, new apps share a Windows 7 prefix. A successful Windows 10 compatibility trial can select a separate shared prefix. Export the AI dialogue from the task window or from Audit and Logs. [Local AI tasks and the message stream](docs/07-本机AI安装任务设计.md)
 
 ### Run from source
 
@@ -102,7 +104,7 @@ If the installer has no known silent arguments, use `--interactive` in place of 
 On Debian 13, install the build tools and compile the application with CMake. Select a file in ExeHarbor or pass its path directly.
 
 ```bash
-sudo apt install build-essential cmake qt6-base-dev libqt6sql6-sqlite zlib1g-dev
+sudo apt install build-essential cmake qt6-base-dev libqt6sql6-sqlite zlib1g-dev g++-mingw-w64-i686-posix g++-mingw-w64-x86-64-posix
 cmake -S . -B build
 cmake --build build
 ./build/exeharbor

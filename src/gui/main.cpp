@@ -468,8 +468,8 @@ private:
 class InstallDialog final : public QDialog
 {
 public:
-    explicit InstallDialog(QString path, QWidget *parent)
-        : QDialog(parent), file(std::move(path))
+    explicit InstallDialog(QString path,QWidget *parent,bool interactive=false)
+        : QDialog(parent),file(std::move(path)),forceInstaller(interactive)
     {
         setWindowTitle(QStringLiteral("安装 %1").arg(QFileInfo(file).fileName()));
         resize(640, 490);
@@ -912,13 +912,15 @@ private:
         }
         if (!dependencies->isChecked())
             args << QStringLiteral("--no-deps");
-        if (trial->isChecked())
+        if (trial->isChecked() && !forceInstaller)
             args << QStringLiteral("--preinstall");
         if (remoteTrial->isChecked())
             args << QStringLiteral("--remote-trial-url") << value(prepared, "remote_url");
         if (!launch->isChecked())
             args << QStringLiteral("--no-launch");
-        if (value(prepared.value(QStringLiteral("plan")).toObject(), "silent_args").isEmpty())
+        if (forceInstaller)
+            args << QStringLiteral("--interactive") << QStringLiteral("--force-installer");
+        else if (value(prepared.value(QStringLiteral("plan")).toObject(), "silent_args").isEmpty())
             args << QStringLiteral("--interactive");
         args << QStringLiteral("--") << file;
         setBusy(true, QStringLiteral("正在试装或安装 Windows 程序…"));
@@ -983,6 +985,7 @@ private:
     }
 
     const QString file;
+    const bool forceInstaller;
     QJsonObject prepared;
     QJsonArray custom;
     bool busy = false;
@@ -1368,6 +1371,8 @@ public:
                         refresh();
                         return;
                     }
+                    installWithRules(file,dialog.needsInteractiveInstaller());
+                    return;
                 }
                 installWithRules(file);
             });
@@ -1376,9 +1381,9 @@ public:
         installWithRules(file);
     }
 
-    void installWithRules(const QString &file)
+    void installWithRules(const QString &file,bool interactive=false)
     {
-        InstallDialog dialog(file, this);
+        InstallDialog dialog(file,this,interactive);
         dialog.exec();
         refresh();
     }

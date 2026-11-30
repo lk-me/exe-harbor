@@ -20,6 +20,7 @@ struct InstallOptions {
     bool dependencies = true;
     bool trial = false;
     bool interactive = false;
+    bool forceInstaller = false;
     bool launch = true;
     bool runInstaller = true;
     int timeout = 1800;
@@ -27,6 +28,7 @@ struct InstallOptions {
     QString remoteTrialUrl;
     QJsonObject verifiedWindow;
     std::function<void(const QString &)> reportStage;
+    std::function<void(const QJsonObject &)> verifyFormal;
 };
 
 class Lifecycle
@@ -36,6 +38,8 @@ public:
     QJsonObject prepare(const QString &source, const PrepareOptions &options = {});
     QJsonObject install(const QString &source, const InstallOptions &options);
     QJsonArray list(bool status);
+    QJsonObject verifyLaunch(const QString &appid,bool requireLogin=false);
+    int repairShortcuts();
     QJsonObject manage(const QString &operation, const QString &key, bool option = false,
                        int pid = 0, const QString &image = {});
     QJsonObject publishFingerprint(const QString &source, qint64 planId, const QString &url);
