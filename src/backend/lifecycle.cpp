@@ -658,9 +658,11 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
             const auto plan = cachedPlan(stored,path);
             const bool pe = !value(binary,"pe_machine").isEmpty();
             const bool usesRea = value(plan,"backend").startsWith("rea");
-            if (value(plan,"model") == (pe && !options.modelOperated ? modelName(paths) : QString{})
-                    && usesRea == (pe && !findRea(paths).isEmpty())
-                    && (!usesRea || !plan["evidence"].toArray().isEmpty()))
+            const auto evidence=plan["evidence"].toArray();
+            const bool match=options.modelOperated ? (!pe || evidence.contains("rea:json"))
+                : value(plan,"model")== (pe ? modelName(paths) : QString{})
+                    && usesRea==(pe && !findRea(paths).isEmpty()) && (!usesRea || !evidence.isEmpty());
+            if (match)
                 return prepared(plan,"sha256",identifier(stored));
         }
     }

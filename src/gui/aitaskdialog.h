@@ -10,6 +10,8 @@ class QLineEdit;
 class QPlainTextEdit;
 class QPushButton;
 
+void showAiTaskExport(QWidget *parent, const QString &backend, const QString &task);
+
 class AiTaskDialog final : public QDialog
 {
 public:
@@ -24,6 +26,8 @@ private:
     void readFrames();
     void handleEvent(const QJsonObject &event);
     void stopWithMessage(const QString &message);
+    void queryProfile(const QString &operation);
+    void updateModelFields();
 
     QString file;
     QString backend;
@@ -36,9 +40,13 @@ private:
     QLineEdit *key;
     QLineEdit *windowTitle;
     QCheckBox *allowSummary;
+    QCheckBox *rememberProfile;
     QPlainTextEdit *conversation;
     QPushButton *submit;
     QPushButton *cancel;
+    QPushButton *forgetKey;
+    QPushButton *exportDialogue;
+    QJsonObject modelProfile;
     bool useBuiltinRules = false;
     bool waitingForWindow = false;
     bool terminal = false;

@@ -54,5 +54,6 @@ QJsonObject performTrial(const Paths &paths, const QString &source, const QJsonO
 QString registerMime(const Paths &paths, const QString &gui);
 QJsonArray readAudit(const Paths &paths, int limit);
 void exportLogs(const Paths &paths, const QString &destination, bool overwrite);
+void exportAiTask(const Paths &paths, const QString &task, const QString &destination, bool overwrite);
 
 }

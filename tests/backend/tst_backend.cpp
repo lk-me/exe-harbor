@@ -1,4 +1,5 @@
 #include "analysis.h"
+#include "aiprofile.h"
 #include "lifecycle.h"
 #include "remote.h"
 
@@ -35,6 +36,32 @@ class BackendTest : public QObject
 
 private slots:
     void initTestCase() { Q_INIT_RESOURCE(backend); }
+
+    void savedAiProfileKeepsSecretsOutOfStatus()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto paths=Paths::under(temp.path());
+        const auto original=QStringLiteral("synthetic-test-key");
+        rememberAiModel(paths,"deepseek","suggested-model",original);
+        const auto status=aiProfileStatus(paths);
+        QVERIFY(status["has_key"].toBool());
+        QVERIFY(!compact(status).contains(original));
+        const auto stored=resolveAiModel(paths,{{"provider","deepseek"}});
+        QCOMPARE(value(stored,"api_key"),original);
+        QCOMPARE(value(stored,"model"),QStringLiteral("suggested-model"));
+        QCOMPARE(value(resolveAiModel(paths,{{"provider","deepseek"},{"api_key","replacement"}}),"api_key"),
+                 QStringLiteral("replacement"));
+        rememberAiModel(paths,"ollama","local-model",{});
+        QCOMPARE(aiProfileStatus(paths)["provider"].toString(),QStringLiteral("ollama"));
+        QCOMPARE(value(resolveAiModel(paths,{{"provider","deepseek"}}),"api_key"),original);
+        const auto mode=QFile::permissions(paths.config+"/ai-profile.json");
+        QVERIFY(!(mode & (QFile::ReadGroup | QFile::ReadOther | QFile::WriteGroup | QFile::WriteOther)));
+        forgetAiKey(paths);
+        rememberAiModel(paths,"deepseek","suggested-model",{});
+        QVERIFY(!aiProfileStatus(paths)["has_key"].toBool());
+        QVERIFY(value(resolveAiModel(paths,{{"provider","deepseek"}}),"api_key").isEmpty());
+    }
 
     void credentialsRemainCompatible()
     {

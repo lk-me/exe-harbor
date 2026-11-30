@@ -1,4 +1,5 @@
 #include "analysis.h"
+#include "aiprofile.h"
 #include "lifecycle.h"
 #include "remote.h"
 #include "taskstream.h"
@@ -120,7 +121,7 @@ void setupParser(QCommandLineParser &parser)
     parser.addVersionOption();
     parser.addPositionalArgument("command", "analyze, prepare, inspect-dependencies, install, list, run, uninstall, processes, terminate, stop, "
         "open, key, mime, gui, audit, export-logs, setup-analysis, doctor, analysis-provider, serve-analysis, "
-        "remote-artifact, publish-fingerprint, task-stream");
+        "remote-artifact, publish-fingerprint, ai-profile, task-stream, export-task");
     parser.addPositionalArgument("arguments",QStringLiteral("命令的文件、应用 ID 或其他位置参数。"),"[arguments...]");
     const QStringList switches{"json","no-rea","offer-remote","no-deps","local-dependencies-stdin",
         "no-run-installer","interactive","preinstall","no-launch","status","exact","purge","all",
@@ -149,6 +150,24 @@ int dispatch(const QCommandLineParser &parser)
     const bool json=parser.isSet("json");
     const auto paths=Paths::fromEnvironment();
     const auto server=parser.isSet("home")?paths:paths.server();
+
+    if (operation=="ai-profile") {
+        require(1);
+        if (target=="forget-key")
+            forgetAiKey(paths);
+        else if (target!="status")
+            throw Error(QStringLiteral("未知的 AI 模型设置操作。"),2);
+        print(aiProfileStatus(paths),true);
+        return 0;
+    }
+
+    if (operation=="export-task") {
+        require(2);
+        const auto path=absolutePath(args[1]);
+        exportAiTask(paths,target,path,parser.isSet("overwrite"));
+        print(QJsonObject{{"path",path}},json,path);
+        return 0;
+    }
 
     if (operation == "task-stream") {
         require(0);

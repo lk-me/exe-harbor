@@ -1072,13 +1072,20 @@ public:
         closeButton = buttons->addButton(QStringLiteral("关闭"), QDialogButtonBox::RejectRole);
         reload = buttons->addButton(QStringLiteral("刷新记录"), QDialogButtonBox::ActionRole);
         exportButton = buttons->addButton(QStringLiteral("导出日志 ZIP…"), QDialogButtonBox::ActionRole);
+        exportDialogue = buttons->addButton(QStringLiteral("导出 AI 对话…"), QDialogButtonBox::ActionRole);
         layout->addWidget(buttons);
         connect(buttons, &QDialogButtonBox::rejected, this, &AuditDialog::reject);
         connect(reload, &QPushButton::clicked, this, [this] { refresh(); });
         connect(exportButton, &QPushButton::clicked, this, [this] { exportLogs(); });
+        connect(exportDialogue, &QPushButton::clicked, this, [this] {
+            const auto task=selectedTask();
+            if (!task.isEmpty())
+                showAiTaskExport(this,backendPath(),task);
+        });
         connect(table, &QTableWidget::itemSelectionChanged, this, [this] {
             const QTableWidgetItem *item = table->item(table->currentRow(), 0);
             detail->setPlainText(item && item->isSelected() ? item->data(Qt::UserRole).toString() : QString());
+            exportDialogue->setEnabled(!busy && !selectedTask().isEmpty());
         });
         refresh();
     }
@@ -1090,12 +1097,23 @@ public:
     }
 
 private:
+    QString selectedTask() const
+    {
+        const auto row=table->currentRow();
+        const auto *action=table->item(row,1);
+        const auto *target=table->item(row,2);
+        if (action && target && action->isSelected() && action->text().startsWith(QStringLiteral("ai.task.")))
+            return target->text();
+        return {};
+    }
+
     void setBusy(bool running, const QString &message)
     {
         busy = running;
         status->setText(message);
         reload->setEnabled(!busy);
         exportButton->setEnabled(!busy);
+        exportDialogue->setEnabled(!busy && !selectedTask().isEmpty());
         closeButton->setEnabled(!busy);
     }
 
@@ -1152,6 +1170,7 @@ private:
     QLabel *status = nullptr;
     QPushButton *reload = nullptr;
     QPushButton *exportButton = nullptr;
+    QPushButton *exportDialogue = nullptr;
     QPushButton *closeButton = nullptr;
     bool busy = false;
 };

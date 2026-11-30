@@ -104,6 +104,15 @@ private:
     }
 };
 
+void publishExport(QTemporaryFile &staging, const QString &destination, bool overwrite)
+{
+    staging.close();
+    const auto temporary=QFile::encodeName(staging.fileName());
+    const auto final=QFile::encodeName(destination);
+    if ((overwrite ? ::rename(temporary,final) : ::link(temporary,final))!=0)
+        throw Error(QFileInfo::exists(destination)?QStringLiteral("导出文件已存在。") : QStringLiteral("无法保存导出文件。"));
+}
+
 }
 
 void exportLogs(const Paths &paths, const QString &destination, bool overwrite)
@@ -146,11 +155,44 @@ void exportLogs(const Paths &paths, const QString &destination, bool overwrite)
         archive.end();
     }
     archive.finish();
-    staging.close();
-    const auto temporary=QFile::encodeName(staging.fileName());
-    const auto final=QFile::encodeName(destination);
-    if ((overwrite ? ::rename(temporary,final) : ::link(temporary,final))!=0)
-        throw Error(QFileInfo::exists(destination)?QStringLiteral("导出文件已存在。"):QStringLiteral("无法保存日志归档。"));
+    publishExport(staging,destination,overwrite);
+}
+
+void exportAiTask(const Paths &paths, const QString &task, const QString &destination, bool overwrite)
+{
+    if (!isIdentifier(task) || !QFileInfo::exists(paths.database()))
+        throw Error(QStringLiteral("找不到指定的 AI 任务。"));
+    if (!destination.endsWith(".json",Qt::CaseInsensitive))
+        throw Error(QStringLiteral("AI 对话导出文件须使用 .json 扩展名。"));
+    Database db(paths.database(),{},true);
+    auto rows=db.query("SELECT action,detail_json,created_at,result FROM audit "
+                       "WHERE target=? AND action LIKE 'ai.task.%' ORDER BY id",{task});
+    QJsonArray messages, events;
+    int rulesVersion=0;
+    while (rows.next()) {
+        const auto type=rows.value(0).toString().mid(QStringLiteral("ai.task.").size());
+        const auto detail=parseJson(rows.value(1).toString().toUtf8()).toObject();
+        auto payload=detail["payload"].toObject();
+        payload.remove("plan_token");
+        if (type=="accepted")
+            rulesVersion=payload["rules_version"].toInt();
+        if (type=="dialogue") {
+            messages.append(QJsonObject{{"role",payload["role"]},{"content",payload["content"]},
+                {"seq",detail["seq"]},{"stage",detail["stage"]}});
+        } else {
+            events.append(QJsonObject{{"type",type},{"seq",detail["seq"]},{"stage",detail["stage"]},
+                {"payload",payload},{"timestamp",rows.value(2).toDouble()},{"status",rows.value(3).toString()}});
+        }
+    }
+    if (events.isEmpty() && messages.isEmpty())
+        throw Error(QStringLiteral("找不到指定的 AI 任务。"));
+    QTemporaryFile staging(QFileInfo(destination).absolutePath()+"/.exeharbor-task-XXXXXX");
+    const QJsonObject artifact{{"schema_version",1},{"task_id",task},{"rules_version",rulesVersion},
+                                {"messages",messages},{"events",events}};
+    const auto data=QJsonDocument(artifact).toJson();
+    if (!staging.open() || staging.write(data)!=data.size() || !staging.flush())
+        throw Error(QStringLiteral("无法写入 AI 对话导出文件。"));
+    publishExport(staging,destination,overwrite);
 }
 
 }

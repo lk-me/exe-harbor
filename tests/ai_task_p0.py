@@ -37,9 +37,9 @@ class Model(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def task(cli, source, home, model="task-model", title=""):
+def task(cli, source, home, model="task-model", title="", env=None):
     with subprocess.Popen([cli, "--home", home, "task-stream"], stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0) as process:
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0, env=env) as process:
         events = []
         job = ""
         pending = b""
@@ -85,6 +85,17 @@ def task(cli, source, home, model="task-model", title=""):
 
 def main(work, deployment):
     sample = build_fixture(work)
+    rea = work / "rea-fixture"
+    rea.write_text("""#!/bin/sh
+case "$1" in
+    analyze) printf '%s\\n' '{"dependencies":[]}' ;;
+    inspect-pe-imports) printf '%s\\n' '{"normalized_result":{"imports":[],"delay_imports":[]}}' ;;
+    *) exit 2 ;;
+esac
+""")
+    rea.chmod(0o700)
+    os.environ["EXE_MANAGER_REA"] = str(rea)
+    os.environ["QT_QPA_PLATFORMTHEME"] = "generic"
     title = "ExeHarbor P0 Windows fixture"
     cli = deployment / "bin/exe-manager"
     app = deployment / "bin/exeharbor"
@@ -99,6 +110,11 @@ def main(work, deployment):
     os.environ["EXEHARBOR_OLLAMA_PORT"] = str(server.server_port)
     home = work / "task-profile"
     try:
+        no_rea = dict(os.environ, EXE_MANAGER_REA=str(work / "absent"))
+        with task(cli, sample, work / "missing-rea", "missing-rea", title, no_rea) as (_, until, events, process):
+            assert "部署 REA 和 Ghidra" in until("error")["message"]
+            assert all(event["stage"] != "trial" for event in events)
+            assert process.wait(timeout=5) == 1
         with task(cli, sample, work / "invalid-model", "invalid-tool", title) as (_, until, events, process):
             assert "不可用" in until("error")["message"]
             assert all(event["type"] != "tool" for event in events)
@@ -110,9 +126,18 @@ def main(work, deployment):
             trial = next(item["payload"] for item in events if item["type"] == "evidence" and item["stage"] == "trial")
             assert trial["report"]["window_observed"] and not trial["reused"], trial
             assert approval["plan"]["installer"] == "nsis"
+            assert "rea:json" in approval["plan"]["evidence"]
             send("cancel")
             assert until("result")["status"] == "cancelled"
             assert process.wait(timeout=5) == 0
+            first_id = events[0]["task_id"]
+        cancelled_export = work / "cancelled AI task.json"
+        subprocess.run([cli, "--home", home, "export-task", first_id, cancelled_export], check=True, timeout=10)
+        transcript = json.loads(cancelled_export.read_text())
+        assert transcript["rules_version"] == 1 and transcript["task_id"] == first_id
+        assert transcript["messages"][0]["role"] == "system"
+        assert transcript["events"][-1]["payload"]["status"] == "cancelled"
+        assert approval["plan_token"] not in cancelled_export.read_text()
         with sqlite3.connect(home / "manager.db") as db:
             assert db.execute("SELECT count(*) FROM verified_installations").fetchone() == (1,)
             assert db.execute("SELECT count(*) FROM apps").fetchone() == (0,)
@@ -175,6 +200,21 @@ def main(work, deployment):
             press("确认正式安装")
             wait_for("installed Windows window", lambda: find_window("^ExeHarbor P0 Windows fixture$"), timeout=140)
             wait_for("durable formal launch result", formal_result, timeout=55)
+            subprocess.run(["xdotool", "windowactivate", "--sync", window], check=True)
+            press("导出 AI 对话…")
+            chooser = wait_window("^保存 AI 对话$", process)
+            destination = work / "exported AI task.json"
+            subprocess.run(["xdotool", "windowactivate", "--sync", chooser, "key", "ctrl+a"], check=True)
+            subprocess.run(["xdotool", "type", "--clearmodifiers", str(destination)], check=True)
+            subprocess.run(["xdotool", "key", "Return"], check=True)
+            wait_window("^AI 对话已导出$", process)
+            exported = json.loads(destination.read_text())
+            assert exported["task_id"] != first_id and exported["rules_version"] == 1
+            assert exported["messages"][0]["content"] == transcript["messages"][0]["content"]
+            assert exported["events"][-1]["payload"]["window_verified"] is True
+
+        profile = json.loads(subprocess.check_output([cli, "--home", home, "ai-profile", "status"], timeout=10))
+        assert profile == {"provider": "ollama", "models": {"ollama": "task-model"}, "has_key": False}, profile
         with sqlite3.connect(home / "manager.db") as db:
             [(entry, shortcut)] = db.execute("SELECT entry,desktop_file FROM apps").fetchall()
             assert Path(entry).is_file() and Path(shortcut).is_file(), (entry, shortcut)
@@ -194,8 +234,8 @@ def main(work, deployment):
         server.shutdown()
         thread.join(timeout=5)
         server.server_close()
-    print("AI task passed: Qt confirmation, one model conversation, trial and formal Wine windows, "
-          "binary mismatch rollback, missing window, cancel, cache reuse and durable redacted audit.")
+    print("AI task passed: saved model settings, required REA, uniform per-task dialogue, Qt export, "
+          "trial and formal Wine windows, mismatch rollback and durable redacted audit.")
 
 
 if __name__ == "__main__":

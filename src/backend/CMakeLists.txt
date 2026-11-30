@@ -15,6 +15,8 @@ add_library(exeharbor_backend STATIC
     remote.h
     taskstream.cpp
     taskstream.h
+    aiprofile.cpp
+    aiprofile.h
     ${backend_resources}
 )
 target_compile_features(exeharbor_backend PUBLIC cxx_std_17)

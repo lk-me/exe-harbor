@@ -2,12 +2,15 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDir>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QVBoxLayout>
@@ -26,6 +29,32 @@ QString stageName(const QString &stage)
         {"formal_window",QObject::tr("启动并验证登录窗口")},{"formal_shortcut",QObject::tr("创建桌面启动项")}}.value(stage,stage);
 }
 
+}
+
+void showAiTaskExport(QWidget *parent, const QString &backend, const QString &task)
+{
+    QFileDialog file(parent,QObject::tr("保存 AI 对话"),QDir::homePath(),QObject::tr("JSON (*.json)"));
+    file.setAcceptMode(QFileDialog::AcceptSave);
+    file.setDefaultSuffix("json");
+    file.selectFile("exeharbor-ai-"+task.left(12)+".json");
+    if (file.exec()!=QDialog::Accepted)
+        return;
+    const auto destination=file.selectedFiles().first();
+    auto *save=new QProcess(parent);
+    QObject::connect(save,&QProcess::errorOccurred,parent,[save,parent](QProcess::ProcessError error) {
+        if (error==QProcess::FailedToStart) {
+            QMessageBox::warning(parent,QObject::tr("导出失败"),save->errorString());
+            save->deleteLater();
+        }
+    });
+    QObject::connect(save,&QProcess::finished,parent,[save,parent,destination](int code,QProcess::ExitStatus status) {
+        if (code==0 && status==QProcess::NormalExit)
+            QMessageBox::information(parent,QObject::tr("AI 对话已导出"),destination);
+        else
+            QMessageBox::warning(parent,QObject::tr("导出失败"),QString::fromUtf8(save->readAllStandardError()));
+        save->deleteLater();
+    });
+    save->start(backend,{"export-task","--overwrite","--",task,destination});
 }
 
 AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget *parent)
@@ -47,6 +76,13 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
     key->setEchoMode(QLineEdit::Password);
     key->setPlaceholderText(tr("输入模型服务发放的 API Key"));
     form->addRow(tr("模型 API Key"),key);
+    auto *profileActions=new QHBoxLayout;
+    rememberProfile=new QCheckBox(tr("记住模型设置和 API Key"),this);
+    rememberProfile->setChecked(true);
+    profileActions->addWidget(rememberProfile);
+    forgetKey=new QPushButton(tr("删除已保存的 Key"),this);
+    profileActions->addWidget(forgetKey);
+    form->addRow(profileActions);
     allowSummary=new QCheckBox(tr("允许向 DeepSeek 发送脱敏后的分析摘要"),this);
     form->addRow(allowSummary);
     windowTitle=new QLineEdit(this);
@@ -62,6 +98,9 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
     auto *actions=new QHBoxLayout;
     auto *rules=new QPushButton(tr("使用本地规则"),this);
     actions->addWidget(rules);
+    exportDialogue=new QPushButton(tr("导出 AI 对话…"),this);
+    exportDialogue->setEnabled(false);
+    actions->addWidget(exportDialogue);
     actions->addStretch();
     submit=new QPushButton(tr("开始 AI 分析"),this);
     cancel=new QPushButton(tr("关闭"),this);
@@ -70,10 +109,11 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
     layout->addLayout(actions);
 
     connect(provider,&QComboBox::currentIndexChanged,this,[this] {
-        const bool external=provider->currentData().toString()=="deepseek";
-        key->setEnabled(external);
-        allowSummary->setEnabled(external);
+        model->clear();
+        updateModelFields();
     });
+    connect(forgetKey,&QPushButton::clicked,this,[this] { queryProfile("forget-key"); });
+    connect(exportDialogue,&QPushButton::clicked,this,[this] { showAiTaskExport(this,this->backend,taskId); });
     connect(rules,&QPushButton::clicked,this,[this] {
         if (process.state()==QProcess::NotRunning) {
             useBuiltinRules=true;
@@ -98,7 +138,42 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
         if (!terminal)
             stopWithMessage(tr("本机 AI 安装服务在返回结果前退出。"));
     });
+    queryProfile("status");
     provider->setFocus();
+}
+
+void AiTaskDialog::queryProfile(const QString &operation)
+{
+    QProcess readProfile;
+    readProfile.start(backend,{"ai-profile",operation});
+    if (!readProfile.waitForFinished(2400) || readProfile.exitCode()!=0) {
+        conversation->appendPlainText(tr("无法读取或更新本机模型设置。"));
+        updateModelFields();
+        return;
+    }
+    modelProfile=QJsonDocument::fromJson(readProfile.readAllStandardOutput()).object();
+    if (operation=="status") {
+        const auto index=provider->findData(modelProfile["provider"].toString());
+        if (index>=0)
+            provider->setCurrentIndex(index);
+    } else {
+        key->clear();
+        conversation->appendPlainText(tr("已删除保存的 DeepSeek API Key。"));
+    }
+    updateModelFields();
+}
+
+void AiTaskDialog::updateModelFields()
+{
+    const auto selected=provider->currentData().toString();
+    const bool external=selected=="deepseek";
+    const auto savedModel=modelProfile["models"].toObject()[selected].toString();
+    const bool savedKey=modelProfile["has_key"]==true;
+    model->setPlaceholderText(savedModel.isEmpty()?tr("留空使用默认模型"):tr("留空使用已保存的 %1").arg(savedModel));
+    key->setEnabled(external);
+    key->setPlaceholderText(savedKey?tr("已保存 API Key，留空复用"):tr("输入模型服务发放的 API Key"));
+    allowSummary->setEnabled(external);
+    forgetKey->setEnabled(savedKey);
 }
 
 void AiTaskDialog::acceptInput()
@@ -117,12 +192,13 @@ void AiTaskDialog::acceptInput()
         process.closeWriteChannel();
     } else if (process.state()==QProcess::NotRunning && !terminal) {
         const bool external=provider->currentData().toString()=="deepseek";
-        if (external && (key->text().trimmed().isEmpty() || !allowSummary->isChecked())) {
+        const bool hasKey=!key->text().trimmed().isEmpty() || modelProfile["has_key"]==true;
+        if (external && (!hasKey || !allowSummary->isChecked())) {
             conversation->appendPlainText(tr("请输入 DeepSeek API Key 并确认摘要授权。"));
             return;
         }
         QJsonObject configuration{{"provider",QJsonValue::fromVariant(provider->currentData())},
-                                  {"model",model->text().trimmed()}};
+                                  {"model",model->text().trimmed()},{"remember",rememberProfile->isChecked()}};
         if (external) {
             configuration["api_key"]=key->text().trimmed();
             configuration["allow_external_summary"]=true;
@@ -130,7 +206,7 @@ void AiTaskDialog::acceptInput()
         process.start(backend,{"task-stream"});
         writeFrame("start",{{"file",file},{"model",configuration},{"ready_window",windowTitle->text().trimmed()}});
         key->clear();
-        for (auto *field : QList<QWidget *>{provider,model,key,allowSummary,windowTitle})
+        for (auto *field : QList<QWidget *>{provider,model,key,allowSummary,windowTitle,rememberProfile,forgetKey})
             field->setEnabled(false);
     }
     submit->setEnabled(false);
@@ -163,13 +239,20 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
     const auto type=event["type"].toString();
     const auto stage=event["stage"].toString();
     const auto payload=event["payload"].toObject();
+    if (taskId.isEmpty()) {
+        taskId=event["task_id"].toString();
+        exportDialogue->setEnabled(!taskId.isEmpty());
+    }
     if (event["audit_available"]==false && !auditWarning) {
         auditWarning=true;
         conversation->appendPlainText(tr("无法写入本机审计。请保留当前对话内的错误信息。"));
     }
     if (type=="accepted") {
-        taskId=event["task_id"].toString();
         conversation->appendPlainText(tr("已启动本机 AI 安装任务 %1。可通过「工具 → 审计与日志」回查。").arg(taskId));
+    } else if (type=="profile_saved") {
+        conversation->appendPlainText(tr("模型设置已保存，下次可以复用。"));
+    } else if (type=="profile_error") {
+        conversation->appendPlainText(tr("模型设置未能保存，请检查配置目录权限。"));
     } else if (type=="progress") {
         conversation->appendPlainText((payload["status"]=="running"?tr("正在执行 · %1")
             :tr("AI 正在决定下一步 · %1")).arg(stageName(stage)));
