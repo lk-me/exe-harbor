@@ -169,6 +169,10 @@ def _dep(name: str, source: str, install_cmd: str, reason: str,
     }
 
 
+def review_dependency(name: str, reason: str) -> Dict[str, object]:
+    return _dep(name, "manual", "", reason, required=False)
+
+
 def deps_from_imports(pe: Optional[PEInfo], strings: List[str],
                       installer: str) -> List[Dict[str, object]]:
     if pe is None:
@@ -370,8 +374,7 @@ def _apply_local_ai(result: AnalysisResult, timeout: int) -> None:
         if isinstance(name, str) and name in WINETRICKS_VERBS
     }
     for name in sorted(suggested - names):
-        result.deps.append(_dep(name, "manual", "", "本机模型建议检查，需确认",
-                                required=False))
+        result.deps.append(review_dependency(name, "本机模型建议检查，需确认"))
         result.needs_manual = True
 
 

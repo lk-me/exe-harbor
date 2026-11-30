@@ -116,13 +116,25 @@ cmake --build build
 
 如已运行本机 Ollama，可在 `~/.config/exe-manager/ollama.json` 写入 `{"model":"本机已安装的模型名","port":11434}`。从文件管理器双击 EXE 时也会读取此配置。默认端口为 `11434`，环境变量 `EXEHARBOR_OLLAMA_MODEL` 和 `EXEHARBOR_OLLAMA_PORT` 可以覆盖文件设置。首次打开 Qt 界面可在校验页生成并复制本机 API Key，粘贴校验后进入管理器。
 
+### 自托管远程分析
+
+在仓库根目录执行以下命令，生成服务专用 Token 并启动本机分析服务。
+
+```bash
+server_home="${XDG_DATA_HOME:-$HOME/.local/share}/exe-manager/server"
+./scripts/exe-manager --home "$server_home" key init
+./scripts/exe-manager --home "$server_home" serve-analysis --port 8765
+```
+
+在 Qt 中打开「设置 → 分析后端…」，选择「远程分析」，填入 `http://127.0.0.1:8765` 和服务 Token，点击「应用设置」。打开新的 EXE 时，确认后才发送文件指纹和静态特征。服务断线时，向导提示并完成本地分析，后续保持本地模式。 [HTTP 契约和部署](docs/06-远程服务端设计.md#31-本机自托管)
+
 ## 路线图
 
 | 阶段 | 范围 |
 | --- | --- |
 | P0 | 打通双击安装、REA 与本地 AI、首次试装、指纹复用和启动 |
 | P1 | 应用管理、卸载、用户自定义依赖、API Key 更换、审计与日志导出 |
-| P2 | 提供远程分析、指纹查询、预装和依赖制品下发 |
+| P2 | 远程特征分析与 Qt 切换已实测。跨机器指纹查询、远程试装放行和依赖制品下发待实现 |
 | P3 | 增加 deb 打包、快照裁剪与诊断 |
 
 ## 项目文档

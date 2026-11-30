@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional
 
-from . import __version__, analyzer, desktop, diagnostics, local_deps
+from . import __version__, analyzer, desktop, diagnostics, local_deps, remote_analysis
 from .analysis_setup import SetupError, install as install_analysis
 from .config import Paths
 from .core import ApprovalRequired, InstallError, InstallerService
@@ -63,8 +63,12 @@ def cmd_analyze(args, service: InstallerService) -> int:
 
 
 def cmd_prepare(args, service: InstallerService) -> int:
+    if args.remote_url and not args.expected_sha:
+        print("远程分析须指定已确认的 SHA-256。", file=sys.stderr)
+        return 1
     try:
-        prepared = service.prepare(args.file)
+        prepared = service.prepare(args.file, offer_remote=args.offer_remote,
+                                   remote_url=args.remote_url or "", expected_sha=args.expected_sha or "")
     except (analyzer.AnalysisError, InstallError, OSError, ValueError) as exc:
         print("分析失败: %s" % exc, file=sys.stderr)
         return 1
@@ -72,11 +76,18 @@ def cmd_prepare(args, service: InstallerService) -> int:
         print(json.dumps({
             "sha256": prepared.sha256, "appid": prepared.appid, "name": prepared.name,
             "hit": prepared.hit, "plan": prepared.plan, "app": prepared.installed_app,
+            "plan_id": prepared.plan_id, "remote_offer": prepared.remote_offer,
+            "analysis_notice": prepared.analysis_notice,
         }, ensure_ascii=False, indent=2))
     elif prepared.installed_app:
         print("已安装: %s (%s)" % (prepared.name, prepared.appid))
+    elif prepared.remote_offer:
+        print("待确认远程特征分析。SHA-256 %s，服务 %s" %
+              (prepared.sha256, prepared.remote_offer["url"]))
     else:
         _print_plan(prepared.plan)
+        if prepared.analysis_notice:
+            print(prepared.analysis_notice)
     return 0
 
 
@@ -99,6 +110,11 @@ def cmd_install(args, service: InstallerService) -> int:
         "launch": not args.no_launch,
         "timeout": args.timeout,
     }
+    if args.reviewed_plan is not None:
+        if not args.expected_sha:
+            print("使用已确认计划时须指定 SHA-256。", file=sys.stderr)
+            return 1
+        options["reviewed_plan"] = args.reviewed_plan
     if args.local_dependencies_stdin:
         try:
             limit = 256 * 1024
@@ -327,6 +343,50 @@ def cmd_export_logs(args) -> int:
     return 0
 
 
+def cmd_analysis_provider(args) -> int:
+    paths = Paths.default()
+    try:
+        if args.action == "set-remote":
+            raw = sys.stdin.buffer.read(8193)
+            if len(raw) > 8192:
+                raise ValueError
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                raise ValueError
+            remote_analysis.switch(paths, "remote", data.get("url"), data.get("token"))
+        elif args.action == "set-local":
+            remote_analysis.switch(paths, "local")
+    except remote_analysis.ProviderError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    except (ValueError, OSError, RecursionError):
+        print("无法读取或保存分析后端设置。", file=sys.stderr)
+        return 1
+    settings = remote_analysis.config(paths)
+    result = {key: settings[key] for key in ("provider", "url")}
+    print(json.dumps(result, ensure_ascii=False) if args.json else result["provider"])
+    return 0
+
+
+def cmd_serve_analysis(args) -> int:
+    paths = Paths.default()
+    if not args.home:
+        root = paths.root / "server"
+        paths = Paths(root, root / "cache", root / "config")
+    try:
+        if not 0 <= args.port <= 65535:
+            raise ValueError("端口须在 0 至 65535 之间。")
+        remote_analysis.serve(paths, args.port, lambda url: print(
+            json.dumps({"url": url}) if args.json else "分析服务已监听 " + url, flush=True,
+        ))
+    except KeyboardInterrupt:
+        return 0
+    except (OSError, ValueError) as exc:
+        print("无法启动分析服务。%s" % exc, file=sys.stderr)
+        return 1
+    return 0
+
+
 def _native_gui() -> str:
     override = os.environ.get("EXEHARBOR_GUI")
     if override:
@@ -402,6 +462,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     prepare = sub.add_parser("prepare", help="检查已安装记录并生成安装计划")
     prepare.add_argument("file")
+    mode = prepare.add_mutually_exclusive_group()
+    mode.add_argument("--offer-remote", action="store_true", help="先返回需要授权的远程分析提示")
+    mode.add_argument("--remote-url", help="明确授权向指定地址发送当前文件的特征")
+    prepare.add_argument("--expected-sha", help="指定用户已确认的安装文件 SHA-256")
     prepare.set_defaults(func=cmd_prepare)
 
     inspect = sub.add_parser("inspect-dependencies", help="读取本机 DLL、EXE 或 MSI 依赖元数据")
@@ -411,6 +475,7 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument("file")
     install.add_argument("-y", "--yes", action="store_true", help="跳过交互确认")
     install.add_argument("--expected-sha", help="指定用户已确认的安装文件 SHA-256")
+    install.add_argument("--reviewed-plan", type=int, help="使用向导中已经确认的本地计划记录")
     install.add_argument("--no-deps", action="store_true", help="不安装 winetricks 依赖")
     install.add_argument("--local-dependencies-stdin", action="store_true",
                          help="从标准输入读取已确认的本地依赖 JSON 数组")
@@ -462,6 +527,11 @@ def build_parser() -> argparse.ArgumentParser:
     export = sub.add_parser("export-logs", help="导出本机审计记录和运行日志 ZIP")
     export.add_argument("destination", help="ZIP 保存路径")
     export.add_argument("--overwrite", action="store_true", help="覆盖已经存在的文件")
+    provider = sub.add_parser("analysis-provider", help="读取或切换分析后端")
+    provider.add_argument("action", choices=("status", "set-local", "set-remote"), nargs="?", default="status",
+                          help="set-remote 从标准输入读取包含 url 和 token 的 JSON 对象")
+    serve = sub.add_parser("serve-analysis", help="启动回环 IPv4 特征分析服务")
+    serve.add_argument("--port", type=int, default=8765, help="监听端口，0 表示自动分配")
 
     doctor = sub.add_parser("doctor", help="检查 Wine、Winetricks 与 REA 环境")
     doctor.set_defaults(func=cmd_doctor)
@@ -509,6 +579,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         return cmd_audit(args)
     if args.command == "export-logs":
         return cmd_export_logs(args)
+    if args.command == "analysis-provider":
+        return cmd_analysis_provider(args)
+    if args.command == "serve-analysis":
+        return cmd_serve_analysis(args)
     if args.command == "setup-analysis":
         return cmd_setup_analysis(args)
     if args.command == "inspect-dependencies":

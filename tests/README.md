@@ -12,6 +12,7 @@
 ./tests/run-p0.sh --management
 ./tests/run-p0.sh --dependencies
 ./tests/run-p0.sh --key-rotation
+./tests/run-p0.sh --remote-analysis
 ```
 
 默认运行 CMake、安装、Python 回归及 CTest。 `--gui` 额外使用 Xvfb 和 xdotool 验证首次 Key 校验与重启。 `--wine` 额外用 Xvfb、Wine（含 32 位支持）、MinGW-w64 i686 编译器和 NSIS 验证同配置缓存复用以及 Windows 10 切换到 Windows 7 后的重新试装。 `--analysis` 使用 MinGW-w64 x86_64 样例验证组件部署回滚与发现、回环 Ollama 请求、建议过滤和降级。该选项使用模拟组件和协议服务。选项可合并使用，也可在末尾追加 CMake 参数。
@@ -33,6 +34,10 @@
 ### P1 本机 API Key 更换
 
 `--key-rotation` 使用 Bubblewrap、Xvfb、Openbox、xdotool、xclip、Python GObject 和 AT-SPI 2，在私有桌面会话里操作实际部署的 Qt 设置窗口。测试先提交错误的旧 Key，再更换并复制新 Key。通过真实后端检查旧 Key 立即失效，新 Key 可以通过校验，关闭并重启 Qt 后重复检查。凭证、剪贴板会话和日志随临时目录一同清理。
+
+### P2 自托管远程分析
+
+`--remote-analysis` 在私有桌面会话启动 CMake 部署的服务和 Qt 客户端。服务使用独立凭证目录和系统分配的回环端口。测试直接验证 HTTP 契约、鉴权和特征校验，再操作 Qt 设置和安装向导。停止服务后，用 Wine 安装已确认的计划，并用新 EXE 验证向导回退及重启后的本地模式。需要 Bubblewrap、Xvfb、Openbox、xdotool、Python GObject、AT-SPI 2、Wine 及 MinGW-w64 i686 编译器。
 
 ## 真实分析组件联调
 

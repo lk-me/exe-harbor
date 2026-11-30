@@ -23,15 +23,15 @@ def _suggestion_schema(evidence: Dict[str, object]) -> dict:
     }
 
 
-def configured_model() -> str:
-    model = _setting("model", "EXEHARBOR_OLLAMA_MODEL", "")
+def configured_model(paths: Optional[Paths] = None) -> str:
+    model = _setting("model", "EXEHARBOR_OLLAMA_MODEL", "", paths)
     return model.strip() if isinstance(model, str) else ""
 
 
-def _setting(name: str, variable: str, default):
+def _setting(name: str, variable: str, default, paths: Optional[Paths] = None):
     if variable in os.environ:
         return os.environ[variable]
-    path = Paths.default().config / "ollama.json"
+    path = (paths or Paths.default()).config / "ollama.json"
     try:
         config = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -39,10 +39,10 @@ def _setting(name: str, variable: str, default):
     return config.get(name, default) if isinstance(config, dict) else default
 
 
-def suggest(model: str, evidence: Dict[str, object], timeout: int
+def suggest(model: str, evidence: Dict[str, object], timeout: int, paths: Optional[Paths] = None
             ) -> Optional[Dict[str, object]]:
     try:
-        port = int(_setting("port", "EXEHARBOR_OLLAMA_PORT", 11434))
+        port = int(_setting("port", "EXEHARBOR_OLLAMA_PORT", 11434, paths))
     except (TypeError, ValueError, OverflowError):
         return None
     if not 1 <= port <= 65535:

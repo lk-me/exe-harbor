@@ -51,6 +51,20 @@ def load_credentials(paths) -> Dict[str, object]:
     return _read(paths.credentials)
 
 
+def analysis_provider(paths) -> dict:
+    config = load_credentials(paths).get("analysis_provider")
+    return config if isinstance(config, dict) else {}
+
+
+def save_analysis_provider(paths, config: dict, previous: Optional[dict] = None) -> None:
+    with _credentials_lock(paths):
+        data = load_credentials(paths)
+        if previous is not None and data.get("analysis_provider") != previous:
+            return
+        data["analysis_provider"] = config
+        _write(paths.credentials, data)
+
+
 def ensure_local_key(paths) -> Tuple[str, bool]:
     """本地模式：首次运行生成并保存 Key；返回 (key, 是否新建)。"""
     with _credentials_lock(paths):

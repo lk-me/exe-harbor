@@ -116,13 +116,25 @@ With compatible Node.js, npm, and a 64-bit JDK 25 available, `./scripts/deploy "
 
 For an existing local Ollama installation, save `{"model":"your-installed-model","port":11434}` in `~/.config/exe-manager/ollama.json`. The file manager’s double-click handler reads this configuration. Port `11434` is the default. `EXEHARBOR_OLLAMA_MODEL` and `EXEHARBOR_OLLAMA_PORT` override the file settings. On first launch, the Qt dialog can generate and copy a local API key for verification.
 
+### Self-host remote analysis
+
+From the repository root, generate a dedicated server token and start the analysis service on the loopback interface.
+
+```bash
+server_home="${XDG_DATA_HOME:-$HOME/.local/share}/exe-manager/server"
+./scripts/exe-manager --home "$server_home" key init
+./scripts/exe-manager --home "$server_home" serve-analysis --port 8765
+```
+
+Open **Settings → Analysis backend** in Qt, select **Remote analysis**, then apply `http://127.0.0.1:8765` and the server token. The wizard sends hashes and static features for a new EXE after you confirm. If the service disconnects, the wizard continues with local analysis and keeps local mode for subsequent files. [HTTP contract and deployment](docs/06-远程服务端设计.md#31-本机自托管)
+
 ## Roadmap
 
 | Milestone | Scope |
 | --- | --- |
 | P0 | Double-click installation, REA and local AI analysis, trial installation, fingerprint reuse, and app launch |
 | P1 | Application management, uninstall, custom dependencies, API key rotation, audit, and log export |
-| P2 | Remote analysis, fingerprint queries, trial installation, and dependency delivery |
+| P2 | Remote feature analysis and Qt switching tested. Cross-machine fingerprint queries, remote trial approval, and dependency delivery are planned |
 | P3 | deb packaging, snapshot trimming, and diagnostics |
 
 ## Project documentation

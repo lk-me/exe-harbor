@@ -253,7 +253,8 @@ class Database:
         return int(cursor.lastrowid)
 
     def latest_plan(self, binary_id: int, windows_version: Optional[str] = None,
-                    arch: Optional[str] = None) -> Optional[Dict[str, object]]:
+                    arch: Optional[str] = None,
+                    remote_source: Optional[str] = None) -> Optional[Dict[str, object]]:
         sql = "SELECT * FROM plans WHERE binary_id = ?"
         params: List[object] = [binary_id]
         if windows_version:
@@ -262,8 +263,21 @@ class Database:
         if arch:
             sql += " AND arch = ?"
             params.append(arch)
+        if remote_source is None:
+            sql += " AND COALESCE(source, '') NOT LIKE 'remote:%'"
+        else:
+            sql += " AND source = ?"
+            params.append(remote_source)
         sql += " ORDER BY id DESC LIMIT 1"
         row = self.conn.execute(sql, params).fetchone()
+        return self._read_plan(row) if row else None
+
+    def reviewed_plan(self, plan_id: int, binary_id: int, windows_version: str
+                      ) -> Optional[Dict[str, object]]:
+        row = self.conn.execute(
+            "SELECT * FROM plans WHERE id = ? AND binary_id = ? AND windows_version = ?",
+            (plan_id, binary_id, windows_version),
+        ).fetchone()
         return self._read_plan(row) if row else None
 
     def latest_similar_plan(self, binary_id: int, windows_version: str, arch: str

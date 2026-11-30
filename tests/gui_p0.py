@@ -26,8 +26,8 @@ def wait_window(title, process):
 
 
 @contextmanager
-def desktop(program):
-    process = subprocess.Popen([str(program)])
+def desktop(program, *arguments):
+    process = subprocess.Popen([str(program), *arguments])
     try:
         yield process
     finally:

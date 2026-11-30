@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from . import analyzer, deps, desktop, fingerprint, local_ai, local_deps, preinstall, rea, security
+from . import analyzer, deps, desktop, fingerprint, local_ai, local_deps, preinstall, rea, remote_analysis, security
 from .config import Paths, default_win_version
 from .container import SYSTEM_IMAGES, ContainerError, ContainerInfo, ContainerManager
 from .db import Database
@@ -43,6 +43,9 @@ class Prepared:
     hit: str
     analysis: Optional[analyzer.AnalysisResult] = None
     installed_app: Optional[Dict[str, object]] = None
+    plan_id: Optional[int] = None
+    remote_offer: Optional[dict] = None
+    analysis_notice: str = ""
 
 
 @dataclass
@@ -154,11 +157,15 @@ class InstallerService:
 
     # ---------- 分析/指纹 ----------
 
-    def prepare(self, path: str, use_rea_flag: bool = True) -> Prepared:
+    def prepare(self, path: str, use_rea_flag: bool = True, *, offer_remote: bool = False,
+                remote_url: str = "", expected_sha: str = "",
+                reviewed_plan: Optional[int] = None) -> Prepared:
         path = os.path.abspath(os.path.expanduser(path))
         if not os.path.isfile(path):
             raise InstallError("文件不存在: %s" % path)
         sha = sha256_file(path)
+        if expected_sha and expected_sha != sha:
+            raise InstallError("安装文件在分析后已发生变化，请关闭向导并重新打开。")
 
         app = self._installed_app(sha)
         if app:
@@ -166,31 +173,72 @@ class InstallerService:
                             installed_app=dict(app))
 
         binary = self.db.get_binary(sha)
+        windows_version = default_win_version(str(binary["arch"] or "") if binary else "")
+        if reviewed_plan is not None:
+            cached = self.db.reviewed_plan(reviewed_plan, int(binary["id"]), windows_version) if binary else None
+            if not cached:
+                raise InstallError("已确认的安装计划不再可用，请重新打开向导。")
+            return self._cached_prepared(path, sha, int(binary["id"]), cached)
+
+        settings = remote_analysis.config(self.paths) if (offer_remote or remote_url) else {}
+        enabled = settings.get("provider") == "remote"
+        remote_source = remote_analysis.cache_source(settings["url"]) if enabled else None
+        approved = bool(enabled and remote_url == settings["url"])
         if binary:
-            windows_version = default_win_version(str(binary["arch"] or ""))
-            cached_plan = self.db.latest_plan(int(binary["id"]), windows_version=windows_version)
+            binary_id = int(binary["id"])
+            if remote_source and (offer_remote or approved):
+                cached_remote = self.db.latest_plan(binary_id, windows_version, remote_source=remote_source)
+                if cached_remote:
+                    return self._cached_prepared(path, sha, binary_id, cached_remote)
+            cached_plan = self.db.latest_plan(binary_id, windows_version=windows_version)
             external_analysis = use_rea_flag and bool(binary["pe_machine"])
             model = local_ai.configured_model() if external_analysis else ""
             expect_rea = external_analysis and rea.available()
             cached_rea = bool(cached_plan and str(cached_plan.get("backend", "")).startswith("rea"))
             if (cached_plan and str(cached_plan.get("model") or "") == model
                     and cached_rea == expect_rea and (not cached_rea or cached_plan.get("evidence"))):
-                plan = dict(cached_plan)
-                plan["source_exe"] = path
-                return Prepared(sha, str(plan.get("appid")), str(plan.get("name")),
-                                plan, int(binary["id"]), "sha256")
+                return self._cached_prepared(path, sha, binary_id, cached_plan)
 
-        analysis = analyzer.analyze(path, use_rea=use_rea_flag)
+        if offer_remote and enabled:
+            offer = {"url": settings["url"], "size": os.stat(path).st_size,
+                     "retention_seconds": settings.get("retention_seconds", 0)}
+            return Prepared(sha, "", "", {}, None, "remote_offer", remote_offer=offer)
+
+        analysis_id = ""
+        notice = ""
+        if approved:
+            analysis = analyzer.analyze(path, use_rea=False)
+            if analysis.sha256 != sha:
+                raise InstallError("安装文件在分析后已发生变化，请关闭向导并重新打开。")
+            try:
+                analysis_id = remote_analysis.analyze(analysis, settings)
+            except remote_analysis.ProviderError as exc:
+                try:
+                    security.save_analysis_provider(
+                        self.paths, {"provider": "local", "url": settings["url"]}, previous=settings,
+                    )
+                except OSError:
+                    notice = "远程分析失败，本次已改用本地分析，设置保存失败。%s" % exc
+                else:
+                    notice = "远程分析失败，已改用本地分析。%s" % exc
+        if not analysis_id:
+            if remote_url and not approved:
+                notice = "远程设置已更改，已改用本地分析。"
+            analysis = analyzer.analyze(path, use_rea=use_rea_flag)
+        if analysis.sha256 != sha:
+            raise InstallError("安装文件在分析后已发生变化，请关闭向导并重新打开。")
         binary_id = self.db.upsert_binary(analysis.binary_record())
-        self.db.save_analysis(binary_id, analysis.backend, analysis.to_dict(),
-                              model=analysis.model,
+        plan = analysis.plan()
+        if analysis_id:
+            plan["analysis_id"] = analysis_id
+        self.db.save_analysis(binary_id, analysis.backend, plan, model=analysis.model,
                               confidence=analysis.confidence)
         self.db.audit("analyze", analysis.appid, {
             "sha256": analysis.sha256, "hit": "new",
             "installer": analysis.installer, "framework": analysis.framework,
+            "backend": analysis.backend,
         })
 
-        plan = analysis.plan()
         similar = self.db.latest_similar_plan(binary_id, analysis.windows_version, analysis.arch)
         if similar:
             previous_id, previous_plan = similar
@@ -203,10 +251,18 @@ class InstallerService:
                 notes.append("历史计划中的其他依赖（仅供参考）：%s" % ", ".join(historical_names))
             self.db.audit("plan.similar", analysis.appid, {"previous_binary_id": previous_id})
 
-        source = "key_hash" if similar else "local"
-        self.db.save_plan(binary_id, analysis.windows_version, analysis.arch, plan, source=source)
+        source = remote_source if analysis_id else ("key_hash" if similar else "local")
+        plan_id = self.db.save_plan(binary_id, analysis.windows_version, analysis.arch, plan, source=source)
         return Prepared(sha, analysis.appid, analysis.name, plan, binary_id,
-                        "key_hash" if similar else "new", analysis=analysis)
+                        "key_hash" if similar else "new", analysis=analysis, plan_id=plan_id,
+                        analysis_notice=notice)
+
+    @staticmethod
+    def _cached_prepared(path: str, sha: str, binary_id: int, cached: dict) -> Prepared:
+        plan_id = int(cached["_plan_id"])
+        cached["source_exe"] = path
+        return Prepared(sha, str(cached.get("appid")), str(cached.get("name")),
+                        cached, binary_id, "sha256", plan_id=plan_id)
 
     # ---------- 安装 ----------
 
@@ -215,8 +271,10 @@ class InstallerService:
                 interactive: bool = False, do_preinstall: bool = False,
                 launch: bool = True, timeout: int = 1800,
                 expected_sha: Optional[str] = None,
-                local_dependencies: Optional[list] = None) -> InstallOutcome:
-        prepared = self.prepare(path)
+                local_dependencies: Optional[list] = None,
+                reviewed_plan: Optional[int] = None) -> InstallOutcome:
+        prepared = (self.prepare(path) if reviewed_plan is None
+                    else self.prepare(path, reviewed_plan=reviewed_plan, expected_sha=expected_sha or ""))
         if expected_sha is not None and expected_sha != prepared.sha256:
             raise InstallError("安装文件在分析后已发生变化，请关闭向导并重新打开。")
         plan = prepared.plan

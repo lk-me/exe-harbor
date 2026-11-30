@@ -3,6 +3,7 @@
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QClipboard>
+#include <QComboBox>
 #include <QCommandLineParser>
 #include <QDateTime>
 #include <QDialog>
@@ -279,6 +280,120 @@ private:
     bool busy = false;
 };
 
+class AnalysisProviderDialog final : public QDialog
+{
+public:
+    explicit AnalysisProviderDialog(QWidget *parent)
+        : QDialog(parent)
+    {
+        setWindowTitle(QStringLiteral("分析后端"));
+        resize(475, 220);
+        auto *layout = new QVBoxLayout(this);
+        provider = new QComboBox(this);
+        provider->setAccessibleName(QStringLiteral("后端类型"));
+        provider->addItems({QStringLiteral("本地分析"), QStringLiteral("远程分析")});
+        layout->addWidget(provider);
+        auto *urlLabel = new QLabel(QStringLiteral("服务根地址"), this);
+        url = new QLineEdit(this);
+        url->setAccessibleName(urlLabel->text());
+        url->setPlaceholderText(QStringLiteral("http://127.0.0.1:8765"));
+        url->setMaxLength(512);
+        urlLabel->setBuddy(url);
+        layout->addWidget(urlLabel);
+        layout->addWidget(url);
+        auto *tokenLabel = new QLabel(QStringLiteral("远程 API Token"), this);
+        token = new QLineEdit(this);
+        token->setAccessibleName(tokenLabel->text());
+        token->setEchoMode(QLineEdit::Password);
+        token->setMaxLength(514);
+        tokenLabel->setBuddy(token);
+        layout->addWidget(tokenLabel);
+        layout->addWidget(token);
+        status = new QLabel(this);
+        status->setTextFormat(Qt::PlainText);
+        status->setWordWrap(true);
+        layout->addWidget(status);
+        auto *buttons = new QDialogButtonBox(this);
+        closeButton = buttons->addButton(QStringLiteral("关闭"), QDialogButtonBox::RejectRole);
+        save = buttons->addButton(QStringLiteral("应用设置"), QDialogButtonBox::ActionRole);
+        layout->addWidget(buttons);
+        connect(buttons, &QDialogButtonBox::rejected, this, &AnalysisProviderDialog::reject);
+        connect(provider, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { updateActions(); });
+        connect(url, &QLineEdit::textChanged, this, [this] { updateActions(); });
+        connect(token, &QLineEdit::textChanged, this, [this] { updateActions(); });
+        connect(save, &QPushButton::clicked, this, [this] { apply(); });
+        request(QStringLiteral("status"));
+    }
+
+    void reject() override
+    {
+        if (!busy)
+            QDialog::reject();
+    }
+
+private:
+    void updateActions()
+    {
+        const bool useRemote = provider->currentIndex() == 1;
+        provider->setEnabled(!busy);
+        url->setEnabled(!busy && useRemote);
+        token->setEnabled(!busy && useRemote);
+        closeButton->setEnabled(!busy);
+        save->setEnabled(!busy && (!useRemote || (!url->text().trimmed().isEmpty()
+                                                 && !token->text().trimmed().isEmpty())));
+    }
+
+    void apply()
+    {
+        if (provider->currentIndex() == 0) {
+            request(QStringLiteral("set-local"));
+            return;
+        }
+        const QJsonObject values{{QStringLiteral("url"), url->text().trimmed()},
+                                 {QStringLiteral("token"), token->text().trimmed()}};
+        request(QStringLiteral("set-remote"), QJsonDocument(values).toJson(QJsonDocument::Compact));
+    }
+
+    void request(const QString &operation, const QByteArray &input = {})
+    {
+        busy = true;
+        status->setText(operation == QStringLiteral("set-remote")
+            ? QStringLiteral("正在检查远程服务与 Token…") : QStringLiteral("正在读取分析设置…"));
+        updateActions();
+        runBackend({QStringLiteral("--json"), QStringLiteral("analysis-provider"), operation}, this,
+                   [this, operation](const ProcessResult &result) {
+            busy = false;
+            const QJsonObject data = result.json().object();
+            const QString mode = value(data, "provider");
+            if (!result.error.isEmpty() || (mode != QStringLiteral("local") && mode != QStringLiteral("remote"))) {
+                status->setText(result.error.isEmpty() ? QStringLiteral("分析设置响应无效。") : result.error);
+                updateActions();
+                if (operation == QStringLiteral("set-remote")) {
+                    token->setFocus();
+                    token->selectAll();
+                }
+                return;
+            }
+            provider->setCurrentIndex(mode == QStringLiteral("remote") ? 1 : 0);
+            url->setText(value(data, "url"));
+            token->clear();
+            status->setText(provider->currentIndex() == 1 ? QStringLiteral("当前使用远程分析。")
+                                                         : QStringLiteral("当前使用本地分析。"));
+            updateActions();
+            if (operation == QStringLiteral("status"))
+                provider->setFocus();
+        }, input);
+    }
+
+    QComboBox *provider = nullptr;
+    QLineEdit *url = nullptr;
+    QLineEdit *token = nullptr;
+    QLabel *status = nullptr;
+    QPushButton *save = nullptr;
+    QPushButton *closeButton = nullptr;
+    bool busy = false;
+};
+
 class InstallDialog final : public QDialog
 {
 public:
@@ -289,9 +404,12 @@ public:
         resize(640, 490);
         auto *layout = new QVBoxLayout(this);
         status = new QLabel(this);
+        status->setTextFormat(Qt::PlainText);
+        status->setWordWrap(true);
         layout->addWidget(status);
         details = new QPlainTextEdit(this);
         details->setReadOnly(true);
+        details->setAccessibleName(QStringLiteral("安装计划"));
         layout->addWidget(details);
         localPanel = new QWidget(this);
         auto *localLayout = new QVBoxLayout(localPanel);
@@ -529,22 +647,30 @@ private:
         QMessageBox::warning(this, QStringLiteral("失败"), message);
     }
 
-    void prepare()
+    void prepare(const QStringList &options = {QStringLiteral("--offer-remote")})
     {
         setBusy(true, QStringLiteral("正在分析安装文件…"));
-        runBackend({QStringLiteral("--json"), QStringLiteral("prepare"),
-                    QStringLiteral("--"), file}, this, [this](const ProcessResult &result) {
+        QStringList arguments{QStringLiteral("--json"), QStringLiteral("prepare")};
+        arguments << options << QStringLiteral("--") << file;
+        runBackend(arguments, this, [this](const ProcessResult &result) {
             if (!result.error.isEmpty()) {
                 showFailure(result.error);
                 return;
             }
-            prepared = result.json().object();
-            if (value(prepared, "sha256").isEmpty()) {
+            const QJsonObject response = result.json().object();
+            const QString sha = value(response, "sha256");
+            if (sha.isEmpty()) {
                 prepared = {};
                 showFailure(QStringLiteral("安装服务未返回有效的文件指纹。"));
                 return;
             }
 
+            const QJsonObject offer = response.value(QStringLiteral("remote_offer")).toObject();
+            if (!offer.isEmpty()) {
+                confirmRemoteAnalysis(offer, sha);
+                return;
+            }
+            prepared = response;
             if (value(prepared, "hit") == QStringLiteral("installed")) {
                 setBusy(false, QStringLiteral("该文件已安装：") + value(prepared, "name"));
                 details->setPlainText(value(prepared.value(QStringLiteral("app")).toObject(), "entry"));
@@ -576,12 +702,38 @@ private:
                                .arg(file, value(prepared, "sha256"), mode, value(prepared, "hit"),
                                     value(plan, "win_version"), value(plan, "arch"),
                                     value(plan, "installer"), dependencyNames);
+            const QString analysisId = value(plan, "analysis_id");
+            if (!analysisId.isEmpty())
+                text += QStringLiteral("\n远程分析编号：%1").arg(analysisId);
             for (const QJsonValue &note : plan.value(QStringLiteral("notes")).toArray())
                 text += QStringLiteral("\n") + note.toString();
             details->setPlainText(text);
-            setBusy(false, QStringLiteral("分析完成，请确认安装计划"));
+            const QString notice = value(response, "analysis_notice");
+            setBusy(false, notice.isEmpty() ? QStringLiteral("分析完成，请确认安装计划") : notice);
             action->setText(QStringLiteral("开始安装"));
         });
+    }
+
+    void confirmRemoteAnalysis(const QJsonObject &offer, const QString &sha)
+    {
+        const QString url = value(offer, "url");
+        const qlonglong size = offer.value(QStringLiteral("size")).toVariant().toLongLong();
+        const int retention = offer.value(QStringLiteral("retention_seconds")).toInt();
+        QMessageBox confirmation(QMessageBox::Question, QStringLiteral("授权远程特征分析"), {}, {}, this);
+        confirmation.setTextFormat(Qt::PlainText);
+        confirmation.setText(QStringLiteral("向 %1 发送此文件的分析特征？").arg(url));
+        confirmation.setInformativeText(QStringLiteral("原文件大小 %1 字节。发送 SHA-256、结构指纹、类型和 DLL 名称，用于依赖分析。原文件留在本机。\n%2")
+            .arg(size).arg(retention > 0 ? QStringLiteral("服务声明特征保留 %1 秒。").arg(retention)
+                                         : QStringLiteral("服务声明请求完成后不保留特征。")));
+        auto *send = confirmation.addButton(QStringLiteral("发送特征"), QMessageBox::AcceptRole);
+        auto *local = confirmation.addButton(QStringLiteral("仅本地分析"), QMessageBox::RejectRole);
+        confirmation.setDefaultButton(local);
+        confirmation.setEscapeButton(local);
+        confirmation.exec();
+        QStringList options{QStringLiteral("--expected-sha"), sha};
+        if (confirmation.clickedButton() == send)
+            options << QStringLiteral("--remote-url") << url;
+        prepare(options);
     }
 
     void install()
@@ -602,6 +754,9 @@ private:
             return;
         QStringList args{QStringLiteral("--json"), QStringLiteral("install"), QStringLiteral("--yes"),
                          QStringLiteral("--expected-sha"), value(prepared, "sha256")};
+        const qlonglong planId = prepared.value(QStringLiteral("plan_id")).toVariant().toLongLong();
+        if (planId > 0)
+            args << QStringLiteral("--reviewed-plan") << QString::number(planId);
         QByteArray input;
         if (!custom.isEmpty()) {
             args << QStringLiteral("--local-dependencies-stdin");
@@ -977,6 +1132,11 @@ public:
             dialog.exec();
         });
         auto *settings = menuBar()->addMenu(QStringLiteral("设置"));
+        analysisProvider = settings->addAction(QStringLiteral("分析后端…"));
+        connect(analysisProvider, &QAction::triggered, this, [this] {
+            AnalysisProviderDialog dialog(this);
+            dialog.exec();
+        });
         rotateKey = settings->addAction(QStringLiteral("更换本机 API Key…"));
         connect(rotateKey, &QAction::triggered, this, [this] {
             KeyRotationDialog dialog(this);
@@ -1071,6 +1231,7 @@ private:
         closeAll->setEnabled(!busy);
         reload->setEnabled(!busy);
         audit->setEnabled(!busy);
+        analysisProvider->setEnabled(!busy);
         rotateKey->setEnabled(!busy);
     }
 
@@ -1153,6 +1314,7 @@ private:
     QAction *closeAll = nullptr;
     QAction *reload = nullptr;
     QAction *audit = nullptr;
+    QAction *analysisProvider = nullptr;
     QAction *rotateKey = nullptr;
     bool busy = false;
 };
