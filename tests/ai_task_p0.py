@@ -74,7 +74,7 @@ def task(cli, source, home, model="task-model", title=""):
                 assert event["type"] != "error", event
 
         request("start", file=str(source), model={"provider": "ollama", "model": model},
-                ready_window=title, launch=False)
+                ready_window=title)
         try:
             yield request, until, events, process
         finally:
@@ -116,6 +116,10 @@ def main(work, deployment):
         with sqlite3.connect(home / "manager.db") as db:
             assert db.execute("SELECT count(*) FROM verified_installations").fetchone() == (1,)
             assert db.execute("SELECT count(*) FROM apps").fetchone() == (0,)
+            [(report,)] = db.execute("SELECT result_json FROM verified_installations").fetchall()
+            assert json.loads(report)["verified_entry"].endswith("/HarborSample.exe")
+            log = db.execute("SELECT detail_json FROM audit WHERE action='ai.task.approval_required'").fetchone()[0]
+            assert "plan_token" not in json.loads(log)["payload"]
         first = [history for model, history in server.requests if model == "task-model"]
         assert [len(history) for history in first] == [2, 4, 6, 8, 10], first
         for earlier, later in zip(first, first[1:]):
@@ -129,8 +133,37 @@ def main(work, deployment):
             assert "不匹配" in until("error")["message"]
             assert process.wait(timeout=5) == 1
 
+        wrong_entry = work / "wrong-formal-entry"
+        wrong_entry.mkdir()
+        with sqlite3.connect(home / "manager.db") as original, sqlite3.connect(wrong_entry / "manager.db") as altered:
+            original.backup(altered)
+            evidence = json.loads(report)
+            evidence["entry_sha256"] = "0" * 64
+            altered.execute("UPDATE verified_installations SET result_json=?", (json.dumps(evidence),))
+        with task(cli, sample, wrong_entry, title=title) as (send, until, events, process):
+            approval = until("approval_required")
+            send("approve", plan_token=approval["plan_token"])
+            assert "程序入口与试装" in until("error")["message"]
+            assert events[-1]["stage"] == "formal_entry"
+            assert process.wait(timeout=5) == 1
+        with sqlite3.connect(wrong_entry / "manager.db") as db:
+            assert db.execute("SELECT count(*) FROM apps").fetchone() == (0,)
+            assert db.execute("SELECT count(*) FROM containers").fetchone() == (0,)
+            [failure] = db.execute("SELECT detail_json FROM audit WHERE action='app.install' AND result='failed'")
+            assert json.loads(failure[0])["stage"] == "formal_entry"
+
         os.environ["EXE_MANAGER_HOME"] = str(home)
         os.environ["EXEHARBOR_OLLAMA_MODEL"] = "task-model"
+        def formal_result():
+            with sqlite3.connect(home / "manager.db") as db:
+                failure = db.execute("SELECT detail_json FROM audit WHERE action='app.install' AND result='failed'").fetchone()
+                if failure:
+                    raise AssertionError(json.loads(failure[0]))
+                for (detail,) in db.execute("SELECT detail_json FROM audit WHERE action='ai.task.result'"):
+                    if json.loads(detail)["payload"].get("window_verified") is True:
+                        return True
+            return False
+
         Atspi.init()
         with desktop(app, str(sample)) as process:
             window = wait_window("^AI 安装", process)
@@ -141,9 +174,13 @@ def main(work, deployment):
             press("提交窗口标题")
             press("确认正式安装")
             wait_for("installed Windows window", lambda: find_window("^ExeHarbor P0 Windows fixture$"), timeout=140)
+            wait_for("durable formal launch result", formal_result, timeout=55)
         with sqlite3.connect(home / "manager.db") as db:
             [(entry, shortcut)] = db.execute("SELECT entry,desktop_file FROM apps").fetchall()
             assert Path(entry).is_file() and Path(shortcut).is_file(), (entry, shortcut)
+            assert db.execute("SELECT count(*) FROM audit WHERE action='app.window' AND result='ok'").fetchone() == (1,)
+            results = db.execute("SELECT detail_json FROM audit WHERE action='ai.task.result'").fetchall()
+            assert any(json.loads(result[0])["payload"].get("window_verified") is True for result in results)
         subprocess.run([cli, "--home", home, "stop", "--all", "--yes"], check=True, timeout=30)
 
         other_home = work / "wrong-window"
@@ -157,8 +194,8 @@ def main(work, deployment):
         server.shutdown()
         thread.join(timeout=5)
         server.server_close()
-    print("AI task passed: Qt model entry and confirmation, one model conversation, rejected tool and token, "
-          "real Wine window, missing window, cancel, cache reuse, installation and launch.")
+    print("AI task passed: Qt confirmation, one model conversation, trial and formal Wine windows, "
+          "binary mismatch rollback, missing window, cancel, cache reuse and durable redacted audit.")
 
 
 if __name__ == "__main__":

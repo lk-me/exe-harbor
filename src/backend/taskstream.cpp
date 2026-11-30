@@ -8,6 +8,7 @@
 #include <QRegularExpression>
 #include <algorithm>
 #include <functional>
+#include <optional>
 
 namespace ExeHarbor {
 namespace {
@@ -104,6 +105,8 @@ public:
             if (request["type"]!="start" || request["operation"]!="install" || !request["payload"].isObject())
                 throw Error(QStringLiteral("首条任务消息须启动 install 操作。"));
             job=randomHex().left(32);
+            paths.ensure();
+            audit.emplace(paths.database(),":/exeharbor/manager.sql");
             const auto payload=request["payload"].toObject();
             const auto path=value(payload,"file");
             if (!QFileInfo(path).isAbsolute() || !QFileInfo(path).isFile())
@@ -111,7 +114,7 @@ public:
             const auto file=absolutePath(path);
             model=providerModel(paths,payload["model"].toObject());
             QString window=requestedTitle(payload["ready_window"]);
-            publish("accepted","start");
+            publish("accepted","start",{{"file",file}});
 
             Lifecycle backend(paths);
             PrepareOptions scan;
@@ -158,10 +161,10 @@ public:
             if (wine.isEmpty())
                 throw Error(QStringLiteral("找不到可用于试装的 Wine。"));
             const auto knownVerbs=jsonArray(runtimeVerbs(plan));
-            const auto signature=digest(QJsonObject{{"version",1},{"win_version",plan["win_version"]},
+            const auto signature=digest(QJsonObject{{"version",2},{"win_version",plan["win_version"]},
                 {"arch",plan["arch"]},{"wine",wine},{"installer",plan["installer"]},
                 {"args",jsonArray(installerArguments(plan))},{"dependencies",knownVerbs},{"window",window}});
-            Database db(paths.database(),":/exeharbor/manager.sql");
+            auto &db=*audit;
             const auto cached=db.one("SELECT result_json FROM verified_installations WHERE sha256=? AND environment=?",
                                       {scan.expectedSha,signature});
             choose(cached.isEmpty()?QStringLiteral("trial"):QStringLiteral("reuse_trial"),facts);
@@ -173,6 +176,7 @@ public:
             }
             publish("evidence","trial",{{"reused",!cached.isEmpty()},{"report",evidence}});
             if (evidence["status"]!="ok" || evidence["window_observed"]!=true
+                    || value(evidence,"verified_entry").isEmpty() || !isSha(value(evidence,"entry_sha256"))
                     || !evidence["risk_flags"].toArray().isEmpty())
                 throw Error(QStringLiteral("试装未验证目标窗口，或发现需要人工复核的变化。"));
             choose("record",{{"window_observed",true}});
@@ -190,8 +194,14 @@ public:
             installation.reviewed.expectedSha=scan.expectedSha;
             installation.reviewed.reviewedPlan=prepared["plan_id"].toInteger();
             installation.reviewed.modelOperated=true;
-            installation.launch=payload["launch"].toBool(true);
+            installation.verifiedWindow={{"title",window},{"verified_entry",evidence["verified_entry"]},
+                                         {"entry_sha256",evidence["entry_sha256"]}};
+            installation.reportStage=[this](const QString &phase) {
+                publish("progress",phase,{{"status","running"}});
+            };
             const auto result=backend.install(file,installation);
+            if (result["status"]=="installed" && result["window_verified"]!=true)
+                throw Error(QStringLiteral("正式安装未验证目标窗口。"));
             publish("result","complete",result);
             return 0;
         } catch (const Cancelled &) {
@@ -208,6 +218,7 @@ private:
     QIODevice &input;
     QIODevice &output;
     TaskModel model;
+    std::optional<Database> audit;
     QString job;
     QString stage="start";
     int sequence=0;
@@ -219,8 +230,19 @@ private:
     void publish(const QString &type, const QString &current, const QJsonObject &payload = {})
     {
         stage=current;
-        const auto message=compact(QJsonObject{{"schema_version",1},{"task_id",job},{"seq",++sequence},
-            {"type",type},{"stage",current},{"payload",payload}}).toUtf8()+'\n';
+        QJsonObject event{{"schema_version",1},{"task_id",job},{"seq",++sequence},
+                          {"type",type},{"stage",current},{"payload",payload}};
+        if (audit) {
+            auto detail=payload;
+            detail.remove("plan_token");
+            try {
+                audit->audit("ai.task."+type,job,{{"seq",sequence},{"stage",current},{"payload",detail}},
+                             type=="error"?QStringLiteral("failed"):QStringLiteral("ok"));
+            } catch (const Error &) {
+                event["audit_available"]=false;
+            }
+        }
+        const auto message=compact(event).toUtf8()+'\n';
         output.write(message);
         if (auto *file=qobject_cast<QFileDevice *>(&output))
             file->flush();

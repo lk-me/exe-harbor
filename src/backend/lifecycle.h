@@ -2,6 +2,8 @@
 
 #include "analysis.h"
 
+#include <functional>
+
 namespace ExeHarbor {
 
 struct PrepareOptions {
@@ -23,6 +25,8 @@ struct InstallOptions {
     int timeout = 1800;
     QJsonArray custom;
     QString remoteTrialUrl;
+    QJsonObject verifiedWindow;
+    std::function<void(const QString &)> reportStage;
 };
 
 class Lifecycle

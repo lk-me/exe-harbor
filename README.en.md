@@ -64,7 +64,7 @@ Open ExeHarbor from the app menu or double-click an EXE or MSI in your file mana
 
 ### Install with the local AI workflow
 
-In the default local mode, double-click an EXE or MSI and choose DeepSeek or a local Ollama model. DeepSeek uses the model provider's API key and asks for permission to send an analysis summary. One dialog displays progress, asks for the expected application window, and lets you approve the verified installation plan. You can also open the rule-based wizard from the same entry point. [Local AI tasks and the message stream](docs/07-本机AI安装任务设计.md)
+In the default local mode, double-click an EXE or MSI and choose DeepSeek or a local Ollama model. DeepSeek uses the model provider's API key and asks for permission to send an analysis summary. One dialog displays progress, asks for the expected application window, and lets you approve the verified plan. The app must open the expected window from its final Wine prefix before ExeHarbor reports success and creates a shortcut. Use the task ID to look up the run in Audit and Logs. The same entry point also offers the rule-based wizard. [Local AI tasks and the message stream](docs/07-本机AI安装任务设计.md)
 
 ### Run from source
 

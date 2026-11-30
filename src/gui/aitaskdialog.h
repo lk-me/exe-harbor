@@ -42,4 +42,5 @@ private:
     bool useBuiltinRules = false;
     bool waitingForWindow = false;
     bool terminal = false;
+    bool auditWarning = false;
 };

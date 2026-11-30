@@ -824,8 +824,13 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
     }
     QJsonObject result{{"status",outcome["status"]},{"exit_code",outcome["exit_code"]},{"duration_ms",outcome["duration_ms"]},
                       {"diff",diff},{"risk_flags",risks}};
-    if (!expectedWindow.isEmpty())
+    if (!expectedWindow.isEmpty()) {
         result["window_observed"]=outcome["window_observed"].toBool();
+        if (result["window_observed"]==true) {
+            result["verified_entry"]=outcome["verified_entry"];
+            result["entry_sha256"]=outcome["entry_sha256"];
+        }
+    }
     return result;
 }
 

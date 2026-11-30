@@ -20,7 +20,10 @@ QString stageName(const QString &stage)
         {"analyze",QObject::tr("分析安装程序")},{"review_dependencies",QObject::tr("核对依赖")},
         {"trial",QObject::tr("隔离静默试装")},{"reuse_trial",QObject::tr("复用验证结果")},
         {"record",QObject::tr("记录验证指纹")},{"install",QObject::tr("正式安装")},
-        {"reuse_installed",QObject::tr("检查已安装程序")}}.value(stage,stage);
+        {"reuse_installed",QObject::tr("检查已安装程序")},
+        {"formal_prefix",QObject::tr("准备正式 Wine 前缀")},{"formal_dependencies",QObject::tr("安装正式依赖")},
+        {"formal_installer",QObject::tr("运行安装程序")},{"formal_entry",QObject::tr("核对程序入口")},
+        {"formal_window",QObject::tr("启动并验证登录窗口")},{"formal_shortcut",QObject::tr("创建桌面启动项")}}.value(stage,stage);
 }
 
 }
@@ -160,11 +163,16 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
     const auto type=event["type"].toString();
     const auto stage=event["stage"].toString();
     const auto payload=event["payload"].toObject();
+    if (event["audit_available"]==false && !auditWarning) {
+        auditWarning=true;
+        conversation->appendPlainText(tr("无法写入本机审计。请保留当前对话内的错误信息。"));
+    }
     if (type=="accepted") {
         taskId=event["task_id"].toString();
-        conversation->appendPlainText(tr("已启动本机 AI 安装任务。"));
+        conversation->appendPlainText(tr("已启动本机 AI 安装任务 %1。可通过「工具 → 审计与日志」回查。").arg(taskId));
     } else if (type=="progress") {
-        conversation->appendPlainText(tr("AI 正在决定下一步 · %1").arg(stageName(stage)));
+        conversation->appendPlainText((payload["status"]=="running"?tr("正在执行 · %1")
+            :tr("AI 正在决定下一步 · %1")).arg(stageName(stage)));
     } else if (type=="tool") {
         conversation->appendPlainText(tr("正在执行 · %1").arg(stageName(stage)));
     } else if (type=="evidence" && stage=="fingerprint") {
@@ -175,6 +183,18 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
             conversation->appendPlainText(tr("指纹命中本机分析计划。"));
         else
             conversation->appendPlainText(tr("本机没有可复用的分析计划。"));
+    } else if (type=="evidence" && stage=="analyze") {
+        const auto plan=payload["plan"].toObject();
+        const auto evidence=plan["evidence"].toArray();
+        if (payload["hit"]=="sha256")
+            conversation->appendPlainText(tr("已读取缓存计划的分析证据。"));
+        QStringList rea;
+        if (evidence.contains("rea:json"))
+            rea.append(tr("逆向分析结果"));
+        if (evidence.contains("rea:pe-imports"))
+            rea.append(tr("PE 导入表结果"));
+        conversation->appendPlainText(rea.isEmpty() ? tr("分析证据来自内置规则。")
+            : tr("REA 证据 · %1").arg(rea.join(tr("、"))));
     } else if (type=="evidence" && stage=="review_dependencies") {
         for (const auto &candidate : payload["user_review"].toArray())
             conversation->appendPlainText(tr("AI 建议复核依赖 · %1").arg(candidate.toString()));
@@ -203,19 +223,19 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
         cancel->setEnabled(true);
     } else if (type=="result") {
         const auto status=payload["status"].toString();
-        if (status=="installed") {
-            auto message=tr("安装完成，桌面启动项已创建。\n%1").arg(payload["entry"].toString());
-            if (payload["launched"]==true)
-                message+=tr("\n已启动 Windows 程序。");
+        if (status=="installed" && payload["window_verified"]==true) {
+            auto message=tr("安装完成，已验证正式启动的目标窗口并创建桌面启动项。\n%1").arg(payload["entry"].toString());
             for (const auto &note : payload["notes"].toArray())
                 message+='\n'+note.toString();
             stopWithMessage(message);
-        } else if (status=="already-installed")
+        } else if (status=="installed")
+            stopWithMessage(tr("正式安装尚未验证目标窗口。请查看审计和启动日志。"));
+        else if (status=="already-installed")
             stopWithMessage(tr("该文件已安装，可从主界面或桌面启动项启动。"));
         else
             stopWithMessage(tr("AI 安装任务已取消。"));
     } else if (type=="error") {
-        stopWithMessage(payload["message"].toString());
+        stopWithMessage(tr("%1失败\n%2\n任务编号 %3").arg(stageName(stage),payload["message"].toString(),taskId));
     }
 }
 

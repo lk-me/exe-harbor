@@ -12,6 +12,7 @@
 #include <QStandardPaths>
 #include <QStorageInfo>
 #include <QTemporaryDir>
+#include <QThread>
 #include <algorithm>
 #include <unistd.h>
 
@@ -159,7 +160,10 @@ CommandResult runInstaller(const Paths &paths, const QString &prefix, const QStr
     QStringList commandLine = installer == "msi" ? QStringList{"msiexec","/i",file} : QStringList{file};
     commandLine << args;
     appendLog(paths, "container.log", ("wine " + commandLine.join(' ') + '\n').toUtf8());
-    return command("wine", commandLine, timeout * 1000, wineEnv(prefix, arch, trace));
+    auto result=command("wine", commandLine, timeout * 1000, wineEnv(prefix, arch, trace));
+    appendLog(paths,"container.log",QStringLiteral("wine exit=%1 timeout=%2\n").arg(result.exitCode)
+        .arg(result.timedOut ? 1 : 0).toUtf8()+result.output.right(4096)+'\n'+result.error.right(4096)+'\n');
+    return result;
 }
 
 void failInstaller(const CommandResult &result)
@@ -236,10 +240,38 @@ QString findEntry(const QString &prefix, const QString &name, const QMap<QString
     return entry;
 }
 
+bool visibleApplicationWindow(const QString &entry, const QString &title, const QProcessEnvironment &env,
+                              bool verifyPrefix)
+{
+    const QRegularExpression window(QStringLiteral("^\\s*(0x[0-9a-f]+) \\\"%1\\\"\\s*:")
+        .arg(QRegularExpression::escape(title)),QRegularExpression::MultilineOption);
+    const auto image='"'+QFileInfo(entry).fileName()+'"';
+    const auto tree=command("xwininfo",{"-root","-tree"},1000,env);
+    auto matches=window.globalMatch(QString::fromUtf8(tree.output));
+    while (matches.hasNext()) {
+        const auto id=matches.next().captured(1);
+        const auto properties=command("xprop",{"-id",id,"WM_CLASS","_NET_WM_PID"},1000,env);
+        if (properties.exitCode!=0 || !QString::fromUtf8(properties.output).contains(image,Qt::CaseInsensitive))
+            continue;
+        if (verifyPrefix) {
+            static const QRegularExpression owner(QStringLiteral("_NET_WM_PID\\(CARDINAL\\) = ([1-9][0-9]*)"));
+            const auto pid=owner.match(QString::fromUtf8(properties.output));
+            if (!pid.hasMatch())
+                continue;
+            QFile process("/proc/"+pid.captured(1)+"/environ");
+            if (!process.open(QIODevice::ReadOnly) || !process.read(128*1024).split('\0').contains(
+                    "WINEPREFIX="+env.value("WINEPREFIX").toUtf8()))
+                continue;
+        }
+        const auto details=command("xwininfo",{"-id",id,"-stats"},1000,env);
+        if (details.output.contains("Map State: IsViewable"))
+            return true;
+    }
+    return false;
+}
+
 bool observeTrialWindow(const QString &entry, const QString &title, const QProcessEnvironment &env)
 {
-    if (entry.isEmpty())
-        return false;
     QProcess application;
     application.setProcessEnvironment(env);
     application.setStandardInputFile(QProcess::nullDevice());
@@ -248,26 +280,11 @@ bool observeTrialWindow(const QString &entry, const QString &title, const QProce
     application.start("wine",{entry});
     if (!application.waitForStarted(5000))
         return false;
-    const QRegularExpression window(QStringLiteral("^\\s*(0x[0-9a-f]+) \\\"%1\\\"\\s*:")
-        .arg(QRegularExpression::escape(title)),QRegularExpression::MultilineOption);
-    const auto image='"'+QFileInfo(entry).fileName()+'"';
     QElapsedTimer wait;
     wait.start();
     bool observed = false;
     while (wait.elapsed()<12000 && !observed && application.state()!=QProcess::NotRunning) {
-        const auto tree=command("xwininfo",{"-root","-tree"},1000,env);
-        auto matches=window.globalMatch(QString::fromUtf8(tree.output));
-        while (matches.hasNext()) {
-            const auto id=matches.next().captured(1);
-            const auto properties=command("xprop",{"-id",id,"WM_CLASS"},1000,env);
-            if (properties.exitCode!=0 || !QString::fromUtf8(properties.output).contains(image,Qt::CaseInsensitive))
-                continue;
-            const auto details=command("xwininfo",{"-id",id,"-stats"},1000,env);
-            if (details.output.contains("Map State: IsViewable")) {
-                observed=true;
-                break;
-            }
-        }
+        observed=visibleApplicationWindow(entry,title,env,false);
         if (!observed)
             application.waitForFinished(200);
     }
@@ -277,6 +294,24 @@ bool observeTrialWindow(const QString &entry, const QString &title, const QProce
         application.waitForFinished(2000);
     }
     return observed;
+}
+
+void verifyInstalledWindow(const Paths &paths, const QString &entry, const QString &title,
+                           const QString &prefix, const QString &arch)
+{
+    const auto env=wineEnv(prefix,arch);
+    if (visibleApplicationWindow(entry,title,env,true))
+        return;
+    detached(paths,"wine",{entry},"launch.log",env);
+    QElapsedTimer wait;
+    wait.start();
+    while (wait.elapsed()<45000) {
+        if (visibleApplicationWindow(entry,title,env,true))
+            return;
+        QThread::msleep(250);
+    }
+    throw Error(QStringLiteral("正式安装后未在目标 Wine 前缀观察到「%1」。请查看审计和 launch.log。")
+        .arg(title));
 }
 
 QJsonArray reviewDependencies(const QJsonArray &items, const QString &arch)
@@ -506,8 +541,17 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
             if (!entry.isEmpty())
                 applyDependencies(*db,paths,prefix,plan,custom,"trial",timeout,entry);
         }
-        if (execution.exitCode==0 && !expectedWindow.isEmpty())
-            result["window_observed"]=observeTrialWindow(findEntry(prefix,value(plan,"name"),&before),expectedWindow,env);
+        if (execution.exitCode==0 && !expectedWindow.isEmpty()) {
+            const auto entry=findEntry(prefix,value(plan,"name"),&before);
+            if (!entry.isEmpty()) {
+                const auto entrySha=sha256(entry);
+                if (observeTrialWindow(entry,expectedWindow,env)) {
+                    result["window_observed"]=true;
+                    result["verified_entry"]=QDir(prefix).relativeFilePath(entry);
+                    result["entry_sha256"]=entrySha;
+                }
+            }
+        }
         command("wineserver",{"-k"},15000,env);
         const auto after = snapshot(prefix);
         QStringList added, modified, removed, changed;
@@ -807,11 +851,23 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         throw Error(QStringLiteral("安装文件在确认后已发生变化。"));
 
     const bool existed = QFileInfo::exists(prefix);
+    const bool requiresWindow=!options.verifiedWindow.isEmpty();
+    const auto name=value(plan,"name");
     QString entry;
+    QString desktop;
+    QString stage;
+    const auto reportStage=[&](const QString &current) {
+        stage=current;
+        if (options.reportStage)
+            options.reportStage(current);
+    };
     QJsonArray customResult;
     QJsonObject dependencyResult;
     qint64 containerId = 0;
     try {
+        reportStage("formal_prefix");
+        if (requiresWindow && command("xwininfo",{"-root","-stats"},2000).exitCode!=0)
+            throw Error(QStringLiteral("无法读取正式桌面上的窗口。请在已登录的桌面会话里运行 ExeHarbor。"));
         if (QFileInfo(prefix).isSymLink() || QFileInfo(QFileInfo(prefix).absolutePath()).isSymLink())
             throw Error(QStringLiteral("容器路径包含符号链接。"));
         if (!healthy(prefix)) {
@@ -825,12 +881,14 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         containerId = identifier(db.one("SELECT id FROM containers WHERE appid=? AND win_version=? AND arch=?",
                                        {appid,version,arch}));
         db.audit("container.ensure",appid,{{"container_id",double(containerId)},{"path",prefix},{"created",!existed}});
+        reportStage("formal_dependencies");
         installVerbs(paths,prefix,arch,verbs,timeout);
         if (options.dependencies) {
             dependencyResult = {{"verbs",jsonArray(verbs)},{"ok",true}};
             db.audit("deps.install",appid,{{"verbs",jsonArray(verbs)}});
         }
         customResult = applyDependencies(db,paths,prefix,plan,custom,"install",timeout,{},containerId);
+        reportStage("formal_installer");
         if (portable) {
             QString folder = value(plan,"name");
             folder.replace(QRegularExpression("[^\\p{L}\\p{N} ._-]"),"_");
@@ -846,12 +904,27 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         } else {
             return outcome("prepared",plan,plan,prefix,false,notes,trial,dependencyResult);
         }
+        reportStage("formal_entry");
+        if (requiresWindow) {
+            const auto verifiedEntry=value(options.verifiedWindow,"verified_entry");
+            entry=drivePath(prefix,prefix+'/'+verifiedEntry);
+            if (!verifiedEntry.startsWith("drive_c/") || !QFileInfo(entry).isFile()
+                    || sha256(entry)!=value(options.verifiedWindow,"entry_sha256"))
+                throw Error(QStringLiteral("正式安装的程序入口与试装验证的文件不一致。"));
+        }
         if (entry.isEmpty() || !QFileInfo(drivePath(prefix,entry)).isFile())
             throw Error(QStringLiteral("未在 Wine 前缀中找到可启动的程序。"));
         for (const auto &item : applyDependencies(db,paths,prefix,plan,custom,"install",timeout,entry,containerId))
             customResult.append(item);
         if (!custom.isEmpty())
             dependencyResult.insert("custom",customResult);
+        if (requiresWindow) {
+            reportStage("formal_window");
+            verifyInstalledWindow(paths,entry,value(options.verifiedWindow,"title"),prefix,arch);
+            db.audit("app.window",appid,{{"entry",entry},{"title",options.verifiedWindow["title"]},{"container",prefix}});
+        }
+        reportStage("formal_shortcut");
+        desktop=appShortcut(paths,appid,name);
     } catch (const Error &error) {
         if (!existed && QFileInfo(prefix).isDir() && !QFileInfo(prefix).isSymLink()) {
             command("wineserver",{"-k"},15000,wineEnv(prefix,arch));
@@ -861,12 +934,11 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             else if (containerId)
                 db.query("UPDATE containers SET status='error' WHERE id=?",{containerId});
         }
-        db.audit("app.install",appid,{{"error",QString::fromUtf8(error.what())}},"failed");
+        db.audit("app.install",appid,{{"error",QString::fromUtf8(error.what())},{"stage",stage},
+                                    {"container",prefix},{"sha256",hash}},"failed");
         throw;
     }
 
-    const auto name = value(plan,"name");
-    const auto desktop = appShortcut(paths,appid,name);
     db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,source_exe) "
              "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(appid) DO UPDATE SET name=excluded.name,exe_sha256=excluded.exe_sha256,"
              "container_id=excluded.container_id,install_dir=excluded.install_dir,entry=excluded.entry,"
@@ -895,8 +967,8 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             // Prototype telemetry does not prevent a completed installation from launching.
         }
     }
-    bool launched = false;
-    if (options.launch) {
+    bool launched = requiresWindow;
+    if (options.launch && !requiresWindow) {
         try {
             detached(paths,"wine",{entry},"launch.log",wineEnv(prefix,arch));
             db.audit("app.launch",entry);
@@ -906,8 +978,11 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             notes.append(QString::fromUtf8(error.what()));
         }
     }
-    return outcome("installed",{{"appid",appid},{"name",name},{"entry",entry},{"desktop_file",desktop}},
-                   plan,prefix,launched,notes,trial,dependencyResult);
+    auto result=outcome("installed",{{"appid",appid},{"name",name},{"entry",entry},{"desktop_file",desktop}},
+                        plan,prefix,launched,notes,trial,dependencyResult);
+    if (requiresWindow)
+        result["window_verified"]=true;
+    return result;
 }
 
 QJsonArray Lifecycle::list(bool status)
