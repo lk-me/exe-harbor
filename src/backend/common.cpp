@@ -1,0 +1,414 @@
+#include "common.h"
+
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDir>
+#include <QFileInfo>
+#include <QMessageAuthenticationCode>
+#include <QRandomGenerator>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QSqlError>
+#include <QSqlRecord>
+#include <QUuid>
+#include <sys/file.h>
+
+namespace ExeHarbor {
+namespace {
+
+QString xdg(const char *variable, const QString &fallback)
+{
+    const QString configured = qEnvironmentVariable(variable);
+    return configured.isEmpty() ? QDir::home().filePath(fallback) : absolutePath(configured);
+}
+
+QJsonObject row(const QSqlQuery &query)
+{
+    QJsonObject result;
+    const auto record = query.record();
+    for (int column = 0; column < record.count(); ++column) {
+        const QVariant data = query.value(column);
+        result.insert(record.fieldName(column), data.isNull() ? QJsonValue(QJsonValue::Null)
+                                                               : QJsonValue::fromVariant(data));
+    }
+    return result;
+}
+
+QByteArray randomBytes()
+{
+    QByteArray result;
+    for (int block = 0; block < 8; ++block) {
+        const quint32 random = QRandomGenerator::system()->generate();
+        result.append(reinterpret_cast<const char *>(&random), sizeof random);
+    }
+    return result;
+}
+
+}
+
+Error::Error(const QString &message, int status)
+    : std::runtime_error(message.toUtf8().constData()), status(status)
+{
+}
+
+QString absolutePath(const QString &path)
+{
+    const QString expanded = path.startsWith(QStringLiteral("~/"))
+        ? QDir::home().absoluteFilePath(path.mid(2)) : path;
+    return QDir::cleanPath(QFileInfo(expanded).absoluteFilePath());
+}
+
+Paths Paths::under(const QString &path)
+{
+    const QString root = absolutePath(path);
+    return {root, root + "/cache", root + "/config"};
+}
+
+Paths Paths::fromEnvironment()
+{
+    const QString override = qEnvironmentVariable("EXE_MANAGER_HOME");
+    if (!override.isEmpty())
+        return under(override);
+    return {xdg("XDG_DATA_HOME", ".local/share") + "/exe-manager",
+            xdg("XDG_CACHE_HOME", ".cache") + "/exe-manager",
+            xdg("XDG_CONFIG_HOME", ".config") + "/exe-manager"};
+}
+
+Paths Paths::server() const { return under(root + "/server"); }
+QString Paths::database() const { return root + "/manager.db"; }
+QString Paths::credentials() const { return config + "/credentials.json"; }
+QString Paths::containers() const { return root + "/containers"; }
+QString Paths::logs() const { return root + "/logs"; }
+QString Paths::applications() const { return xdg("XDG_DATA_HOME", ".local/share") + "/applications"; }
+QString Paths::mimeapps() const { return xdg("XDG_CONFIG_HOME", ".config") + "/mimeapps.list"; }
+QString Paths::desktop() const
+{
+    const auto configured = xdg("XDG_DESKTOP_DIR", "Desktop");
+    const auto localized = QDir::home().filePath(QStringLiteral("桌面"));
+    return !QFileInfo(configured).isDir() && QFileInfo(localized).isDir() ? localized : configured;
+}
+
+void Paths::ensure() const
+{
+    for (const auto &path : {root, cache, config, containers(), root + "/apps", logs()})
+        makeDirectory(path);
+}
+
+QString windowsVersion(const QString &arch)
+{
+    return arch == "x86" && qEnvironmentVariable("EXE_MANAGER_WIN7_X86") == "1"
+        ? QStringLiteral("win7") : qEnvironmentVariable("EXE_MANAGER_WIN_VERSION", QStringLiteral("win10"));
+}
+
+void makeDirectory(const QString &path)
+{
+    if (!QDir().mkpath(path))
+        throw Error(QStringLiteral("无法创建目录 %1").arg(path));
+}
+
+void writeFile(const QString &path, const QByteArray &data, QFile::Permissions permissions)
+{
+    makeDirectory(QFileInfo(path).absolutePath());
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || !file.setPermissions(permissions)
+            || file.write(data) != data.size() || !file.commit())
+        throw Error(QStringLiteral("保存文件失败 %1。%2").arg(path, file.errorString()));
+}
+
+QByteArray readFile(const QString &path, qint64 maximum)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        throw Error(QStringLiteral("无法读取 %1。%2").arg(path, file.errorString()));
+    return maximum < 0 ? file.readAll() : file.read(maximum);
+}
+
+QJsonValue parseJson(const QByteArray &data)
+{
+    QJsonParseError error;
+    const auto document = QJsonDocument::fromJson(data, &error);
+    if (error.error != QJsonParseError::NoError)
+        throw Error(QStringLiteral("JSON 格式无效。"));
+    return document.isObject() ? QJsonValue(document.object()) : QJsonValue(document.array());
+}
+
+QJsonObject readObject(const QString &path)
+{
+    if (!QFileInfo(path).isFile())
+        return {};
+    try {
+        return parseJson(readFile(path, 1024 * 1024)).toObject();
+    } catch (const Error &) {
+        return {};
+    }
+}
+
+QString compact(const QJsonObject &object) { return QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Compact)); }
+QString compact(const QJsonArray &array) { return QString::fromUtf8(QJsonDocument(array).toJson(QJsonDocument::Compact)); }
+QString digest(const QByteArray &data) { return QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex()); }
+QString digest(const QJsonObject &object) { return digest(compact(object).toUtf8()); }
+
+QString sha256(const QString &path)
+{
+    QFile file(path);
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    if (!file.open(QIODevice::ReadOnly) || !hash.addData(&file))
+        throw Error(QStringLiteral("无法计算文件摘要 %1。").arg(path));
+    return QString::fromLatin1(hash.result().toHex());
+}
+
+QString randomKey()
+{
+    return QString::fromLatin1(randomBytes().toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+}
+
+QString randomHex() { return QString::fromLatin1(randomBytes().toHex()); }
+double now() { return QDateTime::currentMSecsSinceEpoch() / 1000.0; }
+
+bool isSha(const QString &data)
+{
+    static const QRegularExpression pattern(QStringLiteral("\\A[0-9a-f]{64}\\z"));
+    return pattern.match(data).hasMatch();
+}
+
+bool isIdentifier(const QString &data)
+{
+    static const QRegularExpression pattern(QStringLiteral("\\A[0-9a-f]{32}\\z"));
+    return pattern.match(data).hasMatch();
+}
+
+bool constantTimeEqual(const QByteArray &left, const QByteArray &right)
+{
+    if (left.isEmpty() || left.size() != right.size())
+        return false;
+    unsigned difference = 0;
+    for (qsizetype index = 0; index < left.size(); ++index)
+        difference |= static_cast<unsigned char>(left[index] ^ right[index]);
+    return difference == 0;
+}
+
+bool containedPath(const QString &path, const QString &root, bool allowRoot)
+{
+    const QString base = absolutePath(root);
+    const QString target = absolutePath(path);
+    return (allowRoot && target == base) || target.startsWith(base + '/');
+}
+
+QString value(const QJsonObject &object, const char *key) { return object.value(QLatin1String(key)).toString(); }
+
+QStringList strings(const QJsonArray &array)
+{
+    QStringList result;
+    for (const auto &item : array)
+        if (item.isString())
+            result.append(item.toString());
+    return result;
+}
+
+QJsonArray jsonArray(const QStringList &list) { return QJsonArray::fromStringList(list); }
+
+FileLock::FileLock(const QString &path, bool wait) : file(path)
+{
+    makeDirectory(QFileInfo(path).absolutePath());
+    if (!file.open(QIODevice::ReadWrite) || flock(file.handle(), LOCK_EX | (wait ? 0 : LOCK_NB)) != 0)
+        throw Error(QStringLiteral("程序或容器正在被其他操作使用，请稍后重试。"));
+}
+
+Database::Database(const QString &path, const QString &schema, bool readOnly)
+    : name(QUuid::createUuid().toString()), db(QSqlDatabase::addDatabase("QSQLITE", name))
+{
+    try {
+        if (!readOnly)
+            makeDirectory(QFileInfo(path).absolutePath());
+        db.setDatabaseName(path);
+        db.setConnectOptions(readOnly ? "QSQLITE_OPEN_READONLY;QSQLITE_BUSY_TIMEOUT=30000"
+                                      : "QSQLITE_BUSY_TIMEOUT=30000");
+        if (!db.open())
+            throw Error(QStringLiteral("无法打开 SQLite 数据库。%1").arg(db.lastError().text()));
+        if (!readOnly) {
+            query("PRAGMA foreign_keys = ON");
+            query("PRAGMA journal_mode = WAL");
+        }
+        if (!schema.isEmpty()) {
+            const auto statements = QString::fromUtf8(readFile(schema)).split(';', Qt::SkipEmptyParts);
+            for (const auto &statement : statements)
+                if (!statement.trimmed().isEmpty())
+                    query(statement);
+            if (schema.endsWith("manager.sql"))
+                query("PRAGMA user_version = 1");
+        }
+    } catch (...) {
+        db = QSqlDatabase();
+        QSqlDatabase::removeDatabase(name);
+        throw;
+    }
+}
+
+Database::~Database()
+{
+    db.close();
+    db = QSqlDatabase();
+    QSqlDatabase::removeDatabase(name);
+}
+
+QSqlQuery Database::query(const QString &sql, const QVariantList &args)
+{
+    QSqlQuery result(db);
+    if (!result.prepare(sql))
+        throw Error(QStringLiteral("无法准备 SQLite 操作。%1").arg(result.lastError().text()));
+    for (const auto &arg : args)
+        result.addBindValue(arg);
+    if (!result.exec())
+        throw Error(QStringLiteral("SQLite 操作失败。%1").arg(result.lastError().text()));
+    return result;
+}
+
+QJsonObject Database::one(const QString &sql, const QVariantList &args)
+{
+    auto result = query(sql, args);
+    return result.next() ? row(result) : QJsonObject{};
+}
+
+QJsonArray Database::all(const QString &sql, const QVariantList &args)
+{
+    auto result = query(sql, args);
+    QJsonArray rows;
+    while (result.next())
+        rows.append(row(result));
+    return rows;
+}
+
+void Database::audit(const QString &action, const QString &target, const QJsonObject &detail, const QString &result)
+{
+    query("INSERT INTO audit(action,target,detail_json,result,created_at) VALUES (?,?,?,?,?)",
+          {action, target, compact(detail), result, now()});
+}
+
+QJsonObject credentials(const Paths &paths) { return readObject(paths.credentials()); }
+
+QJsonObject ensureKey(const Paths &paths, bool *created)
+{
+    const FileLock lock(paths.config + "/credentials.lock");
+    auto data = credentials(paths);
+    const bool fresh = value(data, "api_key").isEmpty();
+    if (created)
+        *created = fresh;
+    if (fresh) {
+        data.insert("api_key", randomKey());
+        data.insert("mode", "local");
+        data.insert("created_at", now());
+        data.remove("desktop_verified");
+    }
+    const bool missingSecret = value(data, "approval_secret").isEmpty();
+    if (missingSecret)
+        data.insert("approval_secret", randomHex());
+    if (fresh || missingSecret)
+        writeFile(paths.credentials(), compact(data).toUtf8());
+    return data;
+}
+
+bool checkKey(const Paths &paths, const QString &key)
+{
+    return constantTimeEqual(value(credentials(paths), "api_key").toUtf8(), key.toUtf8());
+}
+
+QString verifyOrRotate(const Paths &paths, const QString &key, bool rotate)
+{
+    const FileLock lock(paths.config + "/credentials.lock");
+    auto data = credentials(paths);
+    if (!constantTimeEqual(value(data, "api_key").toUtf8(), key.toUtf8()))
+        throw Error(QStringLiteral("本机 API Key 校验失败。"));
+    if (rotate) {
+        QString replacement;
+        do { replacement = randomKey(); } while (replacement == key);
+        data.insert("api_key", replacement);
+        data.insert("rotated_at", now());
+    } else {
+        data.insert("desktop_verified", true);
+    }
+    writeFile(paths.credentials(), compact(data).toUtf8());
+    return value(data, "api_key");
+}
+
+QString issueApproval(const Paths &paths, const QString &planHash)
+{
+    const auto secret = value(ensureKey(paths),"approval_secret").toUtf8();
+    const auto message = planHash.toLatin1()+'.'+QByteArray::number(qint64(now()));
+    const auto signature = QMessageAuthenticationCode::hash(message,secret,QCryptographicHash::Sha256);
+    return QString::fromLatin1(message.toBase64(QByteArray::Base64UrlEncoding)+'.'
+        + signature.toBase64(QByteArray::Base64UrlEncoding));
+}
+
+bool verifyApproval(const Paths &paths, const QString &token, const QString &planHash)
+{
+    const auto parts = token.toLatin1().split('.');
+    if (parts.size()!=2)
+        return false;
+    const auto message = QByteArray::fromBase64(parts[0],QByteArray::Base64UrlEncoding|QByteArray::AbortOnBase64DecodingErrors);
+    const auto fields = message.split('.');
+    if (fields.size()!=2 || fields[0]!=planHash.toLatin1())
+        return false;
+    bool validTime = false;
+    const auto issued = fields[1].toLongLong(&validTime);
+    const auto current = qint64(now());
+    if (!validTime || issued<current-600 || issued>current)
+        return false;
+    const auto secret = value(ensureKey(paths),"approval_secret").toUtf8();
+    const auto signature = QMessageAuthenticationCode::hash(message,secret,QCryptographicHash::Sha256);
+    return constantTimeEqual(parts[1],signature.toBase64(QByteArray::Base64UrlEncoding));
+}
+
+QJsonObject provider(const Paths &paths)
+{
+    const auto data = credentials(paths).value("analysis_provider").toObject();
+    const auto mode = value(data, "provider");
+    if (mode == "offline" || (mode == "remote" && !value(data, "token").isEmpty()))
+        return data;
+    return {{"provider", "local"}, {"url", value(data, "url")}};
+}
+
+void saveProvider(const Paths &paths, const QJsonObject &settings, const QJsonObject &previous)
+{
+    const FileLock lock(paths.config + "/credentials.lock");
+    auto data = credentials(paths);
+    if (!previous.isEmpty() && data.value("analysis_provider").toObject() != previous)
+        return;
+    data.insert("analysis_provider", settings);
+    writeFile(paths.credentials(), compact(data).toUtf8());
+}
+
+QString CommandResult::detail() const
+{
+    return QString::fromUtf8(error.isEmpty() ? output : error).trimmed().right(1800);
+}
+
+CommandResult command(const QString &program, const QStringList &args, int timeoutMs,
+                      const QProcessEnvironment &environment)
+{
+    QProcess process;
+    process.setProcessEnvironment(environment);
+    process.setStandardInputFile(QProcess::nullDevice());
+    process.start(program, args);
+    if (!process.waitForStarted(5000))
+        return {-1, {}, process.errorString().toUtf8(), false};
+    if (!process.waitForFinished(timeoutMs)) {
+        process.kill();
+        process.waitForFinished(3000);
+        return {-1, process.readAllStandardOutput(), process.readAllStandardError(), true};
+    }
+    return {process.exitStatus() == QProcess::NormalExit ? process.exitCode() : -1,
+            process.readAllStandardOutput(), process.readAllStandardError(), false};
+}
+
+QString checkedCommand(const QString &program, const QStringList &args, int timeoutMs,
+                       const QProcessEnvironment &environment)
+{
+    const auto result = command(program, args, timeoutMs, environment);
+    if (result.timedOut)
+        throw Error(QStringLiteral("%1 执行超时。").arg(program));
+    if (result.exitCode != 0)
+        throw Error(QStringLiteral("%1 退出码 %2。%3").arg(program).arg(result.exitCode).arg(result.detail()));
+    return QString::fromUtf8(result.output).trimmed();
+}
+
+}

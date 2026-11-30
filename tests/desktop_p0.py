@@ -1,4 +1,4 @@
-"""Drive Dolphin and ExeHarbor on a private X11 session with real analysis services."""
+"""Drive Dolphin and ExeHarbor on a private X11 session."""
 
 import hashlib
 import json
@@ -85,9 +85,12 @@ def verify_installation(db_path, digest, model, run_directory):
         ).fetchall()
     assert len(analyses) == len(trials) == len(installed) == 1, (analyses, trials, installed)
     engine, stored_model, result = analyses[0]
-    assert engine == "rea+rules+ollama" and stored_model == model, analyses
-    expected_evidence = {"rea:json", "rea:pe-imports", "ollama:dependency-suggestions"}
-    assert expected_evidence.issubset(json.loads(result)["evidence"]), result
+    if model:
+        assert engine == "rea+rules+ollama" and stored_model == model, analyses
+        expected_evidence = {"rea:json", "rea:pe-imports", "ollama:dependency-suggestions"}
+        assert expected_evidence.issubset(json.loads(result)["evidence"]), result
+    else:
+        assert engine == "rules" and not stored_model, analyses
     assert trials[0][0] == "ok" and "HarborSample.exe" in trials[0][1], trials
     entry, shortcut = map(Path, installed[0])
     assert entry.is_relative_to(run_directory) and entry.is_file(), entry
@@ -148,8 +151,9 @@ def main(run_directory, prefix, model):
     wait_for("the installed Windows window", installed_window, timeout=240)
     marker = verify_installation(db_path, digest, model, run_directory)
     assert marker.read_text().splitlines() == ["started"], marker
-    print("Desktop passed: REA native and PE evidence, real Ollama, Wine trial, install and launched window.")
+    analysis = "REA/Ghidra and Ollama" if model else "native local rules"
+    print(f"Desktop passed: Dolphin double-click, {analysis}, Wine trial, install and launched window.")
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]), sys.argv[3])
+    main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]), sys.argv[3] if len(sys.argv) > 3 else "")

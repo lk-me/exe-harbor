@@ -81,7 +81,8 @@ def select_file(path):
     press("添加本地依赖…")
     subprocess.run(["xdotool", "windowactivate", "--sync", window(title)], check=True)
     item = wait_for(path.name, lambda: accessible({path.name}, app_name="exeharbor"))
-    click(item, repeat=2)
+    click(item)
+    press({"Open", "打开", "打开(O)"})
     wait_for("file chooser closed", lambda: not titled_windows(r"^exeharbor$", title))
 
 

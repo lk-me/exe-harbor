@@ -74,6 +74,7 @@ def main(work, deployment):
             wait_window("^授权远程特征分析$", process)
             press("发送特征")
             click(ui("使用服务端试装并申请放行", Atspi.Role.CHECK_BOX))
+            click(ui("安装完成后自动启动", Atspi.Role.CHECK_BOX))
             press("开始安装")
             confirm()
             wait_for("installer completion after isolated trial", lambda: any(
@@ -122,6 +123,7 @@ def main(work, deployment):
             wait_for("downloaded dependency in Qt", lambda: not subprocess.run(
                 ["xdotool", "search", "--onlyvisible", "--name", "^下载远程依赖$"], capture_output=True,
             ).stdout)
+            click(ui("安装完成后自动启动", Atspi.Role.CHECK_BOX))
             press("开始安装")
             press("确认安装")
             wait_window("^完成$", process)

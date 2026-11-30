@@ -1,0 +1,93 @@
+#include "lifecycle.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFileInfo>
+#include <QRegularExpression>
+
+namespace ExeHarbor {
+namespace {
+
+QString entryString(QString text)
+{
+    return text.replace("\\", "\\\\").replace('\n', "\\n").replace('\r', "\\r").replace('\t', "\\t");
+}
+
+QString argument(QString text)
+{
+    text.replace('%', "%%");
+    if (text.isEmpty() || text.contains(QRegularExpression("[\\s\"'\\\\><~|&;$*?#()`]+"))) {
+        text.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$").replace("`", "\\`");
+        text = '"' + text + '"';
+    }
+    return entryString(text);
+}
+
+constexpr auto Executable = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner
+    | QFile::ReadGroup | QFile::ExeGroup | QFile::ReadOther | QFile::ExeOther;
+
+}
+
+QString registerMime(const Paths &paths, const QString &gui)
+{
+    if (!QFileInfo(gui).isExecutable())
+        throw Error(QStringLiteral("找不到 ExeHarbor 桌面程序，请先用 CMake 构建。"), 2);
+    const QStringList types{"application/vnd.microsoft.portable-executable",
+                            "application/x-ms-dos-executable","application/x-msi","application/x-msi-file"};
+    const auto entry = paths.applications() + "/exe-manager.desktop";
+    const auto content = "[Desktop Entry]\nType=Application\nName=ExeHarbor\nExec="
+        + argument(absolutePath(gui)) + " %f\nTerminal=false\nCategories=Utility;\nMimeType="
+        + types.join(';') + ";\nStartupNotify=true\n";
+    writeFile(entry, content.toUtf8(), Executable);
+
+    const FileLock lock(paths.mimeapps() + ".exeharbor.lock");
+    QStringList lines = QFileInfo::exists(paths.mimeapps())
+        ? QString::fromUtf8(readFile(paths.mimeapps())).split('\n') : QStringList{};
+    for (const QString &section : {QStringLiteral("[Default Applications]"), QStringLiteral("[Added Associations]")}) {
+        auto first = lines.indexOf(section);
+        if (first < 0) {
+            lines << QString{} << section;
+            first = lines.size() - 1;
+        }
+        for (const auto &type : types) {
+            bool updated = false;
+            auto index = first + 1;
+            for (; index < lines.size() && !lines[index].trimmed().startsWith('['); ++index) {
+                const auto key = lines[index].section('=', 0, 0).trimmed();
+                if (key != type)
+                    continue;
+                auto previous = lines[index].section('=', 1).trimmed().split(';', Qt::SkipEmptyParts);
+                previous.removeAll("exe-manager.desktop");
+                previous.prepend("exe-manager.desktop");
+                lines[index] = type + " = " + previous.join(';') + ';';
+                updated = true;
+                break;
+            }
+            if (!updated)
+                lines.insert(index, type + " = exe-manager.desktop;");
+        }
+    }
+    writeFile(paths.mimeapps(), lines.join('\n').toUtf8() + '\n');
+    return entry;
+}
+
+QString appShortcut(const Paths &paths, const QString &id, const QString &name)
+{
+    const auto filename = "exe-manager-" + id + ".desktop";
+    const auto launcher = qEnvironmentVariable("EXE_MANAGER_CMD");
+    QStringList process = launcher.isEmpty() ? QStringList{QCoreApplication::applicationFilePath()}
+                                            : QProcess::splitCommand(launcher);
+    process << "run" << id;
+    for (auto &part : process)
+        part = argument(part);
+    const auto content = QString("[Desktop Entry]\nType=Application\nName=%1\nExec=%2\n"
+                                 "Terminal=false\nIcon=application-x-executable\nCategories=Utility;\n"
+                                 "X-EXE-Manager-AppId=%3\n").arg(entryString(name), process.join(' '), id);
+    const auto path = paths.applications() + '/' + filename;
+    writeFile(path, content.toUtf8(), Executable);
+    try { writeFile(paths.desktop() + '/' + filename, content.toUtf8(), Executable); }
+    catch (const Error &) {}
+    return path;
+}
+
+}

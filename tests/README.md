@@ -7,6 +7,7 @@
 ```bash
 ./tests/run-p0.sh
 ./tests/run-p0.sh --gui
+./tests/run-p0.sh --desktop
 ./tests/run-p0.sh --wine
 ./tests/run-p0.sh --analysis
 ./tests/run-p0.sh --management
@@ -16,9 +17,11 @@
 ./tests/run-p0.sh --remote-install
 ```
 
-默认运行 CMake、安装、Python 回归及 CTest。 `--gui` 额外使用 Xvfb 和 xdotool 验证首次 Key 校验与重启。 `--wine` 额外用 Xvfb、Wine（含 32 位支持）、MinGW-w64 i686 编译器和 NSIS 验证同配置缓存复用以及 Windows 10 切换到 Windows 7 后的重新试装。 `--analysis` 使用 MinGW-w64 x86_64 样例验证组件部署回滚与发现、回环 Ollama 请求、建议过滤和降级。该选项使用模拟组件和协议服务。选项可合并使用，也可在末尾追加 CMake 参数。
+默认运行 CMake 构建与隔离安装、Qt Test/CTest，以及原生 CLI 的部署检查。正式程序与默认回归仅需 C++/Qt 构建依赖。可选桌面和协议驱动在 `tests/` 内使用 Python 进行外部操作。`--gui` 使用 Xvfb 和 xdotool 验证首次 Key 校验与重启。`--wine` 使用 Xvfb、Wine（含 32 位支持）、MinGW-w64 i686 编译器和 NSIS 验证同配置缓存复用以及切换 Windows 目标后的重新试装。`--analysis` 使用 MinGW-w64 x86_64 样例、模拟 REA/Ghidra 和回环 Ollama 协议服务，验证组件部署回滚与发现、建议过滤和降级。选项可合并使用，也可在末尾追加 CMake 参数。
 
 为 `--wine` 设置 `EXEHARBOR_TEST_ALT_WINE_BIN` 可以额外验收 Wine 版本变化。将其设为包含另一个版本的 `wine`、`wineboot` 和 `wineserver` 的绝对目录。
+
+`--desktop` 使用本地规则回归 Dolphin 双击 EXE、Qt 首次校验、临时试装、正式安装和实际启动。它使用下文桌面驱动和相同的隔离目录，仅省去分析组件的预部署与模型配置。
 
 ### P1 应用管理和卸载
 

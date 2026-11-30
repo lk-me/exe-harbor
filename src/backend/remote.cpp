@@ -1,0 +1,797 @@
+#include "remote.h"
+#include "lifecycle.h"
+#include "network.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFileInfo>
+#include <QHostAddress>
+#include <QRandomGenerator>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QStandardPaths>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTemporaryDir>
+#include <QTextStream>
+#include <QThread>
+#include <QThreadPool>
+#include <QTimer>
+#include <QUrl>
+#include <algorithm>
+
+namespace ExeHarbor {
+namespace {
+
+constexpr qint64 ArtifactLimit = 64*1024*1024;
+constexpr qint64 JsonLimit = 24*1024;
+constexpr auto TrialCapability = "trial:approved-installers";
+const QStringList BaseCapabilities{"analyze:features","artifacts:download","fingerprints:install"};
+const QRegularExpression Token(QStringLiteral("\\A[A-Za-z0-9._~+/-]{1,512}={0,2}\\z"));
+const QRegularExpression Dll(QStringLiteral("\\A[a-z0-9_.+-]{1,76}\\.dll\\z"));
+
+QString hashValue(const QJsonObject &object, const char *field)
+{
+    const auto result = value(object,field);
+    if (!isSha(result))
+        throw Error("invalid_digest",400);
+    return result;
+}
+
+QString environmentHash(const QJsonObject &environment)
+{
+    if (environment.size()!=3 || !QStringList{"x86","x64"}.contains(value(environment,"arch"))
+            || !QStringList{"win7","win10","win11"}.contains(value(environment,"win_version"))
+            || value(environment,"wine").isEmpty() || value(environment,"wine").size()>100)
+        throw Error("invalid_environment",400);
+    return digest(environment);
+}
+
+QJsonObject summary(const QJsonObject &plan)
+{
+    if (plan.size()!=3 || !plan.value("dependencies").isArray()
+            || !plan.value("installer").isString() || !plan.value("framework").isString()
+            || value(plan,"installer").size()>80 || value(plan,"framework").size()>80
+            || plan.value("dependencies").toArray().size()>32)
+        throw Error("invalid_summary",400);
+    const auto allowed = allowedRuntimes();
+    QStringList result;
+    for (const auto &item : plan["dependencies"].toArray()) {
+        if (!allowed.contains(item.toString()))
+            throw Error("invalid_summary",400);
+        result.append(item.toString());
+    }
+    result.removeDuplicates();
+    result.sort();
+    return {{"installer",plan["installer"]},{"framework",plan["framework"]},{"dependencies",jsonArray(result)}};
+}
+
+QJsonObject spec(const QJsonObject &request)
+{
+    if (request.size()!=4)
+        throw Error("invalid_trial",400);
+    hashValue(request,"sha256");
+    environmentHash(request["environment"].toObject());
+    const auto arguments = silentArguments(value(request,"installer"));
+    if (arguments.isEmpty() || request["args"] != jsonArray(arguments.split(' ',Qt::SkipEmptyParts)))
+        throw Error("unsupported_silent_profile",400);
+    return request;
+}
+
+bool safeFilename(const QString &name)
+{
+    return !name.isEmpty() && name.size()<=160 && QFileInfo(name).fileName()==name
+        && !name.contains(QRegularExpression("[\\\\/:*?\"<>|\\x00-\\x1f\\x7f]"))
+        && QStringList{"dll","exe","msi"}.contains(QFileInfo(name).suffix().toLower());
+}
+
+QString catalogPath(const Paths &paths) { return paths.root + "/catalog.db"; }
+QString artifactPath(const Paths &paths, const QString &hash) { return paths.root + "/published/" + hash; }
+
+QJsonObject artifact(Database &db, const Paths &paths, const QString &hash, bool trial = false)
+{
+    const auto record = db.one("SELECT name,sha256,kind,arch,size FROM artifacts WHERE sha256=? AND trial=?",
+                               {hash,int(trial)});
+    if (record.isEmpty())
+        throw Error("artifact_missing",404);
+    const QFileInfo info(artifactPath(paths,hash));
+    if (info.isSymLink() || !info.isFile() || info.size()!=record.value("size").toVariant().toLongLong())
+        throw Error("artifact_unavailable",503);
+    return record;
+}
+
+void serverAudit(Database &db, const QString &action, const QString &target, const QString &status)
+{
+    db.query("INSERT INTO audit(action,target,result,created_at) VALUES(?,?,?,?)",{action,target,status,now()});
+}
+
+QJsonObject features(const Paths &paths, const QJsonObject &data)
+{
+    const QStringList labels{"kind","architecture","windows_version","installer","framework"};
+    if (data.size()!=10 || data["schema_version"]!=1 || !data["size"].isDouble() || data["size"].toDouble()<0
+            || !data["imports"].isArray() || data["imports"].toArray().size()>100)
+        throw Error("invalid_features",400);
+    const auto hash = hashValue(data,"sha256");
+    hashValue(data,"key_hash");
+    QJsonObject result{{"analysis_id",randomHex().left(32)},{"sha256",hash}};
+    for (const auto &label : labels) {
+        const auto text = data[label].toString();
+        if (!data[label].isString() || text.size()>80 || std::any_of(text.begin(),text.end(),[](QChar c) {return !c.isPrint();}))
+            throw Error("invalid_features",400);
+        result.insert(label,text);
+    }
+    QStringList imports;
+    for (const auto &entry : data["imports"].toArray()) {
+        const auto dll=entry.toString();
+        if (!Dll.match(dll).hasMatch())
+            throw Error("invalid_features",400);
+        imports.append(dll);
+    }
+    auto hints=runtimeHints(imports);
+    QStringList dlls;
+    QString engine="rules";
+    const auto model=modelName(paths);
+    if (!model.isEmpty()) {
+        auto allowed=allowedRuntimes().values();
+        allowed.sort();
+        const auto suggestions=modelSuggestions(paths,model,{{"architecture",data["architecture"]},
+            {"installer",data["installer"]},{"framework",data["framework"]},{"imports",jsonArray(imports)},
+            {"identified_dependencies",jsonArray(hints)},{"known_runtimes",jsonArray(allowed)},{"rea_used",false}},10000);
+        if (!suggestions.isEmpty()) {
+            for (const auto &name : strings(suggestions["dlls_to_confirm"].toArray()))
+                if (imports.contains(name))
+                    dlls.append(name);
+            for (const auto &name : strings(suggestions["runtime_hints"].toArray()))
+                if (allowed.contains(name))
+                    hints.append(name);
+            engine="rules+ollama";
+        }
+    }
+    dlls.removeDuplicates();
+    hints.removeDuplicates();
+    dlls.sort();
+    hints.sort();
+    result.insert("engine",engine);
+    result.insert("runtime_hints",jsonArray(hints));
+    result.insert("dlls_to_confirm",jsonArray(dlls));
+    return result;
+}
+
+QJsonObject fingerprintRoute(Database &db, const QJsonObject &request, bool query)
+{
+    const auto hash=hashValue(request,"sha256");
+    const auto structure=hashValue(request,"key_hash");
+    const auto environment=environmentHash(request["environment"].toObject());
+    if (!query) {
+        if (request["installed"]!=true)
+            throw Error("successful_install_required",400);
+        const auto plan=summary(request["plan"].toObject());
+        const auto planHash=digest(plan);
+        db.query("INSERT OR IGNORE INTO fingerprints(sha256,key_hash,environment,plan_hash,plan_json,created_at) "
+                 "VALUES(?,?,?,?,?,?)",{hash,structure,environment,planHash,compact(plan),now()});
+        const auto entry=db.one("SELECT id,key_hash FROM fingerprints WHERE sha256=? AND environment=? AND plan_hash=?",
+                                {hash,environment,planHash});
+        if (value(entry,"key_hash")!=structure)
+            throw Error("fingerprint_conflict",409);
+        serverAudit(db,"fingerprint.publish",hash,"ok");
+        return {{"fingerprint_id",entry["id"]}};
+    }
+    auto rows=db.all("SELECT * FROM fingerprints WHERE sha256=? AND environment=? ORDER BY id DESC LIMIT 2",
+                     {hash,environment});
+    QString hit="sha256";
+    if (rows.isEmpty()) {
+        hit="key_hash";
+        rows=db.all("SELECT *,MAX(id) FROM fingerprints WHERE key_hash=? AND environment=? GROUP BY plan_hash "
+                    "ORDER BY MAX(id) DESC LIMIT 2",{structure,environment});
+    }
+    QJsonObject response;
+    if (rows.isEmpty())
+        hit="miss";
+    else if (rows.size()>1)
+        hit="conflict";
+    else {
+        const auto selected=rows.first().toObject();
+        response["fingerprint_id"]=selected["id"];
+        response["plan"]=parseJson(value(selected,"plan_json").toUtf8());
+    }
+    response["hit"]=hit;
+    serverAudit(db,"fingerprint.query",hash,hit);
+    return response;
+}
+
+QString subject(const QJsonObject &request)
+{
+    if (!isIdentifier(value(request,"job_id")))
+        throw Error("invalid_job",400);
+    return digest(QJsonObject{{"job_id",request["job_id"]},{"trial",spec(request["trial"].toObject())},
+        {"plan_hash",hashValue(request,"plan_hash")},{"artifacts",request["artifacts"]},{"verbs",request["verbs"]}});
+}
+
+QJsonObject approvalRoute(Database &db, const QJsonObject &request, bool consume)
+{
+    const auto bound=subject(request);
+    const auto job=value(request,"job_id");
+    if (consume) {
+        auto outcome=db.query("DELETE FROM approvals WHERE token_hash=? AND subject=? AND expires_at>=?",
+            {digest(hashValue(request,"approval_token").toUtf8()),bound,now()});
+        const auto accepted=outcome.numRowsAffected()==1;
+        serverAudit(db,"plan.consume",job,accepted?"ok":"deny");
+        return {{"consumed",accepted}};
+    }
+    if (request["artifacts"]!=QJsonArray{} || request["verbs"]!=QJsonArray{})
+        return {{"decision","need_review"},{"reason","dependencies_not_trialed"}};
+    const auto prior=db.one("SELECT * FROM jobs WHERE id=?",{job});
+    if (value(prior,"status")!="ok" || prior["created_at"].toDouble()<now()-86400
+            || value(prior,"spec_hash")!=digest(request["trial"].toObject()))
+        return {{"decision","deny"},{"reason","matching_trial_required"}};
+    const auto report=parseJson(value(prior,"report").toUtf8()).toObject();
+    if (!report["risk_flags"].toArray().isEmpty())
+        return {{"decision","need_review"},{"reason","trial_risk_flags"}};
+    const auto token=randomHex();
+    const auto expires=now()+300;
+    db.query("DELETE FROM approvals WHERE expires_at<?",{now()});
+    db.query("INSERT INTO approvals(token_hash,subject,expires_at) VALUES(?,?,?)",
+             {digest(token.toUtf8()),bound,expires});
+    serverAudit(db,"plan.approve",job,"allow");
+    return {{"decision","allow"},{"approval_token",token},{"expires_at",expires}};
+}
+
+QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject &request, const QString &xvfb)
+{
+    if (sha256(path)!=value(request,"sha256"))
+        throw Error("installer_hash_mismatch");
+    const auto host=QCoreApplication::applicationFilePath();
+    const auto target="/input/setup."+kind;
+    const QStringList args{"--cpu=60","--fsize=268435456","--nofile=256","--nproc=384","--",
+        "bwrap","--unshare-user","--unshare-pid","--unshare-net","--unshare-ipc","--unshare-uts",
+        "--disable-userns","--die-with-parent","--new-session","--clearenv",
+        "--ro-bind","/usr","/usr","--symlink","usr/bin","/bin","--symlink","usr/lib","/lib",
+        "--symlink","usr/lib64","/lib64","--ro-bind-try","/etc/ld.so.cache","/etc/ld.so.cache",
+        "--ro-bind-try","/etc/fonts","/etc/fonts","--ro-bind-try","/etc/alternatives","/etc/alternatives",
+        "--dev","/dev","--proc","/proc","--size","67108864","--tmpfs","/tmp",
+        "--size","1610612736","--tmpfs","/work","--dir","/work/home","--dir","/work/run","--dir","/dev/shm",
+        "--chdir","/work","--ro-bind",host,"/opt/exe-manager","--ro-bind",xvfb,"/opt/harbor-xvfb",
+        "--ro-bind",path,target,"--setenv","PATH","/usr/bin:/bin","--setenv","HOME","/work/home",
+        "--setenv","USER","harbor","--setenv","LOGNAME","harbor",
+        "--setenv","XDG_RUNTIME_DIR","/work/run","--setenv","LANG","C.UTF-8",
+        "--setenv","WINEDLLOVERRIDES","mscoree,mshtml,winemenubuilder.exe=",
+        "/opt/exe-manager","_trial-worker",target,compact(request),"/opt/harbor-xvfb"};
+    const auto result=command("prlimit",args,95000);
+    if (result.exitCode!=0) {
+        if (!result.detail().isEmpty())
+            QTextStream(stderr) << "Isolated trial process: " << result.detail().right(240) << Qt::endl;
+        throw Error("isolated_trial_failed");
+    }
+    const auto report=parseJson(result.output).toObject();
+    if (value(report,"status")!="ok" && !result.error.isEmpty())
+        QTextStream(stderr) << "Isolated trial process: " << QString::fromUtf8(result.error).trimmed().right(400) << Qt::endl;
+    return report;
+}
+
+struct Response {
+    int code = 200;
+    QJsonObject json;
+    QByteArray bytes;
+    QHash<QByteArray,QByteArray> headers;
+};
+
+class Server
+{
+public:
+    Server(const Paths &paths, int port) : paths(paths), db(catalogPath(paths),":/exeharbor/server.sql"),
+        xvfb(QStandardPaths::findExecutable("Xvfb")), capabilities(BaseCapabilities)
+    {
+        pool.setMaxThreadCount(1);
+        if (!xvfb.isEmpty() && !QStandardPaths::findExecutable("bwrap").isEmpty()
+                && !QStandardPaths::findExecutable("prlimit").isEmpty() && !QStandardPaths::findExecutable("wine").isEmpty())
+            capabilities.append(TrialCapability);
+        db.query("UPDATE jobs SET status='failed' WHERE status IN ('queued','running')");
+        if (!listener.listen(QHostAddress::LocalHost,port))
+            throw Error(listener.errorString());
+        QObject::connect(&listener,&QTcpServer::newConnection,&listener,[this] {
+            while (auto *socket=listener.nextPendingConnection()) {
+                auto *timer=new QTimer(socket);
+                timer->setSingleShot(true);
+                QObject::connect(timer,&QTimer::timeout,socket,&QTcpSocket::abort);
+                QObject::connect(socket,&QTcpSocket::disconnected,socket,&QObject::deleteLater);
+                QObject::connect(socket,&QTcpSocket::readyRead,socket,[this,socket,buffer=QByteArray{}]() mutable {
+                    if (socket->property("answered").toBool())
+                        return;
+                    buffer+=socket->read(JsonLimit + 8193);
+                    parse(socket,buffer);
+                });
+                timer->start(12000);
+            }
+        });
+    }
+    ~Server() { pool.waitForDone(); }
+    quint16 port() const { return listener.serverPort(); }
+
+private:
+    Paths paths;
+    Database db;
+    QString xvfb;
+    QStringList capabilities;
+    QTcpServer listener;
+    QThreadPool pool;
+
+    void reply(QTcpSocket *socket, Response result)
+    {
+        socket->setProperty("answered",true);
+        if (!result.headers.contains("Content-Type")) {
+            result.json.insert("schema_version",1);
+            result.json.insert("request_id",randomHex().left(32));
+            result.bytes=compact(result.json).toUtf8();
+            result.headers.insert("Content-Type","application/json");
+        }
+        QByteArray header = "HTTP/1.1 " + QByteArray::number(result.code) +
+            (result.code==200 ? " OK" : result.code==206 ? " Partial Content" : " Error") +
+            "\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Length: " +
+            QByteArray::number(result.bytes.size()) + "\r\n";
+        for (auto it=result.headers.cbegin();it!=result.headers.cend();++it)
+            header += it.key()+": "+it.value()+"\r\n";
+        socket->write(header+"\r\n");
+        socket->write(result.bytes);
+        socket->disconnectFromHost();
+    }
+
+    void parse(QTcpSocket *socket, const QByteArray &buffer)
+    {
+        try {
+            const auto boundary=buffer.indexOf("\r\n\r\n");
+            if (boundary<0 && buffer.size()<=8192)
+                return;
+            if (boundary<0 || boundary>8192)
+                throw Error("header_limit",400);
+            const auto lines=buffer.left(boundary).split('\n');
+            const auto first=lines.first().trimmed().split(' ');
+            if (first.size()!=3 || (first[0]!="GET" && first[0]!="POST"))
+                throw Error("invalid_request",400);
+            QHash<QByteArray,QByteArray> headers;
+            for (int index=1;index<lines.size();++index) {
+                const auto offset=lines[index].indexOf(':');
+                if (offset<1)
+                    throw Error("invalid_request",400);
+                const auto key=lines[index].left(offset).trimmed().toLower();
+                if (headers.contains(key) && (key=="content-length" || key=="authorization" || key=="range"))
+                    throw Error("invalid_request",400);
+                headers.insert(key,lines[index].mid(offset+1).trimmed());
+            }
+            bool validLength=false;
+            const auto length=headers.value("content-length","0").toLongLong(&validLength);
+            if (!validLength || length<0 || headers.contains("transfer-encoding"))
+                throw Error("invalid_request",400);
+            if (length>JsonLimit)
+                throw Error("payload_too_large",413);
+            if (buffer.size()-boundary-4<length)
+                return;
+            socket->setProperty("answered",true);
+            const auto path=QString::fromLatin1(first[1]);
+            if (first[0]=="GET" && path=="/v1/health") {
+                reply(socket,{200,{{"version",EXEHARBOR_VERSION},{"backend","remote"},
+                    {"capabilities",jsonArray(capabilities)},{"max_feature_bytes",double(JsonLimit)},
+                    {"feature_retention_seconds",0}}});
+                return;
+            }
+            const auto auth=headers.value("authorization");
+            const auto token=QString::fromLatin1(auth.mid(7));
+            if (!auth.startsWith("Bearer ") || !Token.match(token).hasMatch() || !checkKey(paths,token))
+                throw Error("unauthorized",401);
+            if (first[0]=="GET") {
+                reply(socket,get(path,headers.value("range")));
+                return;
+            }
+            if (path=="/v1/auth/verify") {
+                reply(socket,{200,{{"valid",true},{"backend","remote"},{"capabilities",jsonArray(capabilities)}}});
+                return;
+            }
+            if (headers.value("content-type").split(';').first().trimmed()!="application/json")
+                throw Error("invalid_request",400);
+            const auto json=parseJson(buffer.mid(boundary+4,length));
+            if (!json.isObject())
+                throw Error("invalid_request",400);
+            reply(socket,{200,post(path,json.toObject())});
+        } catch (const Error &error) {
+            const auto code=error.status>=400 && error.status<=599 ? error.status
+                : QString::fromUtf8(error.what())==QStringLiteral("JSON 格式无效。") ? 400 : 500;
+            reply(socket,{code,{{"error",code<500 ? QString::fromUtf8(error.what()) : QStringLiteral("server_error")}}});
+        }
+    }
+
+    Response get(const QString &path, const QByteArray &range)
+    {
+        const auto job=QRegularExpression("^/v1/jobs/([0-9a-f]{32})$").match(path);
+        if (job.hasMatch()) {
+            const auto row=db.one("SELECT status,report FROM jobs WHERE id=?",{job.captured(1)});
+            if (row.isEmpty())
+                throw Error("job_missing",404);
+            const auto report=value(row,"report");
+            return {200,{{"job_id",job.captured(1)},{"status",row["status"]},
+               {"report",report.isEmpty()?QJsonValue(QJsonValue::Null):parseJson(report.toUtf8())}}};
+        }
+        const auto match=QRegularExpression("^/v1/artifacts/([0-9a-f]{64})(/download)?$").match(path);
+        if (!match.hasMatch())
+            throw Error("not_found",404);
+        const auto hash=match.captured(1);
+        const auto manifest=artifact(db,paths,hash);
+        if (match.captured(2).isEmpty())
+            return {200,manifest};
+        const auto total=manifest.value("size").toVariant().toLongLong();
+        qint64 offset=0;
+        Response result;
+        if (!range.isEmpty()) {
+            const auto requested=QRegularExpression("^bytes=([0-9]{1,10})-$").match(QString::fromLatin1(range));
+            if (!requested.hasMatch() || (offset=requested.captured(1).toLongLong())>=total)
+                throw Error("invalid_range",416);
+            result.code=206;
+            result.headers.insert("Content-Range",QString("bytes %1-%2/%3").arg(offset).arg(total-1).arg(total).toLatin1());
+        }
+        QFile file(artifactPath(paths,hash));
+        if (!file.open(QIODevice::ReadOnly) || !file.seek(offset))
+            throw Error("artifact_unavailable",503);
+        result.bytes=file.read(total-offset);
+        if (result.bytes.size()!=total-offset)
+            throw Error("artifact_unavailable",503);
+        result.headers.insert("Content-Type","application/octet-stream");
+        result.headers.insert("Accept-Ranges","bytes");
+        serverAudit(db,"artifact.download",hash,"ok");
+        return result;
+    }
+
+    QJsonObject post(const QString &path, const QJsonObject &request)
+    {
+        if (path=="/v1/analyze")
+            return features(paths,request);
+        if (path=="/v1/fingerprints" || path=="/v1/fingerprints/query")
+            return fingerprintRoute(db,request,path.endsWith("/query"));
+        if (path=="/v1/plans/approve" || path=="/v1/plans/consume")
+            return approvalRoute(db,request,path.endsWith("/consume"));
+        if (path!="/v1/preinstall")
+            throw Error("not_found",404);
+        if (!capabilities.contains(TrialCapability))
+            throw Error("trial_worker_unavailable",503);
+        const auto trial=spec(request);
+        const auto hash=value(trial,"sha256");
+        const auto manifest=artifact(db,paths,hash,true);
+        const auto target=value(trial["environment"].toObject(),"arch");
+        if (value(manifest,"arch")!="unknown" && value(manifest,"arch")!=target)
+            throw Error("installer_arch_mismatch",400);
+        db.query("DELETE FROM jobs WHERE created_at<? AND status NOT IN ('queued','running')",{now()-86400});
+        const auto specHash=digest(trial);
+        const auto prior=db.one("SELECT id FROM jobs WHERE spec_hash=? AND status IN ('queued','running','ok') "
+                                "ORDER BY created_at DESC LIMIT 1",{specHash});
+        if (!prior.isEmpty())
+            return {{"job_id",prior["id"]}};
+        if (db.one("SELECT count(*) AS n FROM jobs WHERE status IN ('queued','running')")["n"].toInt()>=2
+                || db.one("SELECT count(*) AS n FROM jobs WHERE created_at>=?",{now()-3600})["n"].toInt()>=20)
+            throw Error("trial_quota",429);
+        const auto job=randomHex().left(32);
+        db.query("INSERT INTO jobs(id,spec_hash,status,created_at) VALUES(?,?,'queued',?)",{job,specHash,now()});
+        serverAudit(db,"trial.enqueue",job,"ok");
+        const auto file=artifactPath(paths,hash);
+        const auto kind=value(manifest,"kind");
+        pool.start([this,job,file,kind,trial] {
+            try {
+                Database worker(catalogPath(paths));
+                worker.query("UPDATE jobs SET status='running' WHERE id=?",{job});
+                QJsonObject report;
+                try { report=sandbox(file,kind,trial,xvfb); }
+                catch (const Error &) { report={{"status","failed"},{"reason","isolated_trial_failed"}}; }
+                const auto status=value(report,"status")=="ok" ? "ok" : "failed";
+                worker.query("UPDATE jobs SET status=?,report=? WHERE id=?",{status,compact(report),job});
+                serverAudit(worker,"trial.finished",job,status);
+            } catch (const Error &error) {
+                QTextStream(stderr) << error.what() << Qt::endl;
+            }
+        });
+        return {{"job_id",job}};
+    }
+};
+
+}
+
+QString endpoint(const QString &input)
+{
+    const auto clean=input.trimmed();
+    const QUrl url(clean,QUrl::StrictMode);
+    if (!url.isValid() || clean.size()>512 || url.host().isEmpty() || !url.userInfo().isEmpty() || clean.contains('@')
+            || url.port()==0 || url.hasQuery() || url.hasFragment() || (!url.path().isEmpty() && url.path()!="/")
+            || (url.scheme()!="http" && url.scheme()!="https"))
+        throw Error(QStringLiteral("请输入服务根地址，不含路径、参数或凭证。"));
+    if (url.scheme()=="http" && !QStringList{"127.0.0.1","::1"}.contains(url.host()))
+        throw Error(QStringLiteral("远程服务须使用 HTTPS。本机测试可使用回环 HTTP。"));
+    auto normalized=url.adjusted(QUrl::RemovePath);
+    if (url.port()==(url.scheme()=="https"?443:80))
+        normalized.setPort(-1);
+    return normalized.toString(QUrl::FullyEncoded);
+}
+
+QJsonObject remoteRequest(const QJsonObject &settings, const QString &route,
+                          const QJsonObject *payload, int timeoutMs)
+{
+    const auto token=value(settings,"token");
+    QHash<QByteArray,QByteArray> headers;
+    if (!token.isEmpty())
+        headers.insert("Authorization","Bearer "+token.toLatin1());
+    auto data=payload ? compact(*payload).toUtf8() : QByteArray{};
+    if (data.size()>JsonLimit)
+        throw Error(QStringLiteral("分析特征包超过大小限制。"));
+    if (payload)
+        headers.insert("Content-Type","application/json");
+    const auto response=http(QUrl(endpoint(value(settings,"url"))+"/v1/"+route),
+                             payload?"POST":"GET",data,headers,timeoutMs,JsonLimit);
+    if (response.status==401 || response.status==403)
+        throw Error(QStringLiteral("远程分析服务拒绝了 API Token。"));
+    if (response.status!=200)
+        throw Error(QStringLiteral("远程分析服务返回 HTTP %1。").arg(response.status));
+    const auto result=parseJson(response.body).toObject();
+    if (result["schema_version"]!=1 || !result["request_id"].isString())
+        throw Error(QStringLiteral("远程分析服务响应格式不受支持。"));
+    return result;
+}
+
+QJsonObject switchProvider(const Paths &paths, const QString &mode, const QJsonObject &details)
+{
+    if (mode=="set-local" || mode=="set-offline") {
+        saveProvider(paths,{{"provider",mode=="set-local"?"local":"offline"},{"url",provider(paths)["url"]}});
+    } else if (mode=="set-remote") {
+        const auto url=endpoint(value(details,"url"));
+        const auto token=value(details,"token");
+        if (!Token.match(token).hasMatch())
+            throw Error(QStringLiteral("请输入有效的远程 API Token。"));
+        const auto health=remoteRequest({{"url",url}},"health");
+        const auto capabilities=health["capabilities"].toArray();
+        if (!capabilities.contains("analyze:features"))
+            throw Error(QStringLiteral("服务不支持特征包分析。"));
+        const auto retention=health["feature_retention_seconds"].toInt(-1);
+        if (retention<0)
+            throw Error(QStringLiteral("服务未声明有效的特征包保留期限。"));
+        const QJsonObject empty;
+        if (remoteRequest({{"url",url},{"token",token}},"auth/verify",&empty)["valid"]!=true)
+            throw Error(QStringLiteral("远程 API Token 校验失败。"));
+        saveProvider(paths,{{"provider","remote"},{"url",url},{"token",token},
+                            {"retention_seconds",retention},{"capabilities",capabilities}});
+    } else if (mode!="status") {
+        throw Error(QStringLiteral("分析后端设置操作无效。"),2);
+    }
+    const auto active=provider(paths);
+    return {{"provider",active["provider"]},{"url",active["url"]}};
+}
+
+QJsonObject remoteAnalyze(const Paths &, const QJsonObject &settings, Analysis &result, const QString &wine)
+{
+    auto &plan=result.plan;
+    const auto hash=value(plan,"sha256");
+    const auto structure=value(result.binary,"key_hash");
+    const auto arch=value(plan,"arch");
+    const auto configured=strings(settings["capabilities"].toArray());
+    if (!wine.isEmpty() && configured.contains("fingerprints:install")) {
+        const QJsonObject request{{"sha256",hash},{"key_hash",structure},{"environment",
+           QJsonObject{{"arch",arch=="x86"?"x86":"x64"},{"win_version",plan["win_version"]},{"wine",wine}}}};
+        const auto history=remoteRequest(settings,"fingerprints/query",&request);
+        const auto hit=value(history,"hit");
+        if (hit=="sha256" || hit=="key_hash") {
+            const auto record=summary(history["plan"].toObject());
+            for (const auto &item : strings(record["dependencies"].toArray()))
+                addHint(plan,item,QStringLiteral("共享安装记录中的依赖，需确认"));
+            if (hit=="sha256" && record["installer"]==plan["installer"] && record["framework"]==plan["framework"]
+                    && history["fingerprint_id"].toDouble()>0) {
+                auto evidence=plan["evidence"].toArray();
+                evidence.append("remote:sha256-fingerprint");
+                plan["evidence"]=evidence;
+                plan["backend"]="remote+fingerprint";
+                return {{"fingerprint_id",history["fingerprint_id"]}};
+            }
+        } else if (hit=="conflict") {
+            auto notes=plan["notes"].toArray();
+            notes.append(QStringLiteral("服务存在多个历史计划，继续分析当前文件。"));
+            plan["notes"]=notes;
+        }
+    }
+    QStringList imports;
+    for (const auto &name : result.imports)
+        if (Dll.match(name).hasMatch() && imports.size()<100)
+            imports.append(name);
+    const QJsonObject packet{{"schema_version",1},{"sha256",hash},{"key_hash",structure},{"size",plan["size"]},
+        {"kind",plan["kind"]},{"architecture",arch},{"windows_version",plan["win_version"]},
+        {"installer",plan["installer"]},{"framework",value(plan,"framework").left(80)},{"imports",jsonArray(imports)}};
+    const auto report=remoteRequest(settings,"analyze",&packet,18000);
+    const auto engine=value(report,"engine");
+    if (value(report,"sha256")!=hash || !isIdentifier(value(report,"analysis_id"))
+            || (engine!="rules" && engine!="rules+ollama")
+            || !report["runtime_hints"].isArray() || !report["dlls_to_confirm"].isArray())
+        throw Error(QStringLiteral("远程分析结果与当前文件或协议不匹配。"));
+    const auto allowed=allowedRuntimes();
+    for (const auto &hint : strings(report["runtime_hints"].toArray()).mid(0,100))
+        if (allowed.contains(hint))
+            addHint(plan,hint,QStringLiteral("远程分析建议检查，需确认"));
+    for (const auto &hint : strings(report["dlls_to_confirm"].toArray()).mid(0,100))
+        if (imports.contains(hint))
+            addHint(plan,hint,QStringLiteral("远程分析建议检查，需确认"));
+    auto evidence=plan["evidence"].toArray();
+    evidence.append("remote:features");
+    plan["evidence"]=evidence;
+    plan["backend"]="remote+"+engine;
+    return {{"analysis_id",report["analysis_id"]}};
+}
+
+QJsonObject authorizeRemoteTrial(const QJsonObject &settings, const QJsonObject &trial, const QString &hash)
+{
+    const auto job=value(remoteRequest(settings,"preinstall",&trial),"job_id");
+    if (!isIdentifier(job))
+        throw Error(QStringLiteral("服务端未返回有效试装编号。"));
+    QElapsedTimer timer;
+    timer.start();
+    QJsonObject report;
+    while (timer.elapsed()<205000) {
+        const auto current=remoteRequest(settings,"jobs/"+job);
+        const auto state=value(current,"status");
+        if (value(current,"job_id")!=job || !QStringList{"queued","running","ok"}.contains(state))
+            throw Error(QStringLiteral("服务端隔离试装未成功。"));
+        if (state=="ok") {
+            report=current["report"].toObject();
+            break;
+        }
+        QThread::msleep(1000);
+    }
+    const auto risks=report.value("risk_flags");
+    if (value(report,"status")!="ok" || report["exit_code"].toInt(-1)!=0 || !risks.isArray() || !risks.toArray().isEmpty())
+        throw Error(QStringLiteral("服务端试装证据需要人工复核。"));
+    QJsonObject request{{"job_id",job},{"trial",trial},{"plan_hash",hash},{"verbs",QJsonArray{}},{"artifacts",QJsonArray{}}};
+    const auto approval=remoteRequest(settings,"plans/approve",&request);
+    if (value(approval,"decision")!="allow" || !isSha(value(approval,"approval_token")))
+        throw Error(QStringLiteral("服务端未放行当前安装计划。"));
+    request["approval_token"]=approval["approval_token"];
+    if (remoteRequest(settings,"plans/consume",&request)["consumed"]!=true)
+        throw Error(QStringLiteral("服务端放行已失效，请重新试装。"));
+    return {{"status","remote"},{"job_id",job},{"exit_code",0}};
+}
+
+QJsonObject publishArtifact(const Paths &paths, const QString &source, bool trial)
+{
+    const auto manifest=inspectDependency(source,ArtifactLimit);
+    const auto kind=value(manifest,"kind");
+    if (trial && kind=="dll")
+        throw Error(QStringLiteral("试装制品须使用 EXE 或 MSI。"));
+    makeDirectory(paths.root+"/published");
+    const auto hash=value(manifest,"sha256");
+    const auto target=artifactPath(paths,hash);
+    const FileLock lock(target+".lock");
+    Database db(catalogPath(paths),":/exeharbor/server.sql");
+    const auto prior=db.one("SELECT trial,kind FROM artifacts WHERE sha256=?",{hash});
+    if (!prior.isEmpty() && (prior["trial"].toInt()!=int(trial) || value(prior,"kind")!=kind))
+        throw Error("artifact_purpose_conflict");
+    if (!QFileInfo(target).isFile() || QFileInfo(target).isSymLink() || sha256(target)!=hash) {
+        const auto bytes=readFile(value(manifest,"path"),ArtifactLimit+1);
+        if (bytes.size()>ArtifactLimit || digest(bytes)!=hash)
+            throw Error(QStringLiteral("制品在发布前变化。"));
+        writeFile(target,bytes,QFile::ReadOwner);
+    }
+    db.query("INSERT OR IGNORE INTO artifacts(sha256,name,kind,arch,size,trial) VALUES(?,?,?,?,?,?)",
+             {hash,value(manifest,"name"),kind,value(manifest,"arch"),manifest["size"].toVariant(),int(trial)});
+    serverAudit(db,"artifact.publish",hash,"ok");
+    return artifact(db,paths,hash,trial);
+}
+
+QJsonObject downloadArtifact(const Paths &paths, const QString &hash, const QString &expectedUrl)
+{
+    const auto settings=provider(paths);
+    const auto url=value(settings,"url");
+    if (value(settings,"provider")!="remote" || (!expectedUrl.isEmpty() && url!=expectedUrl) || !isSha(hash))
+        throw Error(QStringLiteral("远程下载设置或制品 SHA-256 无效。"));
+    const auto route="artifacts/"+hash;
+    const auto metadata=remoteRequest(settings,route);
+    const auto name=value(metadata,"name");
+    const auto length=metadata["size"].toVariant().toLongLong();
+    if (!safeFilename(name) || length<=0 || length>ArtifactLimit || value(metadata,"sha256")!=hash)
+        throw Error(QStringLiteral("远程制品元数据无效。"));
+    const auto root=paths.cache+"/remote-deps/"+hash;
+    const FileLock lock(root+"/.lock");
+    const auto target=root+'/'+name;
+    const auto partial=root+"/.partial";
+    if (QFileInfo(target).isFile() && !QFileInfo(target).isSymLink() && sha256(target)==hash)
+        return inspectDependency(target,ArtifactLimit);
+    if (QFileInfo(partial).isSymLink() || QFileInfo(partial).size()>length)
+        QFile::remove(partial);
+    const auto offset=QFileInfo(partial).size();
+    if (offset!=length) {
+        QFile file(partial);
+        if (!file.open(QIODevice::Append))
+            throw Error(QStringLiteral("无法暂存远程制品。"));
+        QHash<QByteArray,QByteArray> headers{{"Authorization","Bearer "+value(settings,"token").toLatin1()}};
+        if (offset)
+            headers["Range"]="bytes="+QByteArray::number(offset)+"-";
+        const auto response=http(QUrl(endpoint(url)+"/v1/"+route+"/download"),"GET",{},headers,12000,length-offset,&file);
+        if (response.status!=(offset?206:200) || response.headers.value("content-length").toLongLong()!=length-offset
+                || (offset && response.headers.value("content-range")!=QString("bytes %1-%2/%3").arg(offset).arg(length-1).arg(length).toLatin1())) {
+            file.resize(offset);
+            throw Error(QStringLiteral("远程制品服务返回无效的下载范围。"));
+        }
+    }
+    if (QFileInfo(partial).size()!=length || sha256(partial)!=hash) {
+        QFile::remove(partial);
+        throw Error(QStringLiteral("远程制品 SHA-256 或大小与清单不符。"));
+    }
+    QTemporaryDir staged(root+"/verify-XXXXXX");
+    if (!staged.isValid() || !QFile::rename(partial,staged.filePath(name)))
+        throw Error(QStringLiteral("无法校验下载制品。"));
+    const auto dep=inspectDependency(staged.filePath(name),ArtifactLimit);
+    if (dep["kind"]!=metadata["kind"] || dep["arch"]!=metadata["arch"])
+        throw Error(QStringLiteral("远程制品类型或架构与清单不符。"));
+    writeFile(target,readFile(staged.filePath(name),ArtifactLimit),QFile::ReadOwner);
+    return inspectDependency(target,ArtifactLimit);
+}
+
+int serve(const Paths &paths, int port, bool json)
+{
+    const FileLock lock(paths.root+"/service.lock",false);
+    ensureKey(paths);
+    Server server(paths,port);
+    const auto url=QString("http://127.0.0.1:%1").arg(server.port());
+    QTextStream(stdout) << (json?compact(QJsonObject{{"url",url}}):QStringLiteral("分析服务已监听 ")+url) << Qt::endl;
+    return QCoreApplication::exec();
+}
+
+QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requested, const QString &xvfb)
+{
+    const auto trial=spec(requested);
+    const auto env=trial["environment"].toObject();
+    const Paths paths=Paths::under("/work/state");
+    paths.ensure();
+    QFile::setPermissions("/work/run",QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner);
+    auto analysis=analyze(paths,installer,false).plan;
+    if (analysis["sha256"]!=trial["sha256"] || analysis["installer"]!=trial["installer"]
+            || analysis["kind"]!="installer" || (analysis["arch"]!="unknown" && analysis["arch"]!=env["arch"])
+            || jsonArray(installerArguments(analysis))!=trial["args"] || wineVersion()!=value(env,"wine"))
+        return {{"status","failed"},{"reason","installer_or_environment_mismatch"}};
+    QProcess display;
+    display.setStandardErrorFile(QProcess::nullDevice());
+    display.start(xvfb,{"-displayfd","1","-screen","0","800x600x24","-nolisten","tcp","-ac"});
+    QElapsedTimer timer;
+    timer.start();
+    if (display.waitForStarted(3000))
+        while (display.state()!=QProcess::NotRunning && timer.elapsed()<10000 && !display.canReadLine())
+            display.waitForReadyRead(int(qMax<qint64>(1,10000-timer.elapsed())));
+    bool displayValid = false;
+    const auto displayNumber = display.readLine(32).trimmed().toUInt(&displayValid);
+    if (!displayValid) {
+        display.kill();
+        display.waitForFinished(1000);
+        return {{"status","failed"},{"reason","display_unavailable"}};
+    }
+    qputenv("DISPLAY",":"+QByteArray::number(displayNumber));
+    analysis["win_version"]=env["win_version"];
+    analysis["arch"]=env["arch"];
+    const auto outcome=performTrial(paths,installer,analysis,{},50);
+    if (value(outcome,"status")!="ok" && !value(outcome,"log_tail").isEmpty())
+        QTextStream(stderr) << value(outcome,"log_tail").right(400) << Qt::endl;
+    if (display.state()!=QProcess::NotRunning) {
+        display.kill();
+        display.waitForFinished(1000);
+    }
+    QJsonObject diff;
+    QJsonArray risks;
+    const auto keys=outcome["diff"].toObject();
+    for (auto it=keys.constBegin();it!=keys.constEnd();++it) {
+        const auto list=it.value().toArray();
+        if (list.size()>=2000 && !risks.contains("diff_limit"))
+            risks.append("diff_limit");
+        QJsonArray limited;
+        for (const auto &item : list) {
+            const auto path=item.toString();
+            if ((it.key()=="added" || it.key()=="modified") &&
+                    (path.contains("/startup/",Qt::CaseInsensitive)
+                     || path.contains("/system32/drivers/",Qt::CaseInsensitive))
+                    && !risks.contains("startup_or_driver_path"))
+                risks.append("startup_or_driver_path");
+            if (limited.size()<8)
+                limited.append(path.left(96));
+        }
+        diff.insert(it.key(),limited);
+    }
+    return {{"status",outcome["status"]},{"exit_code",outcome["exit_code"]},{"duration_ms",outcome["duration_ms"]},
+            {"diff",diff},{"risk_flags",risks}};
+}
+
+}

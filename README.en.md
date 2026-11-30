@@ -14,7 +14,7 @@ ExeHarbor helps you install and manage Windows programs on Debian. It analyzes `
 - Installs and launches programs, opens application directories, and removes installed programs from the GUI or CLI. It creates desktop entries when it locates the installed executable.
 - Enables trial installation by default in the GUI for installers with known silent arguments. It records file changes, changed registry files, and DLLs loaded during the trial.
 
-Extract archives before opening the enclosed installer. The deployment script can set up REA and Ghidra, and a local Ollama instance can provide model suggestions. The remote backend and deb packaging are on the roadmap.
+Extract archives before opening the enclosed installer. The deployment script can set up REA and Ghidra, and a local Ollama instance can provide model suggestions. Single-tenant analysis and controlled trials can be self-hosted. deb packaging remains on the roadmap.
 
 On Debian 13 with Dolphin, Qt 6.8, and Wine 10.0, double-clicking a 32-bit NSIS fixture opened the wizard, ran the trial and final installations, and launched the Windows program with REA/Ghidra and a local Ollama model enabled. Relaunch and desktop shortcut checks also passed in rule-based mode. [Reproduction steps and test fixtures](tests/README.md)
 
@@ -24,11 +24,12 @@ On Debian 13 with Dolphin, Qt 6.8, and Wine 10.0, double-clicking a 32-bit NSIS 
 flowchart LR
     File["Double-click .exe / .msi"] --> MIME["User-level MIME association"]
     MIME --> Qt["C++ Qt Widgets installation wizard"]
-    Qt --> Service["Installation service (Python CLI / JSON)"]
+    Qt --> Service["Installation service (C++ / Qt CLI / JSON)"]
     CLI["exe-manager CLI"] --> Service
     Service --> Analysis["PE analysis and dependency plan"]
-    Analysis -.-> REA["Optional REA"]
-    Service --> DB[("SQLite<br/>Analysis, plans, fingerprints, apps")]
+    Analysis -.-> REA["Optional REA / Ghidra / Ollama"]
+    Service --> DB[("Qt SQL / SQLite<br/>Analysis, plans, fingerprints, apps")]
+    Service -.-> Remote["Qt Network /v1 self-hosted service"]
     Service --> Trial["Trial in a temporary Wine prefix"]
     Service --> Prefix["Dedicated application Wine prefix"]
     Prefix --> Wine["Wine launches the Windows program"]
@@ -38,34 +39,36 @@ flowchart LR
 
 | Component | Responsibility |
 | --- | --- |
-| Desktop entry and CLI | The MIME handler passes the file to the native wizard. The wizard calls the Python CLI through QProcess and reads its JSON responses. |
+| Desktop entry and CLI | The MIME handler passes the file to the Qt Widgets wizard. The wizard uses QProcess and JSON to call the C++/Qt backend. |
 | Installation service and analysis | Checks installed records and the SHA-256 cache before running local rules and optional REA analysis. Execution starts after confirmation. |
 | Wine execution and trial evidence | Silent trials run in a temporary prefix. The final installation uses a dedicated prefix. Trial evidence is tied to the installation environment. |
 | SQLite and shortcuts | Store analysis and installation state. The original installer or a shortcut can launch an installed app again. |
 
 A Wine prefix keeps each application's Windows files and configuration separate. Programs run with the current user's permissions.
 
-The planned local AI service and remote backend share a `/v1` API. The remote backend will provide analysis, trial installation, fingerprint lookup, and dependency delivery. deb packages will be built from a snapshot of the selected application's prefix. [v2.8 architecture design](docs/00-框架架构.md) · [Remote backend design](docs/06-远程服务端设计.md)
+The self-hosted backend provides feature analysis, controlled trials, fingerprint lookup, and dependency delivery through `/v1`. The planned deb packaging will use a snapshot of the selected application's prefix. [Architecture design](docs/00-框架架构.md) · [Remote backend design](docs/06-远程服务端设计.md)
 
 ## Quick start
 
-Rule-based analysis needs Python 3.7 or later. Installing or launching Windows programs needs Wine and architecture support for the target. Winetricks is used when a plan requests a supported dependency. Building the GUI requires a C++17 compiler, CMake, and Qt Widgets development files.
+Build the desktop app, CLI, and self-hosted service with C++17, Qt 6, and CMake. They use Qt Core, Widgets, Network, the Qt SQLite driver, and zlib. The optional desktop integration tests use Python drivers. Installing or launching Windows programs needs Wine and architecture support for the target. Winetricks runs when a plan requests a supported dependency.
 
 ### Run from source
 
 ```bash
 git clone git@github.com:lk-me/exe-harbor.git
 cd exe-harbor
-./scripts/exe-manager --help
-./scripts/exe-manager doctor
+cmake -S . -B build
+cmake --build build
+./build/exe-manager --help
+./build/exe-manager doctor
 ```
 
 Replace the sample path with your installer. The `analyze` command inspects the file. The `install` command shows the plan and asks for confirmation.
 
 ```bash
-./scripts/exe-manager analyze --no-rea "/path/to/setup.exe"
-./scripts/exe-manager install --preinstall "/path/to/setup.exe"
-./scripts/exe-manager list
+./build/exe-manager analyze --no-rea "/path/to/setup.exe"
+./build/exe-manager install --preinstall "/path/to/setup.exe"
+./build/exe-manager list
 ```
 
 If the installer has no known silent arguments, use `--interactive` in place of `--preinstall` to open its installation window.
@@ -75,7 +78,7 @@ If the installer has no known silent arguments, use `--interactive` in place of 
 On Debian 13, install the build tools and compile the application with CMake. Select a file in ExeHarbor or pass its path directly.
 
 ```bash
-sudo apt install build-essential cmake qt6-base-dev python3
+sudo apt install build-essential cmake qt6-base-dev libqt6sql6-sqlite zlib1g-dev
 cmake -S . -B build
 cmake --build build
 ./build/exeharbor
@@ -86,9 +89,7 @@ To use double-click, enable the file handler from the Tools menu or run `./build
 
 If KDE Dolphin shows an **Execute** confirmation, accepting it opens the ExeHarbor wizard, where you can confirm installation. You can also use **Open With → ExeHarbor**.
 
-The package is named `exe_manager` in Python, and the command is `exe-manager`. To install the command into a Python environment, run `python3 -m pip install .` from the repository root.
-
-The native UI lives in [`src/gui/`](src/gui/). The Qt and terminal entry points share the local Python installation backend in `src/exe_manager/`. CMake installs both components. [Module and process interface map](docs/00-框架架构.md#9-源码布局与桌面调用接口)
+The UI lives in [`src/gui/`](src/gui/). The C++/Qt backend library, CLI, and HTTP service live in [`src/backend/`](src/backend/). Run `cmake --install build --prefix "$HOME/.local"` to install `exeharbor` and `exe-manager`. Upgrades use the existing SQLite database, credentials, and shortcut paths. [Module and process interface map](docs/00-框架架构.md#9-源码布局与桌面调用接口)
 
 ### Add local dependencies
 
@@ -122,8 +123,8 @@ From the repository root, generate a dedicated server token and start the analys
 
 ```bash
 server_home="${XDG_DATA_HOME:-$HOME/.local/share}/exe-manager/server"
-./scripts/exe-manager --home "$server_home" key init
-./scripts/exe-manager --home "$server_home" serve-analysis --port 8765
+./build/exe-manager --home "$server_home" key init
+./build/exe-manager --home "$server_home" serve-analysis --port 8765
 ```
 
 Open **Settings → Analysis backend** in Qt, select **Remote analysis**, then apply `http://127.0.0.1:8765` and the server token. The wizard sends hashes and static features for a new EXE after you confirm. If the service disconnects, the wizard continues with local analysis and keeps local mode for subsequent files. [HTTP contract and deployment](docs/06-远程服务端设计.md#31-本机自托管)
@@ -131,8 +132,8 @@ Open **Settings → Analysis backend** in Qt, select **Remote analysis**, then a
 Administrators can publish DLL, EXE, or MSI files they are authorized to distribute and register silent installers for server-side trials. Both commands return the artifact's SHA-256.
 
 ```bash
-./scripts/exe-manager --home "$server_home" remote-artifact publish ./Runtime.dll
-./scripts/exe-manager --home "$server_home" remote-artifact publish --for-trial ./Setup.exe
+./build/exe-manager --home "$server_home" remote-artifact publish ./Runtime.dll
+./build/exe-manager --home "$server_home" remote-artifact publish --for-trial ./Setup.exe
 ```
 
 Use **Download dependency from server** in the wizard to fetch an artifact by hash and review it before installation. **Run server trial and request approval** is available for registered silent installers with a matching Wine environment and no additional dependencies to install. After a successful install, you can share its fingerprint with other clients. **Offline analysis** uses built-in rules and disables ExeHarbor’s remote requests, model calls, and automatic Winetricks installation. [Self-hosting details](docs/06-远程服务端设计.md#31-本机自托管)
@@ -159,7 +160,7 @@ The detailed design documents are in Chinese.
 
 The v1 reference designs cover [requirements](docs/01-需求与总体架构.md), the [self-installing EXE](docs/02-exe安装器设计.md), [Wine prefixes](docs/03-Wine前缀容器规范.md), and [build and packaging](docs/04-构建与打包流程.md).
 
-See [`src/exe_manager/`](src/exe_manager/) for implementation, [`scripts/`](scripts/) for the source launcher, and [`tests/`](tests/) for test materials.
+See [`scripts/`](scripts/) for deployment and [`tests/`](tests/) for Qt Test and desktop integration tests.
 
 ## Feedback
 

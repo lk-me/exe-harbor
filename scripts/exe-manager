@@ -1,15 +1,13 @@
-#!/usr/bin/env python3
-"""源码树内直接运行的启动脚本（无需 pip install）。"""
+#!/usr/bin/env sh
+set -eu
 
-import os
-import sys
-
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC = os.path.join(ROOT, "src")
-if SRC not in sys.path:
-    sys.path.insert(0, SRC)
-
-from exe_manager.cli import main  # noqa: E402
-
-if __name__ == "__main__":
-    sys.exit(main())
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+backend=${EXEHARBOR_BACKEND:-"$script_dir/../build/exe-manager"}
+if [ ! -x "$backend" ]; then
+    backend=$(command -v exe-manager || true)
+fi
+if [ -z "$backend" ] || [ "$(realpath -- "$backend")" = "$script_dir/exe-manager" ]; then
+    printf '%s\n' '请先用 CMake 构建 exe-manager，或安装后将 bin 目录加入 PATH。' >&2
+    exit 2
+fi
+exec "$backend" "$@"

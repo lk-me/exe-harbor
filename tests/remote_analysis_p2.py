@@ -21,6 +21,7 @@ def type_text(text):
 
 
 def settings():
+    ui("安装 EXE…", Atspi.Role.PUSH_BUTTON)
     manager_focus()
     click(ui("设置"))
     click(ui("分析后端…"))

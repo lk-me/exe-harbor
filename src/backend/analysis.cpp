@@ -1,0 +1,675 @@
+#include "analysis.h"
+#include "network.h"
+
+#include <QDir>
+#include <QFileInfo>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QSet>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+#include <QtEndian>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <sys/stat.h>
+
+namespace ExeHarbor {
+namespace {
+
+const QByteArray Ole = QByteArray::fromHex("d0cf11e0a1b11ae1");
+const QRegularExpression DllName(QStringLiteral("\\A[a-z0-9_.+-]{1,76}\\.dll\\z"));
+
+struct RuntimeRule {
+    QStringList imports;
+    QString verb;
+    QString description;
+};
+
+const RuntimeRule Rules[] = {
+    {{"vcruntime140.dll","vcruntime140_1.dll","msvcp140.dll","concrt140.dll","mfc140.dll","mfc140u.dll"},
+     "vcrun2022", "Visual C++ 2015-2022"},
+    {{"msvcr120.dll","msvcp120.dll","mfc120.dll"}, "vcrun2013", "Visual C++ 2013"},
+    {{"msvcr110.dll","msvcp110.dll"}, "vcrun2012", "Visual C++ 2012"},
+    {{"msvcr100.dll","msvcp100.dll"}, "vcrun2010", "Visual C++ 2010"},
+    {{"msvcr90.dll","msvcp90.dll"}, "vcrun2008", "Visual C++ 2008"},
+    {{"msvcr80.dll","msvcp80.dll"}, "vcrun2005", "Visual C++ 2005"},
+    {{"msvbvm60.dll"}, "vb6run", "VB6"},
+    {{"d3dx9_24.dll","d3dx9_43.dll","d3dx9_31.dll"}, "d3dx9", "DirectX 9"},
+    {{"d3dcompiler_43.dll"}, "d3dcompiler_43", "DirectX Shader Compiler"},
+    {{"xinput1_3.dll"}, "xinput", "XInput"},
+    {{"msxml3.dll","msxml6.dll"}, "msxml6", "MSXML"},
+};
+
+class Image
+{
+public:
+    explicit Image(const QString &path) : file(path)
+    {
+        if (!file.open(QIODevice::ReadOnly) || file.size() <= 0)
+            throw Error(QStringLiteral("不是可读取的文件。"));
+        bytes = file.map(0, file.size());
+        if (!bytes)
+            throw Error(QStringLiteral("无法读取二进制映像。"));
+    }
+    ~Image() { file.unmap(bytes); }
+
+    bool has(quint64 at, quint64 count) const
+    {
+        return at <= quint64(file.size()) && count <= quint64(file.size()) - at;
+    }
+    template<typename T> T number(quint64 at) const
+    {
+        return has(at, sizeof(T)) ? qFromLittleEndian<T>(bytes + at) : 0;
+    }
+    QByteArray slice(quint64 at, qsizetype size) const
+    {
+        return has(at, size) ? QByteArray(reinterpret_cast<const char *>(bytes + at), size) : QByteArray{};
+    }
+    QString cString(quint64 at, qsizetype maximum = 256) const
+    {
+        if (!at || !has(at, 1))
+            return {};
+        auto raw = slice(at, std::min(qint64(maximum), file.size() - qint64(at)));
+        const auto end = raw.indexOf('\0');
+        if (end >= 0)
+            raw.truncate(end);
+        return QString::fromLatin1(raw);
+    }
+    quint64 size() const { return file.size(); }
+    double entropy(quint64 offset, quint64 length) const
+    {
+        if (!has(offset,1) || !length)
+            return 0;
+        length=std::min(length,size()-offset);
+        std::array<quint64,256> counts{};
+        for (quint64 index=0;index<length;++index)
+            ++counts[bytes[offset+index]];
+        double result=0;
+        for (const auto count : counts) {
+            if (count) {
+                const double probability=double(count)/double(length);
+                result-=probability*std::log2(probability);
+            }
+        }
+        return std::round(result*10000)/10000;
+    }
+    quint64 header() const
+    {
+        const quint64 nt = number<quint32>(60);
+        return slice(0, 2) == "MZ" && nt >= 64 && has(nt, 24) && slice(nt, 4) == QByteArray("PE\0\0", 4)
+            ? nt : 0;
+    }
+
+private:
+    QFile file;
+    uchar *bytes = nullptr;
+};
+
+QString machine(quint16 id)
+{
+    return QHash<quint16, QString>{{0x14c,"x86"},{0x8664,"x64"},{0x1c0,"arm"},
+                                  {0x1c4,"armv7"},{0xaa64,"arm64"}}.value(id, "unknown");
+}
+
+struct Section {
+    quint64 address, size, offset, rawSize;
+};
+
+QString featureStrings(const Image &image)
+{
+    const auto raw = image.slice(0, std::min<quint64>(image.size(), 4 * 1024 * 1024));
+    QString result = QString::fromLatin1(raw).toLower();
+    QString wide;
+    for (int parity : {0, 1}) {
+        wide.clear();
+        for (qsizetype offset = parity; offset + 1 < raw.size(); offset += 2) {
+            const char ch = raw[offset];
+            wide.append(raw[offset + 1] == '\0' && ch >= 32 && ch <= 126
+                        ? QLatin1Char(ch) : QLatin1Char('\n'));
+        }
+        result += wide.toLower();
+    }
+    return result;
+}
+
+QJsonObject dependency(const QString &name, const QString &source, const QString &command,
+                       const QString &reason, const QString &kind, bool required)
+{
+    return {{"name",name},{"source",source},{"install_cmd",command},{"reason",reason},
+            {"kind",kind},{"required",required},{"version",QString{}},
+            {"silent_args",source == "winetricks" ? QStringLiteral("-q") : QString{}}};
+}
+
+QString installerType(const QString &suffix, const QString &blob)
+{
+    if (suffix == "msi")
+        return "msi";
+    const QList<QPair<QStringList, QString>> types = {
+        {{"inno setup","innosetup"},"inno"}, {{"nullsoft","nsis"},"nsis"},
+        {{"installshield"},"installshield"}, {{"wixbundle","wix toolset"},"wix"},
+        {{"squirrel"},"squirrel"}, {{"pyinstaller"},"pyinstaller"},
+        {{"7-zip sfx","7z sfx"},"7z-sfx"},
+    };
+    for (const auto &type : types)
+        for (const auto &marker : type.first)
+            if (blob.contains(marker))
+                return type.second;
+    return "none";
+}
+
+QString framework(bool clr, const QStringList &imports, const QString &blob,
+                  QJsonArray &deps, QJsonArray &notes)
+{
+    if (clr || imports.contains("mscoree.dll")) {
+        if (blob.contains("hostfxr.dll") || blob.contains("hostpolicy.dll") || blob.contains(".net core")) {
+            notes.append(QStringLiteral("检测到 .NET Core/5+ 宿主，通常随程序分发。"));
+            return ".NET Core/5+";
+        }
+        const auto match = QRegularExpression("\\.net framework ([0-9.]+)").match(blob);
+        deps.append(dependency("dotnet48", "winetricks", "dotnet48", "CLR/mscoree", "runtime", true));
+        return ".NET Framework " + (match.hasMatch() ? match.captured(1) : QStringLiteral("4.x"));
+    }
+    if ((imports.contains("libegl.dll") && imports.contains("libglesv2.dll"))
+            || blob.contains("app.asar") || blob.contains("electron"))
+        return "Electron/CEF";
+    if (imports.contains("qt5core.dll") || imports.contains("qt6core.dll"))
+        return imports.contains("qt5core.dll") ? "Qt5" : "Qt6";
+    if (imports.contains("unityplayer.dll") || blob.contains("unityplayer.dll"))
+        return "Unity";
+    if (imports.contains("jvm.dll"))
+        return "Java";
+    if (imports.contains("msvbvm60.dll"))
+        return "VB6";
+    for (const auto &name : imports)
+        if (name.startsWith("borlndmm") || name.startsWith("rtl"))
+            return "Delphi/C++Builder";
+    if (imports.contains("mfc140.dll") || imports.contains("mfc120.dll") || imports.contains("mfc100.dll"))
+        return "MFC/C++";
+    return "Win32/C++";
+}
+
+QProcessEnvironment reaEnvironment(const QString &runtime = {})
+{
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.insert("NO_COLOR", "1");
+    if (!runtime.isEmpty()) {
+        const auto config = readObject(runtime + "/runtime.json");
+        env.insert("JAVA_HOME", value(config, "java_home"));
+        env.insert("GHIDRA_INSTALL_DIR", QDir(runtime).absoluteFilePath(value(config, "ghidra")));
+        env.insert("PATH", value(config, "node_bin") + ':' + env.value("PATH"));
+    }
+    if (env.contains("GHIDRA_INSTALL_DIR") && !env.contains("REA_ANALYSIS_PROVIDER"))
+        env.insert("REA_ANALYSIS_PROVIDER", "ghidra");
+    return env;
+}
+
+QJsonObject reaResult(const QString &binary, const QStringList &args, int timeout,
+                      const QProcessEnvironment &env)
+{
+    const auto result = command(binary, args, timeout, env);
+    if (result.exitCode != 0)
+        return {};
+    const auto data = result.output.trimmed();
+    for (const auto &candidate : {data, data.mid(data.indexOf('{'), data.lastIndexOf('}') - data.indexOf('{') + 1)}) {
+        try { return parseJson(candidate).toObject(); } catch (const Error &) {}
+    }
+    return {};
+}
+
+void enrich(const Paths &paths, const QString &path, Analysis &result)
+{
+    auto &plan = result.plan;
+    auto evidence = plan["evidence"].toArray();
+    auto imports = result.imports;
+    const QString rea = findRea(paths);
+    const QString runtime = paths.root + "/analysis-runtime";
+    if (!rea.isEmpty()) {
+        const auto env = reaEnvironment(rea.startsWith(runtime + '/') ? runtime : QString{});
+        QStringList arguments = QProcess::splitCommand(qEnvironmentVariable(
+            "EXE_MANAGER_REA_ARGS", QStringLiteral("analyze {file} --json")));
+        for (auto &argument : arguments)
+            argument.replace("{file}", path);
+        const auto report = reaResult(rea, arguments, 600000, env);
+        if (!report.isEmpty()) {
+            plan.insert("backend", "rea+rules");
+            evidence.append("rea:json");
+            const auto dependencies = report["dependencies"].toArray();
+            for (const auto &item : dependencies) {
+                const auto name = (item.isObject() ? value(item.toObject(), "name") : item.toString())
+                    .trimmed().toLower();
+                if (DllName.match(name).hasMatch() || allowedRuntimes().contains(name))
+                    addHint(plan, name, QStringLiteral("REA 提示，需确认"));
+            }
+        }
+        const auto parsed = reaResult(rea, {"inspect-pe-imports", path, "--json"}, 30000, env)
+            .value("normalized_result").toObject();
+        if (parsed.value("imports").isArray() && parsed.value("delay_imports").isArray()) {
+            plan.insert("backend", "rea+rules");
+            evidence.append("rea:pe-imports");
+            for (const QString field : {QStringLiteral("imports"), QStringLiteral("delay_imports")}) {
+                for (const auto &item : parsed[field].toArray()) {
+                    const QString name = value(item.toObject(), "name").toLower();
+                    if (!DllName.match(name).hasMatch())
+                        continue;
+                    imports.append(name);
+                    if (field == "delay_imports")
+                        addHint(plan, name, QStringLiteral("REA 检测到延迟加载，需确认"), "dll");
+                }
+            }
+        }
+    }
+    const auto model = modelName(paths);
+    if (!model.isEmpty()) {
+        imports.removeDuplicates();
+        imports.sort();
+        imports = imports.mid(0, 100);
+        QStringList validImports;
+        for (const auto &name : imports)
+            if (DllName.match(name).hasMatch())
+                validImports.append(name);
+        QStringList names;
+        for (const auto &item : plan["dependencies"].toArray())
+            names.append(value(item.toObject(), "name").toLower());
+        names.sort();
+        auto runtimes = allowedRuntimes().values();
+        runtimes.sort();
+        const auto report = modelSuggestions(paths, model, {
+            {"architecture",plan["arch"]},{"installer",plan["installer"]},{"framework",plan["framework"]},
+            {"imports",jsonArray(validImports)},{"identified_dependencies",jsonArray(names)},
+            {"known_runtimes",jsonArray(runtimes)},{"rea_used",value(plan,"backend").startsWith("rea")},
+        });
+        if (report.isEmpty()) {
+            auto notes = plan["notes"].toArray();
+            notes.append(QStringLiteral("本机模型不可用，继续采用现有分析结果。"));
+            plan.insert("notes", notes);
+        } else {
+            plan.insert("backend", value(plan, "backend") + "+ollama");
+            plan.insert("model", model);
+            evidence.append("ollama:dependency-suggestions");
+            for (const auto &name : strings(report["dlls_to_confirm"].toArray()))
+                if (validImports.contains(name))
+                    addHint(plan, name, QStringLiteral("本机模型建议检查，需确认"));
+            for (const auto &name : strings(report["runtime_hints"].toArray()))
+                if (runtimes.contains(name))
+                    addHint(plan, name, QStringLiteral("本机模型建议检查，需确认"));
+        }
+    }
+    plan.insert("evidence", evidence);
+}
+
+}
+
+QString silentArguments(const QString &installer)
+{
+    return QHash<QString,QString>{{"nsis","/S"},{"inno","/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-"},
+        {"installshield","/s /v\"/qn\""},{"msi","/qn /norestart"},{"wix","/quiet"},{"squirrel","--silent"}}
+        .value(installer);
+}
+
+QStringList installerArguments(const QJsonObject &plan)
+{
+    return value(plan, "silent_args").split(' ', Qt::SkipEmptyParts);
+}
+
+QSet<QString> allowedRuntimes()
+{
+    QSet<QString> runtimes{"dotnet48"};
+    for (const auto &rule : Rules)
+        runtimes.insert(rule.verb);
+    return runtimes;
+}
+
+QStringList runtimeHints(const QStringList &imports)
+{
+    QStringList names;
+    for (const auto &rule : Rules)
+        if (std::any_of(rule.imports.begin(), rule.imports.end(), [&](const auto &dll) { return imports.contains(dll); }))
+            names.append(rule.verb);
+    return names;
+}
+
+QStringList runtimeVerbs(const QJsonObject &plan)
+{
+    QStringList results;
+    const auto allowed = allowedRuntimes();
+    for (const auto &item : plan["dependencies"].toArray()) {
+        const auto dep = item.toObject();
+        if (value(dep, "source") == "winetricks") {
+            const auto verb = value(dep, "name");
+            if (!allowed.contains(verb))
+                throw Error(QStringLiteral("依赖名不在白名单内。"));
+            if (!results.contains(verb))
+                results.append(verb);
+        }
+    }
+    return results;
+}
+
+void addHint(QJsonObject &plan, const QString &name, const QString &reason, const QString &kind)
+{
+    auto deps = plan["dependencies"].toArray();
+    for (const auto &item : deps)
+        if (value(item.toObject(), "name").compare(name, Qt::CaseInsensitive) == 0)
+            return;
+    deps.append(dependency(name, "manual", {}, reason, kind, false));
+    plan.insert("dependencies", deps);
+    plan.insert("needs_manual", true);
+}
+
+Analysis analyze(const Paths &paths, const QString &source, bool enriched)
+{
+    const QString path = absolutePath(source);
+    const Image image(path);
+    const auto hash = sha256(path);
+    const auto suffix = QFileInfo(path).suffix().toLower();
+    const auto name = QFileInfo(path).completeBaseName();
+    auto slug = name.toLower();
+    slug.replace(QRegularExpression("[^a-z0-9._-]+"), "-");
+    slug.remove(QRegularExpression("^[._-]+|[._-]+$"));
+    if (slug.isEmpty())
+        slug = "app";
+
+    auto archive = QHash<QString,QString>{{"zip","zip"},{"7z","7z"},{"rar","rar"},{"gz","gz"},{"tar","tar"}}.value(suffix);
+    for (const auto &magic : QList<QPair<QByteArray,QString>>{{"504b0304","zip"},{"377abcaf271c","7z"},
+            {"526172211a07","rar"},{"1f8b","gzip"}}) {
+        const auto bytes = QByteArray::fromHex(magic.first);
+        if (image.slice(0, bytes.size()) == bytes)
+            archive = magic.second;
+    }
+    const auto nt = image.header();
+    const bool pe = nt && archive.isEmpty();
+    if (!pe && archive.isEmpty() && !(suffix == "msi" && image.slice(0, 8) == Ole))
+        throw Error(QStringLiteral("无法识别的文件类型（仅支持 PE / MSI / 常见压缩包）。"));
+
+    QJsonArray deps, notes, evidence, sectionsJson;
+    QString arch = "unknown", subsystem = "unknown", runtime = "unknown";
+    QStringList libraries, signatures, sectionNames;
+    QJsonObject structure{{"sha256",hash}};
+    QJsonObject binary;
+    const auto blob=pe ? featureStrings(image) : QString{};
+    QString installer = archive.isEmpty() ? installerType(suffix,blob) : archive;
+    if (pe) {
+        const auto option = nt + 24;
+        const auto optionSize = image.number<quint16>(nt + 20);
+        const auto magic = image.number<quint16>(option);
+        const bool plus = magic == 0x20b;
+        const quint64 directory = option + (plus ? 112 : 96);
+        if ((!plus && magic != 0x10b) || optionSize < (plus ? 112 : 96) || !image.has(option, optionSize))
+            throw Error(QStringLiteral("PE 可选头不完整。"));
+        const auto dataDirectory = [&](int index) -> quint32 {
+            return directory + (index + 1) * 8 <= option + optionSize
+                && quint32(index) < image.number<quint32>(directory - 4)
+                ? image.number<quint32>(directory + index * 8) : 0;
+        };
+        arch = machine(image.number<quint16>(nt + 4));
+        subsystem = QHash<quint16,QString>{{1,"native"},{2,"gui"},{3,"console"},
+                                          {9,"windows-ce"},{10,"efi-app"}}
+            .value(image.number<quint16>(option + 68), "unknown");
+        QVector<Section> sections;
+        quint64 sectionEnd=0;
+        for (quint16 index = 0; index < image.number<quint16>(nt + 6); ++index) {
+            const auto offset = option + optionSize + index * 40;
+            if (!image.has(offset, 40))
+                break;
+            const auto label = image.cString(offset, 8);
+            const Section section{image.number<quint32>(offset + 12), image.number<quint32>(offset + 8),
+                                  image.number<quint32>(offset + 20), image.number<quint32>(offset + 16)};
+            sections.append(section);
+            sectionEnd=std::max(sectionEnd,section.offset+section.rawSize);
+            sectionNames.append(label.toLower());
+            sectionsJson.append(QJsonObject{{"name",label},{"va",double(section.address)},
+                {"vsize",double(section.size)},{"raw_size",double(section.rawSize)},{"raw_ptr",double(section.offset)},
+                {"characteristics",double(image.number<quint32>(offset+36))},
+                {"entropy",image.entropy(section.offset,section.rawSize)}});
+        }
+        const auto locate = [&](quint64 rva) -> quint64 {
+            for (const auto &section : sections)
+                if (rva >= section.address && rva - section.address < section.rawSize)
+                    return section.offset + (rva - section.address);
+            return 0;
+        };
+        const auto start = locate(dataDirectory(1));
+        const int stride = plus ? 8 : 4;
+        const quint64 ordinal = quint64(1) << (plus ? 63 : 31);
+        QMap<QString,QStringList> importedFunctions;
+        for (int index = 0; start && index < 4096; ++index) {
+            const auto descriptor = start + index * 20;
+            if (!image.has(descriptor, 20))
+                break;
+            const auto library = image.cString(locate(image.number<quint32>(descriptor + 12))).toLower();
+            if (library.isEmpty())
+                break;
+            auto thunk = image.number<quint32>(descriptor);
+            if (!thunk)
+                thunk = image.number<quint32>(descriptor + 16);
+            const auto pointers = locate(thunk);
+            if (!pointers)
+                continue;
+            libraries.append(library);
+            auto &functions=importedFunctions[library];
+            for (int function = 0; function < 2048; ++function) {
+                const auto offset = pointers + stride * function;
+                const quint64 reference = plus ? image.number<quint64>(offset) : image.number<quint32>(offset);
+                if (!reference)
+                    break;
+                const quint64 hint = locate(reference & 0x7fffffff);
+                const QString label = reference & ordinal
+                    ? "#" + QString::number(reference & 0xffff)
+                    : hint ? image.cString(hint + 2) : QString{};
+                functions.append(label);
+                signatures.append(library + '!' + label.toLower());
+            }
+        }
+        libraries.removeDuplicates();
+        libraries.sort();
+        signatures.removeDuplicates();
+        signatures.sort();
+        sectionNames.sort();
+        runtime = framework(dataDirectory(14), libraries, blob, deps, notes);
+        if (runtime == "Win32/C++" && libraries.isEmpty()
+                && QStringList{"nsis","inno","installshield","msi","wix"}.contains(installer))
+            runtime = QStringLiteral("Win32 安装器");
+        for (const auto &verb : runtimeHints(libraries)) {
+            const auto rule = std::find_if(std::begin(Rules), std::end(Rules),
+                                           [&](const auto &entry) { return verb == entry.verb; });
+            deps.append(dependency(verb, "winetricks", "winetricks -q " + verb, rule->description, "runtime", true));
+        }
+        if (libraries.contains("webview2loader.dll") || blob.contains("webview2"))
+            deps.append(dependency("Microsoft Edge WebView2 Runtime","manual",{},QStringLiteral("需手动安装"),"runtime",false));
+        structure = {{"machine",arch},{"subsystem",subsystem},{"pe32_plus",plus},{"dotnet",bool(dataDirectory(14))},
+                     {"resources",bool(dataDirectory(2))},{"sections",jsonArray(sectionNames)},{"imports",jsonArray(signatures)},
+                     {"framework",runtime},{"installer",installer},{"dep_profile",QString{}}};
+        QJsonObject importsJson;
+        for (auto it=importedFunctions.begin();it!=importedFunctions.end();++it) {
+            it.value().sort();
+            importsJson.insert(it.key(),jsonArray(it.value()));
+        }
+        const auto overlayOffset=sectionEnd && sectionEnd<image.size() ? sectionEnd : 0;
+        const auto overlaySize=overlayOffset ? image.size()-overlayOffset : 0;
+        const auto timestamp=double(image.number<quint32>(nt+8));
+        const auto entry=double(image.number<quint32>(option+16));
+        const bool resources=dataDirectory(2), signature=dataDirectory(4), dotnet=dataDirectory(14);
+        const QJsonObject raw{{"path",path},{"sha256",hash},{"size",double(image.size())},{"machine",arch},
+            {"subsystem",subsystem},{"timestamp",timestamp},{"characteristics",int(image.number<quint16>(nt+22))},
+            {"entry_point_rva",entry},{"image_base",double(plus?image.number<quint64>(option+24):image.number<quint32>(option+28))},
+            {"pe32_plus",plus},{"sections",sectionsJson},{"imports",importsJson},{"has_resources",resources},
+            {"has_signature",signature},{"is_dotnet",dotnet},{"overlay_offset",double(overlayOffset)},
+            {"overlay_size",double(overlaySize)},{"warnings",QJsonArray{}}};
+        binary = {{"pe_machine",arch},{"pe_subsystem",subsystem},{"pe_timestamp",timestamp},{"entry_point",entry},
+                  {"sections_json",compact(sectionsJson)},{"imports_hash",digest(importsJson)},{"authenticode",int(signature)},
+                  {"resources_hash",digest(QJsonObject{{"resources",resources},{"signature",signature},{"overlay",double(overlaySize)}})},
+                  {"overlay_json",compact(QJsonObject{{"offset",double(overlayOffset)},{"size",double(overlaySize)}})},
+                  {"raw_json",compact(raw)}};
+        evidence.append("pe:machine=" + arch + ",subsystem=" + subsystem);
+    }
+    if (!archive.isEmpty()) {
+        structure.insert("archive", archive);
+        evidence.append("magic:" + archive);
+    }
+    if (installer != "none")
+        evidence.append("installer:" + installer);
+    evidence.append("framework:" + runtime);
+    const bool extraction = !archive.isEmpty() || installer == "pyinstaller" || installer == "7z-sfx";
+    const QString kind = extraction ? "archive" : installer == "none" ? "executable" : "installer";
+    const bool manual = std::any_of(deps.begin(), deps.end(), [](const auto &entry) {
+        return value(entry.toObject(), "source") == "manual";
+    });
+    QJsonObject plan{{"schema_version",1},{"appid",slug+'-'+hash.left(8)},{"name",name},{"sha256",hash},
+        {"size",double(image.size())},{"source_exe",path},{"win_version",windowsVersion(arch)},{"arch",arch},
+        {"kind",kind},{"installer",installer},{"framework",runtime},{"silent_args",silentArguments(installer)},
+        {"dependencies",deps},{"notes",notes},{"evidence",evidence},{"confidence",pe ? (libraries.isEmpty() ? .6 : .85) : .4},
+        {"backend","rules"},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
+    binary.insert("key_hash", digest(structure));
+    for (const auto &key : {"sha256","size","framework","installer","arch"})
+        binary.insert(key, plan[key]);
+    binary.insert("file_type", kind);
+    binary.insert("compression_format",kind=="archive"?installer:QString{});
+    binary.insert("path", path);
+    Analysis result{plan, binary, libraries};
+    if (pe && enriched)
+        enrich(paths, path, result);
+    return result;
+}
+
+QString findRea(const Paths &paths)
+{
+    if (qEnvironmentVariableIsSet("EXE_MANAGER_REA"))
+        return QStandardPaths::findExecutable(qEnvironmentVariable("EXE_MANAGER_REA"));
+    const auto managed = paths.root + "/analysis-runtime/npm/node_modules/.bin/rea";
+    return QFileInfo(managed).isExecutable() ? managed : QStandardPaths::findExecutable("rea");
+}
+
+QString modelName(const Paths &paths)
+{
+    return (qEnvironmentVariableIsSet("EXEHARBOR_OLLAMA_MODEL") ? qEnvironmentVariable("EXEHARBOR_OLLAMA_MODEL")
+        : value(readObject(paths.config + "/ollama.json"), "model")).trimmed();
+}
+
+QJsonObject modelSuggestions(const Paths &paths, const QString &model, const QJsonObject &evidence, int timeoutMs)
+{
+    const int port = qEnvironmentVariableIsSet("EXEHARBOR_OLLAMA_PORT") ? qEnvironmentVariableIntValue("EXEHARBOR_OLLAMA_PORT")
+        : readObject(paths.config + "/ollama.json").value("port").toInt(11434);
+    if (port < 1 || port > 65535)
+        return {};
+    QJsonObject properties;
+    QJsonArray fields;
+    for (const auto &pair : QList<QPair<QString,QString>>{{"dlls_to_confirm","imports"},{"runtime_hints","known_runtimes"}}) {
+        const auto candidates = evidence[pair.second].toArray();
+        QJsonObject items{{"type","string"}};
+        if (!candidates.isEmpty())
+            items.insert("enum", candidates);
+        properties.insert(pair.first,QJsonObject{{"type","array"},{"items",items},
+                                                  {"maxItems",qMin(8,int(candidates.size()))}});
+        fields.append(pair.first);
+    }
+    QJsonObject payload{{"model",model},{"stream",false},
+        {"messages",QJsonArray{QJsonObject{{"role","system"},{"content","Return only observed DLL names and allowed runtime identifiers."}},
+                               QJsonObject{{"role","user"},{"content",compact(evidence)}}}},
+        {"format",QJsonObject{{"type","object"},{"properties",properties},{"required",fields},{"additionalProperties",false}}},
+        {"options",QJsonObject{{"temperature",0},{"num_predict",256}}}};
+    try {
+        const auto reply = http(QUrl(QString("http://127.0.0.1:%1/api/chat").arg(port)), "POST",
+                                compact(payload).toUtf8(), {{"Content-Type","application/json"}}, timeoutMs, 65536);
+        if (reply.status != 200)
+            return {};
+        const auto report = parseJson(reply.body).toObject()["message"].toObject();
+        const auto result = parseJson(value(report, "content").toUtf8()).toObject();
+        if (result.value("dlls_to_confirm").isArray() && result.value("runtime_hints").isArray())
+            return result;
+    } catch (const Error &) {}
+    return {};
+}
+
+QJsonObject inspectDependency(const QString &source, qint64 maximum)
+{
+    const auto path = absolutePath(source);
+    const QFileInfo info(path);
+    const auto name = info.fileName();
+    const auto kind = info.suffix().toLower();
+    static const QRegularExpression invalid(QStringLiteral("[\\\\/:*?\"<>|\\x00-\\x1f\\x7f]"));
+    static const QRegularExpression reserved(QStringLiteral("^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])$"),
+                                              QRegularExpression::CaseInsensitiveOption);
+    if (!info.isFile() || !QStringList{"dll","exe","msi"}.contains(kind) || invalid.match(name).hasMatch()
+            || reserved.match(name.section('.',0,0).trimmed()).hasMatch() || (maximum >= 0 && info.size() > maximum))
+        throw Error(QStringLiteral("依赖文件、名称或大小无效。"));
+    Image image(path);
+    QString arch = "unknown";
+    QStringList args;
+    if (kind == "msi") {
+        if (image.slice(0, 8) != Ole)
+            throw Error(QStringLiteral("文件没有 Windows Installer 所需的复合文档头。"));
+        args = {"/qn","/norestart"};
+    } else {
+        const auto header = image.header();
+        arch = machine(image.number<quint16>(header + 4));
+        const auto flag = image.number<quint16>(header + 22);
+        const auto magic = image.number<quint16>(header + 24);
+        const auto optional = image.number<quint16>(header + 20);
+        if (!header || (arch != "x86" && arch != "x64")
+                || magic != (arch == "x86" ? 0x10b : 0x20b) || !(flag & 2)
+                || bool(flag & 0x2000) != (kind == "dll")
+                || optional < (arch == "x86" ? 96 : 112) || !image.has(header + 24, optional))
+            throw Error(QStringLiteral("PE 映像类型与扩展名不一致或映像无效。"));
+    }
+    return {{"path",path},{"name",name},{"kind",kind},{"sha256",sha256(path)},{"size",double(image.size())},
+            {"arch",arch},{"args",jsonArray(args)},{"interactive",kind != "dll" && args.isEmpty()}};
+}
+
+QJsonObject setupAnalysis(const Paths &paths, const QString &ghidra, const QString &archive)
+{
+    const auto runtime = paths.root + "/analysis-runtime";
+    const QString rea = "/npm/node_modules/.bin/rea";
+    const FileLock lock(paths.root + "/.analysis-setup.lock");
+    if (!QFileInfo(runtime).isDir()) {
+        const auto node = QStandardPaths::findExecutable("node");
+        const auto npm = QStandardPaths::findExecutable("npm");
+        auto java = qEnvironmentVariable("JAVA_HOME");
+        const auto javac = java.isEmpty() ? QStandardPaths::findExecutable("javac") : java + "/bin/javac";
+        if (node.isEmpty() || npm.isEmpty() || javac.isEmpty())
+            throw Error(QStringLiteral("请准备 Node.js、npm 和 64 位 JDK 25 或更新版本。"));
+        const auto javaVersion = QRegularExpression("^javac (\\d+)").match(checkedCommand(javac, {"--version"}, 10000));
+        const auto nodeVersion = QRegularExpression("^v(\\d+)\\.(\\d+)\\.(\\d+)$")
+            .match(checkedCommand(node, {"--version"}, 10000));
+        const int major = nodeVersion.captured(1).toInt();
+        const int minorPatch = nodeVersion.captured(2).toInt()*1000 + nodeVersion.captured(3).toInt();
+        if (javaVersion.captured(1).toInt() < 25 || !((major == 22 && minorPatch >= 23004)
+                || (major == 24 && minorPatch >= 22001) || (major == 26 && minorPatch >= 12001) || major > 26))
+            throw Error(QStringLiteral("Node.js 或 JDK 版本不符合 REA/Ghidra 要求。"));
+        if (java.isEmpty())
+            java = QFileInfo(QFileInfo(javac).canonicalFilePath()).absoluteDir().absoluteFilePath("..");
+        QTemporaryDir temporary(paths.root + "/.analysis-setup-XXXXXX");
+        if (!temporary.isValid())
+            throw Error(QStringLiteral("无法创建分析部署临时目录。"));
+        const auto stage = temporary.filePath("bundle");
+        makeDirectory(stage);
+        auto ghidraFolder = ghidra.isEmpty() ? QStringLiteral("ghidra_12.2_PUBLIC") : absolutePath(ghidra);
+        if (ghidra.isEmpty()) {
+            const auto release = archive.isEmpty() ? temporary.filePath("ghidra.zip") : absolutePath(archive);
+            if (archive.isEmpty())
+                checkedCommand("curl", {"--fail","--location","--max-time","600","--max-filesize","569712708",
+                    "--output",release,"https://github.com/NationalSecurityAgency/ghidra/releases/download/"
+                    "Ghidra_12.2_build/ghidra_12.2_PUBLIC_20261016.zip"}, 610000);
+            if (QFileInfo(release).size() != 569712708 || sha256(release) !=
+                    "2c2cd776db3c1f6a097ba418922378ac3649cadd5e844a6f5f088ae628a7be67")
+                throw Error(QStringLiteral("Ghidra 发布包的 SHA-256 或文件大小不符。"));
+            checkedCommand("unzip", {"-q",release,"-d",stage}, 600000);
+        }
+        if (!QFileInfo(QDir(stage).absoluteFilePath(ghidraFolder + "/support/analyzeHeadless")).isFile())
+            throw Error(QStringLiteral("找不到 Ghidra 的 support/analyzeHeadless。"));
+        writeFile(stage + "/runtime.json", compact(QJsonObject{{"node_bin",QFileInfo(node).absolutePath()},
+                  {"java_home",java},{"ghidra",ghidraFolder}}).toUtf8());
+        auto env = reaEnvironment(stage);
+        env.insert("npm_config_cache", temporary.filePath("npm-cache"));
+        checkedCommand(npm, {"install","--prefix",stage+"/npm","--no-audit","--no-fund","--engine-strict","rea-agents@6.10.1"},
+                       600000, env);
+        checkedCommand(stage + rea, {"doctor","--provider","ghidra","--json"}, 180000, env);
+        if (!QDir().rename(stage, runtime))
+            throw Error(QStringLiteral("无法发布分析运行时。"));
+    } else {
+        checkedCommand(runtime + rea, {"doctor","--provider","ghidra","--json"}, 180000, reaEnvironment(runtime));
+    }
+    return {{"path",runtime},{"ready",true}};
+}
+
+}

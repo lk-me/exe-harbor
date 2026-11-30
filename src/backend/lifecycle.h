@@ -1,0 +1,52 @@
+#pragma once
+
+#include "analysis.h"
+
+namespace ExeHarbor {
+
+struct PrepareOptions {
+    bool offerRemote = false;
+    QString remoteUrl;
+    QString expectedSha;
+    qint64 reviewedPlan = 0;
+};
+
+struct InstallOptions {
+    PrepareOptions reviewed;
+    bool dependencies = true;
+    bool trial = false;
+    bool interactive = false;
+    bool launch = true;
+    bool runInstaller = true;
+    int timeout = 1800;
+    QJsonArray custom;
+    QString remoteTrialUrl;
+};
+
+class Lifecycle
+{
+public:
+    explicit Lifecycle(const Paths &paths);
+    QJsonObject prepare(const QString &source, const PrepareOptions &options = {});
+    QJsonObject install(const QString &source, const InstallOptions &options);
+    QJsonArray list(bool status);
+    QJsonObject manage(const QString &operation, const QString &key, bool option = false,
+                       int pid = 0, const QString &image = {});
+    QJsonObject publishFingerprint(const QString &source, qint64 planId, const QString &url);
+    QJsonObject doctor() const;
+
+private:
+    Paths paths;
+    Database db;
+    QString wine;
+};
+
+QString wineVersion();
+QJsonObject performTrial(const Paths &paths, const QString &source, const QJsonObject &plan,
+                         const QStringList &verbs, int timeout, Database *db = nullptr,
+                         const QJsonArray &custom = {});
+QString registerMime(const Paths &paths, const QString &gui);
+QJsonArray readAudit(const Paths &paths, int limit);
+void exportLogs(const Paths &paths, const QString &destination, bool overwrite);
+
+}

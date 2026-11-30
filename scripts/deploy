@@ -19,5 +19,5 @@ if [[ -n ${EXEHARBOR_GHIDRA_ARCHIVE:-} ]]; then
 elif [[ -n ${GHIDRA_INSTALL_DIR:-} ]]; then
     analysis_options+=(--ghidra-dir "$GHIDRA_INSTALL_DIR")
 fi
-"$project_dir/scripts/exe-manager" setup-analysis "${analysis_options[@]}"
+"$build_dir/exe-manager" setup-analysis "${analysis_options[@]}"
 cmake --install "$build_dir" --prefix "$prefix"

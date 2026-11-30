@@ -1,0 +1,155 @@
+CREATE TABLE IF NOT EXISTS binaries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  sha256 TEXT NOT NULL UNIQUE,
+  size INTEGER NOT NULL,
+  file_type TEXT,
+  pe_machine TEXT,
+  pe_subsystem TEXT,
+  pe_timestamp INTEGER,
+  entry_point INTEGER,
+  sections_json TEXT,
+  imports_hash TEXT,
+  resources_hash TEXT,
+  overlay_json TEXT,
+  authenticode INTEGER,
+  compression_format TEXT,
+  framework TEXT,
+  installer TEXT,
+  arch TEXT,
+  key_hash TEXT,
+  path TEXT,
+  raw_json TEXT,
+  created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_binaries_key_hash ON binaries(key_hash);
+
+CREATE TABLE IF NOT EXISTS analyses (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  binary_id INTEGER NOT NULL REFERENCES binaries(id) ON DELETE CASCADE,
+  backend TEXT NOT NULL,
+  model TEXT,
+  prompt_version TEXT,
+  result_json TEXT NOT NULL,
+  confidence REAL,
+  duration_ms INTEGER,
+  created_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS plans (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  binary_id INTEGER NOT NULL REFERENCES binaries(id) ON DELETE CASCADE,
+  windows_version TEXT NOT NULL,
+  arch TEXT NOT NULL,
+  plan_json TEXT NOT NULL,
+  source TEXT,
+  created_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS preinstalls (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  binary_id INTEGER NOT NULL REFERENCES binaries(id) ON DELETE CASCADE,
+  container_id INTEGER,
+  diff_json TEXT,
+  runtime_dlls_json TEXT,
+  exit_code INTEGER,
+  duration_ms INTEGER,
+  result TEXT,
+  created_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS prototypes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  proto_key TEXT NOT NULL UNIQUE,
+  taxonomy_json TEXT,
+  signature_hash TEXT,
+  plan_json TEXT,
+  confidence REAL,
+  sample_count INTEGER DEFAULT 0,
+  success_count INTEGER DEFAULT 0,
+  fail_count INTEGER DEFAULT 0,
+  wine_range TEXT,
+  status TEXT,
+  version INTEGER DEFAULT 1,
+  updated_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS prototype_members (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  prototype_id INTEGER NOT NULL REFERENCES prototypes(id) ON DELETE CASCADE,
+  binary_id INTEGER NOT NULL REFERENCES binaries(id) ON DELETE CASCADE,
+  similarity REAL,
+  outcome TEXT,
+  created_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS deps (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  version TEXT,
+  kind TEXT,
+  source TEXT,
+  origin TEXT DEFAULT 'ai',
+  provider TEXT DEFAULT 'local',
+  url TEXT,
+  sha256 TEXT,
+  size INTEGER,
+  install_cmd TEXT,
+  silent_args TEXT,
+  remote_id TEXT,
+  installed_at REAL
+);
+
+CREATE TABLE IF NOT EXISTS dep_artifacts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  sha256 TEXT NOT NULL UNIQUE,
+  name TEXT,
+  version TEXT,
+  kind TEXT,
+  arch TEXT,
+  win_version TEXT,
+  local_path TEXT,
+  remote_artifact_id TEXT,
+  analysis_id INTEGER,
+  size INTEGER,
+  created_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS containers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  appid TEXT NOT NULL,
+  win_version TEXT NOT NULL,
+  arch TEXT NOT NULL,
+  path TEXT NOT NULL,
+  wine_version TEXT,
+  status TEXT NOT NULL DEFAULT 'creating',
+  created_at REAL NOT NULL,
+  reason TEXT,
+  UNIQUE(appid, win_version, arch)
+);
+
+CREATE TABLE IF NOT EXISTS apps (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  appid TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  exe_sha256 TEXT,
+  container_id INTEGER REFERENCES containers(id),
+  install_dir TEXT,
+  entry TEXT,
+  desktop_file TEXT,
+  installed_at REAL NOT NULL,
+  source_exe TEXT
+);
+
+CREATE TABLE IF NOT EXISTS audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  action TEXT NOT NULL,
+  target TEXT,
+  detail_json TEXT,
+  result TEXT,
+  created_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT
+);

@@ -1,0 +1,28 @@
+#pragma once
+
+#include "common.h"
+#include <QSet>
+
+namespace ExeHarbor {
+
+struct Analysis {
+    QJsonObject plan;
+    QJsonObject binary;
+    QStringList imports;
+};
+
+Analysis analyze(const Paths &paths, const QString &path, bool enriched = true);
+QString findRea(const Paths &paths);
+QString modelName(const Paths &paths);
+QJsonObject modelSuggestions(const Paths &paths, const QString &model, const QJsonObject &evidence,
+                             int timeoutMs = 45000);
+QSet<QString> allowedRuntimes();
+QStringList runtimeHints(const QStringList &imports);
+QStringList runtimeVerbs(const QJsonObject &plan);
+QStringList installerArguments(const QJsonObject &plan);
+QString silentArguments(const QString &installer);
+void addHint(QJsonObject &plan, const QString &name, const QString &reason, const QString &kind = "runtime");
+QJsonObject inspectDependency(const QString &path, qint64 maximum = -1);
+QJsonObject setupAnalysis(const Paths &paths, const QString &ghidra, const QString &archive);
+
+}

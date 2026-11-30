@@ -1,0 +1,6 @@
+<RCC>
+  <qresource prefix="/exeharbor">
+    <file>manager.sql</file>
+    <file>server.sql</file>
+  </qresource>
+</RCC>

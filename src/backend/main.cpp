@@ -1,0 +1,395 @@
+#include "analysis.h"
+#include "lifecycle.h"
+#include "remote.h"
+
+#include <QCommandLineParser>
+#include <QCoreApplication>
+#include <QDir>
+#include <QFileInfo>
+#include <QStandardPaths>
+#include <QTextStream>
+#include <unistd.h>
+
+namespace {
+
+using namespace ExeHarbor;
+
+QByteArray input(qint64 size, bool line = false)
+{
+    QFile incoming;
+    if (!incoming.open(stdin,QIODevice::ReadOnly))
+        throw Error(QStringLiteral("无法读取标准输入。"));
+    QByteArray data;
+    if (line) {
+        data=incoming.readLine(size+2);
+    } else {
+        while (data.size()<=size) {
+            const auto chunk=incoming.read(qMin(size+1-data.size(),qint64(16*1024)));
+            if (chunk.isEmpty())
+                break;
+            data.append(chunk);
+        }
+    }
+    if (data.size()>size+(line && data.endsWith('\n') ? 1 : 0))
+        throw Error(QStringLiteral("标准输入超过大小限制。"));
+    return data;
+}
+
+void print(const QJsonValue &result, bool json, const QString &message = {})
+{
+    QTextStream stream(stdout);
+    if (json || message.isEmpty()) {
+        const auto document=result.isArray()?QJsonDocument(result.toArray()):QJsonDocument(result.toObject());
+        stream << QString::fromUtf8(document.toJson(QJsonDocument::Indented));
+    } else {
+        stream << message << '\n';
+    }
+    stream.flush();
+}
+
+QString guiPath()
+{
+    const auto override=qEnvironmentVariable("EXEHARBOR_GUI");
+    if (!override.isEmpty())
+        return override;
+    const QDir path(QCoreApplication::applicationDirPath());
+    for (const QString &name : {QStringLiteral("exeharbor"), QStringLiteral("../../../bin/exeharbor")}) {
+        const auto executable=path.absoluteFilePath(name);
+        if (QFileInfo(executable).isFile() && QFileInfo(executable).isExecutable())
+            return QDir::cleanPath(executable);
+    }
+    return QStandardPaths::findExecutable("exeharbor");
+}
+
+QString planSummaryText(const QJsonObject &plan)
+{
+    QStringList deps;
+    for (const auto &item : plan["dependencies"].toArray()) {
+        const auto dep=item.toObject();
+        deps.append(value(dep,"name")+'['+value(dep,"source")+']');
+    }
+    QStringList lines{
+        QStringLiteral("应用  %1 (%2)").arg(value(plan,"name"),value(plan,"appid")),
+        QStringLiteral("文件  %1").arg(value(plan,"source_exe")),
+        QStringLiteral("SHA256  %1").arg(value(plan,"sha256")),
+        QStringLiteral("容器  %1-%2").arg(value(plan,"win_version"),value(plan,"arch")),
+        QStringLiteral("安装器  %1 / 运行时  %2").arg(value(plan,"installer"),value(plan,"framework")),
+        QStringLiteral("静默参数  %1").arg(value(plan,"silent_args").isEmpty()?QStringLiteral("无"):value(plan,"silent_args")),
+        QStringLiteral("依赖  %1").arg(deps.isEmpty()?QStringLiteral("无"):deps.join(", "))};
+    lines.append(strings(plan["notes"].toArray()));
+    return lines.join('\n');
+}
+
+int number(const QCommandLineParser &parser, const QString &key, int minimum, int maximum)
+{
+    bool valid=false;
+    const auto parsed=parser.value(key).toInt(&valid);
+    if (!valid || parsed<minimum || parsed>maximum)
+        throw Error(QStringLiteral("参数 --%1 无效。").arg(key),2);
+    return parsed;
+}
+
+qint64 planId(const QCommandLineParser &parser)
+{
+    if (!parser.isSet("reviewed-plan"))
+        return 0;
+    bool valid=false;
+    const auto parsed=parser.value("reviewed-plan").toLongLong(&valid);
+    if (!valid || parsed<=0)
+        throw Error(QStringLiteral("已确认计划编号无效。"),2);
+    return parsed;
+}
+
+void confirm(const QCommandLineParser &parser, const QString &prompt)
+{
+    if (parser.isSet("yes"))
+        return;
+    if (!isatty(STDIN_FILENO))
+        throw Error(QStringLiteral("非交互执行请加 --yes。"),3);
+    QTextStream(stderr) << prompt << " [y/N] " << Qt::flush;
+    const auto answer=input(32,true).trimmed().toLower();
+    if (answer!="y" && answer!="yes")
+        throw Error(QStringLiteral("已取消。"),3);
+}
+
+void setupParser(QCommandLineParser &parser)
+{
+    parser.setApplicationDescription(QStringLiteral("ExeHarbor 原生 Wine 安装、管理和自托管服务"));
+    parser.addHelpOption();
+    parser.addVersionOption();
+    parser.addPositionalArgument("command", "analyze, prepare, inspect-dependencies, install, list, run, uninstall, processes, terminate, stop, "
+        "open, key, mime, gui, audit, export-logs, setup-analysis, doctor, analysis-provider, serve-analysis, "
+        "remote-artifact, publish-fingerprint");
+    parser.addPositionalArgument("arguments",QStringLiteral("命令的文件、应用 ID 或其他位置参数。"),"[arguments...]");
+    const QStringList switches{"json","no-rea","offer-remote","no-deps","local-dependencies-stdin",
+        "no-run-installer","interactive","preinstall","no-launch","status","exact","purge","all",
+        "overwrite","for-trial","app"};
+    for (const auto &name : switches)
+        parser.addOption(QCommandLineOption(name,name));
+    parser.addOption(QCommandLineOption(QStringList{"y","yes"},QStringLiteral("确认执行命令")));
+    const QStringList values{"home","remote-url","expected-sha","reviewed-plan","remote-trial-url",
+       "expected-url","ghidra-dir","ghidra-archive","gui"};
+    for (const auto &name : values)
+        parser.addOption(QCommandLineOption(name,name,QStringLiteral("值")));
+    parser.addOption(QCommandLineOption("port",QStringLiteral("回环服务端口"),"port","8765"));
+    parser.addOption(QCommandLineOption("timeout",QStringLiteral("安装超时（秒）"),"seconds","1800"));
+}
+
+int dispatch(const QCommandLineParser &parser)
+{
+    const auto positional=parser.positionalArguments();
+    const auto operation=positional.value(0);
+    const auto args=positional.mid(1);
+    const auto target=args.value(0);
+    const auto require=[&](int count) {
+        if (args.size()!=count)
+            throw Error(QStringLiteral("命令 %1 需要 %2 个位置参数。").arg(operation).arg(count),2);
+    };
+    const bool json=parser.isSet("json");
+    const auto paths=Paths::fromEnvironment();
+    const auto server=parser.isSet("home")?paths:paths.server();
+
+    if (operation == "_trial-worker") {
+        require(3);
+        print(runTrialWorker(args[0],parseJson(args[1].toUtf8()).toObject(),args[2]),true);
+        return 0;
+    }
+    if (operation=="key") {
+        if (args.size()>1)
+            throw Error(QStringLiteral("凭证操作无效。"),2);
+        const auto action=target.isEmpty()?QStringLiteral("show"):target;
+        QJsonObject result;
+        QString message;
+        if (action=="init") {
+            bool created=false;
+            const auto status=ensureKey(paths,&created);
+            result={{"key",status["api_key"]},{"created",created}};
+            message=value(status,"api_key");
+        } else if (action=="show" || action=="status") {
+            const auto status=credentials(paths);
+            const auto key=value(status,"api_key");
+            if (action=="show") {
+                if (key.isEmpty())
+                    throw Error(QStringLiteral("尚未初始化，请执行 exe-manager key init。"));
+                result={{"key",key}};
+                message=key;
+            } else {
+                const bool verified=!key.isEmpty()&&status["desktop_verified"].toBool();
+                result={{"verified",verified}};
+                message=verified?QStringLiteral("已校验"):QStringLiteral("待校验");
+            }
+        } else if (action=="verify" || action=="rotate") {
+            const bool rotate=action=="rotate";
+            const auto key=verifyOrRotate(paths,QString::fromUtf8(input(4096,true)).trimmed(),rotate);
+            result=rotate?QJsonObject{{"rotated",true},{"key",key}}:QJsonObject{{"verified",true}};
+            message=rotate?QStringLiteral("本机 API Key 已更换。可通过 key show 查看新 Key。")
+                          :QStringLiteral("本机 API Key 已校验。");
+        } else {
+            throw Error(QStringLiteral("凭证操作无效。"),2);
+        }
+        print(result,json,message);
+        return 0;
+    }
+    if (operation=="gui" || operation.isEmpty()) {
+        if (args.size()>1)
+            throw Error(QStringLiteral("桌面程序只接受一个文件路径。"),2);
+        const auto path=guiPath();
+        if (path.isEmpty() && operation.isEmpty()) {
+            QTextStream(stdout) << parser.helpText() << Qt::flush;
+            return 0;
+        }
+        if (path.isEmpty())
+            throw Error(QStringLiteral("找不到 ExeHarbor 桌面程序，请先用 CMake 构建。"),2);
+        return QProcess::execute(path,args);
+    }
+    if (operation=="mime") {
+        if (args.size()>1 || (!target.isEmpty() && target!="install"))
+            throw Error(QStringLiteral("MIME 操作无效。"),2);
+        const auto path=registerMime(paths,parser.value("gui").isEmpty()?guiPath():parser.value("gui"));
+        print(QJsonObject{{"path",path}},json,QStringLiteral("已注册 .exe 处理器: ")+path);
+        return 0;
+    }
+    if (operation=="setup-analysis") {
+        require(0);
+        if (parser.isSet("ghidra-dir") && parser.isSet("ghidra-archive"))
+            throw Error(QStringLiteral("请选择 Ghidra 目录或发布包。"),2);
+        const auto result=setupAnalysis(paths,parser.value("ghidra-dir"),parser.value("ghidra-archive"));
+        print(result,json,value(result,"path"));
+        return 0;
+    }
+    if (operation=="analysis-provider") {
+        if (args.size()>1)
+            throw Error(QStringLiteral("后端操作参数无效。"),2);
+        const auto mode=target.isEmpty()?QStringLiteral("status"):target;
+        const auto details=mode=="set-remote"?parseJson(input(8192)).toObject():QJsonObject{};
+        const auto result=switchProvider(paths,mode,details);
+        print(result,json,value(result,"provider"));
+        return 0;
+    }
+    if (operation=="serve-analysis") {
+        require(0);
+        return serve(server,number(parser,"port",0,65535),json);
+    }
+    if (operation=="remote-artifact") {
+        require(2);
+        if (target=="publish")
+            print(publishArtifact(server,args[1],parser.isSet("for-trial")),true);
+        else if (target=="download")
+            print(downloadArtifact(paths,args[1],parser.value("expected-url")),true);
+        else
+            throw Error(QStringLiteral("远程制品操作无效。"),2);
+        return 0;
+    }
+    if (operation=="audit") {
+        require(0);
+        print(readAudit(paths,200),true);
+        return 0;
+    }
+    if (operation=="export-logs") {
+        require(1);
+        const auto path=absolutePath(target);
+        exportLogs(paths,path,parser.isSet("overwrite"));
+        print(QJsonObject{{"path",path}},json,path);
+        return 0;
+    }
+    if (operation=="inspect-dependencies") {
+        if (args.isEmpty())
+            throw Error(QStringLiteral("请选择要检查的本地依赖。"),2);
+        QJsonArray result;
+        for (const auto &path : args)
+            result.append(inspectDependency(path));
+        print(result,true);
+        return 0;
+    }
+    if (operation=="analyze") {
+        require(1);
+        const auto result=analyze(paths,target,!parser.isSet("no-rea")&&value(provider(paths),"provider")!="offline");
+        print(result.plan,json,planSummaryText(result.plan)+QStringLiteral("\n置信度  %1 (%2)")
+            .arg(result.plan["confidence"].toDouble(),0,'f',2).arg(value(result.plan,"backend")));
+        return 0;
+    }
+    Lifecycle lifecycle(paths);
+    if (operation=="prepare") {
+        require(1);
+        PrepareOptions options{parser.isSet("offer-remote"),parser.value("remote-url"),parser.value("expected-sha"),0};
+        if (!options.remoteUrl.isEmpty() && (options.expectedSha.isEmpty() || options.offerRemote))
+            throw Error(QStringLiteral("远程分析须指定已确认的 SHA-256。"),2);
+        const auto result=lifecycle.prepare(target,options);
+        QString message;
+        if (value(result,"hit")=="installed")
+            message=QStringLiteral("已安装 %1 (%2)").arg(value(result,"name"),value(result,"appid"));
+        else if (value(result,"hit")=="remote_offer")
+            message=QStringLiteral("待确认远程特征分析。SHA-256 %1，服务 %2")
+                .arg(value(result,"sha256"),value(result["remote_offer"].toObject(),"url"));
+        else {
+            message=planSummaryText(result["plan"].toObject());
+            if (!value(result,"analysis_notice").isEmpty())
+                message+='\n'+value(result,"analysis_notice");
+        }
+        print(result,json,message);
+    } else if (operation=="install") {
+        require(1);
+        InstallOptions options;
+        options.reviewed.expectedSha=parser.value("expected-sha");
+        options.reviewed.reviewedPlan=planId(parser);
+        options.remoteTrialUrl=parser.value("remote-trial-url");
+        if ((options.reviewed.reviewedPlan && options.reviewed.expectedSha.isEmpty()) ||
+                (!options.remoteTrialUrl.isEmpty() && (!options.reviewed.reviewedPlan || !parser.isSet("yes"))))
+            throw Error(QStringLiteral("安装须指定已确认的计划和 SHA-256。"),2);
+        options.dependencies=!parser.isSet("no-deps");
+        options.trial=parser.isSet("preinstall");
+        options.interactive=parser.isSet("interactive");
+        options.launch=!parser.isSet("no-launch");
+        options.runInstaller=!parser.isSet("no-run-installer");
+        options.timeout=number(parser,"timeout",1,86400);
+        if (parser.isSet("local-dependencies-stdin")) {
+            const auto content=parseJson(input(256*1024));
+            if (!content.isArray())
+                throw Error(QStringLiteral("本地依赖清单必须是 JSON 数组。"));
+            options.custom=content.toArray();
+        }
+        if (!parser.isSet("yes")) {
+            const auto preview=lifecycle.prepare(target,options.reviewed);
+            if (value(preview,"hit")!="installed" && json) {
+                const auto plan=preview["plan"].toObject();
+                print(QJsonObject{{"status","approval_required"},{"plan",plan},{"plan_hash",digest(plan)}},true);
+                return 3;
+            }
+            if (value(preview,"hit")!="installed") {
+                print(preview["plan"],false,planSummaryText(preview["plan"].toObject()));
+                confirm(parser,QStringLiteral("确认安装？"));
+            }
+            options.reviewed.expectedSha=value(preview,"sha256");
+            options.reviewed.reviewedPlan=preview["plan_id"].toVariant().toLongLong();
+        }
+        const auto result=lifecycle.install(target,options);
+        print(result,json,QStringLiteral("完成。")+value(result,"entry"));
+    } else if (operation=="list") {
+        require(0);
+        const auto apps=lifecycle.list(parser.isSet("status"));
+        QStringList lines{apps.isEmpty()?QStringLiteral("尚未安装任何程序。"):QStringLiteral("APPID  名称  入口")};
+        for (const auto &item : apps) {
+            const auto app=item.toObject();
+            lines.append(QStringLiteral("%1  %2  %3").arg(value(app,"appid"),value(app,"name"),value(app,"entry")));
+        }
+        print(apps,json,lines.join('\n'));
+    } else if (operation=="doctor") {
+        require(0);
+        const auto result=lifecycle.doctor();
+        print(result,true);
+        return result["ok"].toBool()?0:1;
+    } else if (operation=="publish-fingerprint") {
+        require(1);
+        print(lifecycle.publishFingerprint(target,planId(parser),parser.value("expected-url")),true);
+    } else if (operation=="run" || operation=="open" || operation=="processes") {
+        require(1);
+        const auto result=lifecycle.manage(operation,target,parser.isSet("exact"),0,parser.isSet("app")?"app":QString{});
+        if (operation=="processes")
+            print(result["processes"],true);
+        else
+            print(result,json,operation=="open"?value(result,"path"):QStringLiteral("已启动 ")+value(result,"name"));
+    } else if (operation=="terminate") {
+        require(3);
+        bool valid=false;
+        const auto pid=args[1].toInt(&valid);
+        if (!valid || pid<=0)
+            throw Error(QStringLiteral("进程编号无效。"),2);
+        confirm(parser,QStringLiteral("确认结束进程？"));
+        print(lifecycle.manage(operation,target,false,pid,args[2]),json,QStringLiteral("已结束进程。"));
+    } else if (operation=="stop") {
+        require(parser.isSet("all")?0:1);
+        confirm(parser,QStringLiteral("确认关闭容器？"));
+        print(lifecycle.manage(parser.isSet("all")?"stop-all":operation,target),json,QStringLiteral("已关闭容器。"));
+    } else if (operation=="uninstall") {
+        require(1);
+        confirm(parser,QStringLiteral("确认卸载？"));
+        print(lifecycle.manage(operation,target,parser.isSet("purge")),json,QStringLiteral("已卸载 ")+target);
+    } else {
+        throw Error(QStringLiteral("未知命令 %1。请查看 --help。").arg(operation),2);
+    }
+    return 0;
+}
+
+}
+
+int main(int argc, char **argv)
+{
+    QCoreApplication application(argc,argv);
+    QCoreApplication::setApplicationName("exe-manager");
+    QCoreApplication::setApplicationVersion(EXEHARBOR_VERSION);
+    Q_INIT_RESOURCE(backend);
+    QCommandLineParser parser;
+    setupParser(parser);
+    parser.process(application);
+    if (parser.isSet("home"))
+        qputenv("EXE_MANAGER_HOME",parser.value("home").toUtf8());
+    try {
+        return dispatch(parser);
+    } catch (const Error &error) {
+        QTextStream(stderr) << QString::fromUtf8(error.what()) << Qt::endl;
+        return error.status >= 1 && error.status <= 3 ? error.status : 1;
+    } catch (const std::exception &error) {
+        QTextStream(stderr) << QString::fromUtf8(error.what()) << Qt::endl;
+        return 1;
+    }
+}

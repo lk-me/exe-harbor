@@ -44,13 +44,13 @@ QString backendPath()
     const QString override = qEnvironmentVariable("EXEHARBOR_BACKEND");
     if (!override.isEmpty())
         return override;
+    const auto sibling = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(QStringLiteral("exe-manager"));
+    if (QFileInfo(sibling).isExecutable())
+        return sibling;
     const QString installed = QDir(QCoreApplication::applicationDirPath())
                                   .absoluteFilePath(QStringLiteral(EXEHARBOR_BACKEND_FROM_BIN));
     if (QFileInfo(installed).isExecutable())
         return installed;
-    const QString source = QStringLiteral(EXEHARBOR_SOURCE_BACKEND);
-    if (QFileInfo(source).isExecutable())
-        return source;
     return QStandardPaths::findExecutable(QStringLiteral("exe-manager"));
 }
 

@@ -14,7 +14,7 @@
 - 从命令行或图形界面安装、启动、打开应用目录和卸载。定位到主程序后生成桌面入口。
 - 图形向导会为有静默参数的安装器默认启用预安装，记录文件变更、发生变化的注册表文件和实际加载的 DLL。
 
-压缩包需要先手动解压，再选择内部安装器。部署脚本可准备 REA 与 Ghidra，本机模型通过 Ollama 提供。远程后端和 deb 打包在路线图中。
+压缩包需要先手动解压，再选择内部安装器。部署脚本可准备 REA 与 Ghidra，本机模型通过 Ollama 提供。单租户远程分析与受控试装可自托管，deb 打包仍在路线图中。
 
 已在 Debian 13、Dolphin、Qt 6.8 和 Wine 10.0 上验证 32 位 NSIS 安装器。启用 REA/Ghidra 和 Ollama 本机模型时，双击进入向导，试装和正式安装成功，Windows 程序自动启动。本机规则模式也通过了再次启动和快捷方式回归。 [复现步骤与测试样例](tests/README.md)
 
@@ -24,11 +24,12 @@
 flowchart LR
     File["双击 .exe / .msi"] --> MIME["用户级 MIME 关联"]
     MIME --> Qt["C++ Qt Widgets 安装向导"]
-    Qt --> Service["安装服务（Python CLI / JSON）"]
+    Qt --> Service["安装服务（C++ / Qt CLI / JSON）"]
     CLI["exe-manager CLI"] --> Service
     Service --> Analysis["PE 分析与依赖计划"]
-    Analysis -.-> REA["可选 REA"]
-    Service --> DB[("SQLite<br/>分析、计划、指纹、应用")]
+    Analysis -.-> REA["可选 REA / Ghidra / Ollama"]
+    Service --> DB[("Qt SQL / SQLite<br/>分析、计划、指纹、应用")]
+    Service -.-> Remote["Qt Network /v1 自托管服务"]
     Service --> Trial["临时 Wine 前缀试装"]
     Service --> Prefix["应用专用 Wine 前缀"]
     Prefix --> Wine["Wine 启动 Windows 程序"]
@@ -38,34 +39,36 @@ flowchart LR
 
 | 模块 | 职责 |
 | --- | --- |
-| 桌面入口与 CLI | 用户级 MIME 关联把文件路径交给 C++ Qt 向导。向导通过 QProcess 调用 Python CLI 的 JSON 接口。 |
+| 桌面入口与 CLI | 用户级 MIME 关联将文件交给 Qt Widgets 向导。向导通过 QProcess 调用同一套 C++/Qt 后端的 JSON 接口。 |
 | 安装服务与分析 | 先查已装记录和 SHA-256 缓存，再做规则分析和可选的 REA 分析。用户确认后才执行安装。 |
 | Wine 执行与证据 | 静默试装使用临时前缀，正式安装使用应用专用前缀。试装记录与安装环境关联。 |
 | SQLite 与快捷方式 | 保存分析和安装状态，已安装程序可从同一安装文件或快捷方式再次启动。 |
 
 Wine 前缀为每个应用保存独立的 Windows 文件和配置，进程仍以当前用户权限运行。
 
-设计中的本机 AI 服务与远程后端共用 `/v1` 接口。远程后端将提供分析、试装、指纹查询和依赖制品分发，deb 打包则从选中应用的前缀快照构建。 [v2.8 架构文档](docs/00-框架架构.md) · [远程服务端设计](docs/06-远程服务端设计.md)
+自托管后端通过 `/v1` 提供特征分析、受控试装、指纹查询和依赖制品分发。计划中的 deb 打包将使用所选应用的前缀快照。 [架构文档](docs/00-框架架构.md) · [远程服务端设计](docs/06-远程服务端设计.md)
 
 ## 快速开始
 
-纯规则分析需要 Python 3.7 或更新版本。安装和启动 Windows 程序需要 Wine，以及与目标程序位数匹配的运行环境。依赖安装按需使用 Winetricks。构建图形界面需要 C++17 编译器、CMake 和 Qt Widgets 开发包。
+桌面、CLI 和自托管服务均由 C++17、Qt 6 和 CMake 构建。运行时需要 Qt Core、Widgets、Network、Sql 的 SQLite 驱动和 zlib。可选桌面集成测试使用 Python 驱动。安装和启动 Windows 程序需要 Wine 及匹配的位数支持。依赖安装按需使用 Winetricks。
 
 ### 从源码运行
 
 ```bash
 git clone git@github.com:lk-me/exe-harbor.git
 cd exe-harbor
-./scripts/exe-manager --help
-./scripts/exe-manager doctor
+cmake -S . -B build
+cmake --build build
+./build/exe-manager --help
+./build/exe-manager doctor
 ```
 
 将下面的示例路径替换为自己的安装文件。第一条命令只做规则分析，第二条命令会展示安装计划并在终端中请求确认。
 
 ```bash
-./scripts/exe-manager analyze --no-rea "/path/to/setup.exe"
-./scripts/exe-manager install --preinstall "/path/to/setup.exe"
-./scripts/exe-manager list
+./build/exe-manager analyze --no-rea "/path/to/setup.exe"
+./build/exe-manager install --preinstall "/path/to/setup.exe"
+./build/exe-manager list
 ```
 
 若安装器没有已识别的静默参数，可以去掉 `--preinstall`，改用 `--interactive` 打开其安装界面。
@@ -75,7 +78,7 @@ cd exe-harbor
 在 Debian 13 上安装构建依赖并用 CMake 构建。启动管理器后可选择安装文件，也可以直接传入路径。
 
 ```bash
-sudo apt install build-essential cmake qt6-base-dev python3
+sudo apt install build-essential cmake qt6-base-dev libqt6sql6-sqlite zlib1g-dev
 cmake -S . -B build
 cmake --build build
 ./build/exeharbor
@@ -86,9 +89,7 @@ cmake --build build
 
 如果 KDE Dolphin 显示「执行」确认，点击后会进入 ExeHarbor 向导，再由你确认安装。也可以右键选择「打开方式 → ExeHarbor」。
 
-项目对外名称为 ExeHarbor，Python 包和命令仍使用现有的 `exe_manager` 和 `exe-manager`。想将命令装入 Python 环境，也可在仓库根目录运行 `python3 -m pip install .`。
-
-原生界面位于 [`src/gui/`](src/gui/)，`src/exe_manager/` 提供 Qt 和终端共用的本机 Python 安装后端。CMake 安装同时部署原生程序和后端。 [模块与调用接口](docs/00-框架架构.md#9-源码布局与桌面调用接口)
+界面位于 [`src/gui/`](src/gui/)，C++/Qt 后端库、CLI 和 HTTP 服务位于 [`src/backend/`](src/backend/)。用 `cmake --install build --prefix "$HOME/.local"` 可安装 `exeharbor` 和 `exe-manager`。升级沿用 SQLite、凭证和快捷方式调用路径。 [模块与调用接口](docs/00-框架架构.md#9-源码布局与桌面调用接口)
 
 ### 添加本地依赖
 
@@ -122,8 +123,8 @@ cmake --build build
 
 ```bash
 server_home="${XDG_DATA_HOME:-$HOME/.local/share}/exe-manager/server"
-./scripts/exe-manager --home "$server_home" key init
-./scripts/exe-manager --home "$server_home" serve-analysis --port 8765
+./build/exe-manager --home "$server_home" key init
+./build/exe-manager --home "$server_home" serve-analysis --port 8765
 ```
 
 在 Qt 中打开「设置 → 分析后端…」，选择「远程分析」，填入 `http://127.0.0.1:8765` 和服务 Token，点击「应用设置」。打开新的 EXE 时，确认后才发送文件指纹和静态特征。服务断线时，向导提示并完成本地分析，后续保持本地模式。 [HTTP 契约和部署](docs/06-远程服务端设计.md#31-本机自托管)
@@ -131,8 +132,8 @@ server_home="${XDG_DATA_HOME:-$HOME/.local/share}/exe-manager/server"
 管理员可发布已获分发授权的 DLL、EXE 或 MSI，也可登记供服务器试装的静默安装器。命令返回的 SHA-256 可在向导中使用。
 
 ```bash
-./scripts/exe-manager --home "$server_home" remote-artifact publish ./Runtime.dll
-./scripts/exe-manager --home "$server_home" remote-artifact publish --for-trial ./Setup.exe
+./build/exe-manager --home "$server_home" remote-artifact publish ./Runtime.dll
+./build/exe-manager --home "$server_home" remote-artifact publish --for-trial ./Setup.exe
 ```
 
 在向导中选择「从服务下载依赖…」可按摘要下载制品，下载后仍需确认安装。选择「使用服务端试装并申请放行」可验证已登记的安装器，适用于同一 Wine 环境且无额外安装依赖的静默计划。成功安装后可共享指纹供其他客户端查询。「离线分析」使用内置规则，关闭 ExeHarbor 的远程请求、模型调用和自动 Winetricks 安装。 [自托管说明](docs/06-远程服务端设计.md#31-本机自托管)
@@ -157,7 +158,7 @@ server_home="${XDG_DATA_HOME:-$HOME/.local/share}/exe-manager/server"
 
 早期 v1 参考设计包括[总体架构](docs/01-需求与总体架构.md)、[自安装 exe](docs/02-exe安装器设计.md)、[Wine 前缀规范](docs/03-Wine前缀容器规范.md)和[构建打包](docs/04-构建与打包流程.md)。
 
-源码位于 [`src/exe_manager/`](src/exe_manager/)，本地入口和构建规划位于 [`scripts/`](scripts/)，验收资料位于 [`tests/`](tests/)。
+部署脚本位于 [`scripts/`](scripts/)，Qt Test 与桌面验收资料位于 [`tests/`](tests/)。
 
 ## 反馈
 

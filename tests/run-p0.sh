@@ -4,18 +4,20 @@ set -euo pipefail
 project_dir=$(cd -- "$(dirname -- "$0")/.." && pwd)
 run_wine=false
 run_gui=false
+run_desktop=false
 run_analysis=false
 run_management=false
 run_dependencies=false
 run_key_rotation=false
 run_remote_analysis=false
 run_remote_install=false
-while [[ ${1:-} == --wine || ${1:-} == --gui || ${1:-} == --analysis ||
+while [[ ${1:-} == --wine || ${1:-} == --gui || ${1:-} == --desktop || ${1:-} == --analysis ||
          ${1:-} == --management || ${1:-} == --dependencies || ${1:-} == --key-rotation ||
          ${1:-} == --remote-analysis || ${1:-} == --remote-install ]]; do
     case $1 in
         --wine) run_wine=true ;;
         --gui) run_gui=true ;;
+        --desktop) run_desktop=true ;;
         --analysis) run_analysis=true ;;
         --management) run_management=true ;;
         --dependencies) run_dependencies=true ;;
@@ -66,12 +68,33 @@ cd -- "$run_dir"
 cmake -S "$project_dir" -B "$run_dir/build" "$@"
 cmake --build "$run_dir/build" --parallel 2
 cmake --install "$run_dir/build" --prefix "$run_dir/deployment"
-PYTHONPATH="$project_dir/src" python3 -m unittest discover -s "$project_dir/tests" -v
 ctest --test-dir "$run_dir/build" --output-on-failure
+
+native_backend="$run_dir/deployment/bin/exe-manager"
+if [[ $(head -c 4 "$native_backend") != $'\177ELF' ||
+      -n $(find "$run_dir/deployment" -name '*.py' -print -quit) ]]; then
+    printf 'Deployment must contain the native backend and no Python modules.\n' >&2
+    exit 1
+fi
+mkdir -- "$run_dir/native-only-path"
+for interpreter in python python3; do
+    printf '#!/bin/sh\nexit 97\n' >"$run_dir/native-only-path/$interpreter"
+    chmod +x "$run_dir/native-only-path/$interpreter"
+done
+(
+    export PATH="$run_dir/native-only-path:$PATH"
+    export EXE_MANAGER_HOME="$run_dir/native-smoke"
+    "$native_backend" --json key init >/dev/null
+    "$native_backend" --json key status >/dev/null
+    test "$("$native_backend" --json list | tr -d '[:space:]')" = '[]'
+)
 
 if $run_analysis; then
     python3 "$project_dir/tests/analysis_p0.py" "$run_dir" \
         "$run_dir/deployment/libexec/exeharbor/scripts/exe-manager"
+fi
+if $run_desktop; then
+    bash "$project_dir/tests/run-desktop-session.sh" "$run_dir" desktop_mime
 fi
 if $run_management; then
     bash "$project_dir/tests/run-desktop-session.sh" "$run_dir" management
