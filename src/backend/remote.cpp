@@ -247,14 +247,18 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
     const auto target="/input/"+(!window.isEmpty() && safeFilename(name) ? name : "setup."+kind);
     // RLIMIT_NPROC counts all threads owned by the UID, including its desktop session.
     const QString processLimit=window.isEmpty()?QStringLiteral("--nproc=384"):QStringLiteral("--nproc=1024");
-    QStringList args{"--cpu=60","--fsize=268435456","--nofile=256",processLimit,"--",
+    const bool local64=!window.isEmpty() && request["environment"].toObject()["arch"]=="x64";
+    const auto workLimit=local64?QStringLiteral("2147483648"):QStringLiteral("1610612736");
+    // A multiarch Wine prefix needs more descriptors while populating its 32- and 64-bit system DLLs.
+    const auto descriptors=local64?QStringLiteral("--nofile=1024"):QStringLiteral("--nofile=256");
+    QStringList args{"--cpu=60","--fsize=268435456",descriptors,processLimit,"--",
         "bwrap","--unshare-user","--unshare-pid","--unshare-net","--unshare-ipc","--unshare-uts",
         "--disable-userns","--die-with-parent","--new-session","--clearenv",
         "--ro-bind","/usr","/usr","--symlink","usr/bin","/bin","--symlink","usr/lib","/lib",
         "--symlink","usr/lib64","/lib64","--ro-bind-try","/etc/ld.so.cache","/etc/ld.so.cache",
         "--ro-bind-try","/etc/fonts","/etc/fonts","--ro-bind-try","/etc/alternatives","/etc/alternatives",
         "--dev","/dev","--proc","/proc","--size","67108864","--tmpfs","/tmp",
-        "--size","1610612736","--tmpfs","/work","--dir","/work/home","--dir","/work/run","--dir","/dev/shm",
+        "--size",workLimit,"--tmpfs","/work","--dir","/work/home","--dir","/work/run","--dir","/dev/shm",
         "--chdir","/work","--ro-bind",host,"/opt/exe-manager","--ro-bind",xvfb,"/opt/harbor-xvfb",
         "--ro-bind",path,target,"--setenv","PATH","/usr/bin:/bin","--setenv","HOME","/work/home",
         "--setenv","USER","harbor","--setenv","LOGNAME","harbor",
@@ -770,13 +774,16 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
     paths.ensure();
     QFile::setPermissions("/work/run",QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner);
     auto analysis=analyze(paths,installer,false).plan;
+    const bool wow64=!expectedWindow.isEmpty() && analysis["installer"]=="nsis"
+        && analysis["arch"]=="x86" && env["arch"]=="x64";
     if (analysis["sha256"]!=trial["sha256"] || analysis["installer"]!=trial["installer"]
-            || analysis["kind"]!="installer" || (analysis["arch"]!="unknown" && analysis["arch"]!=env["arch"])
+            || analysis["kind"]!="installer" || (!wow64 && analysis["arch"]!="unknown" && analysis["arch"]!=env["arch"])
             || jsonArray(installerArguments(analysis))!=trial["args"] || wineVersion()!=value(env,"wine"))
         return {{"status","failed"},{"reason","installer_or_environment_mismatch"}};
     QProcess display;
     display.setStandardErrorFile(QProcess::nullDevice());
-    display.start(xvfb,{"-displayfd","1","-screen","0","800x600x24","-nolisten","tcp","-ac"});
+    const auto screen=expectedWindow.isEmpty()?QStringLiteral("800x600x24"):QStringLiteral("1024x768x24");
+    display.start(xvfb,{"-displayfd","1","-screen","0",screen,"-nolisten","tcp","-ac"});
     QElapsedTimer timer;
     timer.start();
     if (display.waitForStarted(3000))
@@ -826,10 +833,12 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
                       {"diff",diff},{"risk_flags",risks}};
     if (!expectedWindow.isEmpty()) {
         result["window_observed"]=outcome["window_observed"].toBool();
-        if (result["window_observed"]==true) {
-            result["verified_entry"]=outcome["verified_entry"];
-            result["entry_sha256"]=outcome["entry_sha256"];
-        }
+        if (outcome["status"]!="ok")
+            result["detail"]=value(outcome,"log_tail").right(1200);
+        for (const auto *key : {"verified_entry","profile_entry","entry_sha256","reason","observed_window_titles",
+                               "missing_dlls","launch_exit_code","launch_log_tail","attempted_entry"})
+            if (outcome.contains(key))
+                result[key]=outcome[key];
     }
     return result;
 }

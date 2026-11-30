@@ -55,7 +55,7 @@ def click(item, repeat=1):
                     "--delay", "85", "1"], check=True)
 
 
-def build_fixture(run_directory):
+def build_fixture(run_directory, nsis_options=()):
     sources = Path(__file__).parent / "fixtures/p0"
     work = run_directory / "fixture-build"
     work.mkdir()
@@ -64,7 +64,7 @@ def build_fixture(run_directory):
     shutil.copyfile(sources / "setup.nsi", work / "setup.nsi")
     subprocess.run(["i686-w64-mingw32-gcc", "-Os", "-mwindows", str(sources / "program.c"),
                     "-o", str(work / "payload.exe")], check=True)
-    subprocess.run(["makensis", "-V2", "setup.nsi"], cwd=work, check=True)
+    subprocess.run(["makensis", "-V2", *nsis_options, "setup.nsi"], cwd=work, check=True)
     sample = folder / "安装 P0 Setup.exe"
     shutil.move(work / sample.name, sample)
     return sample

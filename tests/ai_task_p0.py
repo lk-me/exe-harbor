@@ -134,7 +134,7 @@ esac
         cancelled_export = work / "cancelled AI task.json"
         subprocess.run([cli, "--home", home, "export-task", first_id, cancelled_export], check=True, timeout=10)
         transcript = json.loads(cancelled_export.read_text())
-        assert transcript["rules_version"] == 1 and transcript["task_id"] == first_id
+        assert transcript["rules_version"] == 2 and transcript["task_id"] == first_id
         assert transcript["messages"][0]["role"] == "system"
         assert transcript["events"][-1]["payload"]["status"] == "cancelled"
         assert approval["plan_token"] not in cancelled_export.read_text()
@@ -209,7 +209,7 @@ esac
             subprocess.run(["xdotool", "key", "Return"], check=True)
             wait_window("^AI 对话已导出$", process)
             exported = json.loads(destination.read_text())
-            assert exported["task_id"] != first_id and exported["rules_version"] == 1
+            assert exported["task_id"] != first_id and exported["rules_version"] == 2
             assert exported["messages"][0]["content"] == transcript["messages"][0]["content"]
             assert exported["events"][-1]["payload"]["window_verified"] is True
 
@@ -223,13 +223,29 @@ esac
             assert any(json.loads(result[0])["payload"].get("window_verified") is True for result in results)
         subprocess.run([cli, "--home", home, "stop", "--all", "--yes"], check=True, timeout=30)
 
-        other_home = work / "wrong-window"
-        with task(cli, sample, other_home, title="Missing Login Window") as (_, until, events, process):
-            assert "未验证目标窗口" in until("error")["message"]
+        mixed_work = work / "mixed-architecture"
+        mixed_work.mkdir()
+        mixed = build_fixture(mixed_work, ("-DWOW64",))
+        other_home = work / "recover-trial"
+        with task(cli, mixed, other_home, title="Missing Login Window") as (send, until, events, process):
+            missing_entry = until("diagnosis")
+            assert missing_entry["reason"] == "no_program_entry" and missing_entry["action"] == "retry_x64"
+            mismatch = until("diagnosis")
+            assert mismatch["reason"] == "window_title_mismatch" and mismatch["action"] == "confirm_window_title"
+            assert until("input_required")["observed_window_titles"] == [title]
             assert not any(event["type"] == "approval_required" for event in events)
-            assert process.wait(timeout=5) == 1
+            send("input", ready_window=title)
+            approval = until("approval_required")
+            assert approval["plan"]["arch"] == "x64"
+            send("approve", plan_token=approval["plan_token"])
+            assert until("result")["window_verified"] is True
+            assert process.wait(timeout=5) == 0
         with sqlite3.connect(other_home / "manager.db") as db:
-            assert db.execute("SELECT count(*) FROM verified_installations").fetchone() == (0,)
+            [(proof,)] = db.execute("SELECT result_json FROM verified_installations").fetchall()
+            assert json.loads(proof)["profile_entry"].endswith("/HarborSample.exe")
+            [(entry, arch)] = db.execute("SELECT entry,arch FROM apps JOIN containers ON containers.id=apps.container_id")
+            assert arch == "x64" and "/AppData/Local/" in entry and Path(entry).is_file()
+        subprocess.run([cli, "--home", other_home, "stop", "--all", "--yes"], check=True, timeout=30)
     finally:
         server.shutdown()
         thread.join(timeout=5)

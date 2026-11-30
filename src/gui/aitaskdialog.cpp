@@ -22,6 +22,7 @@ QString stageName(const QString &stage)
     return QHash<QString,QString>{{"fingerprint",QObject::tr("查找本机指纹")},
         {"analyze",QObject::tr("分析安装程序")},{"review_dependencies",QObject::tr("核对依赖")},
         {"trial",QObject::tr("隔离静默试装")},{"reuse_trial",QObject::tr("复用验证结果")},
+        {"diagnose_trial",QObject::tr("分析试装失败")},
         {"record",QObject::tr("记录验证指纹")},{"install",QObject::tr("正式安装")},
         {"reuse_installed",QObject::tr("检查已安装程序")},
         {"formal_prefix",QObject::tr("准备正式 Wine 前缀")},{"formal_dependencies",QObject::tr("安装正式依赖")},
@@ -285,10 +286,29 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
         const auto report=payload["report"].toObject();
         conversation->appendPlainText(report["window_observed"]==true
             ?tr("试装已观察到指定窗口。") : tr("试装未观察到指定窗口。"));
+    } else if (type=="diagnosis") {
+        conversation->appendPlainText(tr("试装诊断 · %1").arg(payload["message"].toString()));
+        const auto action=payload["action"].toString();
+        if (action=="retry_x64")
+            conversation->appendPlainText(tr("AI 选择使用 64 位 Wine 前缀重新试装。"));
+        else if (action=="retry_timeout")
+            conversation->appendPlainText(tr("AI 选择重新试装一次，以排除临时超时。"));
+        else if (action=="confirm_window_title")
+            conversation->appendPlainText(tr("AI 选择在本轮任务中重新确认目标窗口标题。"));
+        for (const auto &dll : payload["missing_dlls"].toArray())
+            conversation->appendPlainText(tr("Wine 报告缺少 · %1").arg(dll.toString()));
+        for (const auto &runtime : payload["runtime_hints"].toArray())
+            conversation->appendPlainText(tr("可核对的运行库 · %1").arg(runtime.toString()));
     } else if (type=="input_required") {
         waitingForWindow=true;
         windowTitle->setEnabled(true);
+        const auto titles=payload["observed_window_titles"].toArray();
+        for (const auto &title : titles)
+            conversation->appendPlainText(tr("观察到的窗口 · %1").arg(title.toString()));
+        if (titles.size()==1)
+            windowTitle->setText(titles.first().toString());
         windowTitle->setFocus();
+        windowTitle->selectAll();
         submit->setText(tr("提交窗口标题"));
         submit->setEnabled(true);
         cancel->setEnabled(true);
