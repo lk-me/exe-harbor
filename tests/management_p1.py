@@ -7,6 +7,7 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+from zipfile import ZipFile
 
 from desktop_p0 import Atspi, accessible, click, wait_for
 
@@ -96,6 +97,38 @@ def dismiss_dialog(title, key):
     wait_for(title + " closed", lambda: not titled_windows(r"^exeharbor$", title))
 
 
+def check_log_export(run_directory, state, expected_actions):
+    manager_focus()
+    click(ui("工具"))
+    click(ui("审计与日志…"))
+    click(ui("app.uninstall"))
+    detail = Atspi.Text.get_text(ui("所选记录详情"), 0, -1)
+    assert json.loads(detail)["action"] == "app.uninstall", detail
+    press("刷新记录")
+    ui("app.uninstall")
+
+    chooser = "保存审计与日志 ZIP"
+    press("导出日志 ZIP…")
+    dismiss_dialog(chooser, "Escape")
+    assert not (Path.home() / "exeharbor-logs.zip").exists()
+    destination = run_directory / "harbor test logs.zip"
+    press("导出日志 ZIP…")
+    window = wait_for(chooser, lambda: titled_windows(r"^exeharbor$", chooser))[0]
+    subprocess.run(["xdotool", "windowactivate", "--sync", window, "key", "ctrl+a"], check=True)
+    subprocess.run(["xdotool", "type", "--clearmodifiers", str(destination.with_suffix(""))], check=True)
+    subprocess.run(["xdotool", "key", "Return"], check=True)
+    ui("已导出到 " + str(destination))
+    with ZipFile(destination) as archive:
+        assert set(archive.namelist()) == {"audit.json", "logs/container.log",
+                                          "logs/launch.log", "logs/open.log"}
+        records = json.loads(archive.read("audit.json"))
+        assert [row["action"] for row in reversed(records) if row["result"] == "ok"] == expected_actions
+        for name in ("container.log", "launch.log", "open.log"):
+            assert archive.read("logs/" + name) == (state / "logs" / name).read_bytes()
+    press("关闭")
+    print("Management passed: Qt audit details, canceled export, and verified the ZIP against SQLite and Wine logs.")
+
+
 def main(run_directory, deployment):
     backend = deployment / "libexec/exeharbor/scripts/exe-manager"
     app = deployment / "bin/exeharbor"
@@ -123,7 +156,7 @@ def main(run_directory, deployment):
         parser.write(handle)
 
     Atspi.init()
-    subprocess.Popen([app])
+    subprocess.Popen([app], env=dict(os.environ, QT_QPA_PLATFORMTHEME="generic"))
     select_app(alpha + " Setup")
     open_and_check("打开程序目录", alpha)
     open_and_check("打开 C 盘", "drive_c")
@@ -194,13 +227,15 @@ def main(run_directory, deployment):
     assert (Path(os.environ["XDG_DATA_HOME"]) / "applications/exe-manager.desktop").is_file()
     for name in (alpha, bravo):
         assert (run_directory / name / (name + " Setup.exe")).is_file()
-    database = Path(os.environ["EXE_MANAGER_HOME"]) / "manager.db"
+    state = Path(os.environ["EXE_MANAGER_HOME"])
+    database = state / "manager.db"
     with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
-        audited = connection.execute("SELECT action FROM audit WHERE result='ok'").fetchall()
+        audited = connection.execute("SELECT action FROM audit WHERE result='ok' ORDER BY id").fetchall()
     actions = [row[0] for row in audited]
     assert actions.count("app.uninstall") == 2 and "container.stop_all" in actions
     assert "container.stop" in actions and "process.terminate" in actions
     print("Management passed: stopped one/all, canceled uninstall, kept/deleted the intended prefix, and verified audit.")
+    check_log_export(run_directory, state, actions)
 
 
 if __name__ == "__main__":

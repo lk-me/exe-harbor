@@ -106,6 +106,10 @@ cmake --build build
 
 打开「设置 → 更换本机 API Key…」，输入当前 Key 并点击「校验并更换」。校验通过后，程序生成并保存新 Key，旧 Key 立即失效。点击「复制新 Key」保存凭证。已通过首次校验的桌面重启后可直接进入管理器。 [Key 更换验收](tests/README.md#p1-本机-api-key-更换)
 
+### 查看审计与导出日志
+
+打开「工具 → 审计与日志…」，查看最近 200 条操作记录，选中一行可查看详情。点击「导出日志 ZIP…」，选择保存位置。ZIP 包含完整的 `audit.json` 和已有的容器、启动与目录打开日志。终端也可使用 `exe-manager export-logs ./exeharbor-logs.zip`。分享前请检查日志中的本机路径和应用输出。 [导出验收](tests/README.md#p1-应用管理和卸载)
+
 ### 部署本机分析组件
 
 已有兼容 Node.js、npm 和 64 位 JDK 25 时，`./scripts/deploy "$HOME/.local"` 会构建程序、部署和验证固定版本的 REA 与 Ghidra，再安装应用。已有 Ghidra 可以通过 `GHIDRA_INSTALL_DIR` 复用。也可以通过 `EXEHARBOR_GHIDRA_ARCHIVE` 指定已下载的官方发布包，脚本会核验 SHA-256。 [部署说明](scripts/README.md)
@@ -117,7 +121,7 @@ cmake --build build
 | 阶段 | 范围 |
 | --- | --- |
 | P0 | 打通双击安装、REA 与本地 AI、首次试装、指纹复用和启动 |
-| P1 | 完善应用管理、卸载、用户自定义依赖、API Key 更换和审计 |
+| P1 | 应用管理、卸载、用户自定义依赖、API Key 更换、审计与日志导出 |
 | P2 | 提供远程分析、指纹查询、预装和依赖制品下发 |
 | P3 | 增加 deb 打包、快照裁剪与诊断 |
 

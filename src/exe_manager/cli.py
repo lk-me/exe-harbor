@@ -6,12 +6,13 @@ import argparse
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
 from typing import List, Optional
 
-from . import __version__, analyzer, desktop, local_deps
+from . import __version__, analyzer, desktop, diagnostics, local_deps
 from .analysis_setup import SetupError, install as install_analysis
 from .config import Paths
 from .core import ApprovalRequired, InstallError, InstallerService
@@ -302,6 +303,30 @@ def cmd_key(args) -> int:
     return 0
 
 
+def cmd_audit(args) -> int:
+    try:
+        rows = list(diagnostics.audit_records(Paths.default().db_path, diagnostics.RECENT_AUDIT_LIMIT))
+    except (OSError, sqlite3.Error) as exc:
+        print("读取审计记录失败。%s" % exc, file=sys.stderr)
+        return 1
+    print(json.dumps(rows, ensure_ascii=False, indent=None if args.json else 2))
+    return 0
+
+
+def cmd_export_logs(args) -> int:
+    destination = Path(args.destination).absolute()
+    try:
+        diagnostics.export_logs(Paths.default(), destination, overwrite=args.overwrite)
+    except FileExistsError:
+        print("导出文件已存在。", file=sys.stderr)
+        return 1
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        print("导出审计与日志失败。%s" % exc, file=sys.stderr)
+        return 1
+    print(json.dumps({"path": str(destination)}, ensure_ascii=False) if args.json else destination)
+    return 0
+
+
 def _native_gui() -> str:
     override = os.environ.get("EXEHARBOR_GUI")
     if override:
@@ -433,6 +458,11 @@ def build_parser() -> argparse.ArgumentParser:
     stop.add_argument("-y", "--yes", action="store_true")
     stop.set_defaults(func=cmd_stop)
 
+    sub.add_parser("audit", help="查看最近 200 条本机审计记录")
+    export = sub.add_parser("export-logs", help="导出本机审计记录和运行日志 ZIP")
+    export.add_argument("destination", help="ZIP 保存路径")
+    export.add_argument("--overwrite", action="store_true", help="覆盖已经存在的文件")
+
     doctor = sub.add_parser("doctor", help="检查 Wine、Winetricks 与 REA 环境")
     doctor.set_defaults(func=cmd_doctor)
 
@@ -475,6 +505,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         return cmd_mime(args)
     if args.command == "key":
         return cmd_key(args)
+    if args.command == "audit":
+        return cmd_audit(args)
+    if args.command == "export-logs":
+        return cmd_export_logs(args)
     if args.command == "setup-analysis":
         return cmd_setup_analysis(args)
     if args.command == "inspect-dependencies":

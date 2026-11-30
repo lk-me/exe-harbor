@@ -352,6 +352,7 @@ class InstallerService:
                                   {"error": str(cleanup_error)}, result="failed")
                 else:
                     self.db.delete_container(container.id)
+            self.db.audit("app.install", prepared.appid, {"error": str(exc)}, result="failed")
             if isinstance(exc, InstallError):
                 raise
             raise InstallError(str(exc)) from exc

@@ -109,6 +109,8 @@ def main(work, deployment):
     assert command("list") == [] and not list((state / "containers").rglob("system.reg"))
     [(status, failed)] = audited("deps.custom.install")
     assert status == "failed" and failed["phase"] == "install" and failed["exit_code"] == 17, failed
+    [(install_status, install_failure)] = audited("app.install")
+    assert install_status == "failed" and "退出码 17" in install_failure["error"], install_failure
     print("Local dependencies passed: a real failing runtime rolled back its new Wine prefix.", flush=True)
 
     key = command("key", "init")["key"]

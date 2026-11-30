@@ -106,6 +106,10 @@ The uninstall dialog shows the selected app. By default, it removes the app file
 
 Open **Settings → Rotate local API key**, enter your current key, and select **Verify and rotate**. ExeHarbor generates and saves a new key and immediately invalidates the previous one. Select **Copy new key** to save a copy. A verified desktop opens the manager directly after restart. [Key rotation tests](tests/README.md#p1-本机-api-key-更换)
 
+### View audit records and export logs
+
+Open **Tools → Audit and logs** to view the 200 most recent records. Select a row for details or select **Export logs ZIP** to save the full `audit.json` and any available container, launch, and folder-opening logs. From a terminal, run `exe-manager export-logs ./exeharbor-logs.zip`. Review local paths and application output before sharing the archive. [Export tests](tests/README.md#p1-应用管理和卸载)
+
 ### Deploy local analysis components
 
 With compatible Node.js, npm, and a 64-bit JDK 25 available, `./scripts/deploy "$HOME/.local"` builds the app, provisions and verifies pinned REA and Ghidra versions, then installs ExeHarbor. Set `GHIDRA_INSTALL_DIR` to reuse an existing Ghidra installation, or set `EXEHARBOR_GHIDRA_ARCHIVE` to use a downloaded official archive. The deployment verifies its SHA-256 digest. [Deployment details](scripts/README.md)
@@ -117,7 +121,7 @@ For an existing local Ollama installation, save `{"model":"your-installed-model"
 | Milestone | Scope |
 | --- | --- |
 | P0 | Double-click installation, REA and local AI analysis, trial installation, fingerprint reuse, and app launch |
-| P1 | Application management, uninstall improvements, custom dependencies, API key rotation, and auditing |
+| P1 | Application management, uninstall, custom dependencies, API key rotation, audit, and log export |
 | P2 | Remote analysis, fingerprint queries, trial installation, and dependency delivery |
 | P3 | deb packaging, snapshot trimming, and diagnostics |
 

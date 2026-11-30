@@ -4,6 +4,7 @@
 #include <QCloseEvent>
 #include <QClipboard>
 #include <QCommandLineParser>
+#include <QDateTime>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -772,6 +773,120 @@ private:
     bool busy = false;
 };
 
+class AuditDialog final : public QDialog
+{
+public:
+    explicit AuditDialog(QWidget *parent)
+        : QDialog(parent)
+    {
+        setWindowTitle(QStringLiteral("审计与日志"));
+        resize(850, 560);
+        auto *layout = new QVBoxLayout(this);
+        table = new QTableWidget(0, 4, this);
+        table->setHorizontalHeaderLabels({QStringLiteral("时间"), QStringLiteral("操作"),
+                                          QStringLiteral("目标"), QStringLiteral("结果")});
+        table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+        table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+        table->setSelectionBehavior(QAbstractItemView::SelectRows);
+        table->setSelectionMode(QAbstractItemView::SingleSelection);
+        table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        layout->addWidget(table, 2);
+        detail = new QPlainTextEdit(this);
+        detail->setReadOnly(true);
+        detail->setAccessibleName(QStringLiteral("所选记录详情"));
+        layout->addWidget(detail, 1);
+        status = new QLabel(this);
+        status->setTextFormat(Qt::PlainText);
+        status->setWordWrap(true);
+        layout->addWidget(status);
+        auto *buttons = new QDialogButtonBox(this);
+        closeButton = buttons->addButton(QStringLiteral("关闭"), QDialogButtonBox::RejectRole);
+        reload = buttons->addButton(QStringLiteral("刷新记录"), QDialogButtonBox::ActionRole);
+        exportButton = buttons->addButton(QStringLiteral("导出日志 ZIP…"), QDialogButtonBox::ActionRole);
+        layout->addWidget(buttons);
+        connect(buttons, &QDialogButtonBox::rejected, this, &AuditDialog::reject);
+        connect(reload, &QPushButton::clicked, this, [this] { refresh(); });
+        connect(exportButton, &QPushButton::clicked, this, [this] { exportLogs(); });
+        connect(table, &QTableWidget::itemSelectionChanged, this, [this] {
+            const QTableWidgetItem *item = table->item(table->currentRow(), 0);
+            detail->setPlainText(item && item->isSelected() ? item->data(Qt::UserRole).toString() : QString());
+        });
+        refresh();
+    }
+
+    void reject() override
+    {
+        if (!busy)
+            QDialog::reject();
+    }
+
+private:
+    void setBusy(bool running, const QString &message)
+    {
+        busy = running;
+        status->setText(message);
+        reload->setEnabled(!busy);
+        exportButton->setEnabled(!busy);
+        closeButton->setEnabled(!busy);
+    }
+
+    void refresh()
+    {
+        setBusy(true, QStringLiteral("正在读取审计记录…"));
+        runBackend({QStringLiteral("--json"), QStringLiteral("audit")}, this,
+                   [this](const ProcessResult &result) {
+            const QJsonDocument data = result.json();
+            if (!result.error.isEmpty() || !data.isArray()) {
+                setBusy(false, result.error.isEmpty() ? QStringLiteral("审计记录格式无效。") : result.error);
+                return;
+            }
+            const QJsonArray rows = data.array();
+            table->setRowCount(0);
+            table->setRowCount(rows.size());
+            for (int row = 0; row < rows.size(); ++row) {
+                const QJsonObject entry = rows.at(row).toObject();
+                const auto milliseconds = qint64(entry.value(QStringLiteral("created_at")).toDouble() * 1000);
+                auto *time = new QTableWidgetItem(QDateTime::fromMSecsSinceEpoch(milliseconds).toString(Qt::ISODate));
+                time->setData(Qt::UserRole, QString::fromUtf8(QJsonDocument(entry).toJson()));
+                table->setItem(row, 0, time);
+                table->setItem(row, 1, new QTableWidgetItem(value(entry, "action")));
+                table->setItem(row, 2, new QTableWidgetItem(value(entry, "target")));
+                table->setItem(row, 3, new QTableWidgetItem(value(entry, "result")));
+            }
+            if (!rows.isEmpty())
+                table->selectRow(0);
+            setBusy(false, rows.isEmpty() ? QStringLiteral("暂无审计记录。")
+                                          : QStringLiteral("显示最近 %1 条审计记录。").arg(rows.size()));
+        });
+    }
+
+    void exportLogs()
+    {
+        QFileDialog save(this, QStringLiteral("保存审计与日志 ZIP"), QDir::homePath(),
+                         QStringLiteral("ZIP (*.zip)"));
+        save.setAcceptMode(QFileDialog::AcceptSave);
+        save.setDefaultSuffix(QStringLiteral("zip"));
+        save.selectFile(QStringLiteral("exeharbor-logs.zip"));
+        if (save.exec() != QDialog::Accepted)
+            return;
+        const QString destination = save.selectedFiles().first();
+        setBusy(true, QStringLiteral("正在导出审计与日志…"));
+        runBackend({QStringLiteral("export-logs"), QStringLiteral("--overwrite"),
+                    QStringLiteral("--"), destination}, this, [this, destination](const ProcessResult &result) {
+            setBusy(false, result.error.isEmpty()
+                ? QStringLiteral("已导出到 %1").arg(destination) : result.error);
+        });
+    }
+
+    QTableWidget *table = nullptr;
+    QPlainTextEdit *detail = nullptr;
+    QLabel *status = nullptr;
+    QPushButton *reload = nullptr;
+    QPushButton *exportButton = nullptr;
+    QPushButton *closeButton = nullptr;
+    bool busy = false;
+};
+
 class MainWindow final : public QMainWindow
 {
 public:
@@ -856,6 +971,11 @@ public:
         });
         reload = tools->addAction(QStringLiteral("刷新"));
         connect(reload, &QAction::triggered, this, [this] { refresh(); });
+        audit = tools->addAction(QStringLiteral("审计与日志…"));
+        connect(audit, &QAction::triggered, this, [this] {
+            AuditDialog dialog(this);
+            dialog.exec();
+        });
         auto *settings = menuBar()->addMenu(QStringLiteral("设置"));
         rotateKey = settings->addAction(QStringLiteral("更换本机 API Key…"));
         connect(rotateKey, &QAction::triggered, this, [this] {
@@ -950,6 +1070,7 @@ private:
         remove->setEnabled(selected);
         closeAll->setEnabled(!busy);
         reload->setEnabled(!busy);
+        audit->setEnabled(!busy);
         rotateKey->setEnabled(!busy);
     }
 
@@ -1031,6 +1152,7 @@ private:
     QPushButton *remove = nullptr;
     QAction *closeAll = nullptr;
     QAction *reload = nullptr;
+    QAction *audit = nullptr;
     QAction *rotateKey = nullptr;
     bool busy = false;
 };
