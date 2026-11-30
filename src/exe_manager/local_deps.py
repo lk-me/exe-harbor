@@ -71,7 +71,7 @@ def _image_arch(stream, kind: str, size: int) -> str:
     return arch
 
 
-def inspect(path: str, copy_to: Optional[Path] = None) -> LocalDependency:
+def inspect(path: str, copy_to: Optional[Path] = None, max_bytes: Optional[int] = None) -> LocalDependency:
     source = Path(os.path.abspath(os.path.expanduser(path)))
     kind = EXTENSIONS.get(source.suffix.lower())
     if not kind:
@@ -87,11 +87,17 @@ def inspect(path: str, copy_to: Optional[Path] = None) -> LocalDependency:
             before = os.fstat(stream.fileno())
             if not stat.S_ISREG(before.st_mode):
                 raise DependencyError("请提供普通文件。")
+            if max_bytes is not None and before.st_size > max_bytes:
+                raise DependencyError("依赖文件超过大小限制。")
             arch = _image_arch(stream, kind, before.st_size)
             stream.seek(0)
             digest = hashlib.sha256()
+            size = 0
             with copy_to.open("xb") if copy_to else nullcontext() as output:
                 for chunk in iter(lambda: stream.read(CHUNK_SIZE), b""):
+                    size += len(chunk)
+                    if max_bytes is not None and size > max_bytes:
+                        raise DependencyError("依赖文件超过大小限制。")
                     digest.update(chunk)
                     if output is not None:
                         output.write(chunk)

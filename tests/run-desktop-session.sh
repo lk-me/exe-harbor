@@ -25,7 +25,7 @@ if [[ $1 != --session ]]; then
         tail -n 50 "$session/session.log" >&2
         exit 1
     fi
-    grep -E '^(Management|Local dependencies|Key rotation|Remote analysis) passed:' "$session/session.log"
+    grep -E '^(Management|Local dependencies|Key rotation|Remote analysis|Remote install) passed:' "$session/session.log"
     exit 0
 fi
 
@@ -73,7 +73,7 @@ dbus-update-activation-environment DISPLAY QT_QPA_PLATFORM XDG_RUNTIME_DIR \
 openbox > "$session/openbox.log" 2>&1 &
 wm_pid=$!
 phase=p1
-if [[ $scenario == remote_analysis ]]; then
+if [[ $scenario == remote_analysis || $scenario == remote_install ]]; then
     phase=p2
 fi
 python3 "$project_dir/tests/${scenario}_${phase}.py" "$session" "$root/deployment"

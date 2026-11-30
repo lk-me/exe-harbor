@@ -1,0 +1,14 @@
+[Unit]
+Description=ExeHarbor self-hosted analysis and installation service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/libexec/exeharbor/scripts/exe-manager serve-analysis --port 8765
+Restart=on-failure
+RestartSec=3s
+UMask=0077
+TasksMax=256
+MemoryMax=2G
+
+[Install]
+WantedBy=default.target

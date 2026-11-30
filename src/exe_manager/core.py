@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from . import analyzer, deps, desktop, fingerprint, local_ai, local_deps, preinstall, rea, remote_analysis, security
+from . import analyzer, deps, desktop, fingerprint, local_ai, local_deps, preinstall, rea, remote_analysis, remote_catalog, security
 from .config import Paths, default_win_version
 from .container import SYSTEM_IMAGES, ContainerError, ContainerInfo, ContainerManager
 from .db import Database
@@ -180,11 +180,13 @@ class InstallerService:
                 raise InstallError("已确认的安装计划不再可用，请重新打开向导。")
             return self._cached_prepared(path, sha, int(binary["id"]), cached)
 
-        settings = remote_analysis.config(self.paths) if (offer_remote or remote_url) else {}
+        settings = remote_analysis.config(self.paths)
+        offline = settings["provider"] == "offline"
+        use_rea_flag = use_rea_flag and not offline
         enabled = settings.get("provider") == "remote"
         remote_source = remote_analysis.cache_source(settings["url"]) if enabled else None
         approved = bool(enabled and remote_url == settings["url"])
-        if binary:
+        if binary and not offline:
             binary_id = int(binary["id"])
             if remote_source and (offer_remote or approved):
                 cached_remote = self.db.latest_plan(binary_id, windows_version, remote_source=remote_source)
@@ -205,14 +207,17 @@ class InstallerService:
             return Prepared(sha, "", "", {}, None, "remote_offer", remote_offer=offer)
 
         analysis_id = ""
+        shared_id = 0
         notice = ""
         if approved:
             analysis = analyzer.analyze(path, use_rea=False)
             if analysis.sha256 != sha:
                 raise InstallError("安装文件在分析后已发生变化，请关闭向导并重新打开。")
             try:
-                analysis_id = remote_analysis.analyze(analysis, settings)
-            except remote_analysis.ProviderError as exc:
+                shared_id = remote_analysis.lookup_fingerprint(analysis, settings, self.containers.wine_version)
+                if not shared_id:
+                    analysis_id = remote_analysis.analyze(analysis, settings)
+            except (remote_analysis.ProviderError, remote_catalog.CatalogError) as exc:
                 try:
                     security.save_analysis_provider(
                         self.paths, {"provider": "local", "url": settings["url"]}, previous=settings,
@@ -221,7 +226,7 @@ class InstallerService:
                     notice = "远程分析失败，本次已改用本地分析，设置保存失败。%s" % exc
                 else:
                     notice = "远程分析失败，已改用本地分析。%s" % exc
-        if not analysis_id:
+        if not (analysis_id or shared_id):
             if remote_url and not approved:
                 notice = "远程设置已更改，已改用本地分析。"
             analysis = analyzer.analyze(path, use_rea=use_rea_flag)
@@ -231,6 +236,8 @@ class InstallerService:
         plan = analysis.plan()
         if analysis_id:
             plan["analysis_id"] = analysis_id
+        if shared_id:
+            plan["fingerprint_id"] = shared_id
         self.db.save_analysis(binary_id, analysis.backend, plan, model=analysis.model,
                               confidence=analysis.confidence)
         self.db.audit("analyze", analysis.appid, {
@@ -251,7 +258,7 @@ class InstallerService:
                 notes.append("历史计划中的其他依赖（仅供参考）：%s" % ", ".join(historical_names))
             self.db.audit("plan.similar", analysis.appid, {"previous_binary_id": previous_id})
 
-        source = remote_source if analysis_id else ("key_hash" if similar else "local")
+        source = remote_source if (analysis_id or shared_id) else ("key_hash" if similar else "local")
         plan_id = self.db.save_plan(binary_id, analysis.windows_version, analysis.arch, plan, source=source)
         return Prepared(sha, analysis.appid, analysis.name, plan, binary_id,
                         "key_hash" if similar else "new", analysis=analysis, plan_id=plan_id,
@@ -264,6 +271,26 @@ class InstallerService:
         return Prepared(sha, str(cached.get("appid")), str(cached.get("name")),
                         cached, binary_id, "sha256", plan_id=plan_id)
 
+    def publish_fingerprint(self, path: str, plan_id: int, expected_url: str) -> dict:
+        settings = remote_analysis.config(self.paths)
+        if settings["provider"] != "remote" or settings["url"] != expected_url:
+            raise InstallError("远程服务已切换，请重新确认共享目标。")
+        sha = sha256_file(path)
+        app = self._installed_app(sha)
+        binary = self.db.get_binary(sha)
+        container = self.db.get_container_by_id(app["container_id"]) if app and app["container_id"] else None
+        if not binary or not container or not container["wine_version"]:
+            raise InstallError("只能共享已有成功安装记录且运行环境完整的指纹。")
+        plan = self.db.reviewed_plan(plan_id, binary["id"], container["win_version"])
+        if not plan or self.db.installed_plan_id(app["appid"]) != plan_id:
+            raise InstallError("找不到该应用已确认的计划。")
+        return remote_analysis.fingerprint_request(settings, "publish", {
+            "sha256": sha, "key_hash": binary["key_hash"], "installed": True,
+            "environment": {"arch": container["arch"], "win_version": container["win_version"],
+                            "wine": container["wine_version"]},
+            "plan": remote_catalog.plan_summary(plan),
+        })
+
     # ---------- 安装 ----------
 
     def install(self, path: str, assume_yes: bool = False,
@@ -272,7 +299,10 @@ class InstallerService:
                 launch: bool = True, timeout: int = 1800,
                 expected_sha: Optional[str] = None,
                 local_dependencies: Optional[list] = None,
-                reviewed_plan: Optional[int] = None) -> InstallOutcome:
+                reviewed_plan: Optional[int] = None,
+                remote_trial_url: str = "") -> InstallOutcome:
+        if remote_analysis.config(self.paths)["provider"] == "offline":
+            install_dependencies = False
         prepared = (self.prepare(path) if reviewed_plan is None
                     else self.prepare(path, reviewed_plan=reviewed_plan, expected_sha=expected_sha or ""))
         if expected_sha is not None and expected_sha != prepared.sha256:
@@ -317,10 +347,11 @@ class InstallerService:
             with self._management_lock(prepared.appid):
                 return self._install_prepared(prepared, plan_digest, install_dependencies,
                                               run_installer, interactive, do_preinstall,
-                                              launch, timeout, custom)
+                                              launch, timeout, custom, remote_trial_url)
 
     def _install_prepared(self, prepared, plan_digest, install_dependencies,
-                          run_installer, interactive, do_preinstall, launch, timeout, custom):
+                          run_installer, interactive, do_preinstall, launch, timeout, custom,
+                          remote_trial_url=""):
         plan = prepared.plan
         if plan.get("needs_extraction"):
             raise InstallError("请先解压压缩包，再打开其中的 Windows 安装程序。")
@@ -339,6 +370,28 @@ class InstallerService:
         if not portable and run_installer and not args and not interactive:
             raise InstallError("没有已知的静默安装参数，请使用 --interactive 运行安装界面。")
 
+        preinstall_result = None
+        if remote_trial_url:
+            settings = remote_analysis.config(self.paths)
+            if (settings["provider"] != "remote" or settings["url"] != remote_trial_url
+                    or "trial:approved-installers" not in settings.get("capabilities", [])):
+                raise InstallError("远程试装设置已变化，请重新确认安装方式。")
+            if (kind != "installer" or not args or not run_installer or custom
+                    or (install_dependencies and deps.winetricks_verbs(plan))
+                    or not self.containers.wine_version):
+                raise InstallError("远程试装要求已登记的静默安装器、匹配的 Wine 环境和无额外依赖的计划。")
+            if sha256_file(path) != prepared.sha256:
+                raise InstallError("安装文件发生变化，请重新打开向导。")
+            spec = {"sha256": prepared.sha256, "installer": installer, "args": args,
+                    "environment": {"arch": arch, "win_version": win_version,
+                                    "wine": self.containers.wine_version}}
+            try:
+                preinstall_result = remote_analysis.approve_trial(settings, spec, plan_digest)
+            except remote_analysis.ProviderError as exc:
+                self.db.audit("preinstall.remote", prepared.appid, {"error": str(exc)}, "failed")
+                raise InstallError("远程试装未放行。%s 可在向导中重新选择本地试装。" % exc) from exc
+            self.db.audit("preinstall.remote", prepared.appid, preinstall_result)
+
         token = security.issue_approval(self.paths, plan_digest)
         if not security.verify_approval(self.paths, token, plan_digest):
             raise InstallError("放行令牌校验失败")
@@ -354,8 +407,9 @@ class InstallerService:
             })
 
         notes: List[str] = []
-        preinstall_result = None
-        if do_preinstall and run_installer and not portable:
+        if preinstall_result:
+            notes.append("已使用服务端隔离试装证据并消费一次性放行。")
+        elif do_preinstall and run_installer and not portable:
             if any(dep.interactive for dep in custom):
                 notes.append("本地运行库需要交互安装，此次直接进行正式安装。")
             elif args:
@@ -423,7 +477,7 @@ class InstallerService:
                         container.id, install_dir, entry, desktop_file, path)
         self.db.audit("app.install", prepared.appid, {
             "entry": entry, "desktop": desktop_file,
-            "container": str(container.path), "hit": prepared.hit,
+            "container": str(container.path), "hit": prepared.hit, "plan_id": prepared.plan_id,
         })
 
         if prepared.analysis is not None and prepared.binary_id:

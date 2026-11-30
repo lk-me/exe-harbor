@@ -128,13 +128,22 @@ server_home="${XDG_DATA_HOME:-$HOME/.local/share}/exe-manager/server"
 
 在 Qt 中打开「设置 → 分析后端…」，选择「远程分析」，填入 `http://127.0.0.1:8765` 和服务 Token，点击「应用设置」。打开新的 EXE 时，确认后才发送文件指纹和静态特征。服务断线时，向导提示并完成本地分析，后续保持本地模式。 [HTTP 契约和部署](docs/06-远程服务端设计.md#31-本机自托管)
 
+管理员可发布已获分发授权的 DLL、EXE 或 MSI，也可登记供服务器试装的静默安装器。命令返回的 SHA-256 可在向导中使用。
+
+```bash
+./scripts/exe-manager --home "$server_home" remote-artifact publish ./Runtime.dll
+./scripts/exe-manager --home "$server_home" remote-artifact publish --for-trial ./Setup.exe
+```
+
+在向导中选择「从服务下载依赖…」可按摘要下载制品，下载后仍需确认安装。选择「使用服务端试装并申请放行」可验证已登记的安装器，适用于同一 Wine 环境且无额外安装依赖的静默计划。成功安装后可共享指纹供其他客户端查询。「离线分析」使用内置规则，关闭 ExeHarbor 的远程请求、模型调用和自动 Winetricks 安装。 [自托管说明](docs/06-远程服务端设计.md#31-本机自托管)
+
 ## 路线图
 
 | 阶段 | 范围 |
 | --- | --- |
 | P0 | 打通双击安装、REA 与本地 AI、首次试装、指纹复用和启动 |
 | P1 | 应用管理、卸载、用户自定义依赖、API Key 更换、审计与日志导出 |
-| P2 | 远程特征分析与 Qt 切换已实测。跨机器指纹查询、远程试装放行和依赖制品下发待实现 |
+| P2 | 单租户自托管，覆盖特征分析、共享指纹、隔离静默试装与放行、制品下发和 Qt 离线切换 |
 | P3 | 增加 deb 打包、快照裁剪与诊断 |
 
 ## 项目文档

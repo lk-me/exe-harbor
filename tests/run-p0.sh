@@ -9,9 +9,10 @@ run_management=false
 run_dependencies=false
 run_key_rotation=false
 run_remote_analysis=false
+run_remote_install=false
 while [[ ${1:-} == --wine || ${1:-} == --gui || ${1:-} == --analysis ||
          ${1:-} == --management || ${1:-} == --dependencies || ${1:-} == --key-rotation ||
-         ${1:-} == --remote-analysis ]]; do
+         ${1:-} == --remote-analysis || ${1:-} == --remote-install ]]; do
     case $1 in
         --wine) run_wine=true ;;
         --gui) run_gui=true ;;
@@ -20,6 +21,7 @@ while [[ ${1:-} == --wine || ${1:-} == --gui || ${1:-} == --analysis ||
         --dependencies) run_dependencies=true ;;
         --key-rotation) run_key_rotation=true ;;
         --remote-analysis) run_remote_analysis=true ;;
+        --remote-install) run_remote_install=true ;;
     esac
     shift
 done
@@ -82,6 +84,9 @@ if $run_key_rotation; then
 fi
 if $run_remote_analysis; then
     bash "$project_dir/tests/run-desktop-session.sh" "$run_dir" remote_analysis
+fi
+if $run_remote_install; then
+    bash "$project_dir/tests/run-desktop-session.sh" "$run_dir" remote_install
 fi
 if $run_wine || $run_gui; then
     Xvfb -displayfd 3 -screen 0 1024x768x24 -nolisten tcp -ac \

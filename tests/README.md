@@ -13,6 +13,7 @@
 ./tests/run-p0.sh --dependencies
 ./tests/run-p0.sh --key-rotation
 ./tests/run-p0.sh --remote-analysis
+./tests/run-p0.sh --remote-install
 ```
 
 默认运行 CMake、安装、Python 回归及 CTest。 `--gui` 额外使用 Xvfb 和 xdotool 验证首次 Key 校验与重启。 `--wine` 额外用 Xvfb、Wine（含 32 位支持）、MinGW-w64 i686 编译器和 NSIS 验证同配置缓存复用以及 Windows 10 切换到 Windows 7 后的重新试装。 `--analysis` 使用 MinGW-w64 x86_64 样例验证组件部署回滚与发现、回环 Ollama 请求、建议过滤和降级。该选项使用模拟组件和协议服务。选项可合并使用，也可在末尾追加 CMake 参数。
@@ -38,6 +39,8 @@
 ### P2 自托管远程分析
 
 `--remote-analysis` 在私有桌面会话启动 CMake 部署的服务和 Qt 客户端。服务使用独立凭证目录和系统分配的回环端口。测试直接验证 HTTP 契约、鉴权和特征校验，再操作 Qt 设置和安装向导。停止服务后，用 Wine 安装已确认的计划，并用新 EXE 验证向导回退及重启后的本地模式。需要 Bubblewrap、Xvfb、Openbox、xdotool、Python GObject、AT-SPI 2、Wine 及 MinGW-w64 i686 编译器。
+
+`--remote-install` 另外需要 NSIS 和 prlimit。使用两个客户端资料目录和一个自托管服务，验证管理员登记的安装器在私有 Wine 中试装、令牌校验及单次消费、Qt 共享和命中指纹、制品续传和实际安装、Qt 离线切换。测试会话支持创建无网络的 Bubblewrap 命名空间。
 
 ## 真实分析组件联调
 

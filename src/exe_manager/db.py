@@ -459,6 +459,13 @@ class Database:
                  result, _now()),
             )
 
+    def installed_plan_id(self, appid: str) -> Optional[int]:
+        row = self.conn.execute(
+            "SELECT detail_json FROM audit WHERE action='app.install' AND target=? AND result='ok' "
+            "ORDER BY id DESC LIMIT 1", (appid,),
+        ).fetchone()
+        return json.loads(row[0]).get("plan_id") if row else None
+
     def set_setting(self, key: str, value: str) -> None:
         with self.conn:
             self.conn.execute(

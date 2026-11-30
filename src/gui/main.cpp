@@ -291,7 +291,7 @@ public:
         auto *layout = new QVBoxLayout(this);
         provider = new QComboBox(this);
         provider->setAccessibleName(QStringLiteral("后端类型"));
-        provider->addItems({QStringLiteral("本地分析"), QStringLiteral("远程分析")});
+        provider->addItems({QStringLiteral("本地分析"), QStringLiteral("远程分析"), QStringLiteral("离线分析")});
         layout->addWidget(provider);
         auto *urlLabel = new QLabel(QStringLiteral("服务根地址"), this);
         url = new QLineEdit(this);
@@ -345,8 +345,8 @@ private:
 
     void apply()
     {
-        if (provider->currentIndex() == 0) {
-            request(QStringLiteral("set-local"));
+        if (provider->currentIndex() != 1) {
+            request(provider->currentIndex() == 2 ? QStringLiteral("set-offline") : QStringLiteral("set-local"));
             return;
         }
         const QJsonObject values{{QStringLiteral("url"), url->text().trimmed()},
@@ -365,7 +365,8 @@ private:
             busy = false;
             const QJsonObject data = result.json().object();
             const QString mode = value(data, "provider");
-            if (!result.error.isEmpty() || (mode != QStringLiteral("local") && mode != QStringLiteral("remote"))) {
+            if (!result.error.isEmpty() || (mode != QStringLiteral("local") && mode != QStringLiteral("remote")
+                                           && mode != QStringLiteral("offline"))) {
                 status->setText(result.error.isEmpty() ? QStringLiteral("分析设置响应无效。") : result.error);
                 updateActions();
                 if (operation == QStringLiteral("set-remote")) {
@@ -374,11 +375,10 @@ private:
                 }
                 return;
             }
-            provider->setCurrentIndex(mode == QStringLiteral("remote") ? 1 : 0);
+            provider->setCurrentIndex(mode == QStringLiteral("remote") ? 1 : mode == QStringLiteral("offline") ? 2 : 0);
             url->setText(value(data, "url"));
             token->clear();
-            status->setText(provider->currentIndex() == 1 ? QStringLiteral("当前使用远程分析。")
-                                                         : QStringLiteral("当前使用本地分析。"));
+            status->setText(QStringLiteral("当前使用%1。").arg(provider->currentText()));
             updateActions();
             if (operation == QStringLiteral("status"))
                 provider->setFocus();
@@ -416,9 +416,12 @@ public:
         localLayout->setContentsMargins(0, 0, 0, 0);
         auto *localButtons = new QHBoxLayout;
         addLocal = new QPushButton(QStringLiteral("添加本地依赖…"), this);
+        addRemote = new QPushButton(QStringLiteral("从服务下载依赖…"), this);
+        addRemote->hide();
         editLocal = new QPushButton(QStringLiteral("设置安装参数…"), this);
         removeLocal = new QPushButton(QStringLiteral("移除依赖"), this);
         localButtons->addWidget(addLocal);
+        localButtons->addWidget(addRemote);
         localButtons->addWidget(editLocal);
         localButtons->addWidget(removeLocal);
         localButtons->addStretch();
@@ -435,6 +438,9 @@ public:
         trial = new QCheckBox(QStringLiteral("使用临时 Wine 前缀试装"), this);
         trial->setEnabled(false);
         layout->addWidget(trial);
+        remoteTrial = new QCheckBox(QStringLiteral("使用服务端试装并申请放行"), this);
+        remoteTrial->hide();
+        layout->addWidget(remoteTrial);
         launch = new QCheckBox(QStringLiteral("安装完成后自动启动"), this);
         launch->setChecked(true);
         layout->addWidget(launch);
@@ -443,12 +449,23 @@ public:
         layout->addWidget(buttons);
         connect(buttons, &QDialogButtonBox::rejected, this, &InstallDialog::reject);
         connect(addLocal, &QPushButton::clicked, this, [this] { addLocalFiles(); });
+        connect(addRemote, &QPushButton::clicked, this, [this] { downloadDependency(); });
         connect(editLocal, &QPushButton::clicked, this, [this] { editArguments(); });
         connect(removeLocal, &QPushButton::clicked, this, [this] {
             custom.removeAt(localList->currentRow());
             refreshLocalList();
         });
         connect(localList, &QListWidget::currentRowChanged, this, [this] { updateActions(); });
+        connect(dependencies, &QCheckBox::toggled, this, [this] { updateActions(); });
+        connect(remoteTrial, &QCheckBox::toggled, this, [this](bool checked) {
+            if (checked)
+                trial->setChecked(false);
+            updateActions();
+        });
+        connect(trial, &QCheckBox::clicked, this, [this](bool checked) {
+            if (checked)
+                remoteTrial->setChecked(false);
+        });
         connect(action, &QPushButton::clicked, this, [this] {
             if (prepared.isEmpty())
                 prepare();
@@ -487,6 +504,9 @@ private:
             && !plan.value(QStringLiteral("needs_extraction")).toBool();
         const int row = localList->currentRow();
         addLocal->setEnabled(editable);
+        addRemote->setVisible(prepared.value(QStringLiteral("remote_capabilities")).toArray().contains(
+            QJsonValue(QStringLiteral("artifacts:download"))));
+        addRemote->setEnabled(editable);
         localList->setEnabled(editable);
         removeLocal->setEnabled(editable && row >= 0);
         editLocal->setEnabled(editable && row >= 0
@@ -498,7 +518,19 @@ private:
         trial->setText(trialAvailable && interactive
             ? QStringLiteral("交互运行库将在正式安装时运行，跳过试装")
             : QStringLiteral("使用临时 Wine 前缀试装"));
-        dependencies->setEnabled(!busy);
+        dependencies->setEnabled(!busy && value(prepared, "analysis_provider") != QStringLiteral("offline"));
+        const bool supportsRemoteTrial = prepared.value(QStringLiteral("remote_capabilities")).toArray()
+            .contains(QJsonValue(QStringLiteral("trial:approved-installers")));
+        const QJsonArray detected = plan.value(QStringLiteral("dependencies")).toArray();
+        const bool runsVerbs = dependencies->isChecked()
+            && std::any_of(detected.begin(), detected.end(), [](const QJsonValue &item) {
+                return value(item.toObject(), "source") == QStringLiteral("winetricks");
+            });
+        const bool canRunRemote = supportsRemoteTrial && trialAvailable && custom.isEmpty() && !runsVerbs;
+        if (!canRunRemote)
+            remoteTrial->setChecked(false);
+        remoteTrial->setVisible(supportsRemoteTrial && trialAvailable);
+        remoteTrial->setEnabled(!busy && canRunRemote);
         launch->setEnabled(!busy);
     }
 
@@ -548,8 +580,38 @@ private:
                     result.error.isEmpty() ? QStringLiteral("依赖信息格式无效。") : result.error);
                 return;
             }
+            addDependencies(result.json().array());
+        });
+    }
+
+    void downloadDependency()
+    {
+        bool accepted = false;
+        const QString url = value(prepared, "remote_url");
+        const QString sha = QInputDialog::getText(this, QStringLiteral("下载远程依赖"),
+            QStringLiteral("从 %1 下载。请输入服务器管理员提供的制品 SHA-256。").arg(url),
+            QLineEdit::Normal, {}, &accepted).trimmed().toLower();
+        if (!accepted || sha.isEmpty())
+            return;
+        const QString previousStatus = status->text();
+        setBusy(true, QStringLiteral("正在下载并校验依赖…"));
+        runBackend({QStringLiteral("--json"), QStringLiteral("remote-artifact"), QStringLiteral("download"),
+                    QStringLiteral("--expected-url"), url, QStringLiteral("--"), sha}, this,
+                   [this, previousStatus](const ProcessResult &result) {
+            setBusy(false, previousStatus);
+            if (!result.error.isEmpty() || !result.json().isObject()) {
+                QMessageBox::warning(this, QStringLiteral("无法下载依赖"),
+                    result.error.isEmpty() ? QStringLiteral("依赖信息格式无效。") : result.error);
+                return;
+            }
+            addDependencies(QJsonArray{result.json().object()});
+        });
+    }
+
+    void addDependencies(const QJsonArray &items)
+    {
             QJsonArray pending = custom;
-            for (const QJsonValue &item : result.json().array()) {
+            for (const QJsonValue &item : items) {
                 const QJsonObject entry = item.toObject();
                 const bool dll = value(entry, "kind") == QStringLiteral("dll");
                 const QString arch = value(entry, "arch");
@@ -580,7 +642,6 @@ private:
             const int firstAdded = custom.size();
             custom = pending;
             refreshLocalList(firstAdded);
-        });
     }
 
     void editArguments()
@@ -671,6 +732,8 @@ private:
                 return;
             }
             prepared = response;
+            if (value(prepared, "analysis_provider") == QStringLiteral("offline"))
+                dependencies->setChecked(false);
             if (value(prepared, "hit") == QStringLiteral("installed")) {
                 setBusy(false, QStringLiteral("该文件已安装：") + value(prepared, "name"));
                 details->setPlainText(value(prepared.value(QStringLiteral("app")).toObject(), "entry"));
@@ -678,6 +741,7 @@ private:
                 localPanel->hide();
                 dependencies->hide();
                 trial->hide();
+                remoteTrial->hide();
                 launch->hide();
                 action->setText(QStringLiteral("再次启动"));
                 resize(600, 190);
@@ -705,6 +769,9 @@ private:
             const QString analysisId = value(plan, "analysis_id");
             if (!analysisId.isEmpty())
                 text += QStringLiteral("\n远程分析编号：%1").arg(analysisId);
+            if (plan.contains(QStringLiteral("fingerprint_id")))
+                text += QStringLiteral("\n共享指纹编号：%1").arg(
+                    plan.value(QStringLiteral("fingerprint_id")).toVariant().toLongLong());
             for (const QJsonValue &note : plan.value(QStringLiteral("notes")).toArray())
                 text += QStringLiteral("\n") + note.toString();
             details->setPlainText(text);
@@ -752,6 +819,16 @@ private:
         }
         if (!custom.isEmpty() && !confirmLocalDependencies())
             return;
+        if (remoteTrial->isChecked()) {
+            QMessageBox approval(QMessageBox::Question, QStringLiteral("确认服务端试装"), {},
+                                 QMessageBox::Yes | QMessageBox::No, this);
+            approval.setTextFormat(Qt::PlainText);
+            approval.setText(QStringLiteral("向 %1 发送文件摘要和 Wine 环境，试装管理员已登记的同一安装器？")
+                                 .arg(value(prepared, "remote_url")));
+            approval.setDefaultButton(QMessageBox::No);
+            if (approval.exec() != QMessageBox::Yes)
+                return;
+        }
         QStringList args{QStringLiteral("--json"), QStringLiteral("install"), QStringLiteral("--yes"),
                          QStringLiteral("--expected-sha"), value(prepared, "sha256")};
         const qlonglong planId = prepared.value(QStringLiteral("plan_id")).toVariant().toLongLong();
@@ -766,6 +843,8 @@ private:
             args << QStringLiteral("--no-deps");
         if (trial->isChecked())
             args << QStringLiteral("--preinstall");
+        if (remoteTrial->isChecked())
+            args << QStringLiteral("--remote-trial-url") << value(prepared, "remote_url");
         if (!launch->isChecked())
             args << QStringLiteral("--no-launch");
         if (value(prepared.value(QStringLiteral("plan")).toObject(), "silent_args").isEmpty())
@@ -795,10 +874,41 @@ private:
             }
             for (const QJsonValue &note : installed.value(QStringLiteral("notes")).toArray())
                 message += QStringLiteral("\n") + note.toString();
-            busy = false;
+            showInstalled(message);
+        }, input);
+    }
+
+    void showInstalled(const QString &message)
+    {
+        busy = false;
+        const qlonglong planId = prepared.value(QStringLiteral("plan_id")).toVariant().toLongLong();
+        if (planId <= 0 || !prepared.value(QStringLiteral("remote_capabilities")).toArray().contains(
+                QJsonValue(QStringLiteral("fingerprints:install")))) {
             QMessageBox::information(this, QStringLiteral("完成"), message);
             accept();
-        }, input);
+            return;
+        }
+        QMessageBox complete(QMessageBox::Information, QStringLiteral("完成"), message, QMessageBox::Ok, this);
+        complete.setTextFormat(Qt::PlainText);
+        const QString url = value(prepared, "remote_url");
+        complete.setInformativeText(QStringLiteral("可以向 %1 共享安装指纹、运行环境和依赖摘要。").arg(url));
+        auto *share = complete.addButton(QStringLiteral("共享安装指纹"), QMessageBox::ActionRole);
+        complete.exec();
+        if (complete.clickedButton() != share) {
+            accept();
+            return;
+        }
+        setBusy(true, QStringLiteral("正在共享安装指纹…"));
+        runBackend({QStringLiteral("publish-fingerprint"), QStringLiteral("--reviewed-plan"), QString::number(planId),
+                    QStringLiteral("--expected-url"), url, QStringLiteral("--"), file}, this,
+                   [this](const ProcessResult &result) {
+            busy = false;
+            if (result.error.isEmpty())
+                QMessageBox::information(this, QStringLiteral("已共享"), QStringLiteral("安装指纹已保存到服务。"));
+            else
+                QMessageBox::warning(this, QStringLiteral("共享失败"), result.error);
+            accept();
+        });
     }
 
     const QString file;
@@ -811,10 +921,12 @@ private:
     QWidget *localPanel = nullptr;
     QListWidget *localList = nullptr;
     QPushButton *addLocal = nullptr;
+    QPushButton *addRemote = nullptr;
     QPushButton *editLocal = nullptr;
     QPushButton *removeLocal = nullptr;
     QCheckBox *dependencies = nullptr;
     QCheckBox *trial = nullptr;
+    QCheckBox *remoteTrial = nullptr;
     QCheckBox *launch = nullptr;
     QPushButton *action = nullptr;
 };

@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional
 
-from . import __version__, analyzer, desktop, diagnostics, local_deps, remote_analysis
+from . import __version__, analyzer, desktop, diagnostics, local_deps, remote_analysis, remote_catalog
 from .analysis_setup import SetupError, install as install_analysis
 from .config import Paths
 from .core import ApprovalRequired, InstallError, InstallerService
@@ -49,7 +49,8 @@ def _confirm(prompt: str) -> bool:
 
 def cmd_analyze(args, service: InstallerService) -> int:
     try:
-        result = analyzer.analyze(args.file, use_rea=not args.no_rea)
+        offline = remote_analysis.config(service.paths)["provider"] == "offline"
+        result = analyzer.analyze(args.file, use_rea=not (args.no_rea or offline))
     except Exception as exc:
         print("分析失败: %s" % exc, file=sys.stderr)
         return 1
@@ -73,11 +74,14 @@ def cmd_prepare(args, service: InstallerService) -> int:
         print("分析失败: %s" % exc, file=sys.stderr)
         return 1
     if args.json:
+        settings = remote_analysis.config(service.paths)
         print(json.dumps({
             "sha256": prepared.sha256, "appid": prepared.appid, "name": prepared.name,
             "hit": prepared.hit, "plan": prepared.plan, "app": prepared.installed_app,
             "plan_id": prepared.plan_id, "remote_offer": prepared.remote_offer,
             "analysis_notice": prepared.analysis_notice,
+            "analysis_provider": settings["provider"], "remote_url": settings["url"],
+            "remote_capabilities": settings.get("capabilities", []),
         }, ensure_ascii=False, indent=2))
     elif prepared.installed_app:
         print("已安装: %s (%s)" % (prepared.name, prepared.appid))
@@ -115,6 +119,11 @@ def cmd_install(args, service: InstallerService) -> int:
             print("使用已确认计划时须指定 SHA-256。", file=sys.stderr)
             return 1
         options["reviewed_plan"] = args.reviewed_plan
+    if args.remote_trial_url:
+        if args.reviewed_plan is None or not args.yes:
+            print("远程试装须指定已确认的计划和 --yes。", file=sys.stderr)
+            return 1
+        options["remote_trial_url"] = args.remote_trial_url
     if args.local_dependencies_stdin:
         try:
             limit = 256 * 1024
@@ -356,6 +365,8 @@ def cmd_analysis_provider(args) -> int:
             remote_analysis.switch(paths, "remote", data.get("url"), data.get("token"))
         elif args.action == "set-local":
             remote_analysis.switch(paths, "local")
+        elif args.action == "set-offline":
+            remote_analysis.switch(paths, "offline")
     except remote_analysis.ProviderError as exc:
         print(str(exc), file=sys.stderr)
         return 1
@@ -368,15 +379,44 @@ def cmd_analysis_provider(args) -> int:
     return 0
 
 
-def cmd_serve_analysis(args) -> int:
+def _server_paths(args) -> Paths:
     paths = Paths.default()
     if not args.home:
         root = paths.root / "server"
         paths = Paths(root, root / "cache", root / "config")
+    return paths
+
+
+def cmd_remote_artifact(args) -> int:
+    try:
+        if args.action == "publish":
+            result = remote_catalog.Catalog(_server_paths(args).root).publish(
+                Path(args.target).expanduser(), trial=args.for_trial,
+            )
+        else:
+            result = remote_analysis.artifact_download(Paths.default(), args.target, args.expected_url or "")
+    except (remote_analysis.ProviderError, remote_catalog.CatalogError, DependencyError, OSError, sqlite3.Error) as exc:
+        print("远程制品操作失败。%s" % exc, file=sys.stderr)
+        return 1
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_publish_fingerprint(args, service: InstallerService) -> int:
+    try:
+        result = service.publish_fingerprint(args.file, args.reviewed_plan, args.expected_url)
+    except (remote_analysis.ProviderError, InstallError, OSError) as exc:
+        print("共享安装指纹失败。%s" % exc, file=sys.stderr)
+        return 1
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_serve_analysis(args) -> int:
     try:
         if not 0 <= args.port <= 65535:
             raise ValueError("端口须在 0 至 65535 之间。")
-        remote_analysis.serve(paths, args.port, lambda url: print(
+        remote_analysis.serve(_server_paths(args), args.port, lambda url: print(
             json.dumps({"url": url}) if args.json else "分析服务已监听 " + url, flush=True,
         ))
     except KeyboardInterrupt:
@@ -485,6 +525,7 @@ def build_parser() -> argparse.ArgumentParser:
                          help="无静默参数时也运行安装程序（可能弹出窗口）")
     install.add_argument("--preinstall", action="store_true",
                          help="先做一次性容器预安装并记录 diff")
+    install.add_argument("--remote-trial-url", help="请求该服务试装已登记的安装器")
     install.add_argument("--no-launch", action="store_true", help="安装后不自动启动")
     install.add_argument("--timeout", type=int, default=1800,
                          help="安装程序超时秒数（默认 1800）")
@@ -528,10 +569,21 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("destination", help="ZIP 保存路径")
     export.add_argument("--overwrite", action="store_true", help="覆盖已经存在的文件")
     provider = sub.add_parser("analysis-provider", help="读取或切换分析后端")
-    provider.add_argument("action", choices=("status", "set-local", "set-remote"), nargs="?", default="status",
+    provider.add_argument("action", choices=("status", "set-local", "set-remote", "set-offline"),
+                          nargs="?", default="status",
                           help="set-remote 从标准输入读取包含 url 和 token 的 JSON 对象")
     serve = sub.add_parser("serve-analysis", help="启动回环 IPv4 特征分析服务")
     serve.add_argument("--port", type=int, default=8765, help="监听端口，0 表示自动分配")
+    artifact = sub.add_parser("remote-artifact", help="服务器发布已授权制品，或客户端下载制品")
+    artifact.add_argument("action", choices=("publish", "download"))
+    artifact.add_argument("target", help="发布时为文件路径，下载时为 SHA-256")
+    artifact.add_argument("--expected-url", help="校验下载来源")
+    artifact.add_argument("--for-trial", action="store_true", help="仅登记为服务端试装的安装器")
+    share = sub.add_parser("publish-fingerprint", help="共享已成功安装的指纹和依赖摘要")
+    share.add_argument("file")
+    share.add_argument("--reviewed-plan", type=int, required=True)
+    share.add_argument("--expected-url", required=True)
+    share.set_defaults(func=cmd_publish_fingerprint)
 
     doctor = sub.add_parser("doctor", help="检查 Wine、Winetricks 与 REA 环境")
     doctor.set_defaults(func=cmd_doctor)
@@ -583,6 +635,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return cmd_analysis_provider(args)
     if args.command == "serve-analysis":
         return cmd_serve_analysis(args)
+    if args.command == "remote-artifact":
+        return cmd_remote_artifact(args)
     if args.command == "setup-analysis":
         return cmd_setup_analysis(args)
     if args.command == "inspect-dependencies":

@@ -128,13 +128,22 @@ server_home="${XDG_DATA_HOME:-$HOME/.local/share}/exe-manager/server"
 
 Open **Settings → Analysis backend** in Qt, select **Remote analysis**, then apply `http://127.0.0.1:8765` and the server token. The wizard sends hashes and static features for a new EXE after you confirm. If the service disconnects, the wizard continues with local analysis and keeps local mode for subsequent files. [HTTP contract and deployment](docs/06-远程服务端设计.md#31-本机自托管)
 
+Administrators can publish DLL, EXE, or MSI files they are authorized to distribute and register silent installers for server-side trials. Both commands return the artifact's SHA-256.
+
+```bash
+./scripts/exe-manager --home "$server_home" remote-artifact publish ./Runtime.dll
+./scripts/exe-manager --home "$server_home" remote-artifact publish --for-trial ./Setup.exe
+```
+
+Use **Download dependency from server** in the wizard to fetch an artifact by hash and review it before installation. **Run server trial and request approval** is available for registered silent installers with a matching Wine environment and no additional dependencies to install. After a successful install, you can share its fingerprint with other clients. **Offline analysis** uses built-in rules and disables ExeHarbor’s remote requests, model calls, and automatic Winetricks installation. [Self-hosting details](docs/06-远程服务端设计.md#31-本机自托管)
+
 ## Roadmap
 
 | Milestone | Scope |
 | --- | --- |
 | P0 | Double-click installation, REA and local AI analysis, trial installation, fingerprint reuse, and app launch |
 | P1 | Application management, uninstall, custom dependencies, API key rotation, audit, and log export |
-| P2 | Remote feature analysis and Qt switching tested. Cross-machine fingerprint queries, remote trial approval, and dependency delivery are planned |
+| P2 | Single-tenant self-hosting with feature analysis, shared fingerprints, isolated silent trials and approval, artifact delivery, and Qt offline mode |
 | P3 | deb packaging, snapshot trimming, and diagnostics |
 
 ## Project documentation

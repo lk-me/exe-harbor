@@ -4,13 +4,19 @@ from __future__ import annotations
 
 import hashlib
 import http.client
+import fcntl
 import json
+import os
 import re
+import tempfile
+import time
 import uuid
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import __version__, analyzer, local_ai, security
+from . import __version__, analyzer, local_ai, local_deps, remote_catalog, remote_trial, security
+from .deps import DependencyError
 
 
 CAPABILITY = "analyze:features"
@@ -19,6 +25,8 @@ HEX_256 = re.compile(r"[0-9a-f]{64}")
 IDENTIFIER = re.compile(r"[0-9a-f]{32}")
 TOKEN = re.compile(r"[A-Za-z0-9._~+/-]{1,512}={0,2}")
 FEATURE_LABELS = ("kind", "architecture", "windows_version", "installer", "framework")
+CAPABILITIES = [CAPABILITY, remote_catalog.ARTIFACT_CAPABILITY, remote_catalog.FINGERPRINT_CAPABILITY,
+                remote_trial.CAPABILITY]
 
 
 class ProviderError(RuntimeError):
@@ -84,12 +92,12 @@ def _request(url: str, path: str, token: str = "", data=None, timeout: int = 5) 
 
 
 def switch(paths, provider: str, url: str = "", token: str = "") -> None:
-    if provider == "local":
+    if provider in ("local", "offline"):
         previous = security.analysis_provider(paths)
-        security.save_analysis_provider(paths, {"provider": "local", "url": previous.get("url", "")})
+        security.save_analysis_provider(paths, {"provider": provider, "url": previous.get("url", "")})
         return
     if provider != "remote":
-        raise ProviderError("分析后端只能选择本地或远程。")
+        raise ProviderError("分析后端只能选择本地、远程或离线。")
     url = endpoint(url)
     if not isinstance(token, str) or not TOKEN.fullmatch(token):
         raise ProviderError("请输入有效的远程 API Token。")
@@ -104,11 +112,14 @@ def switch(paths, provider: str, url: str = "", token: str = "") -> None:
     if verified.get("valid") is not True:
         raise ProviderError("远程 API Token 校验失败。")
     security.save_analysis_provider(paths, {"provider": "remote", "url": url, "token": token,
-                                            "retention_seconds": retention})
+                                            "retention_seconds": retention,
+                                            "capabilities": [item for item in CAPABILITIES if item in capabilities]})
 
 
 def config(paths) -> dict:
     stored = security.analysis_provider(paths)
+    if stored.get("provider") == "offline":
+        return {"provider": "offline", "url": stored.get("url", "")}
     if (stored.get("provider") == "remote" and isinstance(stored.get("token"), str)
             and TOKEN.fullmatch(stored["token"])):
         try:
@@ -121,6 +132,150 @@ def config(paths) -> dict:
 
 def cache_source(url: str) -> str:
     return "remote:" + hashlib.sha256(url.encode("ascii")).hexdigest()
+
+
+def fingerprint_request(settings: dict, action: str, data: dict) -> dict:
+    route = "fingerprints/query" if action == "query" else "fingerprints"
+    return _request(settings["url"], route, settings["token"], data)
+
+
+def artifact_download(paths, sha: str, expected_url: str = "") -> dict:
+    settings = config(paths)
+    if settings["provider"] != "remote":
+        raise ProviderError("请先启用远程分析服务。")
+    if expected_url and settings["url"] != expected_url:
+        raise ProviderError("远程服务已切换，请重新确认下载来源。")
+    remote_catalog.require_sha(sha)
+    route = "artifacts/" + sha
+    data = _request(settings["url"], route, settings["token"])
+    name, size = data.get("name"), data.get("size")
+    if (data.get("sha256") != sha or not remote_catalog.safe_name(name)
+            or type(size) is not int or not 0 < size <= remote_catalog.MAX_ARTIFACT_BYTES):
+        raise ProviderError("远程制品元数据无效。")
+    directory = paths.cache / "remote-deps" / sha
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    target = directory / name
+    partial = directory / ".partial"
+    with (directory / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not target.is_symlink() and target.is_file():
+            try:
+                existing = local_deps.inspect(str(target), max_bytes=remote_catalog.MAX_ARTIFACT_BYTES)
+            except DependencyError:
+                pass
+            else:
+                if (existing.sha256 == sha and existing.size == size and existing.kind == data.get("kind")
+                        and existing.arch == data.get("arch")):
+                    return existing.manifest()
+        try:
+            if partial.is_symlink() or (partial.exists() and partial.stat().st_size > size):
+                partial.unlink()
+            offset = partial.stat().st_size if partial.exists() else 0
+            if offset != size:
+                _fetch_artifact(settings, route, partial, offset, size)
+            digest = hashlib.sha256()
+            with partial.open("rb") as stream:
+                for block in iter(lambda: stream.read(64 * 1024), b""):
+                    digest.update(block)
+            if partial.stat().st_size != size or digest.hexdigest() != sha:
+                partial.unlink()
+                raise ProviderError("远程制品 SHA-256 或大小与清单不符。")
+            with tempfile.TemporaryDirectory(prefix="verify-", dir=directory) as staging:
+                staged = Path(staging) / name
+                os.replace(partial, staged)
+                dep = local_deps.inspect(str(staged), max_bytes=remote_catalog.MAX_ARTIFACT_BYTES)
+                if dep.sha256 != sha or dep.kind != data.get("kind") or dep.arch != data.get("arch"):
+                    raise ProviderError("远程制品类型或架构与清单不符。")
+                staged.chmod(0o400)
+                os.replace(staged, target)
+            return local_deps.inspect(str(target), max_bytes=remote_catalog.MAX_ARTIFACT_BYTES).manifest()
+        except (OSError, http.client.HTTPException) as exc:
+            raise ProviderError("未能完成远程制品下载，可重试续传。") from exc
+
+
+def _fetch_artifact(settings, route, partial: Path, offset: int, size: int) -> None:
+    address = urlsplit(settings["url"])
+    transport = http.client.HTTPSConnection if address.scheme == "https" else http.client.HTTPConnection
+    connection = transport(address.hostname, address.port, timeout=12)
+    headers = {"Authorization": "Bearer " + settings["token"]}
+    if offset:
+        headers["Range"] = "bytes=%d-" % offset
+    try:
+        connection.request("GET", "/v1/" + route + "/download", headers=headers)
+        response = connection.getresponse()
+        if (response.status != (206 if offset else 200)
+                or response.getheader("Content-Length") != str(size - offset)
+                or (offset and response.getheader("Content-Range") != "bytes %d-%d/%d" % (offset, size - 1, size))):
+            raise ProviderError("远程制品服务返回无效的下载范围。")
+        with partial.open("ab") as output:
+            remaining = size - offset
+            while remaining:
+                block = response.read(min(64 * 1024, remaining))
+                if not block:
+                    raise OSError("incomplete download")
+                output.write(block)
+                remaining -= len(block)
+    finally:
+        connection.close()
+
+
+def lookup_fingerprint(result, settings: dict, wine: str) -> int:
+    if remote_catalog.FINGERPRINT_CAPABILITY not in settings.get("capabilities", ()) or not wine:
+        return 0
+    report = fingerprint_request(settings, "query", {
+        "sha256": result.sha256, "key_hash": result.key_hash,
+        "environment": {"arch": result.arch if result.arch in ("x86", "x64") else "x64",
+                        "win_version": result.windows_version, "wine": wine},
+    })
+    if report.get("hit") not in ("sha256", "key_hash"):
+        if report.get("hit") == "conflict":
+            result.notes.append("服务存在多个历史计划，继续分析当前文件。")
+        return 0
+    plan = remote_catalog.validated_summary(report.get("plan"))
+    existing = {dep["name"] for dep in result.deps}
+    for name in sorted(set(plan["dependencies"]) - existing):
+        result.deps.append(analyzer.review_dependency(name, "共享安装记录中的依赖，需确认"))
+        result.needs_manual = True
+    if (report["hit"] == "sha256" and plan["installer"] == result.installer
+            and plan["framework"] == result.framework
+            and type(report.get("fingerprint_id")) is int and report["fingerprint_id"] > 0):
+        result.backend = "remote+fingerprint"
+        result.evidence.append("remote:sha256-fingerprint")
+        return report["fingerprint_id"]
+    result.notes.append("已附上服务端历史依赖建议，当前文件仍单独分析。")
+    return 0
+
+
+def approve_trial(settings: dict, spec: dict, digest: str) -> dict:
+    url, token = settings["url"], settings["token"]
+    job = _request(url, "preinstall", token, spec).get("job_id")
+    if not isinstance(job, str) or not IDENTIFIER.fullmatch(job):
+        raise ProviderError("服务端未返回有效试装编号。")
+    deadline = time.monotonic() + 205
+    while time.monotonic() < deadline:
+        status = _request(url, "jobs/" + job, token)
+        if status.get("job_id") != job:
+            raise ProviderError("服务端返回了其他试装任务。")
+        if status.get("status") == "ok":
+            break
+        if status.get("status") not in ("queued", "running"):
+            raise ProviderError("服务端隔离试装未成功。")
+        time.sleep(1)
+    else:
+        raise ProviderError("等待服务端隔离试装超时。")
+    evidence = status.get("report")
+    if (not isinstance(evidence, dict) or evidence.get("status") != "ok"
+            or evidence.get("exit_code") != 0 or evidence.get("risk_flags") != []):
+        raise ProviderError("服务端试装证据需要人工复核。")
+    request = {"job_id": job, "trial": spec, "plan_hash": digest, "verbs": [], "artifacts": []}
+    approval = _request(url, "plans/approve", token, request)
+    issued = approval.get("approval_token")
+    if (approval.get("decision") != "allow" or not isinstance(issued, str) or not HEX_256.fullmatch(issued)):
+        raise ProviderError("服务端未放行当前安装计划。")
+    used = _request(url, "plans/consume", token, dict(request, approval_token=issued))
+    if used.get("consumed") is not True:
+        raise ProviderError("服务端放行已失效，请重新试装。")
+    return {"status": "remote", "job_id": job, "exit_code": 0}
 
 
 def analyze(result: analyzer.AnalysisResult, settings: dict) -> str:
@@ -193,7 +348,17 @@ def _analyze_features(data: dict, paths) -> dict:
 
 
 def serve(paths, port: int, ready) -> None:
-    """Serve trusted local clients or a TLS reverse proxy, with no file uploads."""
+    """Serve authenticated local clients or a TLS reverse proxy."""
+    catalog = remote_catalog.Catalog(paths.root)
+    with (paths.root / "service.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _serve_catalog(paths, port, ready, catalog)
+
+
+def _serve_catalog(paths, port, ready, catalog):
+    trials = remote_trial.Trials(catalog)
+    capabilities = [item for item in CAPABILITIES if item != remote_trial.CAPABILITY or trials.enabled]
+
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
             super().setup()
@@ -202,32 +367,83 @@ def serve(paths, port: int, ready) -> None:
         def log_message(self, _format, *args):
             pass
 
-        def reply(self, status, **result):
+        def reply(self, code, **result):
             data = json.dumps(dict(result, schema_version=1, request_id=uuid.uuid4().hex)).encode("utf-8")
-            self.send_response(status)
+            self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(data)
 
+        def authorized(self):
+            scheme, _, token = self.headers.get("Authorization", "").partition(" ")
+            if scheme == "Bearer" and TOKEN.fullmatch(token) and security.verify_key(paths, token):
+                return True
+            self.reply(401, error="unauthorized")
+            return False
+
         def do_GET(self):
             if self.path == "/v1/health":
-                self.reply(200, version=__version__, capabilities=[CAPABILITY], backend="remote",
+                self.reply(200, version=__version__, capabilities=capabilities, backend="remote",
                            max_feature_bytes=MAX_BODY, feature_retention_seconds=0)
-            else:
+                return
+            artifact = re.fullmatch(r"/v1/artifacts/([0-9a-f]{64})(/download)?", self.path)
+            job = re.fullmatch(r"/v1/jobs/([0-9a-f]{32})", self.path)
+            if artifact is None and job is None:
                 self.reply(404, error="not_found")
+                return
+            if not self.authorized():
+                return
+            try:
+                if job:
+                    self.reply(200, **trials.job(job[1]))
+                    return
+                manifest, path = catalog.artifact(artifact[1])
+                if artifact[2]:
+                    self.send_artifact(manifest, path)
+                else:
+                    self.reply(200, **manifest)
+            except remote_catalog.CatalogError as exc:
+                self.reply(exc.status, error=str(exc))
+
+        def send_artifact(self, manifest, path):
+            size = manifest["size"]
+            offset = 0
+            requested = self.headers.get("Range")
+            if requested is not None:
+                match = re.fullmatch(r"bytes=([0-9]{1,10})-", requested)
+                if not match or int(match[1]) >= size:
+                    raise remote_catalog.CatalogError("invalid_range", 416)
+                offset = int(match[1])
+            with path.open("rb") as source:
+                source.seek(offset)
+                self.send_response(206 if requested else 200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(size - offset))
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Cache-Control", "no-store")
+                if requested:
+                    self.send_header("Content-Range", "bytes %d-%d/%d" % (offset, size - 1, size))
+                self.end_headers()
+                remaining = size - offset
+                while remaining:
+                    block = source.read(min(64 * 1024, remaining))
+                    if not block:
+                        return
+                    self.wfile.write(block)
+                    remaining -= len(block)
+            catalog.record_download(manifest["sha256"])
 
         def do_POST(self):
-            if self.path not in ("/v1/auth/verify", "/v1/analyze"):
+            if self.path not in ("/v1/auth/verify", "/v1/analyze", "/v1/fingerprints", "/v1/fingerprints/query",
+                                 "/v1/preinstall", "/v1/plans/approve", "/v1/plans/consume"):
                 self.reply(404, error="not_found")
                 return
-            scheme, _, token = self.headers.get("Authorization", "").partition(" ")
-            if scheme != "Bearer" or not TOKEN.fullmatch(token) or not security.verify_key(paths, token):
-                self.reply(401, error="unauthorized")
+            if not self.authorized():
                 return
             if self.path == "/v1/auth/verify":
-                self.reply(200, valid=True, backend="remote", capabilities=[CAPABILITY])
+                self.reply(200, valid=True, backend="remote", capabilities=capabilities)
                 return
             length = self.headers.get("Content-Length", "")
             if (len(self.headers.get_all("Content-Length", [])) != 1
@@ -240,13 +456,31 @@ def serve(paths, port: int, ready) -> None:
                 self.reply(413, error="payload_too_large")
                 return
             try:
-                result = _analyze_features(json.loads(self.rfile.read(int(length))), paths)
+                data = json.loads(self.rfile.read(int(length)))
+                if self.path == "/v1/fingerprints":
+                    result = catalog.write_fingerprint(data)
+                elif self.path == "/v1/fingerprints/query":
+                    result = catalog.query_fingerprint(data)
+                elif self.path == "/v1/preinstall":
+                    result = trials.enqueue(data)
+                elif self.path == "/v1/plans/approve":
+                    result = trials.approve(data)
+                elif self.path == "/v1/plans/consume":
+                    result = trials.consume(data)
+                else:
+                    result = _analyze_features(data, paths)
+            except remote_catalog.CatalogError as exc:
+                self.reply(exc.status, error=str(exc))
+                return
             except (ValueError, RecursionError):
                 self.reply(400, error="invalid_features")
                 return
             self.reply(200, **result)
 
     security.ensure_local_key(paths)
-    with HTTPServer(("127.0.0.1", port), Handler) as server:
-        ready("http://127.0.0.1:%d" % server.server_port)
-        server.serve_forever()
+    try:
+        with HTTPServer(("127.0.0.1", port), Handler) as server:
+            ready("http://127.0.0.1:%d" % server.server_port)
+            server.serve_forever()
+    finally:
+        trials.close()
