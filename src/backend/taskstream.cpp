@@ -3,6 +3,7 @@
 #include "lifecycle.h"
 #include "network.h"
 #include "remote.h"
+#include "wineruntime.h"
 
 #include <QFileDevice>
 #include <QFileInfo>
@@ -257,10 +258,14 @@ private:
         const bool canTryX64=plan["arch"]=="x86" && plan["installer"]=="nsis"
             && QSysInfo::currentCpuArchitecture()=="x86_64";
         const auto signatureFor=[&](const QJsonObject &attemptPlan) {
-            return digest(QJsonObject{{"version",3},{"win_version",attemptPlan["win_version"]},
+            QJsonObject environment{{"version",3},{"win_version",attemptPlan["win_version"]},
                 {"arch",attemptPlan["arch"]},{"wine",wine},{"installer",attemptPlan["installer"]},
                 {"args",jsonArray(installerArguments(attemptPlan))},
-                {"dependencies",jsonArray(runtimeVerbs(attemptPlan))},{"window",window}});
+                {"dependencies",jsonArray(runtimeVerbs(attemptPlan))},{"window",window}};
+            const auto runtime=wineRuntimeDirectory();
+            if (!runtime.isEmpty())
+                environment["wine_runtime"]=runtime;
+            return digest(environment);
         };
         const auto findProof=[&](const QString &signature) {
             const auto row=audit->one("SELECT result_json FROM verified_installations WHERE sha256=? AND environment=?",
@@ -308,7 +313,7 @@ private:
             const auto titles=evidence["observed_window_titles"].toArray();
             QJsonArray actions;
             if (attempt<MaxAttempts) {
-                if (reason=="no_program_entry" && canTryX64 && plan["arch"]=="x86")
+                if (reason=="no_program_entry" && canTryX64 && plan["arch"]=="x86" && !wineRuntimeWow64())
                     actions.append("retry_x64");
                 if (reason=="window_title_mismatch" && !titles.isEmpty())
                     actions.append("confirm_window_title");

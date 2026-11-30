@@ -1,0 +1,131 @@
+#include "wineruntime.h"
+
+#include <QDir>
+#include <QFileInfo>
+#include <QStandardPaths>
+
+namespace ExeHarbor {
+namespace {
+
+struct Runtime {
+    QString directory;
+    QString library;
+    bool wow64 = false;
+};
+
+Runtime activeRuntime;
+QString runtimeError;
+
+QString setting(const Paths &paths) { return paths.config + "/wine-runtime.json"; }
+
+Runtime inspectRuntime(const QString &selection)
+{
+    if (selection.isEmpty())
+        return {};
+    const QFileInfo selected(selection);
+    if (!selected.isAbsolute())
+        throw Error(QStringLiteral("请输入 Wine 安装目录或 bin/wine 的绝对路径。"));
+    const auto directory=selected.isFile() && selected.fileName()=="wine"
+        ? QFileInfo(selected.absolutePath()+"/..").canonicalFilePath()
+        : selected.isDir()?selected.canonicalFilePath():QString{};
+    if (directory.isEmpty() || directory=="/")
+        throw Error(QStringLiteral("Wine 安装目录不存在。"));
+    for (const auto *tool : {"wine","wineboot","wineserver"}) {
+        const QFileInfo file(directory+"/bin/"+tool);
+        if (!file.isFile() || !file.isExecutable() || !containedPath(file.canonicalFilePath(),directory))
+            throw Error(QStringLiteral("Wine 安装目录缺少可执行的 bin/%1。").arg(QString::fromLatin1(tool)));
+    }
+    for (const auto *name : {"lib/wine","lib64/wine","lib/x86_64-linux-gnu/wine"}) {
+        const auto library=QString::fromLatin1(name);
+        const auto path=directory+'/'+library;
+        const auto native=QFileInfo(path+"/x86_64-unix").canonicalFilePath();
+        if (!native.isEmpty() && containedPath(native,path) && QFileInfo(path+"/x86_64-unix").isDir()
+                && QFileInfo(path+"/x86_64-windows").isDir()) {
+            const bool wow64=QFileInfo(path+"/i386-windows").isDir() && !QFileInfo(path+"/i386-unix").isDir();
+            return {directory,library,wow64};
+        }
+    }
+    throw Error(QStringLiteral("请选择包含 64 位 Wine 库的完整安装目录。"));
+}
+
+bool legacyPrefix(const QString &prefix)
+{
+    if (prefix.isEmpty() || !activeRuntime.wow64)
+        return false;
+    QFile registry(prefix+"/system.reg");
+    return registry.open(QIODevice::ReadOnly) && registry.peek(1024).split('\n').contains("#arch=win32");
+}
+
+QString detectVersion(const Runtime &runtime)
+{
+    const auto path=runtime.directory.isEmpty()?QStandardPaths::findExecutable("wine"):runtime.directory+"/bin/wine";
+    if (path.isEmpty())
+        throw Error(QStringLiteral("未找到系统 Wine。"));
+    const auto result=command(path,{"--version"},15000);
+    const auto version=QString::fromUtf8(result.output).trimmed();
+    if (result.exitCode!=0 || !version.startsWith("wine-") || version.contains('\n'))
+        throw Error(QStringLiteral("无法运行所选 Wine。%1").arg(result.detail().left(600)));
+    return version;
+}
+
+}
+
+QJsonObject wineRuntimeStatus(const Paths &paths)
+{
+    const auto directory=value(readObject(setting(paths)),"directory");
+    QJsonObject status{{"directory",directory},{"available",false}};
+    try {
+        const auto runtime=inspectRuntime(directory);
+        status["executable"]=directory.isEmpty()?QStandardPaths::findExecutable("wine"):directory+"/bin/wine";
+        status["version"]=detectVersion(runtime);
+        status["wow64"]=runtime.wow64;
+        status["available"]=true;
+    } catch (const Error &error) {
+        status["message"]=QString::fromUtf8(error.what());
+    }
+    return status;
+}
+
+void saveWineRuntime(const Paths &paths, const QString &directory)
+{
+    const auto runtime=inspectRuntime(directory);
+    if (!runtime.directory.isEmpty())
+        detectVersion(runtime);
+    writeFile(setting(paths),compact(QJsonObject{{"directory",runtime.directory}}).toUtf8());
+}
+
+void loadWineRuntime(const Paths &paths)
+{
+    activeRuntime={};
+    runtimeError.clear();
+    try {
+        activeRuntime=inspectRuntime(value(readObject(setting(paths)),"directory"));
+    } catch (const Error &error) {
+        runtimeError=QString::fromUtf8(error.what());
+    }
+}
+
+void loadTrialWineRuntime()
+{
+    if (qEnvironmentVariable("EXEHARBOR_TRIAL_WINE")=="1")
+        activeRuntime=inspectRuntime(QStringLiteral("/opt/exeharbor-wine"));
+}
+
+QString wineRuntimeDirectory(const QString &prefix)
+{
+    if (!runtimeError.isEmpty())
+        throw Error(runtimeError);
+    return legacyPrefix(prefix)?QString{}:activeRuntime.directory;
+}
+
+QString wineRuntimeLibrary() { return activeRuntime.library; }
+
+bool wineRuntimeWow64(const QString &prefix) { return activeRuntime.wow64 && !legacyPrefix(prefix); }
+
+QString wineTool(const QString &name, const QString &prefix)
+{
+    const auto directory=wineRuntimeDirectory(prefix);
+    return directory.isEmpty()?name:directory+"/bin/"+name;
+}
+
+}

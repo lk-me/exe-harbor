@@ -62,6 +62,16 @@ Run the following from the repository root as your desktop user. The script uses
 
 Open ExeHarbor from the app menu or double-click an EXE or MSI in your file manager. On the first launch from the app menu, copy the local key from the dialog, paste it into the field, and verify it. Add `--with-analysis` if the REA and Ghidra prerequisites are available. [Deployment options](scripts/README.md)
 
+### Select a Wine runtime
+
+Open **Settings → Wine Runtime**, enter a complete Wine installation directory or its `bin/wine`, and save to validate the version. Save an empty field to switch back to system Wine. With a WoW64 build, both 32-bit and 64-bit Windows applications use prefixes that support both architectures. Existing native 32-bit prefixes continue to use system Wine.
+
+```bash
+exe-manager wine-runtime set /opt/wine/bin/wine
+exe-manager wine-runtime status
+exe-manager wine-runtime reset
+```
+
 ### Install with the local AI workflow
 
 In the default local mode, double-click an EXE or MSI and choose DeepSeek or a local Ollama model. DeepSeek uses the model provider's API key and asks for permission to send an analysis summary. You can remember the model settings and key for later tasks. Set up REA and Ghidra before the first analysis of an EXE. The app must open the expected window from its final Wine prefix before ExeHarbor reports success and creates a shortcut. Export the AI dialogue from the task window or from Audit and Logs. [Local AI tasks and the message stream](docs/07-本机AI安装任务设计.md)

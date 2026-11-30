@@ -3,6 +3,7 @@
 #include "lifecycle.h"
 #include "remote.h"
 #include "taskstream.h"
+#include "wineruntime.h"
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
@@ -121,7 +122,7 @@ void setupParser(QCommandLineParser &parser)
     parser.addVersionOption();
     parser.addPositionalArgument("command", "analyze, prepare, inspect-dependencies, install, list, run, uninstall, processes, terminate, stop, "
         "open, key, mime, gui, audit, export-logs, setup-analysis, doctor, analysis-provider, serve-analysis, "
-        "remote-artifact, publish-fingerprint, ai-profile, task-stream, export-task");
+        "remote-artifact, publish-fingerprint, ai-profile, wine-runtime, task-stream, export-task");
     parser.addPositionalArgument("arguments",QStringLiteral("命令的文件、应用 ID 或其他位置参数。"),"[arguments...]");
     const QStringList switches{"json","no-rea","offer-remote","no-deps","local-dependencies-stdin",
         "no-run-installer","interactive","preinstall","no-launch","status","exact","purge","all",
@@ -150,6 +151,22 @@ int dispatch(const QCommandLineParser &parser)
     const bool json=parser.isSet("json");
     const auto paths=Paths::fromEnvironment();
     const auto server=parser.isSet("home")?paths:paths.server();
+
+    if (operation=="wine-runtime") {
+        if (target=="set" && args.size()==2)
+            saveWineRuntime(paths,args[1]);
+        else if (target=="reset" && args.size()==1)
+            saveWineRuntime(paths,{});
+        else if (target!="status" || args.size()!=1)
+            throw Error(QStringLiteral("用法为 wine-runtime status、set <路径> 或 reset。"),2);
+        print(wineRuntimeStatus(paths),true);
+        return 0;
+    }
+
+    if (operation=="_trial-worker")
+        loadTrialWineRuntime();
+    else
+        loadWineRuntime(operation=="serve-analysis"?server:paths);
 
     if (operation=="ai-profile") {
         require(1);

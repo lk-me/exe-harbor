@@ -1,5 +1,6 @@
 #include "lifecycle.h"
 #include "remote.h"
+#include "wineruntime.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -95,7 +96,15 @@ QProcessEnvironment wineEnv(const QString &prefix, const QString &arch, bool tra
     auto env = QProcessEnvironment::systemEnvironment();
     env.insert("WINEPREFIX", prefix);
     env.insert("WINEDEBUG", trace ? "-all,+loaddll" : env.value("WINEDEBUG", "-all"));
-    env.insert("WINEARCH",arch=="x86"?QStringLiteral("win32"):QStringLiteral("win64"));
+    env.insert("WINEARCH",arch=="x86" && !wineRuntimeWow64(prefix)?QStringLiteral("win32"):QStringLiteral("win64"));
+    const auto directory=wineRuntimeDirectory(prefix);
+    if (!directory.isEmpty()) {
+        const auto loader=directory+"/bin/wine";
+        env.insert("WINE",loader);
+        env.insert("WINELOADER",loader);
+        env.insert("WINESERVER",directory+"/bin/wineserver");
+        env.remove("WINEDLLPATH");
+    }
     return env;
 }
 
@@ -115,18 +124,18 @@ void initialize(const QString &prefix, const QString &arch, const QString &versi
 {
     makeDirectory(prefix);
     const auto env = wineEnv(prefix, arch);
-    checkedCommand("wineboot", {"--init"}, 600000, env);
-    checkedCommand("wineserver", {"-w"}, 60000, env);
+    checkedCommand(wineTool("wineboot",prefix), {"--init"}, 600000, env);
+    checkedCommand(wineTool("wineserver",prefix), {"-w"}, 60000, env);
     if (!healthy(prefix))
         throw Error(QStringLiteral("Wine 前缀初始化不完整。"));
-    checkedCommand("wine", {"reg","add",R"(HKCU\Software\Wine)","/v","Version","/d",version,"/f"}, 120000, env);
+    checkedCommand(wineTool("wine",prefix), {"reg","add",R"(HKCU\Software\Wine)","/v","Version","/d",version,"/f"}, 120000, env);
     // Wine can flush the initialized prefix and registry after the command exits.
-    checkedCommand("wineserver", {"-w"}, 60000, env);
+    checkedCommand(wineTool("wineserver",prefix), {"-w"}, 60000, env);
 }
 
 bool running(const QString &prefix, const QString &arch)
 {
-    return healthy(prefix) && command("wineserver", {"-w"}, 250, wineEnv(prefix, arch)).timedOut;
+    return healthy(prefix) && command(wineTool("wineserver",prefix), {"-w"}, 250, wineEnv(prefix, arch)).timedOut;
 }
 
 void stop(const QString &prefix, const QString &arch)
@@ -134,9 +143,9 @@ void stop(const QString &prefix, const QString &arch)
     if (!running(prefix, arch))
         return;
     const auto env = wineEnv(prefix, arch);
-    try { checkedCommand("wineserver", {"-k"}, 15000, env); }
+    try { checkedCommand(wineTool("wineserver",prefix), {"-k"}, 15000, env); }
     catch (const Error &) { if (running(prefix, arch)) throw; }
-    checkedCommand("wineserver", {"-w"}, 15000, env);
+    checkedCommand(wineTool("wineserver",prefix), {"-w"}, 15000, env);
 }
 
 void installVerbs(const Paths &paths, const QString &prefix, const QString &arch,
@@ -158,7 +167,7 @@ CommandResult runInstaller(const Paths &paths, const QString &prefix, const QStr
     QStringList commandLine = installer == "msi" ? QStringList{"msiexec","/i",file} : QStringList{file};
     commandLine << args;
     appendLog(paths, "container.log", ("wine " + commandLine.join(' ') + '\n').toUtf8());
-    auto result=command("wine", commandLine, timeout * 1000, wineEnv(prefix, arch, trace));
+    auto result=command(wineTool("wine",prefix), commandLine, timeout * 1000, wineEnv(prefix, arch, trace));
     appendLog(paths,"container.log",QStringLiteral("wine exit=%1 timeout=%2\n").arg(result.exitCode)
         .arg(result.timedOut ? 1 : 0).toUtf8()+result.output.right(4096)+'\n'+result.error.right(4096)+'\n');
     return result;
@@ -284,7 +293,8 @@ bool visibleApplicationWindow(const QString &entry, const QString &title, const 
 QJsonObject observeTrialWindow(const QString &entry, const QString &title, const QProcessEnvironment &env)
 {
     // Windows apps under Wine can expect inherited standard error to be a file or console.
-    QTemporaryFile logFile(env.value("WINEPREFIX")+"/.trial-launch-XXXXXX");
+    const auto prefix=env.value("WINEPREFIX");
+    QTemporaryFile logFile(prefix+"/.trial-launch-XXXXXX");
     if (!logFile.open())
         return {{"reason","launch_unavailable"}};
     QProcess application;
@@ -295,7 +305,7 @@ QJsonObject observeTrialWindow(const QString &entry, const QString &title, const
     application.setStandardInputFile(QProcess::nullDevice());
     application.setStandardOutputFile(QProcess::nullDevice());
     application.setStandardErrorFile(logFile.fileName());
-    application.start("wine",{entry});
+    application.start(wineTool("wine",prefix),{entry});
     if (!application.waitForStarted(5000))
         return {{"reason","launch_unavailable"}};
     QElapsedTimer wait;
@@ -309,7 +319,7 @@ QJsonObject observeTrialWindow(const QString &entry, const QString &title, const
     }
     const bool exited=application.state()==QProcess::NotRunning;
     const int exitCode=application.exitCode();
-    command("wineserver",{"-k"},15000,env);
+    command(wineTool("wineserver",prefix),{"-k"},15000,env);
     if (!application.waitForFinished(2000) && application.state()!=QProcess::NotRunning) {
         application.kill();
         application.waitForFinished(2000);
@@ -343,7 +353,7 @@ void verifyInstalledWindow(const Paths &paths, const QString &entry, const QStri
     const auto env=wineEnv(prefix,arch);
     if (visibleApplicationWindow(entry,title,env,true))
         return;
-    detached(paths,"wine",{entry},"launch.log",env,QFileInfo(entry).absolutePath());
+    detached(paths,wineTool("wine",prefix),{entry},"launch.log",env,QFileInfo(entry).absolutePath());
     QElapsedTimer wait;
     wait.start();
     while (wait.elapsed()<45000) {
@@ -522,7 +532,7 @@ QJsonArray processes(const QString &prefix, const QString &arch)
 {
     if (!running(prefix,arch))
         return {};
-    const auto output = checkedCommand("wine",{R"(C:\windows\system32\tasklist.exe)","/FO","CSV","/NH"},15000,
+    const auto output = checkedCommand(wineTool("wine",prefix),{R"(C:\windows\system32\tasklist.exe)","/FO","CSV","/NH"},15000,
                                        wineEnv(prefix,arch));
     QJsonArray result;
     const QRegularExpression row(QStringLiteral("^\"((?:\"\"|[^\"])*)\",\"?([0-9]+)\"?(?:,|$)"));
@@ -548,7 +558,7 @@ QJsonObject findApp(Database &db, const QString &key, bool exact)
 
 QString wineVersion()
 {
-    const auto version = command("wine",{"--version"},15000);
+    const auto version = command(wineTool("wine"),{"--version"},15000);
     return version.exitCode == 0 ? QString::fromUtf8(version.output).trimmed() : QString{};
 }
 
@@ -606,7 +616,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                 }
             }
         }
-        command("wineserver",{"-k"},15000,env);
+        command(wineTool("wineserver",prefix),{"-k"},15000,env);
         const auto after = snapshot(prefix);
         QStringList added, modified, removed, changed;
         for (auto it=after.cbegin(); it!=after.cend(); ++it) {
@@ -644,7 +654,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         if (!expectedWindow.isEmpty())
             result["reason"]=trialPhase;
     }
-    command("wineserver",{"-k"},15000,env);
+    command(wineTool("wineserver",prefix),{"-k"},15000,env);
     result["duration_ms"] = double(timer.elapsed());
     return result;
 }
@@ -880,6 +890,9 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     if (trial.isEmpty() && options.trial && options.runInstaller && !portable && !args.isEmpty() && !interactiveDependency) {
         QJsonObject environment{{"version",1},{"wine",wine},{"win_version",version},{"arch",arch},
                                 {"verbs",jsonArray(verbs)},{"installer",installer},{"args",jsonArray(args)}};
+        const auto runtime=wineRuntimeDirectory();
+        if (!runtime.isEmpty())
+            environment["wine_runtime"]=runtime;
         if (!custom.isEmpty()) {
             QJsonArray list;
             for (const auto &item : custom) {
@@ -976,7 +989,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             // A sandbox profile and the desktop user's profile have different directory names.
             const auto suffix=value(options.verifiedWindow,"profile_entry");
             if (!suffix.isEmpty()) {
-                const auto profile=command("wine",{"cmd","/d","/c","echo %USERPROFILE%"},10000,wineEnv(prefix,arch));
+                const auto profile=command(wineTool("wine",prefix),{"cmd","/d","/c","echo %USERPROFILE%"},10000,wineEnv(prefix,arch));
                 const auto folder=QString::fromUtf8(profile.output).trimmed().replace('\\','/');
                 const auto user=folder.mid(QStringLiteral("C:/users/").size());
                 if (profile.exitCode!=0 || !folder.startsWith("C:/users/",Qt::CaseInsensitive)
@@ -1004,7 +1017,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         desktop=appShortcut(paths,appid,name);
     } catch (const Error &error) {
         if (!existed && QFileInfo(prefix).isDir() && !QFileInfo(prefix).isSymLink()) {
-            command("wineserver",{"-k"},15000,wineEnv(prefix,arch));
+            command(wineTool("wineserver",prefix),{"-k"},15000,wineEnv(prefix,arch));
             const bool removed = QDir(prefix).removeRecursively();
             if (containerId && removed)
                 db.query("DELETE FROM containers WHERE id=?",{containerId});
@@ -1047,7 +1060,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     bool launched = requiresWindow;
     if (options.launch && !requiresWindow) {
         try {
-            detached(paths,"wine",{entry},"launch.log",wineEnv(prefix,arch));
+            detached(paths,wineTool("wine",prefix),{entry},"launch.log",wineEnv(prefix,arch));
             db.audit("app.launch",entry);
             launched = true;
         } catch (const Error &error) {
@@ -1148,7 +1161,7 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
             const auto program = drivePath(prefix,entry);
             if (!QFileInfo(program).isFile())
                 throw Error(QStringLiteral("程序入口已丢失或无效。"));
-            try { detached(paths,"wine",{program},"launch.log",wineEnv(prefix,arch)); }
+            try { detached(paths,wineTool("wine",prefix),{program},"launch.log",wineEnv(prefix,arch)); }
             catch (const Error &error) {
                 db.audit("app.launch",program,{{"error",QString::fromUtf8(error.what())}},"failed");
                 throw;
@@ -1184,7 +1197,7 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
                     return row["pid"].toInt()==pid && value(row,"name").compare(image,Qt::CaseInsensitive)==0;
                 }))
                 throw Error(QStringLiteral("只能结束所选应用已登记并且仍在运行的程序进程。"));
-            checkedCommand("wine",{R"(C:\windows\system32\taskkill.exe)","/PID",QString::number(pid),"/F"},15000,
+            checkedCommand(wineTool("wine",prefix),{R"(C:\windows\system32\taskkill.exe)","/PID",QString::number(pid),"/F"},15000,
                            wineEnv(prefix,arch));
         } catch (const Error &error) {
             audit.insert("error",QString::fromUtf8(error.what()));
@@ -1315,6 +1328,7 @@ QJsonObject Lifecycle::publishFingerprint(const QString &source, qint64 planId, 
 QJsonObject Lifecycle::doctor() const
 {
     QJsonObject checks{{"wine",wine},{"rea",findRea(paths)},{"display",qEnvironmentVariable("DISPLAY")},
+        {"wine_directory",wineRuntimeDirectory()},{"wine_wow64",wineRuntimeWow64()},
         {"ok",!wine.isEmpty()},{"paths",QJsonObject{{"root",paths.root},{"db",paths.database()},{"containers",paths.containers()}}}};
     const QStorageInfo storage(paths.root);
     checks["disk_free_gb"]=storage.bytesAvailable() / (1024.0*1024.0*1024.0);

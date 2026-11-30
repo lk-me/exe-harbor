@@ -2,6 +2,7 @@
 #include "aiprofile.h"
 #include "lifecycle.h"
 #include "remote.h"
+#include "wineruntime.h"
 
 #include <QFileInfo>
 #include <QScopeGuard>
@@ -36,6 +37,30 @@ class BackendTest : public QObject
 
 private slots:
     void initTestCase() { Q_INIT_RESOURCE(backend); }
+
+    void wineRuntimeUsesConfiguredToolsAndKeepsExistingWin32Prefixes()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto paths=Paths::under(temp.filePath("state"));
+        const auto restore=qScopeGuard([&] { saveWineRuntime(paths,{}); loadWineRuntime(paths); });
+        const auto root=temp.filePath("Wine test runtime");
+        for (const auto *arch : {"i386-windows","x86_64-windows","x86_64-unix"})
+            makeDirectory(root+"/lib/wine/"+arch);
+        for (const auto *name : {"wine","wineboot","wineserver"})
+            writeFile(root+"/bin/"+name,"#!/bin/sh\nprintf 'wine-11.16\\n'\n",
+                      QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner);
+        saveWineRuntime(paths,root+"/bin/wine");
+        QCOMPARE(wineRuntimeStatus(paths)["version"].toString(),QStringLiteral("wine-11.16"));
+        QVERIFY(wineRuntimeStatus(paths)["wow64"].toBool());
+        QVERIFY_EXCEPTION_THROWN(saveWineRuntime(paths,temp.filePath("missing")),Error);
+        loadWineRuntime(paths);
+        QCOMPARE(wineTool("wineboot"),root+"/bin/wineboot");
+        const auto oldPrefix=temp.filePath("old32");
+        writeFile(oldPrefix+"/system.reg","#arch=win32\n");
+        QVERIFY(!wineRuntimeWow64(oldPrefix));
+        QCOMPARE(wineTool("wineserver",oldPrefix),QStringLiteral("wineserver"));
+    }
 
     void savedAiProfileKeepsSecretsOutOfStatus()
     {

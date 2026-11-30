@@ -62,6 +62,16 @@ Wine 前缀为每个应用保存独立的 Windows 文件和配置，进程仍以
 
 部署后可从应用菜单打开 ExeHarbor，或在文件管理器双击 EXE/MSI。从应用菜单首次启动时可复制并校验本机 Key。已有 REA/Ghidra 的部署前置条件时可加 `--with-analysis`。 [部署选项](scripts/README.md)
 
+### 选择 Wine 运行时
+
+打开「设置 → Wine 运行时…」，输入完整 Wine 安装目录或其中的 `bin/wine`，保存时会检查版本。留空后保存可切回系统 Wine。对于 WoW64 构建，32 位和 64 位 Windows 程序都使用支持两种位数的 Wine 前缀。先前创建的纯 32 位前缀继续由系统 Wine 管理。
+
+```bash
+exe-manager wine-runtime set /opt/wine/bin/wine
+exe-manager wine-runtime status
+exe-manager wine-runtime reset
+```
+
 ### 使用本机 AI 安装
 
 默认本地模式下双击 EXE/MSI，选择 DeepSeek 或本机 Ollama。使用 DeepSeek 时输入模型服务的 API Key 并确认发送分析摘要。勾选「记住模型设置和 API Key」后下次可以复用。首次分析 EXE 前请准备 REA/Ghidra。进度、依赖复核、补充目标窗口和正式安装都在同一个对话里。应用从正式 Wine 前缀打开指定窗口后显示成功并创建桌面启动项。当前对话和「工具 → 审计与日志」均可导出 AI 对话。 [本机 AI 与统一消息流](docs/07-本机AI安装任务设计.md)

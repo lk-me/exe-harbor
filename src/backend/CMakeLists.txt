@@ -17,6 +17,8 @@ add_library(exeharbor_backend STATIC
     taskstream.h
     aiprofile.cpp
     aiprofile.h
+    wineruntime.cpp
+    wineruntime.h
     ${backend_resources}
 )
 target_compile_features(exeharbor_backend PUBLIC cxx_std_17)

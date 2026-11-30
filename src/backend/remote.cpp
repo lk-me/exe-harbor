@@ -1,6 +1,7 @@
 #include "remote.h"
 #include "lifecycle.h"
 #include "network.h"
+#include "wineruntime.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -247,10 +248,10 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
     const auto target="/input/"+(!window.isEmpty() && safeFilename(name) ? name : "setup."+kind);
     // RLIMIT_NPROC counts all threads owned by the UID, including its desktop session.
     const QString processLimit=window.isEmpty()?QStringLiteral("--nproc=384"):QStringLiteral("--nproc=1024");
-    const bool local64=!window.isEmpty() && request["environment"].toObject()["arch"]=="x64";
-    const auto workLimit=local64?QStringLiteral("2147483648"):QStringLiteral("1610612736");
+    const bool widePrefix=wineRuntimeWow64() || (!window.isEmpty() && request["environment"].toObject()["arch"]=="x64");
+    const auto workLimit=widePrefix?QStringLiteral("2147483648"):QStringLiteral("1610612736");
     // A multiarch Wine prefix needs more descriptors while populating its 32- and 64-bit system DLLs.
-    const auto descriptors=local64?QStringLiteral("--nofile=1024"):QStringLiteral("--nofile=256");
+    const auto descriptors=widePrefix?QStringLiteral("--nofile=1024"):QStringLiteral("--nofile=256");
     QStringList args{"--cpu=60","--fsize=268435456",descriptors,processLimit,"--",
         "bwrap","--unshare-user","--unshare-pid","--unshare-net","--unshare-ipc","--unshare-uts",
         "--disable-userns","--die-with-parent","--new-session","--clearenv",
@@ -263,8 +264,22 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
         "--ro-bind",path,target,"--setenv","PATH","/usr/bin:/bin","--setenv","HOME","/work/home",
         "--setenv","USER","harbor","--setenv","LOGNAME","harbor",
         "--setenv","XDG_RUNTIME_DIR","/work/run","--setenv","LANG","C.UTF-8",
-        "--setenv","WINEDLLOVERRIDES","mscoree,mshtml,winemenubuilder.exe=",
-        "/opt/exe-manager","_trial-worker","--",target,compact(request),"/opt/harbor-xvfb"};
+        "--setenv","WINEDLLOVERRIDES","mscoree,mshtml,winemenubuilder.exe="};
+    const auto runtime=wineRuntimeDirectory();
+    if (!runtime.isEmpty()) {
+        const QString mount="/opt/exeharbor-wine";
+        for (const auto *tool : {"wine","wineboot","wineserver"}) {
+            const auto relative=QStringLiteral("/bin/")+tool;
+            args << "--ro-bind" << runtime+relative << mount+relative;
+        }
+        const auto library='/'+wineRuntimeLibrary();
+        args << "--ro-bind" << runtime+library << mount+library;
+        const auto shared=runtime+"/share/wine";
+        if (QFileInfo(shared).isDir() && containedPath(QFileInfo(shared).canonicalFilePath(),runtime))
+            args << "--ro-bind" << shared << mount+"/share/wine";
+        args << "--setenv" << "EXEHARBOR_TRIAL_WINE" << "1";
+    }
+    args << "/opt/exe-manager" << "_trial-worker" << "--" << target << compact(request) << "/opt/harbor-xvfb";
     if (!window.isEmpty())
         args << window << compact(jsonArray(verbs));
     const auto result=command("prlimit",args,window.isEmpty()?95000:120000);
@@ -294,7 +309,7 @@ public:
     {
         pool.setMaxThreadCount(1);
         if (!xvfb.isEmpty() && !QStandardPaths::findExecutable("bwrap").isEmpty()
-                && !QStandardPaths::findExecutable("prlimit").isEmpty() && !QStandardPaths::findExecutable("wine").isEmpty())
+                && !QStandardPaths::findExecutable("prlimit").isEmpty() && !wineVersion().isEmpty())
             capabilities.append(TrialCapability);
         db.query("UPDATE jobs SET status='failed' WHERE status IN ('queued','running')");
         if (!listener.listen(QHostAddress::LocalHost,port))

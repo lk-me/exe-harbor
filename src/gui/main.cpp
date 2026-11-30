@@ -282,6 +282,75 @@ private:
     bool busy = false;
 };
 
+class WineRuntimeDialog final : public QDialog
+{
+public:
+    explicit WineRuntimeDialog(QWidget *parent)
+        : QDialog(parent)
+    {
+        setWindowTitle(tr("Wine 运行时"));
+        resize(540, 140);
+        auto *layout = new QVBoxLayout(this);
+        auto *label = new QLabel(tr("Wine 安装目录或 bin/wine"), this);
+        layout->addWidget(label);
+        auto *row = new QHBoxLayout;
+        path = new QLineEdit(this);
+        path->setPlaceholderText(tr("留空使用系统 Wine"));
+        label->setBuddy(path);
+        path->setAccessibleName(label->text());
+        row->addWidget(path);
+        browse = new QPushButton(tr("浏览…"), this);
+        row->addWidget(browse);
+        layout->addLayout(row);
+        status = new QLabel(this);
+        status->setTextFormat(Qt::PlainText);
+        status->setWordWrap(true);
+        layout->addWidget(status);
+        buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Close, this);
+        layout->addWidget(buttons);
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        connect(buttons, &QDialogButtonBox::accepted, this, [this] {
+            const auto chosen=path->text().trimmed();
+            request(chosen.isEmpty()?QStringList{"reset"}:QStringList{"set",chosen});
+        });
+        connect(browse, &QPushButton::clicked, this, [this] {
+            const auto selected=QFileDialog::getOpenFileName(this,tr("选择 Wine 的 bin/wine"),path->text());
+            if (!selected.isEmpty())
+                path->setText(selected);
+        });
+        request({"status"});
+    }
+
+private:
+    void request(const QStringList &arguments)
+    {
+        for (auto *widget : QList<QWidget *>{path,browse,buttons})
+            widget->setEnabled(false);
+        status->setText(tr("正在检查 Wine…"));
+        runBackend(QStringList{"wine-runtime"}+arguments,this,[this](const ProcessResult &result) {
+            for (auto *widget : QList<QWidget *>{path,browse,buttons})
+                widget->setEnabled(true);
+            if (!result.error.isEmpty()) {
+                status->setText(result.error);
+                return;
+            }
+            const auto settings=result.json().object();
+            path->setText(value(settings,"directory"));
+            if (settings["available"]!=true) {
+                status->setText(value(settings,"message"));
+                return;
+            }
+            const auto version=value(settings,"version");
+            status->setText(settings["wow64"]==true?tr("%1 · WoW64").arg(version):version);
+        });
+    }
+
+    QLineEdit *path = nullptr;
+    QLabel *status = nullptr;
+    QDialogButtonBox *buttons = nullptr;
+    QPushButton *browse = nullptr;
+};
+
 class AnalysisProviderDialog final : public QDialog
 {
 public:
@@ -1265,6 +1334,11 @@ public:
             dialog.exec();
         });
         auto *settings = menuBar()->addMenu(QStringLiteral("设置"));
+        wineRuntime = settings->addAction(QStringLiteral("Wine 运行时…"));
+        connect(wineRuntime, &QAction::triggered, this, [this] {
+            WineRuntimeDialog dialog(this);
+            dialog.exec();
+        });
         analysisProvider = settings->addAction(QStringLiteral("分析后端…"));
         connect(analysisProvider, &QAction::triggered, this, [this] {
             AnalysisProviderDialog dialog(this);
@@ -1389,6 +1463,7 @@ private:
         reload->setEnabled(!busy);
         audit->setEnabled(!busy);
         analysisProvider->setEnabled(!busy);
+        wineRuntime->setEnabled(!busy);
         rotateKey->setEnabled(!busy);
     }
 
@@ -1472,6 +1547,7 @@ private:
     QAction *reload = nullptr;
     QAction *audit = nullptr;
     QAction *analysisProvider = nullptr;
+    QAction *wineRuntime = nullptr;
     QAction *rotateKey = nullptr;
     bool busy = false;
 };
