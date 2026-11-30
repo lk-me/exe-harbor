@@ -183,6 +183,101 @@ private:
     QPushButton *verify = nullptr;
 };
 
+class KeyRotationDialog final : public QDialog
+{
+public:
+    explicit KeyRotationDialog(QWidget *parent)
+        : QDialog(parent)
+    {
+        setWindowTitle(QStringLiteral("更换本机 API Key"));
+        resize(440, 160);
+        auto *layout = new QVBoxLayout(this);
+        auto *label = new QLabel(QStringLiteral("当前本机 API Key"), this);
+        oldKey = new QLineEdit(this);
+        oldKey->setEchoMode(QLineEdit::Password);
+        oldKey->setMaxLength(256);
+        label->setBuddy(oldKey);
+        layout->addWidget(label);
+        layout->addWidget(oldKey);
+        status = new QLabel(this);
+        status->setTextFormat(Qt::PlainText);
+        status->setWordWrap(true);
+        layout->addWidget(status);
+        auto *buttons = new QDialogButtonBox(this);
+        closeButton = buttons->addButton(QStringLiteral("关闭"), QDialogButtonBox::RejectRole);
+        copy = buttons->addButton(QStringLiteral("复制新 Key"), QDialogButtonBox::ActionRole);
+        copy->hide();
+        rotate = buttons->addButton(QStringLiteral("校验并更换"), QDialogButtonBox::ActionRole);
+        rotate->setDefault(true);
+        layout->addWidget(buttons);
+        connect(buttons, &QDialogButtonBox::rejected, this, &KeyRotationDialog::reject);
+        connect(oldKey, &QLineEdit::textChanged, this, [this] { updateButtons(); });
+        connect(rotate, &QPushButton::clicked, this, [this, label] { rotateKey(label); });
+        connect(copy, &QPushButton::clicked, this, [this] {
+            QApplication::clipboard()->setText(newKey);
+            status->setText(QStringLiteral("已复制新 Key。"));
+        });
+        updateButtons();
+        oldKey->setFocus();
+    }
+
+    void reject() override
+    {
+        if (!busy)
+            QDialog::reject();
+    }
+
+private:
+    void updateButtons()
+    {
+        oldKey->setEnabled(!busy);
+        closeButton->setEnabled(!busy);
+        rotate->setEnabled(!busy && !oldKey->text().trimmed().isEmpty());
+    }
+
+    void rotateKey(QLabel *label)
+    {
+        if (!rotate->isEnabled())
+            return;
+        const QByteArray input = oldKey->text().trimmed().toUtf8() + '\n';
+        busy = true;
+        status->clear();
+        updateButtons();
+        runBackend({QStringLiteral("--json"), QStringLiteral("key"), QStringLiteral("rotate")},
+                   this, [this, label](const ProcessResult &result) {
+            busy = false;
+            const QJsonObject response = result.json().object();
+            if (result.error.isEmpty() && response.value(QStringLiteral("rotated")).toBool())
+                newKey = value(response, "key");
+            if (newKey.isEmpty()) {
+                status->setText(result.error.isEmpty()
+                    ? QStringLiteral("安装服务未返回新 Key。") : result.error);
+                updateButtons();
+                oldKey->setFocus();
+                oldKey->selectAll();
+                return;
+            }
+            oldKey->clear();
+            updateButtons();
+            label->hide();
+            oldKey->hide();
+            rotate->hide();
+            copy->show();
+            copy->setDefault(true);
+            copy->setFocus();
+            status->setText(QStringLiteral("本机 API Key 已更换。请复制并保存新 Key。"));
+        }, input);
+    }
+
+    QLineEdit *oldKey = nullptr;
+    QLabel *status = nullptr;
+    QPushButton *closeButton = nullptr;
+    QPushButton *rotate = nullptr;
+    QPushButton *copy = nullptr;
+    QString newKey;
+    bool busy = false;
+};
+
 class InstallDialog final : public QDialog
 {
 public:
@@ -761,6 +856,12 @@ public:
         });
         reload = tools->addAction(QStringLiteral("刷新"));
         connect(reload, &QAction::triggered, this, [this] { refresh(); });
+        auto *settings = menuBar()->addMenu(QStringLiteral("设置"));
+        rotateKey = settings->addAction(QStringLiteral("更换本机 API Key…"));
+        connect(rotateKey, &QAction::triggered, this, [this] {
+            KeyRotationDialog dialog(this);
+            dialog.exec();
+        });
         updateActions();
     }
 
@@ -849,6 +950,7 @@ private:
         remove->setEnabled(selected);
         closeAll->setEnabled(!busy);
         reload->setEnabled(!busy);
+        rotateKey->setEnabled(!busy);
     }
 
     void setBusy(bool value, const QString &status = {})
@@ -929,6 +1031,7 @@ private:
     QPushButton *remove = nullptr;
     QAction *closeAll = nullptr;
     QAction *reload = nullptr;
+    QAction *rotateKey = nullptr;
     bool busy = false;
 };
 

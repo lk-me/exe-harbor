@@ -25,7 +25,7 @@ if [[ $1 != --session ]]; then
         tail -n 50 "$session/session.log" >&2
         exit 1
     fi
-    grep -E '^(Management|Local dependencies) passed:' "$session/session.log"
+    grep -E '^(Management|Local dependencies|Key rotation) passed:' "$session/session.log"
     exit 0
 fi
 

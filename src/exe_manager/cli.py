@@ -265,12 +265,24 @@ def cmd_key(args) -> int:
     from . import security
 
     paths = Paths.default()
-    if args.action == "verify":
-        key = sys.stdin.readline(4097).strip()
-        if len(key) > 4096 or not security.verify_desktop_key(paths, key):
+    if args.action in ("verify", "rotate"):
+        line = sys.stdin.readline(4098).rstrip("\n")
+        key = line.strip() if len(line) <= 4096 else ""
+        try:
+            if args.action == "rotate":
+                new_key = security.rotate_local_key(paths, key)
+                valid = new_key is not None
+                result = {"rotated": True, "key": new_key}
+                message = "本机 API Key 已更换。可通过 key show 查看新 Key。"
+            else:
+                valid = security.verify_desktop_key(paths, key)
+                result, message = {"verified": True}, "本机 API Key 已校验。"
+        except OSError:
+            print("无法保存本机 API Key，请检查配置目录。", file=sys.stderr)
+            return 1
+        if not valid:
             print("本机 API Key 校验失败。", file=sys.stderr)
             return 1
-        result, message = {"verified": True}, "本机 API Key 已校验。"
     elif args.action == "init":
         key, created = security.ensure_local_key(paths)
         result = {"key": key, "created": created}
@@ -430,7 +442,7 @@ def build_parser() -> argparse.ArgumentParser:
     ghidra.add_argument("--ghidra-archive", default="", help="使用已下载的 Ghidra 发布包")
 
     key = sub.add_parser("key", help="本机 API Key")
-    key.add_argument("action", choices=("init", "show", "status", "verify"), nargs="?",
+    key.add_argument("action", choices=("init", "show", "status", "verify", "rotate"), nargs="?",
                      default="show")
     key.set_defaults(func=cmd_key)
 

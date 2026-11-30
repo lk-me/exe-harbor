@@ -66,17 +66,34 @@ def ensure_local_key(paths) -> Tuple[str, bool]:
         return str(data["api_key"]), True
 
 
+def _key_matches(expected: object, key: str) -> bool:
+    return bool(isinstance(expected, str) and key
+                and hmac.compare_digest(expected.encode("utf-8"), key.encode("utf-8")))
+
+
 def verify_desktop_key(paths, key: str) -> bool:
     with _credentials_lock(paths):
         data = load_credentials(paths)
-        expected = data.get("api_key")
-        if not isinstance(expected, str) or not key:
-            return False
-        if not hmac.compare_digest(expected.encode("utf-8"), key.encode("utf-8")):
+        if not _key_matches(data.get("api_key"), key):
             return False
         data["desktop_verified"] = True
         _write(paths.credentials, data)
         return True
+
+
+def rotate_local_key(paths, old_key: str) -> Optional[str]:
+    """Replace the current Key only if the supplied Key still matches."""
+    with _credentials_lock(paths):
+        data = load_credentials(paths)
+        if not _key_matches(data.get("api_key"), old_key):
+            return None
+        new_key = secrets.token_urlsafe(32)
+        while new_key == old_key:
+            new_key = secrets.token_urlsafe(32)
+        data["api_key"] = new_key
+        data["rotated_at"] = time.time()
+        _write(paths.credentials, data)
+        return new_key
 
 
 def verify_key(paths, key: Optional[str] = None, base_url: str = "") -> bool:
@@ -96,7 +113,8 @@ def verify_key(paths, key: Optional[str] = None, base_url: str = "") -> bool:
                 return 200 <= response.status < 300
         except Exception:
             return False
-    return hmac.compare_digest(str(data["api_key"]), str(key or data["api_key"]))
+    expected = data["api_key"]
+    return _key_matches(expected, str(expected) if key is None else key)
 
 
 def _secret(paths) -> bytes:
