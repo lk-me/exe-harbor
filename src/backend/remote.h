@@ -13,6 +13,9 @@ QJsonObject authorizeRemoteTrial(const QJsonObject &settings, const QJsonObject 
 QJsonObject publishArtifact(const Paths &paths, const QString &source, bool trial);
 QJsonObject downloadArtifact(const Paths &paths, const QString &sha, const QString &expectedUrl);
 int serve(const Paths &paths, int port, bool json);
-QJsonObject runTrialWorker(const QString &installer, const QJsonObject &spec, const QString &xvfb);
+QJsonObject runTrialWorker(const QString &installer, const QJsonObject &spec, const QString &xvfb,
+                           const QString &expectedWindow = {}, const QStringList &verbs = {});
+QJsonObject runLocalModelTrial(const QString &file, const QJsonObject &plan,
+                               const QString &wine, const QString &expectedWindow);
 
 }

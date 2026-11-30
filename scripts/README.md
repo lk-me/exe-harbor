@@ -2,9 +2,9 @@
 
 在仓库根目录执行 `cmake -S . -B build` 和 `cmake --build build`，再用 `./build/exe-manager --help` 查看原生命令。[`scripts/exe-manager`](exe-manager) 为既有源码树快捷方式提供兼容入口，直接转交给编译后的程序。
 
-[`deploy-debian`](deploy-debian) 为 Debian 13 amd64 提供一键部署。从仓库根目录使用桌面账号执行 `./scripts/deploy-debian`。缺少依赖时，脚本通过 `sudo` 安装 Qt 构建组件、32/64 位 Wine 和桌面集成工具。APT 已有 Winetricks 候选版本时一并安装。程序安装到 `~/.local/bin`，当前用户的 EXE/MSI 默认打开方式会设为 ExeHarbor。脚本会刷新桌面缓存并检查关联结果。
+[`deploy-debian`](deploy-debian) 为 Debian 13 amd64 提供一键部署。从仓库根目录使用桌面账号执行 `./scripts/deploy-debian`。缺少依赖时，脚本通过 `sudo` 安装 Qt 构建组件、32/64 位 Wine、桌面集成和隔离试装工具。APT 已有 Winetricks 候选版本时一并安装。程序安装到 `~/.local/bin`，当前用户的 EXE/MSI 默认打开方式会设为 ExeHarbor。脚本会刷新桌面缓存并检查关联结果。
 
-日常部署默认使用本地规则。现有 Node.js、npm 和 JDK 满足下文要求时，可运行 `./scripts/deploy-debian --with-analysis` 一并部署 REA 和 Ghidra。
+基本部署包含内置分析规则、模型任务入口和隔离试装工具。现有 Node.js、npm 和 JDK 满足下文要求时，可运行 `./scripts/deploy-debian --with-analysis` 一并部署 REA 和 Ghidra。
 
 [`deploy`](deploy) 是包含本机分析组件的部署入口。从仓库根目录执行 `./scripts/deploy "$HOME/.local"`。它将 CMake 构建放在退出即清理的临时目录，先通过 `setup-analysis` 部署并校验组件，再执行 CMake 安装。可在安装前缀之后追加 CMake 配置参数。
 

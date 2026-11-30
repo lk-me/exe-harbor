@@ -237,13 +237,17 @@ QJsonObject approvalRoute(Database &db, const QJsonObject &request, bool consume
     return {{"decision","allow"},{"approval_token",token},{"expires_at",expires}};
 }
 
-QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject &request, const QString &xvfb)
+QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject &request, const QString &xvfb,
+                    const QString &window = {}, const QStringList &verbs = {})
 {
     if (sha256(path)!=value(request,"sha256"))
         throw Error("installer_hash_mismatch");
     const auto host=QCoreApplication::applicationFilePath();
-    const auto target="/input/setup."+kind;
-    const QStringList args{"--cpu=60","--fsize=268435456","--nofile=256","--nproc=384","--",
+    const auto name=QFileInfo(path).fileName();
+    const auto target="/input/"+(!window.isEmpty() && safeFilename(name) ? name : "setup."+kind);
+    // RLIMIT_NPROC counts all threads owned by the UID, including its desktop session.
+    const QString processLimit=window.isEmpty()?QStringLiteral("--nproc=384"):QStringLiteral("--nproc=1024");
+    QStringList args{"--cpu=60","--fsize=268435456","--nofile=256",processLimit,"--",
         "bwrap","--unshare-user","--unshare-pid","--unshare-net","--unshare-ipc","--unshare-uts",
         "--disable-userns","--die-with-parent","--new-session","--clearenv",
         "--ro-bind","/usr","/usr","--symlink","usr/bin","/bin","--symlink","usr/lib","/lib",
@@ -256,8 +260,10 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
         "--setenv","USER","harbor","--setenv","LOGNAME","harbor",
         "--setenv","XDG_RUNTIME_DIR","/work/run","--setenv","LANG","C.UTF-8",
         "--setenv","WINEDLLOVERRIDES","mscoree,mshtml,winemenubuilder.exe=",
-        "/opt/exe-manager","_trial-worker",target,compact(request),"/opt/harbor-xvfb"};
-    const auto result=command("prlimit",args,95000);
+        "/opt/exe-manager","_trial-worker","--",target,compact(request),"/opt/harbor-xvfb"};
+    if (!window.isEmpty())
+        args << window << compact(jsonArray(verbs));
+    const auto result=command("prlimit",args,window.isEmpty()?95000:120000);
     if (result.exitCode!=0) {
         if (!result.detail().isEmpty())
             QTextStream(stderr) << "Isolated trial process: " << result.detail().right(240) << Qt::endl;
@@ -733,7 +739,30 @@ int serve(const Paths &paths, int port, bool json)
     return QCoreApplication::exec();
 }
 
-QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requested, const QString &xvfb)
+QJsonObject runLocalModelTrial(const QString &file, const QJsonObject &plan, const QString &wine,
+                               const QString &expectedWindow)
+{
+    const auto xvfb=QStandardPaths::findExecutable("Xvfb");
+    const auto suffix=QFileInfo(file).suffix().toLower();
+    if (suffix!="exe" && suffix!="msi")
+        throw Error(QStringLiteral("试装文件必须是 EXE 或 MSI。"));
+    if (xvfb.isEmpty() || QStandardPaths::findExecutable("xwininfo").isEmpty()
+            || QStandardPaths::findExecutable("xprop").isEmpty() || QStandardPaths::findExecutable("bwrap").isEmpty()
+            || QStandardPaths::findExecutable("prlimit").isEmpty())
+        throw Error(QStringLiteral("隔离窗口验证需要 Bubblewrap、Xvfb、x11-utils 和 prlimit。"));
+    const auto arch=value(plan,"arch");
+    const QJsonObject request{{"sha256",plan["sha256"]},{"installer",plan["installer"]},
+        {"args",jsonArray(installerArguments(plan))},{"environment",QJsonObject{
+            {"arch",arch=="unknown"?QStringLiteral("x64"):arch},{"win_version",plan["win_version"]},{"wine",wine}}}};
+    try {
+        return sandbox(file,suffix,spec(request),xvfb,expectedWindow,runtimeVerbs(plan));
+    } catch (const Error &error) {
+        throw Error(QStringLiteral("无法运行隔离试装。%1").arg(QString::fromUtf8(error.what())));
+    }
+}
+
+QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requested, const QString &xvfb,
+                           const QString &expectedWindow, const QStringList &verbs)
 {
     const auto trial=spec(requested);
     const auto env=trial["environment"].toObject();
@@ -763,7 +792,10 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
     qputenv("DISPLAY",":"+QByteArray::number(displayNumber));
     analysis["win_version"]=env["win_version"];
     analysis["arch"]=env["arch"];
-    const auto outcome=performTrial(paths,installer,analysis,{},50);
+    const auto allowed=allowedRuntimes();
+    if (std::any_of(verbs.begin(),verbs.end(),[&](const auto &verb) { return !allowed.contains(verb); }))
+        throw Error(QStringLiteral("试装依赖不在支持的运行库范围内。"));
+    const auto outcome=performTrial(paths,installer,analysis,verbs,50,nullptr,{},expectedWindow);
     if (value(outcome,"status")!="ok" && !value(outcome,"log_tail").isEmpty())
         QTextStream(stderr) << value(outcome,"log_tail").right(400) << Qt::endl;
     if (display.state()!=QProcess::NotRunning) {
@@ -790,8 +822,11 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
         }
         diff.insert(it.key(),limited);
     }
-    return {{"status",outcome["status"]},{"exit_code",outcome["exit_code"]},{"duration_ms",outcome["duration_ms"]},
-            {"diff",diff},{"risk_flags",risks}};
+    QJsonObject result{{"status",outcome["status"]},{"exit_code",outcome["exit_code"]},{"duration_ms",outcome["duration_ms"]},
+                      {"diff",diff},{"risk_flags",risks}};
+    if (!expectedWindow.isEmpty())
+        result["window_observed"]=outcome["window_observed"].toBool();
+    return result;
 }
 
 }

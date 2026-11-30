@@ -8,6 +8,7 @@
 ./tests/run-p0.sh
 ./tests/run-p0.sh --gui
 ./tests/run-p0.sh --desktop
+./tests/run-p0.sh --ai-task
 ./tests/run-p0.sh --wine
 ./tests/run-p0.sh --analysis
 ./tests/run-p0.sh --management
@@ -22,6 +23,8 @@
 为 `--wine` 设置 `EXEHARBOR_TEST_ALT_WINE_BIN` 可以额外验收 Wine 版本变化。将其设为包含另一个版本的 `wine`、`wineboot` 和 `wineserver` 的绝对目录。
 
 `--desktop` 使用本地规则回归 Dolphin 双击 EXE、Qt 首次校验、临时试装、正式安装和实际启动。它使用下文桌面驱动和相同的隔离目录，仅省去分析组件的预部署与模型配置。
+
+`--ai-task` 使用模拟 Ollama 策略服务和真实 NSIS、Wine 窗口执行统一任务流。它需要 `--desktop` 的隔离会话工具、`prlimit` 和 `x11-utils`，并检查同一模型对话、Qt 补充输入和正式确认、缓存命中及验证失败。
 
 ### P1 应用管理和卸载
 

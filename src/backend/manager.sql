@@ -57,6 +57,14 @@ CREATE TABLE IF NOT EXISTS preinstalls (
   created_at REAL NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS verified_installations (
+  sha256 TEXT NOT NULL REFERENCES binaries(sha256) ON DELETE CASCADE,
+  environment TEXT NOT NULL,
+  result_json TEXT NOT NULL,
+  created_at REAL NOT NULL,
+  PRIMARY KEY (sha256, environment)
+);
+
 CREATE TABLE IF NOT EXISTS prototypes (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   proto_key TEXT NOT NULL UNIQUE,

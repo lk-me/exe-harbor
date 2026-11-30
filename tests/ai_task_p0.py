@@ -1,0 +1,165 @@
+"""Drive the native task stream with a model protocol fixture and a real Wine installer."""
+
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import select
+import sqlite3
+import subprocess
+import sys
+from threading import Thread
+import time
+
+from desktop_p0 import Atspi, build_fixture, wait_for
+from gui_p0 import desktop, find_window, wait_window
+from management_p1 import press, ui
+
+
+class Model(BaseHTTPRequestHandler):
+    def do_POST(self):
+        assert self.path == "/api/chat"
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        history = request["messages"]
+        message = json.loads(history[-1]["content"])
+        self.server.requests.append((request["model"], history))
+        choice = message["allowed_actions"][0] if request["model"] != "invalid-tool" else "run_command"
+        response = json.dumps({"message": {"content": json.dumps({"action": choice})}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(response)))
+        self.end_headers()
+        self.wfile.write(response)
+
+    def log_message(self, *_):
+        pass
+
+
+@contextmanager
+def task(cli, source, home, model="task-model", title=""):
+    with subprocess.Popen([cli, "--home", home, "task-stream"], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0) as process:
+        events = []
+        job = ""
+        pending = b""
+
+        def request(kind, **payload):
+            message = {"schema_version": 1, "type": kind, "payload": payload}
+            if kind == "start":
+                message["operation"] = "install"
+            else:
+                message["task_id"] = job
+            process.stdin.write(json.dumps(message).encode() + b"\n")
+
+        def until(kind):
+            nonlocal job, pending
+            deadline = time.monotonic() + 140
+            while True:
+                while b"\n" not in pending:
+                    left = deadline - time.monotonic()
+                    assert left > 0 and select.select([process.stdout], [], [], left)[0], events
+                    chunk = os.read(process.stdout.fileno(), 65536)
+                    assert chunk, (events, process.stderr.read().decode(errors="replace"))
+                    pending += chunk
+                line, pending = pending.split(b"\n", 1)
+                event = json.loads(line)
+                if event["type"] == "accepted":
+                    job = event["task_id"]
+                events.append(event)
+                assert event["schema_version"] == 1 and event["seq"] == len(events), event
+                assert not job or event["task_id"] == job, event
+                if event["type"] == kind:
+                    return event["payload"]
+                assert event["type"] != "error", event
+
+        request("start", file=str(source), model={"provider": "ollama", "model": model},
+                ready_window=title, launch=False)
+        try:
+            yield request, until, events, process
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=5)
+
+
+def main(work, deployment):
+    sample = build_fixture(work)
+    title = "ExeHarbor P0 Windows fixture"
+    cli = deployment / "bin/exe-manager"
+    app = deployment / "bin/exeharbor"
+    with desktop(app, str(sample)) as process:
+        wait_window("^AI 安装", process)
+        assert not find_window("^首次启动")
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+    server.requests = []
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    os.environ["EXEHARBOR_OLLAMA_PORT"] = str(server.server_port)
+    home = work / "task-profile"
+    try:
+        with task(cli, sample, work / "invalid-model", "invalid-tool", title) as (_, until, events, process):
+            assert "不可用" in until("error")["message"]
+            assert all(event["type"] != "tool" for event in events)
+            assert process.wait(timeout=5) == 1
+        with task(cli, sample, home) as (send, until, events, process):
+            assert until("input_required")["field"] == "ready_window"
+            send("input", ready_window=title)
+            approval = until("approval_required")
+            trial = next(item["payload"] for item in events if item["type"] == "evidence" and item["stage"] == "trial")
+            assert trial["report"]["window_observed"] and not trial["reused"], trial
+            assert approval["plan"]["installer"] == "nsis"
+            send("cancel")
+            assert until("result")["status"] == "cancelled"
+            assert process.wait(timeout=5) == 0
+        with sqlite3.connect(home / "manager.db") as db:
+            assert db.execute("SELECT count(*) FROM verified_installations").fetchone() == (1,)
+            assert db.execute("SELECT count(*) FROM apps").fetchone() == (0,)
+        first = [history for model, history in server.requests if model == "task-model"]
+        assert [len(history) for history in first] == [2, 4, 6, 8, 10], first
+        for earlier, later in zip(first, first[1:]):
+            assert later[:len(earlier)] == earlier
+        assert all(str(work) not in json.dumps(history) for history in first)
+
+        with task(cli, sample, home, title=title) as (send, until, events, process):
+            until("approval_required")
+            assert any(item["stage"] == "reuse_trial" and item["type"] == "tool" for item in events)
+            send("approve", plan_token="wrong-token")
+            assert "不匹配" in until("error")["message"]
+            assert process.wait(timeout=5) == 1
+
+        os.environ["EXE_MANAGER_HOME"] = str(home)
+        os.environ["EXEHARBOR_OLLAMA_MODEL"] = "task-model"
+        Atspi.init()
+        with desktop(app, str(sample)) as process:
+            window = wait_window("^AI 安装", process)
+            subprocess.run(["xdotool", "windowactivate", "--sync", window, "key", "End"], check=True)
+            press("开始 AI 分析")
+            ui("提交窗口标题", Atspi.Role.PUSH_BUTTON)
+            subprocess.run(["xdotool", "type", "--clearmodifiers", title], check=True)
+            press("提交窗口标题")
+            press("确认正式安装")
+            wait_for("installed Windows window", lambda: find_window("^ExeHarbor P0 Windows fixture$"), timeout=140)
+        with sqlite3.connect(home / "manager.db") as db:
+            [(entry, shortcut)] = db.execute("SELECT entry,desktop_file FROM apps").fetchall()
+            assert Path(entry).is_file() and Path(shortcut).is_file(), (entry, shortcut)
+        subprocess.run([cli, "--home", home, "stop", "--all", "--yes"], check=True, timeout=30)
+
+        other_home = work / "wrong-window"
+        with task(cli, sample, other_home, title="Missing Login Window") as (_, until, events, process):
+            assert "未验证目标窗口" in until("error")["message"]
+            assert not any(event["type"] == "approval_required" for event in events)
+            assert process.wait(timeout=5) == 1
+        with sqlite3.connect(other_home / "manager.db") as db:
+            assert db.execute("SELECT count(*) FROM verified_installations").fetchone() == (0,)
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+    print("AI task passed: Qt model entry and confirmation, one model conversation, rejected tool and token, "
+          "real Wine window, missing window, cancel, cache reuse, installation and launch.")
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]), Path(sys.argv[2]))

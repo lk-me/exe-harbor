@@ -1,6 +1,7 @@
 #include "analysis.h"
 #include "lifecycle.h"
 #include "remote.h"
+#include "taskstream.h"
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
@@ -119,7 +120,7 @@ void setupParser(QCommandLineParser &parser)
     parser.addVersionOption();
     parser.addPositionalArgument("command", "analyze, prepare, inspect-dependencies, install, list, run, uninstall, processes, terminate, stop, "
         "open, key, mime, gui, audit, export-logs, setup-analysis, doctor, analysis-provider, serve-analysis, "
-        "remote-artifact, publish-fingerprint");
+        "remote-artifact, publish-fingerprint, task-stream");
     parser.addPositionalArgument("arguments",QStringLiteral("命令的文件、应用 ID 或其他位置参数。"),"[arguments...]");
     const QStringList switches{"json","no-rea","offer-remote","no-deps","local-dependencies-stdin",
         "no-run-installer","interactive","preinstall","no-launch","status","exact","purge","all",
@@ -149,9 +150,20 @@ int dispatch(const QCommandLineParser &parser)
     const auto paths=Paths::fromEnvironment();
     const auto server=parser.isSet("home")?paths:paths.server();
 
+    if (operation == "task-stream") {
+        require(0);
+        QFile incoming, outgoing;
+        if (!incoming.open(stdin,QIODevice::ReadOnly|QIODevice::Unbuffered)
+                || !outgoing.open(stdout,QIODevice::WriteOnly|QIODevice::Unbuffered))
+            throw Error(QStringLiteral("无法打开任务消息流。"));
+        return runTaskStream(paths,incoming,outgoing);
+    }
+
     if (operation == "_trial-worker") {
-        require(3);
-        print(runTrialWorker(args[0],parseJson(args[1].toUtf8()).toObject(),args[2]),true);
+        if (args.size()!=5)
+            require(3);
+        const auto verbs=args.size()==5?strings(parseJson(args[4].toUtf8()).toArray()):QStringList{};
+        print(runTrialWorker(args[0],parseJson(args[1].toUtf8()).toObject(),args[2],args.value(3),verbs),true);
         return 0;
     }
     if (operation=="key") {

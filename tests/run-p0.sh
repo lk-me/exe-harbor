@@ -11,9 +11,10 @@ run_dependencies=false
 run_key_rotation=false
 run_remote_analysis=false
 run_remote_install=false
+run_ai_task=false
 while [[ ${1:-} == --wine || ${1:-} == --gui || ${1:-} == --desktop || ${1:-} == --analysis ||
          ${1:-} == --management || ${1:-} == --dependencies || ${1:-} == --key-rotation ||
-         ${1:-} == --remote-analysis || ${1:-} == --remote-install ]]; do
+         ${1:-} == --remote-analysis || ${1:-} == --remote-install || ${1:-} == --ai-task ]]; do
     case $1 in
         --wine) run_wine=true ;;
         --gui) run_gui=true ;;
@@ -24,6 +25,7 @@ while [[ ${1:-} == --wine || ${1:-} == --gui || ${1:-} == --desktop || ${1:-} ==
         --key-rotation) run_key_rotation=true ;;
         --remote-analysis) run_remote_analysis=true ;;
         --remote-install) run_remote_install=true ;;
+        --ai-task) run_ai_task=true ;;
     esac
     shift
 done
@@ -110,6 +112,9 @@ if $run_remote_analysis; then
 fi
 if $run_remote_install; then
     bash "$project_dir/tests/run-desktop-session.sh" "$run_dir" remote_install
+fi
+if $run_ai_task; then
+    bash "$project_dir/tests/run-desktop-session.sh" "$run_dir" ai_task
 fi
 if $run_wine || $run_gui; then
     Xvfb -displayfd 3 -screen 0 1024x768x24 -nolisten tcp -ac \

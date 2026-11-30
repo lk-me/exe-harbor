@@ -1,3 +1,5 @@
+#include "aitaskdialog.h"
+
 #include <QAction>
 #include <QApplication>
 #include <QCheckBox>
@@ -1259,6 +1261,30 @@ public:
 
     void installFile(const QString &file)
     {
+        if (qEnvironmentVariable("EXEHARBOR_AI_TASKS") != QStringLiteral("0")) {
+            runBackend({QStringLiteral("--json"),QStringLiteral("analysis-provider"),QStringLiteral("status")},
+                       this,[this,file](const ProcessResult &result) {
+                if (!result.error.isEmpty()) {
+                    QMessageBox::warning(this,QStringLiteral("分析设置读取失败"),result.error);
+                    return;
+                }
+                if (value(result.json().object(),"provider") == QStringLiteral("local")) {
+                    AiTaskDialog dialog(file,backendPath(),this);
+                    dialog.exec();
+                    if (!dialog.useRules()) {
+                        refresh();
+                        return;
+                    }
+                }
+                installWithRules(file);
+            });
+            return;
+        }
+        installWithRules(file);
+    }
+
+    void installWithRules(const QString &file)
+    {
         InstallDialog dialog(file, this);
         dialog.exec();
         refresh();
@@ -1460,6 +1486,12 @@ int main(int argc, char **argv)
     MainWindow window;
     app.setQuitOnLastWindowClosed(false);
     QTimer::singleShot(0, &window, [&] {
+        if (!files.isEmpty() && qEnvironmentVariable("EXEHARBOR_AI_TASKS") != QStringLiteral("0")) {
+            app.setQuitOnLastWindowClosed(true);
+            window.show();
+            window.installFile(QFileInfo(files.first()).absoluteFilePath());
+            return;
+        }
         runBackend({QStringLiteral("--json"), QStringLiteral("key"), QStringLiteral("status")},
                    &window, [&](const ProcessResult &result) {
             const QJsonValue verified = result.json().object().value("verified");

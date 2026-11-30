@@ -11,7 +11,7 @@ struct Analysis {
     QStringList imports;
 };
 
-Analysis analyze(const Paths &paths, const QString &path, bool enriched = true);
+Analysis analyze(const Paths &paths, const QString &path, bool enriched = true, bool useModel = true);
 QString findRea(const Paths &paths);
 QString modelName(const Paths &paths);
 QJsonObject modelSuggestions(const Paths &paths, const QString &model, const QJsonObject &evidence,

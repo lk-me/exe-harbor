@@ -236,6 +236,49 @@ QString findEntry(const QString &prefix, const QString &name, const QMap<QString
     return entry;
 }
 
+bool observeTrialWindow(const QString &entry, const QString &title, const QProcessEnvironment &env)
+{
+    if (entry.isEmpty())
+        return false;
+    QProcess application;
+    application.setProcessEnvironment(env);
+    application.setStandardInputFile(QProcess::nullDevice());
+    application.setStandardOutputFile(QProcess::nullDevice());
+    application.setStandardErrorFile(QProcess::nullDevice());
+    application.start("wine",{entry});
+    if (!application.waitForStarted(5000))
+        return false;
+    const QRegularExpression window(QStringLiteral("^\\s*(0x[0-9a-f]+) \\\"%1\\\"\\s*:")
+        .arg(QRegularExpression::escape(title)),QRegularExpression::MultilineOption);
+    const auto image='"'+QFileInfo(entry).fileName()+'"';
+    QElapsedTimer wait;
+    wait.start();
+    bool observed = false;
+    while (wait.elapsed()<12000 && !observed && application.state()!=QProcess::NotRunning) {
+        const auto tree=command("xwininfo",{"-root","-tree"},1000,env);
+        auto matches=window.globalMatch(QString::fromUtf8(tree.output));
+        while (matches.hasNext()) {
+            const auto id=matches.next().captured(1);
+            const auto properties=command("xprop",{"-id",id,"WM_CLASS"},1000,env);
+            if (properties.exitCode!=0 || !QString::fromUtf8(properties.output).contains(image,Qt::CaseInsensitive))
+                continue;
+            const auto details=command("xwininfo",{"-id",id,"-stats"},1000,env);
+            if (details.output.contains("Map State: IsViewable")) {
+                observed=true;
+                break;
+            }
+        }
+        if (!observed)
+            application.waitForFinished(200);
+    }
+    command("wineserver",{"-k"},15000,env);
+    if (!application.waitForFinished(2000) && application.state()!=QProcess::NotRunning) {
+        application.kill();
+        application.waitForFinished(2000);
+    }
+    return observed;
+}
+
 QJsonArray reviewDependencies(const QJsonArray &items, const QString &arch)
 {
     if (items.size() > 32)
@@ -434,7 +477,8 @@ QString wineVersion()
 }
 
 QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObject &plan,
-                         const QStringList &verbs, int timeout, Database *db, const QJsonArray &custom)
+                         const QStringList &verbs, int timeout, Database *db, const QJsonArray &custom,
+                         const QString &expectedWindow)
 {
     makeDirectory(paths.cache + "/preinstall");
     QTemporaryDir workspace(paths.cache + "/preinstall/trial-XXXXXX");
@@ -462,6 +506,8 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
             if (!entry.isEmpty())
                 applyDependencies(*db,paths,prefix,plan,custom,"trial",timeout,entry);
         }
+        if (execution.exitCode==0 && !expectedWindow.isEmpty())
+            result["window_observed"]=observeTrialWindow(findEntry(prefix,value(plan,"name"),&before),expectedWindow,env);
         command("wineserver",{"-k"},15000,env);
         const auto after = snapshot(prefix);
         QStringList added, modified, removed, changed;
@@ -519,7 +565,7 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
     const auto settings = provider(paths);
     const auto mode = value(settings, "provider");
     const auto url = value(settings, "url");
-    const bool approved = mode == "remote" && url == options.remoteUrl;
+    const bool approved = !options.modelOperated && mode == "remote" && url == options.remoteUrl;
     const auto decorate = [&](QJsonObject response) {
         const auto current = provider(paths);
         response.insert("sha256",hash);
@@ -555,8 +601,8 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
             throw Error(QStringLiteral("已确认的安装计划不再可用，请重新打开向导。"));
         return prepared(cachedPlan(stored,path),"sha256",options.reviewedPlan);
     }
-    if (id && mode != "offline") {
-        if (mode == "remote" && (options.offerRemote || approved)) {
+    if (id && (options.modelOperated || mode != "offline")) {
+        if (!options.modelOperated && mode == "remote" && (options.offerRemote || approved)) {
             const auto stored = db.one("SELECT * FROM plans WHERE binary_id=? AND windows_version=? AND source=? "
                                        "ORDER BY id DESC LIMIT 1",{id,version,remoteSource});
             if (!stored.isEmpty())
@@ -568,17 +614,19 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
             const auto plan = cachedPlan(stored,path);
             const bool pe = !value(binary,"pe_machine").isEmpty();
             const bool usesRea = value(plan,"backend").startsWith("rea");
-            if (value(plan,"model") == (pe ? modelName(paths) : QString{})
+            if (value(plan,"model") == (pe && !options.modelOperated ? modelName(paths) : QString{})
                     && usesRea == (pe && !findRea(paths).isEmpty())
                     && (!usesRea || !plan["evidence"].toArray().isEmpty()))
                 return prepared(plan,"sha256",identifier(stored));
         }
     }
+    if (options.cacheOnly)
+        return decorate({{"hit","miss"}});
     if (mode == "remote" && options.offerRemote)
         return decorate({{"hit","remote_offer"},{"remote_offer",QJsonObject{{"url",url},
             {"size",double(QFileInfo(path).size())},{"retention_seconds",settings["retention_seconds"]}}}});
 
-    auto analysis = analyze(paths,path,!approved && mode != "offline");
+    auto analysis = analyze(paths,path,!approved && (options.modelOperated || mode != "offline"),!options.modelOperated);
     QString notice;
     bool usedRemote = false;
     if (approved && value(analysis.plan,"sha256") == hash) {
@@ -673,7 +721,8 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     const auto args = installerArguments(plan);
     const auto prefix = prefixPath(paths,appid,version,arch);
     const auto custom = reviewDependencies(options.custom,arch);
-    const auto verbs = options.dependencies && value(provider(paths),"provider") != "offline" ? runtimeVerbs(plan) : QStringList{};
+    const auto verbs = options.dependencies && (options.reviewed.modelOperated || value(provider(paths),"provider") != "offline")
+        ? runtimeVerbs(plan) : QStringList{};
     const bool portable = value(plan,"kind")=="executable" && (installer=="none" || installer=="pyinstaller");
     if (!portable && options.runInstaller && args.isEmpty() && !options.interactive)
         throw Error(QStringLiteral("无已知的静默安装参数，请使用交互安装。"));

@@ -217,7 +217,7 @@ QJsonObject reaResult(const QString &binary, const QStringList &args, int timeou
     return {};
 }
 
-void enrich(const Paths &paths, const QString &path, Analysis &result)
+void enrich(const Paths &paths, const QString &path, Analysis &result, bool useModel)
 {
     auto &plan = result.plan;
     auto evidence = plan["evidence"].toArray();
@@ -259,7 +259,7 @@ void enrich(const Paths &paths, const QString &path, Analysis &result)
             }
         }
     }
-    const auto model = modelName(paths);
+    const auto model = useModel ? modelName(paths) : QString{};
     if (!model.isEmpty()) {
         imports.removeDuplicates();
         imports.sort();
@@ -357,7 +357,7 @@ void addHint(QJsonObject &plan, const QString &name, const QString &reason, cons
     plan.insert("needs_manual", true);
 }
 
-Analysis analyze(const Paths &paths, const QString &source, bool enriched)
+Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool useModel)
 {
     const QString path = absolutePath(source);
     const Image image(path);
@@ -528,7 +528,7 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched)
     binary.insert("path", path);
     Analysis result{plan, binary, libraries};
     if (pe && enriched)
-        enrich(paths, path, result);
+        enrich(paths, path, result, useModel);
     return result;
 }
 

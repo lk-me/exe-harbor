@@ -25,7 +25,7 @@ if [[ $1 != --session ]]; then
         tail -n 50 "$session/session.log" >&2
         exit 1
     fi
-    grep -E '^(Desktop|Management|Local dependencies|Key rotation|Remote analysis|Remote install) passed:' "$session/session.log"
+    grep -E '^(Desktop|Management|Local dependencies|Key rotation|Remote analysis|Remote install|AI task) passed:' "$session/session.log"
     exit 0
 fi
 
@@ -38,6 +38,7 @@ export XDG_STATE_HOME="$session/xdg-state" XDG_DESKTOP_DIR="$session/desktop"
 export XDG_RUNTIME_DIR="/run/user/$(id -u)" QT_QPA_PLATFORM=xcb
 export QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 QT_ACCESSIBILITY=1
 export EXE_MANAGER_REA="$session/rea-disabled" LANG=C.UTF-8 LC_ALL=C.UTF-8
+export EXEHARBOR_AI_TASKS=0
 export EXEHARBOR_OLLAMA_MODEL= EXE_MANAGER_WIN_VERSION=win10 EXE_MANAGER_WIN7_X86=0
 export WINEDLLOVERRIDES='mscoree,mshtml,winemenubuilder.exe='
 mkdir -p -- "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME/thumbnails/normal" \
@@ -78,5 +79,8 @@ if [[ $scenario == desktop_mime ]]; then
     exit 0
 elif [[ $scenario == remote_analysis || $scenario == remote_install ]]; then
     phase=p2
+elif [[ $scenario == ai_task ]]; then
+    unset EXEHARBOR_AI_TASKS
+    phase=p0
 fi
 python3 "$project_dir/tests/${scenario}_${phase}.py" "$session" "$root/deployment"

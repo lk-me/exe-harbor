@@ -60,7 +60,11 @@ Run the following from the repository root as your desktop user. The script uses
 ./scripts/deploy-debian
 ```
 
-Open ExeHarbor from the app menu or double-click an EXE or MSI in your file manager. On first launch, copy the local key from the dialog, paste it into the field, and verify it. The default setup uses the built-in analysis rules. Add `--with-analysis` if the REA and Ghidra prerequisites are available. [Deployment options](scripts/README.md)
+Open ExeHarbor from the app menu or double-click an EXE or MSI in your file manager. On the first launch from the app menu, copy the local key from the dialog, paste it into the field, and verify it. Add `--with-analysis` if the REA and Ghidra prerequisites are available. [Deployment options](scripts/README.md)
+
+### Install with the local AI workflow
+
+In the default local mode, double-click an EXE or MSI and choose DeepSeek or a local Ollama model. DeepSeek uses the model provider's API key and asks for permission to send an analysis summary. One dialog displays progress, asks for the expected application window, and lets you approve the verified installation plan. You can also open the rule-based wizard from the same entry point. [Local AI tasks and the message stream](docs/07-本机AI安装任务设计.md)
 
 ### Run from source
 

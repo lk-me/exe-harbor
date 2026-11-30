@@ -9,6 +9,8 @@ struct PrepareOptions {
     QString remoteUrl;
     QString expectedSha;
     qint64 reviewedPlan = 0;
+    bool cacheOnly = false;
+    bool modelOperated = false;
 };
 
 struct InstallOptions {
@@ -44,7 +46,7 @@ private:
 QString wineVersion();
 QJsonObject performTrial(const Paths &paths, const QString &source, const QJsonObject &plan,
                          const QStringList &verbs, int timeout, Database *db = nullptr,
-                         const QJsonArray &custom = {});
+                         const QJsonArray &custom = {}, const QString &expectedWindow = {});
 QString registerMime(const Paths &paths, const QString &gui);
 QJsonArray readAudit(const Paths &paths, int limit);
 void exportLogs(const Paths &paths, const QString &destination, bool overwrite);
