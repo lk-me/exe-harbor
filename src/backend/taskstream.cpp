@@ -530,14 +530,19 @@ private:
                     titles.append(title);
             }
             const auto missing=evidence["missing_dlls"].toArray();
-            const auto hints=reason=="missing_font_family"?QStringList{"corefonts"}:runtimeHints(strings(missing));
+            auto hints=runtimeHints(strings(missing));
+            if (reason=="missing_font_family") {
+                hints=strings(evidence["font_runtime_hints"].toArray());
+                if (hints.isEmpty())
+                    hints.append("corefonts");
+            }
             const auto detail=value(evidence,"detail");
             const auto current=runtimeVerbs(plan);
             QStringList offlineRepairs;
             if ((reason=="missing_runtime" || reason=="missing_font_family") && attempt<MaxAttempts && !hints.isEmpty()) {
                 const auto cache=winetricksCache();
                 for (const auto &verb : hints) {
-                    const QFileInfo folder(cache+'/'+verb);
+                    const QFileInfo folder(cache+'/'+runtimeCacheSubdirectory(verb));
                     if (!cache.isEmpty() && !current.contains(verb) && !folder.isSymLink() && folder.isDir()
                             && !QDir(folder.filePath()).entryList(QDir::Files|QDir::Readable|QDir::NoSymLinks).isEmpty())
                         offlineRepairs.append(verb);

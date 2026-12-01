@@ -21,6 +21,8 @@ QJsonObject modelSuggestions(const Paths &paths, const QString &model, const QJs
                              int timeoutMs = 45000);
 QSet<QString> allowedRuntimes();
 QStringList runtimeHints(const QStringList &imports);
+QStringList fontRuntimeHints(const QString &path);
+QString runtimeCacheSubdirectory(const QString &verb);
 QStringList runtimeVerbs(const QJsonObject &plan);
 void addRuntimeRepairs(QJsonObject &plan, const QStringList &verbs);
 QStringList installerArguments(const QJsonObject &plan);

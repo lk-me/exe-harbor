@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <tlhelp32.h>
 #include <uiautomationclient.h>
 #include <oleauto.h>
 
@@ -10,6 +11,7 @@
 #include <iterator>
 #include <set>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -330,15 +332,20 @@ BOOL CALLBACK wizardControl(HWND window,LPARAM argument)
     const bool enabled=IsWindowEnabled(window);
     if (enabled && ((!_wcsicmp(name,L"Edit") && !(style&ES_READONLY))
                  || !_wcsicmp(name,L"ComboBox") || !_wcsicmp(name,L"ListBox")
-                 || !_wcsicmp(name,L"SysTreeView32")))
+                 || !_wcsicmp(name,L"SysTreeView32") || !_wcsicmp(name,L"ThunderRT6TextBox")
+                 || !_wcsicmp(name,L"ThunderRT6ComboBox") || !_wcsicmp(name,L"ThunderRT6ListBox")))
         page.manual=true;
-    if (!_wcsicmp(name,L"Static") || !_wcsicmp(name,L"TNewStaticText")) {
+    if (!_wcsicmp(name,L"Static") || !_wcsicmp(name,L"TNewStaticText") || !_wcsicmp(name,L"ThunderRT6Label")) {
         const auto label=labelText(window);
         page.contents+=L'\n'+label;
         page.manual|=contains(label,{L"license agreement",L"terms and conditions",L"accept the terms",
                                      L"许可协议",L"许可证协议",L"使用条款",L"同意协议"});
     }
-    if (_wcsicmp(name,L"Button") && _wcsicmp(name,L"TNewButton"))
+    if (!_wcsicmp(name,L"ThunderRT6CheckBox") || !_wcsicmp(name,L"ThunderRT6OptionButton")) {
+        page.manual|=enabled;
+        return TRUE;
+    }
+    if (_wcsicmp(name,L"Button") && _wcsicmp(name,L"TNewButton") && _wcsicmp(name,L"ThunderRT6CommandButton"))
         return TRUE;
     const auto label=buttonLabel(labelText(window));
     page.contents+=L'\n'+label;
@@ -363,18 +370,44 @@ BOOL CALLBACK wizardControl(HWND window,LPARAM argument)
 }
 
 struct InstallerWindows {
-    DWORD pid;
+    const std::set<DWORD> &processes;
     HWND window = nullptr;
+    DWORD owner = 0;
     unsigned count = 0;
 };
+
+std::set<DWORD> installerProcesses(DWORD root)
+{
+    std::set<DWORD> tree{root};
+    const HANDLE snapshot=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
+    if (snapshot==INVALID_HANDLE_VALUE)
+        return tree;
+    PROCESSENTRY32W entry{};
+    entry.dwSize=sizeof(entry);
+    std::vector<std::pair<DWORD,DWORD>> parents;
+    for (BOOL more=Process32FirstW(snapshot,&entry);more;more=Process32NextW(snapshot,&entry))
+        parents.emplace_back(entry.th32ProcessID,entry.th32ParentProcessID);
+    CloseHandle(snapshot);
+    size_t previous;
+    do {
+        previous=tree.size();
+        for (const auto &[process,parent] : parents)
+            if (tree.count(parent))
+                tree.insert(process);
+    } while (tree.size()!=previous);
+    return tree;
+}
 
 BOOL CALLBACK installerWindow(HWND window,LPARAM argument)
 {
     auto &windows=*reinterpret_cast<InstallerWindows *>(argument);
     DWORD pid=0;
     GetWindowThreadProcessId(window,&pid);
-    if (pid==windows.pid && IsWindowVisible(window) && !IsIconic(window)) {
+    RECT bounds{};
+    if (windows.processes.count(pid) && IsWindowVisible(window) && !IsIconic(window)
+            && GetWindowRect(window,&bounds) && bounds.right-bounds.left>=64 && bounds.bottom-bounds.top>=40) {
         windows.window=window;
+        windows.owner=pid;
         ++windows.count;
     }
     return windows.count<2;
@@ -411,7 +444,8 @@ int driveInstaller(const std::wstring &file,bool msi)
     unsigned actions=0;
     bool paused=false;
     while (WaitForSingleObject(process.hProcess,300)==WAIT_TIMEOUT) {
-        InstallerWindows windows{process.dwProcessId};
+        const auto processes=installerProcesses(process.dwProcessId);
+        InstallerWindows windows{processes};
         EnumWindows(installerWindow,reinterpret_cast<LPARAM>(&windows));
         if (windows.count!=1 || !IsWindowEnabled(windows.window)) {
             previous=nullptr;
@@ -419,24 +453,26 @@ int driveInstaller(const std::wstring &file,bool msi)
         }
         wchar_t name[64]{};
         GetClassNameW(windows.window,name,64);
+        const auto title=text(windows.window);
+        const bool legacyWizard=!_wcsicmp(name,L"ThunderRT6FormDC") && contains(title,{L"install",L"setup",L"安装"});
         if (_wcsicmp(name,L"#32770") && _wcsicmp(name,L"TWizardForm")
-                && _wcsicmp(name,L"MsiDialogCloseClass") && _wcsicmp(name,L"MsiDialogNoCloseClass")) {
+                && _wcsicmp(name,L"MsiDialogCloseClass") && _wcsicmp(name,L"MsiDialogNoCloseClass") && !legacyWizard) {
             previous=nullptr;
             continue;
         }
         WizardPage page;
-        page.contents=text(windows.window);
+        page.contents=title;
         page.manual=contains(page.contents,{L"license agreement",L"许可协议"});
         EnumChildWindows(windows.window,wizardControl,reinterpret_cast<LPARAM>(&page));
-        if (page.manual && !paused)
-            std::puts("wizard paused=manual_input");
+        if (page.manual!=paused)
+            std::puts(page.manual?"wizard paused=manual_input":"wizard resumed");
         paused=page.manual;
         if (!page.manual && page.navigation && page.button && actions<24
                 && page.button==previous && page.contents==lastPage
                 && (page.button!=clicked || page.contents!=clickedPage)) {
             DWORD owner=0;
             GetWindowThreadProcessId(page.button,&owner);
-            if (owner==process.dwProcessId && IsWindowVisible(page.button) && IsWindowEnabled(page.button)) {
+            if (owner==windows.owner && IsWindowVisible(page.button) && IsWindowEnabled(page.button)) {
                 clicked=page.button;
                 clickedPage=page.contents;
                 ++actions;

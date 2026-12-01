@@ -146,6 +146,10 @@ private slots:
         qToLittleEndian<quint32>(0,binary.data()+296);
         writeFile(entry,binary);
         QVERIFY(!isManagedExecutable(entry));
+        binary.append(QByteArrayLiteral("A\0r\0i\0a\0l\0\0\0"));
+        writeFile(entry,binary);
+        QCOMPARE(fontRuntimeHints(entry),QStringList{"arial"});
+        QCOMPARE(runtimeCacheSubdirectory("arial"),QStringLiteral("corefonts"));
     }
 
     void consoleVerificationNeedsAnExecutableAndSuccessfulUsageOutput()

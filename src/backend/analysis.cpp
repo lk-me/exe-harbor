@@ -41,6 +41,18 @@ const RuntimeRule Rules[] = {
     {{"msxml3.dll","msxml6.dll"}, "msxml6", "MSXML"},
 };
 
+struct FontRule {
+    const char *family;
+    const char *verb;
+    const char *cache;
+};
+
+constexpr FontRule FontRules[] = {
+    {"arial","arial","corefonts"}, {"courier new","courier","corefonts"},
+    {"times new roman","times","corefonts"}, {"trebuchet ms","trebuchet","corefonts"},
+    {"verdana","verdana","corefonts"}, {"tahoma","tahoma","tahoma"},
+};
+
 class Image
 {
 public:
@@ -326,6 +338,8 @@ QSet<QString> allowedRuntimes()
     QSet<QString> runtimes{"dotnet48","wine-mono","corefonts"};
     for (const auto &rule : Rules)
         runtimes.insert(rule.verb);
+    for (const auto &rule : FontRules)
+        runtimes.insert(rule.verb);
     return runtimes;
 }
 
@@ -336,6 +350,31 @@ QStringList runtimeHints(const QStringList &imports)
         if (std::any_of(rule.imports.begin(), rule.imports.end(), [&](const auto &dll) { return imports.contains(dll); }))
             names.append(rule.verb);
     return names;
+}
+
+QStringList fontRuntimeHints(const QString &path)
+{
+    try {
+        const Image image(path);
+        const auto strings=featureStrings(image);
+        QStringList hints;
+        for (const auto &rule : FontRules) {
+            const QRegularExpression family(QStringLiteral("\\b%1\\b").arg(QString::fromLatin1(rule.family)));
+            if (family.match(strings).hasMatch())
+                hints.append(QString::fromLatin1(rule.verb));
+        }
+        return hints;
+    } catch (const Error &) {
+        return {};
+    }
+}
+
+QString runtimeCacheSubdirectory(const QString &verb)
+{
+    for (const auto &rule : FontRules)
+        if (verb==QLatin1String(rule.verb))
+            return QString::fromLatin1(rule.cache);
+    return verb;
 }
 
 QStringList runtimeVerbs(const QJsonObject &plan)

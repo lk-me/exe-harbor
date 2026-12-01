@@ -224,6 +224,9 @@ CommandResult runInstaller(const Paths &paths, const QString &prefix, const QStr
 
 void failInstaller(const CommandResult &result)
 {
+    if (result.timedOut && result.output.lastIndexOf("wizard paused=manual_input")>
+                           result.output.lastIndexOf("wizard resumed"))
+        throw Error(QStringLiteral("安装向导在时限内仍在等待确认安装选项、协议或输入。"));
     if (result.timedOut)
         throw Error(QStringLiteral("安装程序执行超时。"));
     if (result.exitCode != 0)
@@ -277,7 +280,7 @@ QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const 
     normalizedTarget.remove(separator);
     const bool sevenZip = plan["installer"] == "7zip";
     const QStringList excluded{"unins","uninstall","setup.exe","install.exe","update.exe",
-                               "vc_redist","msiexec","helper.exe","crashpad_handler","crashreporter"};
+                               "vc_redist","msiexec","crashpad_handler","crashreporter"};
     QList<QPair<int,QString>> ranked;
     const auto files = snapshot(prefix);
     for (auto file = files.cbegin(); file != files.cend(); ++file) {
@@ -285,7 +288,8 @@ QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const 
         const auto base = QFileInfo(relative).fileName();
         if (relative.startsWith("drive_c/windows/") || relative.contains("/appdata/local/temp/")
                 || relative.contains("/appdata/roaming/microsoft/installer/")
-                || !base.endsWith(".exe") || base.startsWith("wine") || base == "explorer.exe"
+                || relative.startsWith("drive_c/programdata/package cache/")
+                || !base.endsWith(".exe") || base.startsWith("wine") || base == "explorer.exe" || base=="helper.exe"
                 || (sevenZip && base != "7zfm.exe")
                 || (previous && previous->value(file.key()) == file.value()))
             continue;
@@ -817,6 +821,8 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                     observation["attempted_entry"]=relative;
                     if (isManagedExecutable(entry))
                         observation["entry_managed"]=true;
+                    if (observation["reason"]=="missing_font_family")
+                        observation["font_runtime_hints"]=jsonArray(fontRuntimeHints(entry));
                     attempts.append(QJsonObject{{"entry",relative},{"reason",observation["reason"]},
                         {"window_observed",observation["window_observed"]},{"mode",observation["mode"]}});
                     if (observation["window_observed"]==true || consoleProof(observation)) {
