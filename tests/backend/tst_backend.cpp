@@ -117,6 +117,19 @@ private slots:
         QCOMPARE(inno,(QJsonObject{{"framework_installer_missing",true}}));
         QVERIFY(installerLogEvidence("PrepareToInstall failed: File not found.").isEmpty());
         QCOMPARE(installerExecutionFailure(false,7,inno,{})["reason"],QJsonValue("installer_framework_missing"));
+        const auto burnFramework=installerLogEvidence(
+            "e000: Error 0x80072ee7: Failed to send request\r\n"
+            "e313: Failed to acquire payload: NetFx48Web to working path: C:\\Temp\\NetFx48Web, error: 0x80072ee7.");
+        QCOMPARE(burnFramework["framework_payload"],QJsonValue("NetFx48Web"));
+        QCOMPARE(burnFramework["network_name_unresolved"],QJsonValue(true));
+        QCOMPARE(installerExecutionFailure(false,231,burnFramework,{})["reason"],
+                 QJsonValue("installer_framework_missing"));
+        const auto missingApplication=installerLogEvidence(
+            "e000: Error 0x80072ee7: Failed to send request\r\n"
+            "e313: Failed to acquire payload: App_x64.msi to working path: C:\\Temp\\NetFx48Web, error: 0x80072ee7.");
+        QVERIFY(!missingApplication.contains("framework_installer_missing"));
+        QCOMPARE(installerExecutionFailure(false,231,missingApplication,{})["reason"],
+                 QJsonValue("installer_network_unresolved"));
     }
 
     void runtimeRepairOnlyAddsAllowedDependencies()
