@@ -355,6 +355,25 @@ QStringList runtimeVerbs(const QJsonObject &plan)
     return results;
 }
 
+void addRuntimeRepairs(QJsonObject &plan, const QStringList &verbs)
+{
+    if (verbs.isEmpty())
+        return;
+    auto present=runtimeVerbs(plan);
+    auto dependencies=plan["dependencies"].toArray();
+    const auto allowed=allowedRuntimes();
+    for (const auto &verb : verbs) {
+        if (!allowed.contains(verb))
+            throw Error(QStringLiteral("修复使用的运行库不在白名单内。"));
+        if (present.contains(verb))
+            continue;
+        dependencies.append(dependency(verb,"winetricks","winetricks -q "+verb,
+            QStringLiteral("试装运行时依赖修复"),"runtime",true));
+        present.append(verb);
+    }
+    plan["dependencies"]=dependencies;
+}
+
 void addHint(QJsonObject &plan, const QString &name, const QString &reason, const QString &kind)
 {
     auto deps = plan["dependencies"].toArray();

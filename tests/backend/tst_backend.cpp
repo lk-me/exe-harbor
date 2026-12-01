@@ -109,6 +109,19 @@ private slots:
                                     {"msi_result",1603},{"msi_action_failed",true}}));
     }
 
+    void runtimeRepairOnlyAddsAllowedDependencies()
+    {
+        QJsonObject plan;
+        const auto repairs=runtimeHints(QStringList{"msvbvm60.dll","not-a-runtime.dll"});
+        QCOMPARE(repairs,QStringList{"vb6run"});
+        addRuntimeRepairs(plan,repairs);
+        addRuntimeRepairs(plan,repairs);
+        QCOMPARE(runtimeVerbs(plan),repairs);
+        QCOMPARE(plan["dependencies"].toArray().size(),1);
+        QVERIFY_EXCEPTION_THROWN(addRuntimeRepairs(plan,QStringList{"../../outside"}),Error);
+        QCOMPARE(runtimeVerbs(plan),repairs);
+    }
+
     void consoleVerificationNeedsAnExecutableAndSuccessfulUsageOutput()
     {
         QTemporaryDir temp;

@@ -21,6 +21,7 @@ QJsonObject modelSuggestions(const Paths &paths, const QString &model, const QJs
 QSet<QString> allowedRuntimes();
 QStringList runtimeHints(const QStringList &imports);
 QStringList runtimeVerbs(const QJsonObject &plan);
+void addRuntimeRepairs(QJsonObject &plan, const QStringList &verbs);
 QStringList installerArguments(const QJsonObject &plan);
 QString silentArguments(const QString &installer);
 void addHint(QJsonObject &plan, const QString &name, const QString &reason, const QString &kind = "runtime");

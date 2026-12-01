@@ -269,9 +269,8 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
         "--setenv","XDG_RUNTIME_DIR","/work/run","--setenv","LANG","C.UTF-8",
         "--setenv","WINEDLLOVERRIDES","winemenubuilder.exe="};
     if (!verbs.isEmpty()) {
-        const auto standard=QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)+"/winetricks";
-        const auto packages=QFileInfo(qEnvironmentVariable("EXEHARBOR_RUNTIME_CACHE",standard)).canonicalFilePath();
-        if (!packages.isEmpty() && QFileInfo(packages).isDir() && packages!=QDir::rootPath())
+        const auto packages=winetricksCache();
+        if (!packages.isEmpty())
             args << "--ro-bind" << packages << "/opt/harbor-runtime-cache"
                  << "--setenv" << "W_CACHE" << "/opt/harbor-runtime-cache";
     }

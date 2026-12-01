@@ -128,4 +128,11 @@ QString wineTool(const QString &name, const QString &prefix)
     return directory.isEmpty()?name:directory+"/bin/"+name;
 }
 
+QString winetricksCache()
+{
+    const auto standard=QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)+"/winetricks";
+    const auto path=QFileInfo(qEnvironmentVariable("EXEHARBOR_RUNTIME_CACHE",standard)).canonicalFilePath();
+    return !path.isEmpty() && path!=QDir::rootPath() && QFileInfo(path).isDir()?path:QString{};
+}
+
 }

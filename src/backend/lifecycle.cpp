@@ -165,7 +165,13 @@ void installVerbs(const Paths &paths, const QString &prefix, const QString &arch
     if (verbs.isEmpty())
         return;
     appendLog(paths, "container.log", ("winetricks: " + verbs.join(' ') + '\n').toUtf8());
-    const auto result = command("winetricks", QStringList{"-q"} + verbs, timeout * 1000, wineEnv(prefix, arch));
+    auto environment=wineEnv(prefix,arch);
+    if (!environment.contains("W_CACHE")) {
+        const auto cache=winetricksCache();
+        if (!cache.isEmpty())
+            environment.insert("W_CACHE",cache);
+    }
+    const auto result = command("winetricks", QStringList{"-q"} + verbs, timeout * 1000, environment);
     appendLog(paths, "container.log", result.output.right(4000) + result.error.right(4000));
     if (result.exitCode != 0)
         throw Error(QStringLiteral("winetricks 失败。%1").arg(result.detail()));
@@ -1166,6 +1172,12 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         if (!options.reviewed.modelOperated || plan["win_version"]!="win7" || verifiedVersion!="win10")
             throw Error(QStringLiteral("正式安装的 Windows 版本与试装不一致。"));
         plan["win_version"]=verifiedVersion;
+    }
+    const auto repairs=strings(options.verifiedWindow["runtime_repairs"].toArray());
+    if (!repairs.isEmpty()) {
+        if (!options.reviewed.modelOperated || !options.dependencies)
+            throw Error(QStringLiteral("正式安装需要使用试装验收的运行库。"));
+        addRuntimeRepairs(plan,repairs);
     }
     const auto version = value(plan,"win_version");
     const auto installer = value(plan,"installer");
