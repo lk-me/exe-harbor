@@ -834,6 +834,12 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
     const auto version = windowsVersion(value(binary,"arch"));
     const auto remoteSource = "remote:" + digest(url.toUtf8());
     std::optional<bool> sevenZip;
+    std::optional<Analysis> nativePlan;
+    const auto localRules = [&]() -> const Analysis & {
+        if (!nativePlan)
+            nativePlan=analyze(paths,path,false,false);
+        return *nativePlan;
+    };
     const auto outdated = [&](const QJsonObject &plan) {
         if (plan["installer"] != "none" && plan["installer"] != "7z-sfx")
             return false;
@@ -841,12 +847,24 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
             sevenZip=isSevenZipInstaller(path);
         return *sevenZip;
     };
+    const auto usable = [&](const QJsonObject &row,const QJsonObject &plan) {
+        if (outdated(plan))
+            return false;
+        if (row["source"]!="data_bundle")
+            return true;
+        const auto &local=localRules().plan;
+        for (const auto *key : {"sha256","size","arch","kind","installer","framework","win_version","imports","delay_imports"})
+            if (plan.contains(key) && plan[key]!=local[key])
+                return false;
+        return true;
+    };
     if (options.reviewedPlan > 0) {
         const auto stored = db.one("SELECT * FROM plans WHERE id=? AND binary_id=? AND windows_version=?",
                                   {options.reviewedPlan,id,version});
-        if (stored.isEmpty() || outdated(cachedPlan(stored,path)))
+        const auto plan=cachedPlan(stored,path);
+        if (stored.isEmpty() || !usable(stored,plan))
             throw Error(QStringLiteral("已确认的安装计划不再可用，请重新打开向导。"));
-        return prepared(cachedPlan(stored,path),"sha256",options.reviewedPlan);
+        return prepared(plan,"sha256",options.reviewedPlan);
     }
     if (id) {
         if (!options.modelOperated && mode == "remote" && (options.offerRemote || approved)) {
@@ -862,7 +880,7 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
             const auto plan = cachedPlan(row,path);
             if (plan["sha256"] == hash && plan["schema_version"].toInt() == 1
                 && (row["source"] != "signature" || plan["dependency_reuse"].isObject())
-                && !outdated(plan)
+                && usable(row,plan)
                 && !(plan["installer"]=="pyinstaller" && plan["kind"]=="archive"))
                 return prepared(plan,"sha256",identifier(row));
         }
@@ -873,13 +891,13 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
 
     QString notice;
     bool usedRemote = false;
-    const auto quick = analyze(paths,path,false,false);
+    const auto &quick = localRules();
     const auto signature = requirementSignature(quick.plan);
     qint64 dependencyPlanId = 0;
     Analysis analysis = quick;
     if (!approved && !signature.isEmpty()) {
         const auto prior = db.one("SELECT p.* FROM plan_signatures s JOIN plans p ON p.id=s.plan_id "
-            "WHERE s.signature=? AND p.source IN ('local','key_hash')",{signature});
+            "WHERE s.signature=? AND p.source IN ('local','key_hash','data_bundle')",{signature});
         if (!prior.isEmpty()) {
             const auto stored = cachedPlan(prior,path);
             if (requirementSignature(stored) == signature && stored["dependencies"].isArray()) {

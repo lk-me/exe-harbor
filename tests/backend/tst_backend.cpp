@@ -215,6 +215,77 @@ private slots:
         QCOMPARE(backend.prepare(installer,lookup)["hit"].toString(),QStringLiteral("sha256"));
     }
 
+    void localDataImportReusesPlansAndSignatures()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto origin=Paths::under(temp.filePath("origin"));
+        const auto destination=Paths::under(temp.filePath("destination"));
+        const auto rejected=Paths::under(temp.filePath("rejected"));
+        const auto file=temp.filePath("source.exe");
+        const auto newFile=temp.filePath("new.exe");
+        const auto archive=temp.filePath("data.json");
+        const auto damaged=temp.filePath("damaged.json");
+        const auto task=randomHex().left(32);
+        const auto environment=digest(QByteArray("test-environment"));
+        writeFile(file,peWithImports(1,{"qt6core.dll","kernel32.dll"},"version.dll"));
+        writeFile(newFile,peWithImports(2,{"kernel32.dll","qt6core.dll"},"version.dll"));
+        saveProvider(origin,{{"provider","offline"}});
+        Lifecycle local(origin);
+        const auto summary=local.prepare(file);
+        const auto hash=value(summary,"sha256");
+        {
+            Database db(origin.database(),":/exeharbor/manager.sql");
+            auto plan=summary["plan"].toObject();
+            addHint(plan,"version.dll","recorded dependency","dll");
+            db.query("UPDATE plans SET plan_json=? WHERE id=?",{compact(plan),summary["plan_id"].toInteger()});
+            db.query("INSERT INTO verified_installations VALUES(?,?,?,?)",{hash,environment,"{}",now()});
+            db.audit("ai.task.dialogue",task,{{"seq",1},{"stage","start"},
+                {"payload",QJsonObject{{"role","system"},{"content","historical evidence"},{"api_key","remove-me"}}}});
+        }
+        QCOMPARE(exportLocalData(origin,archive,false)["plans"].toInt(),1);
+        QVERIFY_EXCEPTION_THROWN(exportLocalData(origin,archive,false),Error);
+        QVERIFY(!readFile(archive).contains("remove-me"));
+        QVERIFY(!readFile(archive).contains(file.toUtf8()));
+
+        const auto imported=importLocalData(destination,archive);
+        QCOMPARE(imported["plans"].toInt(),1);
+        QCOMPARE(imported["signatures"].toInt(),1);
+        QCOMPARE(imported["task_events"].toInt(),1);
+        QCOMPARE(imported["trial_evidence"].toInt(),0);
+        const auto duplicate=importLocalData(destination,archive);
+        QCOMPARE(duplicate["plans"].toInt(),0);
+        QCOMPARE(duplicate["task_events"].toInt(),0);
+
+        Lifecycle restored(destination);
+        PrepareOptions probe;
+        probe.modelOperated=true;
+        probe.cacheOnly=true;
+        QCOMPARE(value(restored.prepare(file,probe),"hit"),QStringLiteral("sha256"));
+        const auto equivalent=restored.prepare(newFile,probe);
+        QCOMPARE(value(equivalent,"hit"),QStringLiteral("signature"));
+        const auto reused=equivalent["plan"].toObject()["dependencies"].toArray();
+        QCOMPARE(value(reused.first().toObject(),"name"),QStringLiteral("version.dll"));
+        const auto transcript=temp.filePath("restored.json");
+        exportAiTask(destination,task,transcript,false);
+        QVERIFY(readFile(transcript).contains("historical evidence"));
+
+        auto payload=readObject(archive);
+        auto brokenEvents=payload["tasks"].toArray();
+        brokenEvents.append(brokenEvents.first());
+        payload["tasks"]=brokenEvents;
+        writeFile(damaged,compact(payload).toUtf8());
+        QVERIFY_EXCEPTION_THROWN(importLocalData(rejected,damaged),Error);
+        Database empty(rejected.database(),":/exeharbor/manager.sql");
+        QCOMPARE(empty.one("SELECT count(*) AS count FROM plans")["count"].toInt(),0);
+        QCOMPARE(empty.one("SELECT count(*) AS count FROM audit")["count"].toInt(),0);
+
+        Database db(origin.database(),":/exeharbor/manager.sql");
+        db.query("DELETE FROM verified_installations");
+        QCOMPARE(importLocalData(origin,archive)["trial_evidence"].toInt(),1);
+        QCOMPARE(db.one("SELECT environment FROM verified_installations")["environment"].toString(),environment);
+    }
+
     void fingerprintReusesOnlyDependenciesForDifferentBinaries()
     {
         QTemporaryDir temp;

@@ -54,6 +54,7 @@ private:
 };
 
 QString wineVersion();
+QString requirementSignature(const QJsonObject &plan);
 QJsonObject performTrial(const Paths &paths, const QString &source, const QJsonObject &plan,
                          const QStringList &verbs, int timeout, Database *db = nullptr,
                          const QJsonArray &custom = {}, const QString &expectedWindow = {});
@@ -61,5 +62,7 @@ QString registerMime(const Paths &paths, const QString &gui);
 QJsonArray readAudit(const Paths &paths, int limit);
 void exportLogs(const Paths &paths, const QString &destination, bool overwrite);
 void exportAiTask(const Paths &paths, const QString &task, const QString &destination, bool overwrite);
+QJsonObject exportLocalData(const Paths &paths,const QString &destination,bool overwrite);
+QJsonObject importLocalData(const Paths &paths,const QString &source);
 
 }

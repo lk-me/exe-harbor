@@ -1168,10 +1168,14 @@ public:
         reload = buttons->addButton(QStringLiteral("刷新记录"), QDialogButtonBox::ActionRole);
         exportButton = buttons->addButton(QStringLiteral("导出日志 ZIP…"), QDialogButtonBox::ActionRole);
         exportDialogue = buttons->addButton(QStringLiteral("导出 AI 对话…"), QDialogButtonBox::ActionRole);
+        exportData = buttons->addButton(QStringLiteral("导出本机数据…"),QDialogButtonBox::ActionRole);
+        importData = buttons->addButton(QStringLiteral("导入本机数据…"),QDialogButtonBox::ActionRole);
         layout->addWidget(buttons);
         connect(buttons, &QDialogButtonBox::rejected, this, &AuditDialog::reject);
         connect(reload, &QPushButton::clicked, this, [this] { refresh(); });
         connect(exportButton, &QPushButton::clicked, this, [this] { exportLogs(); });
+        connect(exportData,&QPushButton::clicked,this,[this] { transferData(false); });
+        connect(importData,&QPushButton::clicked,this,[this] { transferData(true); });
         connect(exportDialogue, &QPushButton::clicked, this, [this] {
             const auto task=selectedTask();
             if (!task.isEmpty())
@@ -1208,6 +1212,8 @@ private:
         status->setText(message);
         reload->setEnabled(!busy);
         exportButton->setEnabled(!busy);
+        exportData->setEnabled(!busy);
+        importData->setEnabled(!busy);
         exportDialogue->setEnabled(!busy && !selectedTask().isEmpty());
         closeButton->setEnabled(!busy);
     }
@@ -1260,12 +1266,51 @@ private:
         });
     }
 
+    void transferData(bool importing)
+    {
+        QFileDialog dialog(this,importing?QStringLiteral("导入本机数据包"):QStringLiteral("导出本机数据包"),
+                           QDir::homePath(),QStringLiteral("JSON (*.json)"));
+        if (importing) {
+            dialog.setFileMode(QFileDialog::ExistingFile);
+        } else {
+            dialog.setAcceptMode(QFileDialog::AcceptSave);
+            dialog.setDefaultSuffix(QStringLiteral("json"));
+            dialog.selectFile(QStringLiteral("exeharbor-data.json"));
+        }
+        if (dialog.exec()!=QDialog::Accepted)
+            return;
+        const auto path=dialog.selectedFiles().first();
+        QStringList args{importing?QStringLiteral("import-data"):QStringLiteral("export-data")};
+        if (!importing)
+            args << QStringLiteral("--overwrite");
+        args << QStringLiteral("--") << path;
+        setBusy(true,importing?QStringLiteral("正在导入本机数据…"):QStringLiteral("正在导出本机数据…"));
+        runBackend(args,this,[this,importing,path](const ProcessResult &result) {
+            if (!result.error.isEmpty()) {
+                setBusy(false,result.error);
+                return;
+            }
+            if (!importing) {
+                setBusy(false,QStringLiteral("已导出到 %1").arg(path));
+                return;
+            }
+            const auto counts=result.json().object();
+            refresh();
+            QMessageBox::information(this,QStringLiteral("本机数据已导入"),
+                QStringLiteral("新增 %1 份计划、%2 个导入库签名、%3 条 AI 事件和 %4 份可复用试装证据。")
+                    .arg(counts["plans"].toInt()).arg(counts["signatures"].toInt())
+                    .arg(counts["task_events"].toInt()).arg(counts["trial_evidence"].toInt()));
+        });
+    }
+
     QTableWidget *table = nullptr;
     QPlainTextEdit *detail = nullptr;
     QLabel *status = nullptr;
     QPushButton *reload = nullptr;
     QPushButton *exportButton = nullptr;
     QPushButton *exportDialogue = nullptr;
+    QPushButton *exportData = nullptr;
+    QPushButton *importData = nullptr;
     QPushButton *closeButton = nullptr;
     bool busy = false;
 };
