@@ -98,7 +98,8 @@ QProcessEnvironment wineEnv(const QString &prefix, const QString &arch, bool tra
 {
     auto env = QProcessEnvironment::systemEnvironment();
     env.insert("WINEPREFIX", prefix);
-    env.insert("WINEDEBUG", trace ? "-all,trace+loaddll,err+module,err+msi" : env.value("WINEDEBUG", "-all"));
+    env.insert("WINEDEBUG", trace ? "-all,trace+loaddll,err+module,err+msi,err+mscoree,err+winediag,warn+seh"
+                                  : env.value("WINEDEBUG", "-all"));
     auto overrides=env.value("WINEDLLOVERRIDES");
     if (!overrides.contains("winemenubuilder",Qt::CaseInsensitive)) {
         if (!overrides.isEmpty())
@@ -177,6 +178,32 @@ void installVerbs(const Paths &paths, const QString &prefix, const QString &arch
         appendLog(paths,"container.log",result.output.right(4000)+result.error.right(4000));
         if (result.exitCode!=0)
             throw Error(QStringLiteral("离线 Wine Mono 安装失败。%1").arg(result.detail()));
+    }
+    if (winetricksVerbs.removeAll(Dotnet8X64Runtime)) {
+        const auto package=cachedDotnet8X64();
+        if (package.isEmpty())
+            throw Error(QStringLiteral("缺少通过校验的 Microsoft .NET 8 x64 离线安装包。"));
+        const auto tool=wineTool("wine",prefix);
+        QStringList args{package,"/install","/quiet","/norestart"};
+        QTemporaryFile diagnostic(prefix+"/drive_c/windows/temp/exeharbor-runtime-XXXXXX.log");
+        if (diagnostic.open()) {
+            args << "/log" << windowsEntry(prefix,diagnostic.fileName());
+            diagnostic.close();
+        }
+        const auto result=command(tool,args,timeout*1000,environment);
+        appendLog(paths,"container.log",QStringLiteral("Microsoft .NET 8 x64 exit=%1\n").arg(result.exitCode).toUtf8()
+            +result.output.right(4000)+result.error.right(4000));
+        if (result.exitCode!=0) {
+            QFile log(diagnostic.fileName());
+            const auto status=log.open(QIODevice::ReadOnly)?installerLogEvidence(log.read(256*1024)):QJsonObject{};
+            const auto codes=strings(status["error_codes"].toArray()).join(", ");
+            appendLog(paths,"container.log",compact(status).toUtf8()+'\n');
+            throw Error(QStringLiteral("离线 .NET 8 x64 安装失败，退出码 %1。%2 %3")
+                .arg(result.exitCode).arg(codes,result.detail()));
+        }
+        const auto report=checkedCommand(tool,{R"(C:\Program Files\dotnet\dotnet.exe)","--list-runtimes"},15000,environment);
+        if (!report.contains("Microsoft.NETCore.App 8.0.34 "))
+            throw Error(QStringLiteral("Wine 前缀未找到已安装的 Microsoft.NETCore.App 8.0.34。"));
     }
     if (winetricksVerbs.isEmpty())
         return;
@@ -425,7 +452,7 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
     };
     QProcess application;
     auto logging=env;
-    logging.insert("WINEDEBUG","-all,err+module");
+    logging.insert("WINEDEBUG","-all,err+module,warn+seh");
     application.setProcessEnvironment(logging);
     application.setWorkingDirectory(QFileInfo(entry).absolutePath());
     application.setStandardInputFile(QProcess::nullDevice());

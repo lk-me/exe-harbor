@@ -12,6 +12,7 @@
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QSysInfo>
+#include <QVersionNumber>
 #include <algorithm>
 #include <functional>
 #include <optional>
@@ -20,7 +21,7 @@ namespace ExeHarbor {
 namespace {
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 12;
+constexpr int RulesVersion = 13;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -120,6 +121,7 @@ QString trialFailureMessage(const QString &reason)
         {"installer_cache_entry",QStringLiteral("记录中的入口指向安装器缓存，需重新验收实际应用。")},
         {"window_title_mismatch",QStringLiteral("找到了程序窗口，但标题与目标不一致。请核对实际的登录窗口标题。")},
         {"missing_runtime",QStringLiteral("Wine 报告缺少 DLL。请按诊断中列出的名称核对或补充受支持的运行库。")},
+        {"dotnet_host_missing",QStringLiteral("程序报告缺少新版 .NET 运行库。")},
         {"wine_unimplemented_api",QStringLiteral("当前 Wine 运行时缺少程序调用的 Windows 接口。")},
         {"application_error_window",QStringLiteral("应用启动时只出现错误对话框。请查看对话导出中的启动日志。")},
         {"installer_error_log",QStringLiteral("安装器虽返回成功，但 Wine 安装日志有明确错误。")},
@@ -211,6 +213,9 @@ public:
                 "During diagnose_trial, distinguish installer execution from application readiness. "
                 "Use failure_owner to distinguish a verified Wine implementation gap from a container dependency or a package problem. "
                 "The backend stops retries for verified Wine implementation gaps. "
+                "When dotnet_host reports a missing modern .NET host, use its version and architecture as local dependency evidence. "
+                "Wine Mono addresses classic .NET Framework requirements. "
+                "When the offered retry_cached_runtime includes dotnet8-x64, install the checked local runtime and verify the original task. "
                 "For MSI, use installer_native_exit_code when available. Codes 3010 and 1641 require the prefix restart to complete. "
                 "After restart_completed, diagnose missing entries or failed startup separately. A completed restart does not prove app readiness. "
                 "Try an offered recovery supported by the evidence before stopping. "
@@ -594,6 +599,14 @@ private:
                         offlineRepairs.append(verb);
                 }
             }
+            const auto dotnetHost=evidence["dotnet_host"].toObject();
+            const auto hostVersion=QVersionNumber::fromString(value(dotnetHost,"version"));
+            const bool cachedDotnet=reason=="dotnet_host_missing" && attempt<MaxAttempts && dotnetHost["arch"]=="x64"
+                && (plan["arch"]!="x86" || wineRuntimeWow64()) && !current.contains(Dotnet8X64Runtime)
+                && hostVersion.majorVersion()==8 && hostVersion.minorVersion()==0 && hostVersion.microVersion()<=34
+                && !cachedDotnet8X64().isEmpty();
+            if (cachedDotnet)
+                offlineRepairs.append(Dotnet8X64Runtime);
             QJsonArray actions;
             if (!offlineRepairs.isEmpty())
                 actions.append("retry_cached_runtime");
@@ -613,7 +626,8 @@ private:
                 && (framework=="2.0" || framework=="4.0");
             const auto owner=reason=="installer_msi_summary_invalid"?QStringLiteral("vendor_package"):
                 (reason=="missing_runtime" || reason=="missing_font_family" || reason=="installer_msi_framework_required"
-                    || reason=="installer_framework_missing")?QStringLiteral("container_dependency"):QStringLiteral("unknown");
+                    || reason=="installer_framework_missing" || reason=="dotnet_host_missing")
+                    ?QStringLiteral("container_dependency"):QStringLiteral("unknown");
             const auto appDb=attempt<MaxAttempts && appliedAppDb.isEmpty()?appDbRepair(*audit,plan,wine,reason):QJsonObject{};
             if (!appDb.isEmpty())
                 actions.append("retry_appdb");
@@ -638,9 +652,12 @@ private:
                                        "application_exited","launch_error_log","blank_window"}.contains(reason)))
                     actions.append("retry_win10");
             }
-            if (!canSatisfyAssemblySupport)
+            if (!canSatisfyAssemblySupport && !cachedDotnet)
                 actions.append("stop_trial");
             auto message=trialFailureMessage(reason);
+            if (!dotnetHost.isEmpty())
+                message+=QStringLiteral("应用宿主版本 %1，架构 %2。")
+                    .arg(value(dotnetHost,"version"),value(dotnetHost,"arch"));
             if (reason=="runtime_setup" && (detail.contains("unable to resolve host",Qt::CaseInsensitive)
                     || detail.contains("read-only file system",Qt::CaseInsensitive)))
                 message+=QStringLiteral("隔离环境未找到所需的离线运行库包。");
@@ -660,6 +677,7 @@ private:
                 {"installer_exit_code",evidence["exit_code"]},{"installer_native_exit_code",evidence["installer_native_exit_code"]},
                 {"launch_exit_code",evidence["launch_exit_code"]},
                 {"installer_log_evidence",installerLog},
+                {"dotnet_host",evidence["dotnet_host"]},
                 {"windows_target",plan["win_version"]},
                 {"visible_window_count",titles.size()},{"missing_dlls",missing},{"wine_missing_api",evidence["wine_missing_api"]},
                 {"risk_flags",evidence["risk_flags"]},{"available_cached_runtimes",jsonArray(offlineRepairs)},
@@ -692,6 +710,7 @@ private:
                 {"installer_native_exit_code",evidence["installer_native_exit_code"]},
                 {"observed_window_titles",titles},{"missing_dlls",missing},{"wine_missing_api",evidence["wine_missing_api"]},
                 {"installer_log_evidence",installerLog},
+                {"dotnet_host",evidence["dotnet_host"]},
                 {"runtime_hints",jsonArray(hints)},{"available_cached_runtimes",jsonArray(offlineRepairs)}});
             if (action=="retry_x64") {
                 plan["arch"]="x64";
@@ -707,6 +726,8 @@ private:
             } else if (action=="retry_cached_runtime") {
                 addRuntimeRepairs(plan,offlineRepairs);
                 appliedRepairs.append(offlineRepairs);
+                if (cachedDotnet && plan["win_version"]=="win7")
+                    plan["win_version"]="win10";
             } else if (action=="retry_cached_mono") {
                 addRuntimeRepairs(plan,QStringList{"wine-mono"});
                 appliedRepairs.append("wine-mono");

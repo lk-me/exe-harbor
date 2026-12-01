@@ -224,6 +224,13 @@ QJsonObject launchFailure(const QByteArray &log)
     const auto api=unimplemented.match(text);
     if (api.hasMatch())
         return {{"reason","wine_unimplemented_api"},{"wine_missing_api",api.captured(1)}};
+    static const QRegularExpression dotnetHost(
+        R"rea(\bYou must install \.NET to run this application\.[\s\S]{0,560}?(?:\r?\n|\\n)Architecture:[ \t]+(x64|x86|arm64)(?:\r?\n|\\[nr]|[ \t])+App host version:[ \t]+([0-9]{1,2}\.[0-9]{1,2}\.[0-9]{1,4})(?:\r?\n|\\[nr]|[ \t])+\.NET location:[ \t]+Not found\b)rea",
+        QRegularExpression::CaseInsensitiveOption);
+    const auto host=dotnetHost.match(text);
+    if (host.hasMatch())
+        return {{"reason","dotnet_host_missing"},
+                {"dotnet_host",QJsonObject{{"arch",host.captured(1).toLower()},{"version",host.captured(2)}}}};
     static const QRegularExpression missing(QStringLiteral(
         R"rea(err:module:(?:import_dll|fixup_imports_ilonly)\s+(?:Library\s+)?([A-Za-z0-9_.+-]{1,76}\.dll)\b[^\r\n]*\bnot found\b)rea"),
         QRegularExpression::CaseInsensitiveOption);
@@ -296,7 +303,7 @@ QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObje
         return {{"reason","installer_msi_summary_invalid"}};
     const auto failure=launchFailure(diagnostics);
     const auto reason=value(failure,"reason");
-    if (reason=="wine_unimplemented_api")
+    if (reason=="wine_unimplemented_api" || reason=="dotnet_host_missing")
         return failure;
     const auto missingApi=value(installerLog,"wine_missing_api");
     if (!missingApi.isEmpty())

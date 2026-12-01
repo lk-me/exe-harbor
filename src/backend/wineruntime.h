@@ -14,5 +14,8 @@ bool wineRuntimeWow64(const QString &prefix = {});
 QString wineTool(const QString &name, const QString &prefix = {});
 QString winetricksCache();
 QString cachedWineMono(const QString &wine);
+inline constexpr auto Dotnet8X64Runtime = "dotnet8-x64";
+inline constexpr auto Dotnet8X64Filename = "dotnet-runtime-8.0.34-win-x64.exe";
+QString cachedDotnet8X64();
 
 }

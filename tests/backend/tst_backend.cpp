@@ -345,6 +345,23 @@ private slots:
         QCOMPARE(installerExecutionFailure(false,67,evidence,{})["reason"],QJsonValue("installer_msi_framework_required"));
     }
 
+    void modernDotnetHostAbsenceReportsArchitectureAndVersion()
+    {
+        const QByteArray log=R"(0188:warn:seh:dispatch_exception L"You must install .NET to run this application.\n\nApp: C:\\App.exe\nArchitecture: x64\nApp host version: 8.0.23\n.NET location: Not found\n")";
+        const auto failure=launchFailure(log);
+        QCOMPARE(failure["reason"],QJsonValue("dotnet_host_missing"));
+        QCOMPARE(failure["dotnet_host"].toObject(),(QJsonObject{{"arch","x64"},{"version","8.0.23"}}));
+        QCOMPARE(installerExecutionFailure(false,91,{},log),failure);
+        QVERIFY(launchFailure("A .NET installer exists. Architecture: x64.").isEmpty());
+        QJsonObject plan;
+        addRuntimeRepairs(plan,{"wine-mono","dotnet8-x64"});
+        QCOMPARE(runtimeVerbs(plan),(QStringList{"wine-mono","dotnet8-x64"}));
+        QCOMPARE(plan["dependencies"].toArray().last().toObject()["source"],QJsonValue("offline-runtime"));
+        const QJsonObject edited{{"dependencies",QJsonArray{QJsonObject{
+            {"name","dotnet8-x64"},{"source","winetricks"}}}}};
+        QVERIFY_EXCEPTION_THROWN(runtimeVerbs(edited),Error);
+    }
+
     void msiAssemblySupportIsRecognizedAsAFrameworkDependency()
     {
         QCOMPARE(requiredMsiFramework(QJsonArray{R"(SKIPFX20CHECK Or (MsiNetAssemblySupport ~>= "2") Or Installed)"}),

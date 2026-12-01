@@ -1,5 +1,6 @@
 #include "analysis.h"
 #include "network.h"
+#include "wineruntime.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -335,7 +336,7 @@ QStringList installerArguments(const QJsonObject &plan)
 
 QSet<QString> allowedRuntimes()
 {
-    QSet<QString> runtimes{"dotnet48","wine-mono","corefonts"};
+    QSet<QString> runtimes{"dotnet48","wine-mono",Dotnet8X64Runtime,"corefonts"};
     for (const auto &rule : Rules)
         runtimes.insert(rule.verb);
     for (const auto &rule : FontRules)
@@ -384,9 +385,10 @@ QStringList runtimeVerbs(const QJsonObject &plan)
     for (const auto &item : plan["dependencies"].toArray()) {
         const auto dep = item.toObject();
         const auto source=value(dep,"source");
-        if (source=="winetricks" || source=="wine-addon") {
+        if (source=="winetricks" || source=="wine-addon" || source=="offline-runtime") {
             const auto verb = value(dep, "name");
-            if (!allowed.contains(verb) || (source=="wine-addon")!=(verb=="wine-mono"))
+            const auto expected=verb=="wine-mono"?"wine-addon":verb==Dotnet8X64Runtime?"offline-runtime":"winetricks";
+            if (!allowed.contains(verb) || source!=expected)
                 throw Error(QStringLiteral("依赖名不在白名单内。"));
             if (!results.contains(verb))
                 results.append(verb);
@@ -417,6 +419,8 @@ void addRuntimeRepairs(QJsonObject &plan, const QStringList &verbs)
             continue;
         if (verb=="wine-mono")
             dependencies.append(dependency(verb,"wine-addon",{},QStringLiteral("匹配 Wine 版本的离线 CLR"),"runtime",true));
+        else if (verb==Dotnet8X64Runtime)
+            dependencies.append(dependency(verb,"offline-runtime",{},QStringLiteral("经摘要验证的 Microsoft .NET 8 x64"),"runtime",true));
         else
             dependencies.append(dependency(verb,"winetricks","winetricks -q "+verb,
                 QStringLiteral("试装运行时依赖修复"),"runtime",true));
