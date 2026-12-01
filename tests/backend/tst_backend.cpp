@@ -184,6 +184,13 @@ private slots:
         const QByteArray genericFailure("00f0:err:msi:ITERATE_Actions Execution halted, "
                                         "action L\"LaunchConditions\" returned 1603");
         QVERIFY(!installerLogEvidence(requirement,genericFailure).contains("framework_installer_missing"));
+        const auto service=installerLogEvidence({},
+            "00f4:err:msi:ITERATE_StartService failed to start service L\"Sample Service\" (1053)\n"
+            "00f4:err:msi:execute_script Execution of script 0 halted; action L\"StartServices\" returned 1627\n"
+            "00f4:err:msi:ITERATE_Actions Execution halted, action L\"InstallFinalize\" returned 1627");
+        QCOMPARE(service["msi_failed_action"],QJsonValue("StartServices"));
+        QCOMPARE(service["msi_action_result"],QJsonValue(1627));
+        QCOMPARE(service["msi_service_result"],QJsonValue(1053));
         QCOMPARE(installerExecutionFailure(false,84,{{"msi_platform","x64"},{"msi_minimum_installer",150}}, {})["reason"],
                  QJsonValue("installer_msi_summary_invalid"));
         QCOMPARE(installerExecutionFailure(false,84,{{"msi_platform","x64"},{"msi_minimum_installer",200}}, {})["reason"],

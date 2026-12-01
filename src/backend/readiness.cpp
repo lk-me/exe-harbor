@@ -155,7 +155,9 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
         R"rea(\be313:[ \t]+Failed to acquire payload:[ \t]+(NetFx4\d{1,2}(?:Client)?(?:Web|Redist|Full))[ \t]+to working path:[^\r\n]*, error: 0x80072ee7\b)rea",
         QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression failedMsiAction(
-        R"rea(:err:msi:ITERATE_Actions Execution halted, action L"([A-Za-z_][A-Za-z0-9_.]{0,71})" returned (\d{1,5})\b)rea");
+        R"rea(:err:msi:(?:ITERATE_Actions Execution halted,|execute_script Execution of script [01] halted;) action L"([A-Za-z_][A-Za-z0-9_.]{0,71})" returned (\d{1,5})\b)rea");
+    static const QRegularExpression failedMsiService(
+        R"rea(:err:msi:ITERATE_StartService failed to start service L"[^"\r\n]{1,128}" \((\d{1,5})\))rea");
     static const QRegularExpression msiFrameworkRequirement(
         R"rea(^[ \t]*This setup requires the \.NET Framework version v?(4\.\d{1,2}(?:\.\d{1,2})?)\.[ \t]+Please install the \.NET Framework)rea",
         QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
@@ -174,11 +176,17 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
         evidence["network_name_unresolved"]=true;
     if (text.contains("Return value 3.",Qt::CaseInsensitive))
         evidence["msi_action_failed"]=true;
-    const auto action=failedMsiAction.match(QString::fromUtf8(diagnostics));
+    const auto trace=QString::fromUtf8(diagnostics);
+    const auto action=failedMsiAction.match(trace);
     if (action.hasMatch()) {
         evidence["msi_failed_action"]=action.captured(1);
         evidence["msi_action_result"]=action.captured(2).toInt();
         evidence["msi_action_failed"]=true;
+        if (action.captured(1)=="StartServices") {
+            const auto service=failedMsiService.match(trace);
+            if (service.hasMatch())
+                evidence["msi_service_result"]=service.captured(1).toInt();
+        }
         const auto requirement=msiFrameworkRequirement.match(text);
         if (action.captured(1)=="VSDCA_VsdLaunchConditions" && requirement.hasMatch()) {
             evidence["framework_installer_missing"]=true;

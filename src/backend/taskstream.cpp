@@ -595,6 +595,8 @@ private:
             if (reason=="installer_failed" && !msiAction.isEmpty())
                 message+=QStringLiteral("Windows Installer 操作 %1 返回 %2。").arg(msiAction)
                     .arg(installerLog["msi_action_result"].toInt());
+            if (reason=="installer_failed" && installerLog.contains("msi_service_result"))
+                message+=QStringLiteral("服务启动错误码 %1。").arg(installerLog["msi_service_result"].toInt());
             QJsonObject facts{{"reason",reason},{"failure_stage",evidence["failure_stage"]},
                 {"architecture",plan["arch"]},{"installer",plan["installer"]},
                 {"attempt",attempt},{"installer_exit_code",evidence["exit_code"]},{"launch_exit_code",evidence["launch_exit_code"]},
