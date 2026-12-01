@@ -1,4 +1,6 @@
 #include <windows.h>
+#include <msiquery.h>
+#include <propidl.h>
 #include <tlhelp32.h>
 #include <uiautomationclient.h>
 #include <oleauto.h>
@@ -491,10 +493,32 @@ int driveInstaller(const std::wstring &file,bool msi)
     return static_cast<int>(result);
 }
 
+int msiSummary(const wchar_t *file)
+{
+    MSIHANDLE summary=0;
+    if (MsiGetSummaryInformationW(0,file,0,&summary)!=ERROR_SUCCESS)
+        return 2;
+    wchar_t platform[128]{};
+    DWORD length=128;
+    UINT type=0;
+    INT minimum=0;
+    const bool x64=MsiSummaryInfoGetPropertyW(summary,PIDSI_TEMPLATE,&type,nullptr,nullptr,platform,&length)==ERROR_SUCCESS
+        && type==VT_LPSTR && (_wcsicmp(platform,L"x64")==0 || _wcsnicmp(platform,L"x64;",4)==0);
+    const bool valid=MsiSummaryInfoGetPropertyW(summary,PIDSI_PAGECOUNT,&type,&minimum,nullptr,nullptr,nullptr)==ERROR_SUCCESS
+        && type==VT_I4 && minimum>0;
+    MsiCloseHandle(summary);
+    if (!x64 || !valid)
+        return 2;
+    std::printf("{\"msi_platform\":\"x64\",\"msi_minimum_installer\":%d}\n",minimum);
+    return 0;
+}
+
 }
 
 int wmain(int argc,wchar_t **argv)
 {
+    if (argc==3 && std::wcscmp(argv[1],L"--msi-summary")==0)
+        return msiSummary(argv[2]);
     if ((argc==3 || argc==4) && std::wcscmp(argv[1],L"--drive-wizard")==0) {
         if (argc==4 && std::wcscmp(argv[3],L"--msi")!=0)
             return 2;

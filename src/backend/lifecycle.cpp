@@ -98,7 +98,7 @@ QProcessEnvironment wineEnv(const QString &prefix, const QString &arch, bool tra
 {
     auto env = QProcessEnvironment::systemEnvironment();
     env.insert("WINEPREFIX", prefix);
-    env.insert("WINEDEBUG", trace ? "-all,trace+loaddll,err+module" : env.value("WINEDEBUG", "-all"));
+    env.insert("WINEDEBUG", trace ? "-all,trace+loaddll,err+module,err+msi" : env.value("WINEDEBUG", "-all"));
     auto overrides=env.value("WINEDLLOVERRIDES");
     if (!overrides.contains("winemenubuilder",Qt::CaseInsensitive)) {
         if (!overrides.isEmpty())
@@ -846,25 +846,41 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                 result["entry_attempts"]=attempts;
             }
         }
+        QJsonObject msiSummary;
+        // POSIX reports the low byte of Windows Installer's ERROR_INSTALL_PACKAGE_INVALID.
+        if (detectsWindow(expectedWindow) && installer=="msi" && execution.exitCode==(1620 & 0xff)) {
+            const auto wine=wineTool("wine",prefix);
+            const auto probe=windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?QStringLiteral("x86"):QStringLiteral("x64"));
+            const auto path=command(wine,{"winepath.exe","-w",file},5000,env);
+            if (!probe.isEmpty() && path.exitCode==0 && !path.output.trimmed().isEmpty()) {
+                const auto report=command(wine,{probe,"--msi-summary",QString::fromUtf8(path.output).trimmed()},5000,env);
+                if (report.exitCode==0)
+                    msiSummary=QJsonDocument::fromJson(report.output).object();
+            }
+        }
         command(wineTool("wineserver",prefix),{"-k"},15000,env);
+        const auto diagnostics=execution.output+'\n'+execution.error;
         const auto logPath=installerLog.fileName();
+        QByteArray installerLogData;
         if (!logPath.isEmpty() && !QFileInfo(logPath).isSymLink()) {
             QFile log(logPath);
             if (log.open(QIODevice::ReadOnly)) {
                 constexpr qint64 limit=256*1024;
-                auto data=log.read(limit);
+                installerLogData=log.read(limit);
                 if (log.size()>limit) {
                     // Keep the BOM and code-unit alignment while sampling the final status.
                     const auto tailStart=(qMax(limit,log.size()-limit)/4)*4;
                     if (log.seek(tailStart))
-                        data+=log.read(limit);
+                        installerLogData+=log.read(limit);
                 }
-                const auto evidence=installerLogEvidence(data);
-                if (!evidence.isEmpty())
-                    result["installer_log_evidence"]=evidence;
             }
             installerLog.remove();
         }
+        auto installerEvidence=installerLogEvidence(installerLogData,diagnostics);
+        for (auto it=msiSummary.constBegin();it!=msiSummary.constEnd();++it)
+            installerEvidence.insert(it.key(),it.value());
+        if (!installerEvidence.isEmpty())
+            result["installer_log_evidence"]=installerEvidence;
         const auto after = snapshot(prefix);
         QStringList added, modified, removed, changed;
         for (auto it=after.cbegin(); it!=after.cend(); ++it) {
@@ -900,7 +916,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                 if (!beforeRecords.contains(item))
                     records.append(item);
             result["registry_install_records"]=jsonArray(records);
-            result["installer_error_log"]=startupError(execution.output+execution.error);
+            result["installer_error_log"]=startupError(diagnostics);
         }
         QSet<QString> dlls;
         auto matches = QRegularExpression(R"rea(:loaddll:[^ ]+ Loaded L"([^"]+\.dll)")rea",
@@ -915,9 +931,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         result["exit_code"] = execution.exitCode;
         result["status"] = execution.timedOut ? "timeout" : execution.exitCode==0 ? "ok" : "failed";
         if (!expectedWindow.isEmpty() && (execution.exitCode!=0 || result["installer_error_log"]==true)) {
-            const auto failure=installerExecutionFailure(execution.timedOut,execution.exitCode,
-                                                         result["installer_log_evidence"].toObject(),
-                                                         execution.output+'\n'+execution.error);
+            const auto failure=installerExecutionFailure(execution.timedOut,execution.exitCode,installerEvidence,diagnostics);
             result["failure_stage"]="installer";
             for (auto it=failure.constBegin();it!=failure.constEnd();++it)
                 result.insert(it.key(),it.value());

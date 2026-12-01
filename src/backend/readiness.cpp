@@ -139,7 +139,7 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
     return {{"reason","window_timeout"},{"windows",windows}};
 }
 
-QJsonObject installerLogEvidence(const QByteArray &log)
+QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnostics)
 {
     const auto encoding=QStringConverter::encodingForData(log).value_or(QStringConverter::Utf8);
     QStringDecoder decoder(encoding);
@@ -154,6 +154,11 @@ QJsonObject installerLogEvidence(const QByteArray &log)
     static const QRegularExpression missingBurnFramework(
         R"rea(\be313:[ \t]+Failed to acquire payload:[ \t]+(NetFx4\d{1,2}(?:Client)?(?:Web|Redist|Full))[ \t]+to working path:[^\r\n]*, error: 0x80072ee7\b)rea",
         QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression failedMsiAction(
+        R"rea(:err:msi:ITERATE_Actions Execution halted, action L"([A-Za-z_][A-Za-z0-9_.]{0,71})" returned (\d{1,5})\b)rea");
+    static const QRegularExpression msiFrameworkRequirement(
+        R"rea(^[ \t]*This setup requires the \.NET Framework version v?(4\.\d{1,2}(?:\.\d{1,2})?)\.[ \t]+Please install the \.NET Framework)rea",
+        QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
     QJsonObject evidence;
     for (auto results=msiResult.globalMatch(text);results.hasNext();)
         evidence["msi_result"]=results.next().captured(1).toInt();
@@ -169,6 +174,17 @@ QJsonObject installerLogEvidence(const QByteArray &log)
         evidence["network_name_unresolved"]=true;
     if (text.contains("Return value 3.",Qt::CaseInsensitive))
         evidence["msi_action_failed"]=true;
+    const auto action=failedMsiAction.match(QString::fromUtf8(diagnostics));
+    if (action.hasMatch()) {
+        evidence["msi_failed_action"]=action.captured(1);
+        evidence["msi_action_result"]=action.captured(2).toInt();
+        evidence["msi_action_failed"]=true;
+        const auto requirement=msiFrameworkRequirement.match(text);
+        if (action.captured(1)=="VSDCA_VsdLaunchConditions" && requirement.hasMatch()) {
+            evidence["framework_installer_missing"]=true;
+            evidence["framework_version"]=requirement.captured(1);
+        }
+    }
     if (missingFrameworkInstaller.match(text).hasMatch())
         evidence["framework_installer_missing"]=true;
     const auto frameworkPayload=missingBurnFramework.match(text);
@@ -216,6 +232,9 @@ QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObje
 {
     if (timedOut)
         return {{"reason","installer_timeout"}};
+    const int minimum=installerLog["msi_minimum_installer"].toInt();
+    if (installerLog["msi_platform"]=="x64" && minimum>0 && minimum<200)
+        return {{"reason","installer_msi_summary_invalid"}};
     if (installerLog["framework_installer_missing"]==true)
         return {{"reason","installer_framework_missing"}};
     if (installerLog["network_name_unresolved"]==true)

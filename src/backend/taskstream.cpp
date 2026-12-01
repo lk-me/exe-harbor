@@ -135,7 +135,8 @@ QString trialFailureMessage(const QString &reason)
         {"installer_timeout",QStringLiteral("安装器运行超时。请确认该包支持静默安装。")},
         {"installer_failed",QStringLiteral("安装器执行失败。请查看诊断记录中的退出码。")},
         {"installer_network_unresolved",QStringLiteral("安装器访问网络时无法解析服务器名称。请核对离线安装包或其依赖。")},
-        {"installer_framework_missing",QStringLiteral("安装器找不到所需的 .NET Framework 安装包。")},
+        {"installer_framework_missing",QStringLiteral("安装器未找到所需的 .NET Framework。")},
+        {"installer_msi_summary_invalid",QStringLiteral("x64 MSI 声明的最低 Windows Installer 版本低于格式要求 200。")},
         {"prefix_setup",QStringLiteral("无法初始化试装 Wine 前缀。")},
         {"runtime_setup",QStringLiteral("试装需要的运行库安装失败。")},
         {"risk_review",QStringLiteral("试装发现需要人工复核的文件变化。")},
@@ -584,8 +585,12 @@ private:
                 message+=QStringLiteral("隔离环境未找到所需的离线运行库包。");
             const auto installerLog=evidence["installer_log_evidence"].toObject();
             const auto installerCodes=strings(installerLog["error_codes"].toArray());
+            const auto msiAction=value(installerLog,"msi_failed_action");
             if (!installerCodes.isEmpty() && (reason=="installer_failed" || reason=="installer_network_unresolved"))
                 message+=QStringLiteral("安装日志错误码 %1。").arg(installerCodes.join(", "));
+            if (reason=="installer_failed" && !msiAction.isEmpty())
+                message+=QStringLiteral("Windows Installer 操作 %1 返回 %2。").arg(msiAction)
+                    .arg(installerLog["msi_action_result"].toInt());
             QJsonObject facts{{"reason",reason},{"failure_stage",evidence["failure_stage"]},
                 {"architecture",plan["arch"]},{"installer",plan["installer"]},
                 {"attempt",attempt},{"installer_exit_code",evidence["exit_code"]},{"launch_exit_code",evidence["launch_exit_code"]},

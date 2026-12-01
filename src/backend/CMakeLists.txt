@@ -11,7 +11,7 @@ foreach(arch IN ITEMS X86 X64)
     add_custom_command(OUTPUT "${probe}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${PROJECT_BINARY_DIR}/probes"
         COMMAND "${MINGW_CXX_${arch}}" -std=c++17 -Os -static -municode
-                "${CMAKE_CURRENT_SOURCE_DIR}/windowprobe.cpp" -o "${probe}" -lole32 -loleaut32 -luuid -luser32 -lgdi32 -ladvapi32
+                "${CMAKE_CURRENT_SOURCE_DIR}/windowprobe.cpp" -o "${probe}" -lole32 -loleaut32 -luuid -luser32 -lgdi32 -ladvapi32 -lmsi
         DEPENDS windowprobe.cpp
         VERBATIM)
     list(APPEND window_probes "${probe}")

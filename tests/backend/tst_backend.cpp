@@ -166,6 +166,30 @@ private slots:
                  QJsonValue("installer_error_log"));
     }
 
+    void failedMsiUsesTheObservedActionAndRuntimeMessage()
+    {
+        const QByteArray requirement("This setup requires the .NET Framework version v4.7.2.  "
+                                     "Please install the .NET Framework and run this setup again.");
+        const QByteArray vsFailure("00f0:err:msi:ITERATE_Actions Execution halted, action "
+                                   "L\"VSDCA_VsdLaunchConditions\" returned 1603");
+        const auto missing=installerLogEvidence(requirement,vsFailure);
+        QCOMPARE(missing["msi_failed_action"],QJsonValue("VSDCA_VsdLaunchConditions"));
+        QCOMPARE(missing["msi_action_result"],QJsonValue(1603));
+        QCOMPARE(missing["framework_version"],QJsonValue("4.7.2"));
+        QCOMPARE(installerExecutionFailure(false,67,missing,vsFailure)["reason"],
+                 QJsonValue("installer_framework_missing"));
+        QVERIFY(!installerLogEvidence("Property(S): VSDNETMSG = "+requirement,vsFailure)
+                 .contains("framework_installer_missing"));
+        QVERIFY(!installerLogEvidence(requirement).contains("framework_installer_missing"));
+        const QByteArray genericFailure("00f0:err:msi:ITERATE_Actions Execution halted, "
+                                        "action L\"LaunchConditions\" returned 1603");
+        QVERIFY(!installerLogEvidence(requirement,genericFailure).contains("framework_installer_missing"));
+        QCOMPARE(installerExecutionFailure(false,84,{{"msi_platform","x64"},{"msi_minimum_installer",150}}, {})["reason"],
+                 QJsonValue("installer_msi_summary_invalid"));
+        QCOMPARE(installerExecutionFailure(false,84,{{"msi_platform","x64"},{"msi_minimum_installer",200}}, {})["reason"],
+                 QJsonValue("installer_failed"));
+    }
+
     void validatedMonoRecoveryReplacesOnlyTheNativeFramework()
     {
         QJsonObject plan;

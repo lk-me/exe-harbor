@@ -15,7 +15,7 @@ bool informationWindow(const QJsonObject &window);
 bool installerCachePath(const QString &relative);
 bool consoleProof(const QJsonObject &proof);
 QString consoleProbeOutput(const QString &argument,const QByteArray &output);
-QJsonObject installerLogEvidence(const QByteArray &log);
+QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnostics = {});
 QJsonObject launchFailure(const QByteArray &log);
 QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObject &installerLog,
                                       const QByteArray &diagnostics);
