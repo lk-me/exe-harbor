@@ -100,6 +100,8 @@ QString trialFailure(const QJsonObject &report)
         return QStringLiteral("risk_review");
     if (report["installer_error_log"]==true)
         return QStringLiteral("installer_error_log");
+    if (report["mode"]=="main" && informationWindow(report["window"].toObject()))
+        return QStringLiteral("information_window_only");
     if (report["status"]=="ok" && report["window_observed"]==true
             && !value(report,"verified_entry").isEmpty() && isSha(value(report,"entry_sha256")))
         return {};
@@ -121,6 +123,7 @@ QString trialFailureMessage(const QString &reason)
         {"login_controls_unverified",QStringLiteral("检测到登录提示，但未验证账号密码或服务器地址输入框。")},
         {"login_required_main_window",QStringLiteral("程序已显示主窗口，但此任务要求验证登录输入框。如果应用无需登录，请取消勾选「必须验证登录输入框」后重试。")},
         {"blank_window",QStringLiteral("程序窗口持续白屏，未通过启动验收。")},
+        {"information_window_only",QStringLiteral("只观察到通用提示对话框，未验证程序主窗口。")},
         {"application_exited",QStringLiteral("程序在显示目标窗口前退出。请查看诊断记录中的启动退出码。")},
         {"launch_unavailable",QStringLiteral("试装程序入口无法启动。")},
         {"window_timeout",QStringLiteral("程序在观察时限内未显示目标窗口。")},
@@ -497,10 +500,17 @@ private:
             auto message=trialFailureMessage(reason);
             if (reason=="wine_unimplemented_api" && !value(evidence,"wine_missing_api").isEmpty())
                 message+=QStringLiteral("接口 %1。").arg(value(evidence,"wine_missing_api"));
-            if (reason=="runtime_setup" && value(evidence,"detail").contains("unable to resolve host",Qt::CaseInsensitive))
+            const auto detail=value(evidence,"detail");
+            if (reason=="runtime_setup" && (detail.contains("unable to resolve host",Qt::CaseInsensitive)
+                    || detail.contains("read-only file system",Qt::CaseInsensitive)))
                 message+=QStringLiteral("隔离环境未找到所需的离线运行库包。");
+            const auto installerLog=evidence["installer_log_evidence"].toObject();
+            const auto installerCodes=strings(installerLog["error_codes"].toArray());
+            if (!installerCodes.isEmpty() && reason=="installer_failed")
+                message+=QStringLiteral("安装日志错误码 %1。").arg(installerCodes.join(", "));
             QJsonObject facts{{"reason",reason},{"architecture",plan["arch"]},{"installer",plan["installer"]},
                 {"attempt",attempt},{"installer_exit_code",evidence["exit_code"]},{"launch_exit_code",evidence["launch_exit_code"]},
+                {"installer_log_evidence",installerLog},
                 {"windows_target",plan["win_version"]},
                 {"visible_window_count",titles.size()},{"missing_dlls",missing},{"wine_missing_api",evidence["wine_missing_api"]},
                 {"risk_flags",evidence["risk_flags"]}};
@@ -517,6 +527,7 @@ private:
             }
             publish("diagnosis","diagnose_trial",{{"reason",reason},{"message",message},{"action",action},
                 {"observed_window_titles",titles},{"missing_dlls",missing},{"wine_missing_api",evidence["wine_missing_api"]},
+                {"installer_log_evidence",installerLog},
                 {"runtime_hints",jsonArray(runtimeHints(strings(missing)))}});
             if (action=="retry_x64") {
                 plan["arch"]="x64";

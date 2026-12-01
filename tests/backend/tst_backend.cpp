@@ -3,6 +3,7 @@
 #include "lifecycle.h"
 #include "remote.h"
 #include "readiness.h"
+#include <QStringConverter>
 #include "wineruntime.h"
 
 #include <QFileInfo>
@@ -88,6 +89,22 @@ private slots:
 "UninstallString"="not an uninstall record"
 )reg");
         QCOMPARE(installationRecords(temp.path()),QStringList{digest(QByteArray("sample program"))});
+    }
+
+    void installerDiagnosticsRetainCodesAndRejectGenericMessages()
+    {
+        QVERIFY(informationWindow({{"title"," Information "},{"editable",0}}));
+        QVERIFY(!informationWindow({{"title","Information"},{"editable",2}}));
+        QVERIFY(!informationWindow({{"title","Document Manager"},{"editable",0}}));
+        const auto bundle=installerLogEvidence("e000: Error 0x80070057: confidential property\n"
+                                               "i399: Apply complete, result: 0x80070057\n"
+                                               "i500: Shutting down, exit code: 0x80070057");
+        QCOMPARE(bundle, (QJsonObject{{"error_codes",QJsonArray{"0x80070057"}}}));
+        QStringEncoder encode(QStringConverter::Utf16LE, QStringConverter::Flag::WriteBom);
+        const auto msi=installerLogEvidence(encode(QStringLiteral("Action ended. Return value 3.\n"
+            "Error 1722. Private installer text\nMainEngineThread is returning 1603")));
+        QCOMPARE(msi, (QJsonObject{{"error_codes",QJsonArray{"1722"}},
+                                    {"msi_result",1603},{"msi_action_failed",true}}));
     }
 
     void wineRuntimeUsesConfiguredToolsAndKeepsExistingWin32Prefixes()

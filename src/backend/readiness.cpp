@@ -5,6 +5,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QRegularExpression>
+#include <QStringConverter>
 
 namespace ExeHarbor {
 
@@ -26,6 +27,12 @@ QString windowsEntry(const QString &prefix,const QString &entry)
     if (!containedPath(entry,drive))
         throw Error(QStringLiteral("程序入口不在 Wine 的 C 盘内。"));
     return "C:"+entry.mid(drive.size()).replace('/','\\');
+}
+
+bool informationWindow(const QJsonObject &window)
+{
+    static const QStringList titles{"information","notice","message","notification","提示","信息","通知"};
+    return window["editable"].toInt()==0 && titles.contains(value(window,"title").trimmed().toCaseFolded());
 }
 
 QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QProcessEnvironment &environment)
@@ -53,6 +60,7 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
     bool loginHint=false;
     bool blank=false;
     bool setup=false;
+    bool information=false;
     for (const auto &item : windows) {
         const auto window=item.toObject();
         if (window["error"]==true)
@@ -66,7 +74,9 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
             loginWindow=window;
         loginHint|=window["login_hint"]==true || window["password"]==true;
         blank|=window["blank"]==true;
-        if (window["blank"]!=true && window["loading"]!=true)
+        if (informationWindow(window))
+            information=true;
+        else if (window["blank"]!=true && window["loading"]!=true)
             mainWindow=window;
     }
     if (!loginWindow.isEmpty())
@@ -79,7 +89,34 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
         return {{"reason","login_controls_unverified"},{"windows",windows}};
     if (!mainWindow.isEmpty())
         return {{"mode","main"},{"window",mainWindow},{"windows",windows},{"installed_records",records}};
+    if (information)
+        return {{"reason","information_window_only"},{"windows",windows}};
     return {{"reason","window_timeout"},{"windows",windows}};
+}
+
+QJsonObject installerLogEvidence(const QByteArray &log)
+{
+    const auto encoding=QStringConverter::encodingForData(log).value_or(QStringConverter::Utf8);
+    QStringDecoder decoder(encoding);
+    const QString text=decoder(log);
+    static const QRegularExpression msiResult(R"(\bMainEngineThread is returning (\d{1,5})\b)",
+                                             QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression errors(R"(\b(?:error|result\s*:)\s+(0x[0-9a-f]{8}|\d{3,5})\b)",
+                                          QRegularExpression::CaseInsensitiveOption);
+    QJsonObject evidence;
+    for (auto results=msiResult.globalMatch(text);results.hasNext();)
+        evidence["msi_result"]=results.next().captured(1).toInt();
+    QJsonArray codes;
+    for (auto matches=errors.globalMatch(text);matches.hasNext() && codes.size()<16;) {
+        const auto code=matches.next().captured(1).toLower();
+        if (code!="0x00000000" && !codes.contains(code))
+            codes.append(code);
+    }
+    if (!codes.isEmpty())
+        evidence["error_codes"]=codes;
+    if (text.contains("Return value 3.",Qt::CaseInsensitive))
+        evidence["msi_action_failed"]=true;
+    return evidence;
 }
 
 QJsonObject launchFailure(const QByteArray &log)

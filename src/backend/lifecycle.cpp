@@ -173,12 +173,16 @@ void installVerbs(const Paths &paths, const QString &prefix, const QString &arch
 
 CommandResult runInstaller(const Paths &paths, const QString &prefix, const QString &arch,
                            const QString &file, const QString &installer, const QStringList &args,
-                           int timeout, bool trace = false, bool autoWizard = false)
+                           int timeout, bool trace = false, bool autoWizard = false,
+                           const QString &diagnosticLog = {})
 {
     const auto wine = wineTool("wine",prefix);
     const auto environment = wineEnv(prefix,arch,trace);
     QStringList commandLine = installer == "msi" ? QStringList{"msiexec","/i",file} : QStringList{file};
     commandLine << args;
+    if (!diagnosticLog.isEmpty())
+        commandLine << (installer=="msi"?QStringLiteral("/L*V"):QStringLiteral("-l"))
+                    << windowsEntry(prefix,diagnosticLog);
     if (autoWizard) {
         const auto probe=windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?QStringLiteral("x86"):QStringLiteral("x64"));
         if (probe.isEmpty())
@@ -259,6 +263,7 @@ QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const 
         const auto relative = file.key().toLower();
         const auto base = QFileInfo(relative).fileName();
         if (relative.startsWith("drive_c/windows/") || relative.contains("/appdata/local/temp/")
+                || relative.contains("/appdata/roaming/microsoft/installer/")
                 || !base.endsWith(".exe") || base.startsWith("wine") || base == "explorer.exe"
                 || (sevenZip && base != "7zfm.exe")
                 || (previous && previous->value(file.key()) == file.value()))
@@ -349,17 +354,26 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
     // Windows apps under Wine can expect inherited standard error to be a file or console.
     const auto prefix=env.value("WINEPREFIX");
     const bool automatic=detectsWindow(title);
-    QTemporaryFile logFile(prefix+"/.trial-launch-XXXXXX");
-    if (!logFile.open())
+    QTemporaryFile errors(prefix+"/.trial-stderr-XXXXXX");
+    QTemporaryFile output(prefix+"/.trial-stdout-XXXXXX");
+    if (!errors.open() || !output.open())
         return {{"reason","launch_unavailable"}};
+    const auto launchLog=[&] {
+        QByteArray log;
+        for (auto *stream : {&errors,&output}) {
+            stream->seek(qMax<qint64>(0,stream->size()-8192));
+            log+=stream->read(8192)+'\n';
+        }
+        return log;
+    };
     QProcess application;
     auto logging=env;
     logging.insert("WINEDEBUG","-all,err+module");
     application.setProcessEnvironment(logging);
     application.setWorkingDirectory(QFileInfo(entry).absolutePath());
     application.setStandardInputFile(QProcess::nullDevice());
-    application.setStandardOutputFile(QProcess::nullDevice());
-    application.setStandardErrorFile(logFile.fileName());
+    application.setStandardOutputFile(output.fileName());
+    application.setStandardErrorFile(errors.fileName());
     application.start(wineTool("wine",prefix),{automatic?windowsEntry(prefix,entry):entry});
     if (!application.waitForStarted(5000))
         return {{"reason","launch_unavailable"}};
@@ -372,8 +386,7 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
     QJsonObject failure;
     while (wait.elapsed()<deadline && !observed) {
         if (automatic) {
-            logFile.seek(qMax<qint64>(0,logFile.size()-16384));
-            startup=logFile.read(16384);
+            startup=launchLog();
             failure=launchFailure(startup);
             if (!failure.isEmpty())
                 break;
@@ -391,8 +404,7 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
     const bool exited=application.state()==QProcess::NotRunning;
     const int exitCode=application.exitCode();
     if (automatic) {
-        logFile.seek(qMax<qint64>(0,logFile.size()-16384));
-        startup=logFile.read(16384);
+        startup=launchLog();
         failure=launchFailure(startup);
     }
     command(wineTool("wineserver",prefix),{"-k"},15000,env);
@@ -418,8 +430,7 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
     }
     if (observed)
         return {{"window_observed",true}};
-    logFile.seek(qMax<qint64>(0,logFile.size()-16384));
-    const auto log=logFile.read(16384);
+    const auto log=launchLog();
     static const QRegularExpression missing(QStringLiteral(R"rea(\bLibrary ([A-Za-z0-9_.+-]{1,76}\.dll)\b[^\r\n]*\bnot found\b)rea"),
                                             QRegularExpression::CaseInsensitiveOption);
     QStringList dlls;
@@ -733,12 +744,18 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         const bool portable=plan["kind"]=="executable" && (installer=="none" || installer=="pyinstaller");
         QString copied;
         CommandResult execution;
+        QTemporaryFile installerLog(prefix+"/drive_c/windows/temp/exeharbor-XXXXXX.log");
         if (portable) {
             copied=portableDestination(prefix,plan,file,true);
             verifiedCopy(file,copied,value(plan,"sha256"));
             execution.exitCode=0;
         } else {
-            execution=runInstaller(paths,prefix,arch,file,installer,installerArguments(plan),timeout,true);
+            QString diagnostic;
+            if (detectsWindow(expectedWindow) && (installer=="msi" || installer=="wix") && installerLog.open()) {
+                diagnostic=installerLog.fileName();
+                installerLog.close();
+            }
+            execution=runInstaller(paths,prefix,arch,file,installer,installerArguments(plan),timeout,true,false,diagnostic);
         }
         if (execution.exitCode == 0 && db && !custom.isEmpty()) {
             const auto entry = findEntry(prefix,plan,&entries);
@@ -770,7 +787,8 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                         break;
                     }
                     const auto reason=value(observation,"reason");
-                    if (!detectsWindow(expectedWindow) || (reason!="window_timeout" && reason!="application_exited"))
+                    if (!detectsWindow(expectedWindow) || (reason!="window_timeout" && reason!="application_exited"
+                            && reason!="information_window_only"))
                         break;
                 }
                 for (auto it=observation.constBegin();it!=observation.constEnd();++it)
@@ -779,6 +797,24 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
             }
         }
         command(wineTool("wineserver",prefix),{"-k"},15000,env);
+        const auto logPath=installerLog.fileName();
+        if (!logPath.isEmpty() && !QFileInfo(logPath).isSymLink()) {
+            QFile log(logPath);
+            if (log.open(QIODevice::ReadOnly)) {
+                constexpr qint64 limit=256*1024;
+                auto data=log.read(limit);
+                if (log.size()>limit) {
+                    // Keep the BOM and code-unit alignment while sampling the final status.
+                    const auto tailStart=(qMax(limit,log.size()-limit)/4)*4;
+                    if (log.seek(tailStart))
+                        data+=log.read(limit);
+                }
+                const auto evidence=installerLogEvidence(data);
+                if (!evidence.isEmpty())
+                    result["installer_log_evidence"]=evidence;
+            }
+            installerLog.remove();
+        }
         const auto after = snapshot(prefix);
         QStringList added, modified, removed, changed;
         for (auto it=after.cbegin(); it!=after.cend(); ++it) {
