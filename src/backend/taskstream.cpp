@@ -201,34 +201,35 @@ public:
                 return 0;
             }
 
-            choose("analyze",{{"plan_cache",probe["hit"]=="sha256"}});
-            const bool exe=QFileInfo(file).suffix().compare("exe",Qt::CaseInsensitive)==0;
-            if (exe && probe["hit"]!="sha256" && findRea(paths).isEmpty())
-                throw Error(QStringLiteral("此 EXE 没有可复用的分析证据。请先部署 REA 和 Ghidra，再重试 AI 安装。"));
-            scan.cacheOnly=false;
-            const auto prepared=probe["hit"]=="sha256"?probe:backend.prepare(file,scan);
+            auto prepared=probe;
+            if (probe["hit"]=="miss") {
+                choose("analyze",{{"plan_cache",false}});
+                scan.cacheOnly=false;
+                prepared=backend.prepare(file,scan);
+            }
+            const bool reused=prepared["hit"]=="sha256" || prepared["hit"]=="signature";
             auto plan=prepared["plan"].toObject();
             publish("evidence","analyze",{{"plan",plan},{"hit",prepared["hit"]}});
-            if (exe && !plan["evidence"].toArray().contains("rea:json"))
-                throw Error(QStringLiteral("REA 未返回此 EXE 的逆向证据，请检查 REA 和 Ghidra 的运行状态。"));
             if (plan["kind"]=="installer" && installerArguments(plan).isEmpty()) {
                 publish("result","complete",{{"status","interactive-required"}});
                 return 0;
             }
             if (plan["kind"]!="installer" && plan["kind"]!="executable")
                 throw Error(QStringLiteral("请先解压文件，再选择其中的 Windows 安装器或程序。"));
-            QJsonArray names;
-            for (const auto &item : plan["dependencies"].toArray()) {
-                if (names.size()==32)
-                    break;
-                const auto name=value(item.toObject(),"name");
-                if (name.size()<=100)
-                    names.append(name);
+            if (!reused) {
+                QJsonArray names;
+                for (const auto &item : plan["dependencies"].toArray()) {
+                    if (names.size()==32)
+                        break;
+                    const auto name=value(item.toObject(),"name");
+                    if (name.size()<=100)
+                        names.append(name);
+                }
+                const QJsonObject facts{{"architecture",plan["arch"]},{"installer",plan["installer"]},
+                    {"framework",plan["framework"]},{"dependency_candidates",names}};
+                const auto dependencyDecision=choose("review_dependencies",facts);
+                publish("evidence","review_dependencies",{{"user_review",dependencyDecision["review"].toArray()}});
             }
-            const QJsonObject facts{{"architecture",plan["arch"]},{"installer",plan["installer"]},
-                {"framework",plan["framework"]},{"dependency_candidates",names}};
-            const auto dependencyDecision=choose("review_dependencies",facts);
-            publish("evidence","review_dependencies",{{"user_review",dependencyDecision["review"].toArray()}});
 
             const auto wine=wineVersion();
             if (wine.isEmpty())

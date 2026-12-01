@@ -9,7 +9,7 @@ ExeHarbor helps you install and manage Windows programs on Debian. It analyzes `
 ## Current features
 
 - Classifies PE files, MSI packages, and common archives. Local rules infer installer types and runtime dependencies. ExeHarbor can call [REA](https://github.com/morluto/rea) when available and falls back to local rules if it fails.
-- Stores analysis and installation plans in SQLite. SHA-256 lookups identify installed files and reuse cached plans.
+- Stores analysis and installation plans in SQLite. SHA-256 matches reuse cached plans. Different PE files can share a dependency list when their import fingerprints match, with launch checks for each file.
 - Creates or reuses a Wine prefix keyed by application ID, Windows version, and architecture. Winetricks can install recognized dependencies.
 - Installs and launches programs, opens application directories, and removes installed programs from the GUI or CLI. It creates desktop entries when it locates the installed executable.
 - Enables trial installation by default in the GUI for installers with known silent arguments. It records file changes, changed registry files, and DLLs loaded during the trial.
@@ -40,7 +40,7 @@ flowchart LR
 | Component | Responsibility |
 | --- | --- |
 | Desktop entry and CLI | The MIME handler passes the file to the Qt Widgets wizard. The wizard uses QProcess and JSON to call the C++/Qt backend. |
-| Installation service and analysis | Checks installed records and the SHA-256 cache before running local rules and optional REA analysis. Execution starts after confirmation. |
+| Installation service and analysis | Checks installed records, SHA-256 plans, and import dependency lists before running full analysis on a cache miss. Execution starts after confirmation. |
 | Wine execution and trial evidence | Silent trials run in a temporary prefix. The final installation uses a dedicated prefix. Trial evidence is tied to the installation environment. |
 | SQLite and shortcuts | Store analysis and installation state. The original installer or a shortcut can launch an installed app again. |
 

@@ -35,7 +35,7 @@ if test "$1" = doctor; then
     fi
     printf '%s\\n' '{"ready":true}'
 elif test "$1" = analyze && test -f "$2"; then
-    printf '%s\\n' '{"kind":"evidence","arch":"unexpected","dependencies":["example.dll"]}'
+    printf '%s\\n' '{"normalized_result":{"procedure_count":10,"string_count":4}}'
 elif test "$1" = inspect-pe-imports && test -f "$2"; then
     printf '%s\\n' '{"normalized_result":{"imports":[{"name":"USER32.dll"}],"delay_imports":[{"name":"D3DX9_43.dll"},{"name":"/invalid/path.dll"}]}}'
 else
@@ -51,7 +51,8 @@ chmod 700 "$3/node_modules/.bin/rea"
     env.pop("EXEHARBOR_OLLAMA_MODEL", None)
     prepare = [backend, "--json", "prepare", "--", str(sample)]
     command = [backend, "--json", "setup-analysis", "--ghidra-dir", str(tools / "ghidra")]
-    disabled_env = dict(env, EXE_MANAGER_REA=str(run_directory / "rea-unavailable"))
+    disabled_env = dict(env, EXE_MANAGER_HOME=str(run_directory / "rea-disabled-state"),
+                        EXE_MANAGER_REA=str(run_directory / "rea-unavailable"))
     first = json.loads(subprocess.check_output(prepare, env=disabled_env))
     assert first["plan"]["backend"] == "rules", first
     failed = subprocess.run(command, env=dict(env, EXEHARBOR_TEST_BAD_DOCTOR="1"),
@@ -62,6 +63,10 @@ chmod 700 "$3/node_modules/.bin/rea"
     assert deployed["ready"] and Path(deployed["path"]).is_dir(), deployed
     repeated = json.loads(subprocess.check_output(command, env=env))
     assert repeated == deployed
+    available = dict(disabled_env, EXE_MANAGER_REA=str(Path(deployed["path"]) / "npm/node_modules/.bin/rea"),
+                     GHIDRA_INSTALL_DIR=str(tools / "ghidra"))
+    prepared = json.loads(subprocess.check_output(prepare, env=available))
+    assert prepared["hit"] == "sha256" and prepared["plan"]["backend"] == "rules", prepared
     prepared = json.loads(subprocess.check_output(prepare, env=env))
     assert prepared["hit"] == "new", prepared
     report = prepared["plan"]
@@ -69,9 +74,16 @@ chmod 700 "$3/node_modules/.bin/rea"
     assert report["arch"] == "x64" and report["kind"] == "executable", report
     assert "rea:pe-imports" in report["evidence"], report
     manual = {dep["name"] for dep in report["dependencies"] if dep["source"] == "manual"}
-    assert manual == {"example.dll", "d3dx9_43.dll"}, report
+    assert manual == {"d3dx9_43.dll"}, report
     assert json.loads(subprocess.check_output(prepare, env=env))["hit"] == "sha256"
-    print("Managed provider fixture passed: rollback, discovery, cache transition and PE evidence.")
+    modified = run_directory / "different analysis fixture.exe"
+    modified.write_bytes(sample.read_bytes() + b"\0")
+    from_cache = json.loads(subprocess.check_output(
+        [*prepare[:-1], str(modified)], env=dict(env, EXE_MANAGER_REA=disabled_env["EXE_MANAGER_REA"])))
+    assert from_cache["hit"] == "signature" and from_cache["sha256"] != prepared["sha256"], from_cache
+    assert from_cache["plan"]["dependencies"] == report["dependencies"], from_cache
+    assert "rea:pe-imports" not in from_cache["plan"]["evidence"], from_cache
+    print("Managed provider fixture passed: rollback, discovery, digest reuse and PE evidence.")
 
 
 def main(run_directory: Path, backend: str) -> None:
@@ -136,6 +148,9 @@ def main(run_directory: Path, backend: str) -> None:
     assert payload["options"]["num_predict"] == 256
     assert str(sample) not in json.dumps(payload, ensure_ascii=False)
     env["EXEHARBOR_OLLAMA_MODEL"] = "another-model"
+    assert json.loads(subprocess.check_output(command, env=env))["hit"] == "sha256"
+    env["EXEHARBOR_OLLAMA_PORT"] = str(server.server_address[1])
+    env["EXE_MANAGER_HOME"] = str(run_directory / "model-fallback-state")
     fallback = json.loads(subprocess.check_output(command, env=env))
     assert fallback["hit"] == "new"
     assert fallback["plan"]["backend"] == "rules"

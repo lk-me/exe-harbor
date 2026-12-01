@@ -30,6 +30,31 @@ QByteArray minimalPe(quint32 stamp, quint16 machine = 0x014c, bool dll = false)
     return data;
 }
 
+QByteArray peWithImports(quint32 stamp, const QList<QByteArray> &imports, const QByteArray &delayed)
+{
+    auto data = minimalPe(stamp);
+    data.append(QByteArray(1024-data.size(), '\0'));
+    qToLittleEndian<quint16>(1,data.data()+70);
+    qToLittleEndian<quint16>(224,data.data()+84);
+    qToLittleEndian<quint32>(16,data.data()+180);
+    qToLittleEndian<quint32>(0x1000,data.data()+192);
+    qToLittleEndian<quint32>(0x1080,data.data()+288);
+    data.replace(312,6,".idata");
+    qToLittleEndian<quint32>(640,data.data()+320);
+    qToLittleEndian<quint32>(0x1000,data.data()+324);
+    qToLittleEndian<quint32>(640,data.data()+328);
+    qToLittleEndian<quint32>(384,data.data()+332);
+    for (qsizetype i=0; i<imports.size(); ++i) {
+        const int nameOffset = 0x100 + i*64;
+        qToLittleEndian<quint32>(0x1000+nameOffset,data.data()+384+i*20+12);
+        data.replace(384+nameOffset,imports[i].size(),imports[i]);
+    }
+    qToLittleEndian<quint32>(1,data.data()+512);
+    qToLittleEndian<quint32>(0x11c0,data.data()+516);
+    data.replace(832,delayed.size(),delayed);
+    return data;
+}
+
 }
 
 class BackendTest : public QObject
@@ -154,6 +179,72 @@ private slots:
         Lifecycle backend(paths);
         QCOMPARE(value(backend.prepare(first),"hit"),QString("new"));
         QCOMPARE(value(backend.prepare(second),"hit"),QString("key_hash"));
+    }
+
+    void fingerprintReusesOnlyDependenciesForDifferentBinaries()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto paths = Paths::under(temp.filePath("state"));
+        const auto first = temp.filePath("first.exe");
+        const auto renamed = temp.filePath("renamed.exe");
+        const auto second = temp.filePath("second.exe");
+        const auto differentStatic = temp.filePath("different-static.exe");
+        const auto differentDelay = temp.filePath("different-delay.exe");
+        writeFile(first,peWithImports(1,{"Qt6Core.dll","KERNEL32.dll"},"VERSION.dll"));
+        QVERIFY(QFile::copy(first,renamed));
+        writeFile(second,peWithImports(2,{"kernel32.dll","qt6core.dll"},"version.dll"));
+        writeFile(differentStatic,peWithImports(3,{"qt6core.dll","user32.dll"},"version.dll"));
+        writeFile(differentDelay,peWithImports(4,{"qt6core.dll","kernel32.dll"},"user32.dll"));
+
+        saveProvider(paths,{{"provider","offline"},{"url",QString{}}});
+        Lifecycle backend(paths);
+        const auto original = backend.prepare(first);
+        QCOMPARE(value(original,"hit"),QStringLiteral("new"));
+        auto originalPlan = original["plan"].toObject();
+        QCOMPARE(originalPlan["framework"].toString(),QStringLiteral("Qt6"));
+        QCOMPARE(originalPlan["delay_imports"].toArray(),QJsonArray{"version.dll"});
+        originalPlan["dependencies"] = QJsonArray{QJsonObject{{"name","version.dll"},{"source","manual"}}};
+        originalPlan["entry"] = "C:/first.exe";
+        originalPlan["silent_args"] = QJsonArray{"/first-only"};
+        Database db(paths.database(),":/exeharbor/manager.sql");
+        db.query("UPDATE plans SET plan_json=? WHERE id=?",{compact(originalPlan),original["plan_id"].toInteger()});
+
+        PrepareOptions probe;
+        probe.cacheOnly = true;
+        probe.modelOperated = true;
+        const auto exact = backend.prepare(renamed,probe);
+        QCOMPARE(value(exact,"hit"),QStringLiteral("sha256"));
+        QCOMPARE(exact["plan"].toObject()["entry"].toString(),QStringLiteral("C:/first.exe"));
+        QCOMPARE(exact["plan"].toObject()["source_exe"].toString(),renamed);
+
+        const auto inherited = backend.prepare(second,probe);
+        QCOMPARE(value(inherited,"hit"),QStringLiteral("signature"));
+        const auto plan = inherited["plan"].toObject();
+        QCOMPARE(plan["sha256"].toString(),sha256(second));
+        QCOMPARE(plan["dependencies"].toArray(),originalPlan["dependencies"].toArray());
+        QVERIFY(plan["needs_manual"].toBool());
+        QVERIFY(plan["silent_args"].toArray().isEmpty());
+        QVERIFY(!plan.contains("entry"));
+        QCOMPARE(plan["dependency_reuse"].toObject()["plan_id"],original["plan_id"]);
+        QCOMPARE(backend.prepare(second,probe)["hit"].toString(),QStringLiteral("sha256"));
+        QCOMPARE(backend.prepare(differentStatic,probe)["hit"].toString(),QStringLiteral("miss"));
+        QCOMPARE(backend.prepare(differentDelay,probe)["hit"].toString(),QStringLiteral("miss"));
+
+        const auto previousRea = qgetenv("EXE_MANAGER_REA");
+        const auto restoreRea = qScopeGuard([&] {
+            if (previousRea.isNull())
+                qunsetenv("EXE_MANAGER_REA");
+            else
+                qputenv("EXE_MANAGER_REA",previousRea);
+        });
+        const auto failingRea = temp.filePath("rea-failed");
+        writeFile(failingRea,"#!/bin/sh\nexit 1\n",QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner);
+        qputenv("EXE_MANAGER_REA",QFile::encodeName(failingRea));
+        PrepareOptions fullAnalysis;
+        fullAnalysis.modelOperated = true;
+        QVERIFY_EXCEPTION_THROWN(backend.prepare(differentStatic,fullAnalysis),Error);
+        QCOMPARE(backend.prepare(differentStatic,probe)["hit"].toString(),QStringLiteral("miss"));
     }
 
     void dependencyInspectionAndAuditArchive()

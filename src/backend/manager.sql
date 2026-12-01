@@ -57,6 +57,12 @@ CREATE TABLE IF NOT EXISTS preinstalls (
   created_at REAL NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS plan_signatures (
+  signature TEXT PRIMARY KEY,
+  plan_id INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+  created_at REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS verified_installations (
   sha256 TEXT NOT NULL REFERENCES binaries(sha256) ON DELETE CASCADE,
   environment TEXT NOT NULL,

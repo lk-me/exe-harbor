@@ -259,15 +259,21 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
             conversation->appendPlainText(tr("指纹命中已安装记录。"));
         else if (hit=="sha256")
             conversation->appendPlainText(tr("指纹命中本机分析计划。"));
+        else if (hit=="signature")
+            conversation->appendPlainText(tr("导入库签名命中本机依赖清单。"));
         else
             conversation->appendPlainText(tr("本机没有可复用的分析计划。"));
     } else if (type=="evidence" && stage=="analyze") {
         const auto plan=payload["plan"].toObject();
         const auto evidence=plan["evidence"].toArray();
-        if (payload["hit"]=="sha256")
-            conversation->appendPlainText(tr("已读取缓存计划的分析证据。"));
+        if (payload["hit"]=="sha256" || payload["hit"]=="signature") {
+            conversation->appendPlainText(payload["hit"]=="sha256"
+                ? tr("文件内容相同，已跳过重新分析。")
+                : tr("已复用导入库依赖，接下来验证当前程序。"));
+            return;
+        }
         QStringList rea;
-        if (evidence.contains("rea:json"))
+        if (evidence.contains("rea:json") || evidence.contains("rea:structure"))
             rea.append(tr("逆向分析结果"));
         if (evidence.contains("rea:pe-imports"))
             rea.append(tr("PE 导入表结果"));

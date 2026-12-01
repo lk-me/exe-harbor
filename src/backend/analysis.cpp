@@ -384,9 +384,10 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
 
     QJsonArray deps, notes, evidence, sectionsJson;
     QString arch = "unknown", subsystem = "unknown", runtime = "unknown";
-    QStringList libraries, signatures, sectionNames;
+    QStringList libraries, delayedLibraries, runtimeLibraries, signatures, sectionNames;
     QJsonObject structure{{"sha256",hash}};
     QJsonObject binary;
+    bool importsComplete = false;
     const auto blob=pe ? featureStrings(image) : QString{};
     QString installer = archive.isEmpty() ? installerType(suffix,blob) : archive;
     if (pe) {
@@ -429,7 +430,31 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
                     return section.offset + (rva - section.address);
             return 0;
         };
-        const auto start = locate(dataDirectory(1));
+        const auto importRva = dataDirectory(1);
+        const auto start = locate(importRva);
+        const auto delayRva = dataDirectory(13);
+        const auto delayStart = locate(delayRva);
+        const auto imageBase = plus ? image.number<quint64>(option+24) : image.number<quint32>(option+28);
+        bool delayComplete = !delayRva;
+        for (int index = 0; delayStart && index < 4096; ++index) {
+            const auto descriptor = delayStart + index * 32;
+            if (!image.has(descriptor,32))
+                break;
+            const auto address = image.number<quint32>(descriptor+4);
+            if (!address) {
+                delayComplete = image.slice(descriptor,32) == QByteArray(32,'\0');
+                break;
+            }
+            const bool relative = image.number<quint32>(descriptor) & 1;
+            if (!relative && address < imageBase)
+                break;
+            const auto offset = locate(relative ? address : address-imageBase);
+            const auto name = offset ? image.cString(offset).toLower() : QString{};
+            if (name.isEmpty())
+                break;
+            delayedLibraries.append(name);
+        }
+        importsComplete = !importRva && delayComplete;
         const int stride = plus ? 8 : 4;
         const quint64 ordinal = quint64(1) << (plus ? 63 : 31);
         QMap<QString,QStringList> importedFunctions;
@@ -437,16 +462,19 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
             const auto descriptor = start + index * 20;
             if (!image.has(descriptor, 20))
                 break;
-            const auto library = image.cString(locate(image.number<quint32>(descriptor + 12))).toLower();
-            if (library.isEmpty())
+            const auto nameOffset = locate(image.number<quint32>(descriptor + 12));
+            const auto library = nameOffset ? image.cString(nameOffset).toLower() : QString{};
+            if (library.isEmpty()) {
+                importsComplete = delayComplete && image.slice(descriptor,20) == QByteArray(20,'\0');
                 break;
+            }
+            libraries.append(library);
             auto thunk = image.number<quint32>(descriptor);
             if (!thunk)
                 thunk = image.number<quint32>(descriptor + 16);
             const auto pointers = locate(thunk);
             if (!pointers)
                 continue;
-            libraries.append(library);
             auto &functions=importedFunctions[library];
             for (int function = 0; function < 2048; ++function) {
                 const auto offset = pointers + stride * function;
@@ -463,19 +491,26 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         }
         libraries.removeDuplicates();
         libraries.sort();
+        delayedLibraries.removeDuplicates();
+        delayedLibraries.sort();
+        runtimeLibraries = libraries;
+        if (delayComplete) {
+            runtimeLibraries.append(delayedLibraries);
+            runtimeLibraries.removeDuplicates();
+        }
         signatures.removeDuplicates();
         signatures.sort();
         sectionNames.sort();
-        runtime = framework(dataDirectory(14), libraries, blob, deps, notes);
-        if (runtime == "Win32/C++" && libraries.isEmpty()
+        runtime = framework(dataDirectory(14), runtimeLibraries, blob, deps, notes);
+        if (runtime == "Win32/C++" && runtimeLibraries.isEmpty()
                 && QStringList{"nsis","inno","installshield","msi","wix"}.contains(installer))
             runtime = QStringLiteral("Win32 安装器");
-        for (const auto &verb : runtimeHints(libraries)) {
+        for (const auto &verb : runtimeHints(runtimeLibraries)) {
             const auto rule = std::find_if(std::begin(Rules), std::end(Rules),
                                            [&](const auto &entry) { return verb == entry.verb; });
             deps.append(dependency(verb, "winetricks", "winetricks -q " + verb, rule->description, "runtime", true));
         }
-        if (libraries.contains("webview2loader.dll") || blob.contains("webview2"))
+        if (runtimeLibraries.contains("webview2loader.dll") || blob.contains("webview2"))
             deps.append(dependency("Microsoft Edge WebView2 Runtime","manual",{},QStringLiteral("需手动安装"),"runtime",false));
         structure = {{"machine",arch},{"subsystem",subsystem},{"pe32_plus",plus},{"dotnet",bool(dataDirectory(14))},
                      {"resources",bool(dataDirectory(2))},{"sections",jsonArray(sectionNames)},{"imports",jsonArray(signatures)},
@@ -518,15 +553,18 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
     QJsonObject plan{{"schema_version",1},{"appid",slug+'-'+hash.left(8)},{"name",name},{"sha256",hash},
         {"size",double(image.size())},{"source_exe",path},{"win_version",windowsVersion(arch)},{"arch",arch},
         {"kind",kind},{"installer",installer},{"framework",runtime},{"silent_args",silentArguments(installer)},
-        {"dependencies",deps},{"notes",notes},{"evidence",evidence},{"confidence",pe ? (libraries.isEmpty() ? .6 : .85) : .4},
+        {"dependencies",deps},{"imports",jsonArray(libraries)},{"notes",notes},{"evidence",evidence},
+        {"confidence",pe ? (libraries.isEmpty() ? .6 : .85) : .4},
         {"backend","rules"},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
+    if (importsComplete)
+        plan["delay_imports"] = jsonArray(delayedLibraries);
     binary.insert("key_hash", digest(structure));
     for (const auto &key : {"sha256","size","framework","installer","arch"})
         binary.insert(key, plan[key]);
     binary.insert("file_type", kind);
     binary.insert("compression_format",kind=="archive"?installer:QString{});
     binary.insert("path", path);
-    Analysis result{plan, binary, libraries};
+    Analysis result{plan, binary, runtimeLibraries};
     if (pe && enriched)
         enrich(paths, path, result, useModel);
     return result;

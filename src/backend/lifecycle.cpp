@@ -643,6 +643,17 @@ QString wineVersion()
     return version.exitCode == 0 ? QString::fromUtf8(version.output).trimmed() : QString{};
 }
 
+QString requirementSignature(const QJsonObject &plan)
+{
+    const auto imports = plan["imports"].toArray();
+    const auto delayed = plan["delay_imports"].toArray();
+    if (!plan["delay_imports"].isArray() || (imports.isEmpty() && delayed.isEmpty()))
+        return {};
+    return digest(QJsonObject{{"version",1},{"arch",plan["arch"]},{"kind",plan["kind"]},
+        {"win_version",plan["win_version"]},{"installer",plan["installer"]},{"framework",plan["framework"]},
+        {"imports",imports},{"delay_imports",delayed}});
+}
+
 QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObject &plan,
                          const QStringList &verbs, int timeout, Database *db, const QJsonArray &custom,
                          const QString &expectedWindow)
@@ -814,53 +825,96 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
             throw Error(QStringLiteral("已确认的安装计划不再可用，请重新打开向导。"));
         return prepared(cachedPlan(stored,path),"sha256",options.reviewedPlan);
     }
-    if (id && (options.modelOperated || mode != "offline")) {
+    if (id) {
         if (!options.modelOperated && mode == "remote" && (options.offerRemote || approved)) {
             const auto stored = db.one("SELECT * FROM plans WHERE binary_id=? AND windows_version=? AND source=? "
                                        "ORDER BY id DESC LIMIT 1",{id,version,remoteSource});
             if (!stored.isEmpty())
                 return prepared(cachedPlan(stored,path),"sha256",identifier(stored));
         }
-        const auto stored = db.one("SELECT * FROM plans WHERE binary_id=? AND windows_version=? "
-                                   "AND COALESCE(source,'') NOT LIKE 'remote:%' ORDER BY id DESC LIMIT 1",{id,version});
-        if (!stored.isEmpty()) {
-            const auto plan = cachedPlan(stored,path);
-            const bool pe = !value(binary,"pe_machine").isEmpty();
-            const bool usesRea = value(plan,"backend").startsWith("rea");
-            const auto evidence=plan["evidence"].toArray();
-            const bool match=options.modelOperated ? (!pe || evidence.contains("rea:json"))
-                : value(plan,"model")== (pe ? modelName(paths) : QString{})
-                    && usesRea==(pe && !findRea(paths).isEmpty()) && (!usesRea || !evidence.isEmpty());
-            if (match && !(plan["installer"]=="pyinstaller" && plan["kind"]=="archive"))
-                return prepared(plan,"sha256",identifier(stored));
+        const auto stored = db.all("SELECT * FROM plans WHERE binary_id=? AND windows_version=? "
+                                   "AND COALESCE(source,'') NOT LIKE 'remote:%' ORDER BY id DESC",{id,version});
+        for (const auto &item : stored) {
+            const auto row = item.toObject();
+            const auto plan = cachedPlan(row,path);
+            if (plan["sha256"] == hash && plan["schema_version"].toInt() == 1
+                && (row["source"] != "signature" || plan["dependency_reuse"].isObject())
+                && !(plan["installer"]=="pyinstaller" && plan["kind"]=="archive"))
+                return prepared(plan,"sha256",identifier(row));
         }
     }
-    if (options.cacheOnly)
-        return decorate({{"hit","miss"}});
     if (mode == "remote" && options.offerRemote)
         return decorate({{"hit","remote_offer"},{"remote_offer",QJsonObject{{"url",url},
             {"size",double(QFileInfo(path).size())},{"retention_seconds",settings["retention_seconds"]}}}});
 
-    auto analysis = analyze(paths,path,!approved && (options.modelOperated || mode != "offline"),!options.modelOperated);
     QString notice;
     bool usedRemote = false;
-    if (approved && value(analysis.plan,"sha256") == hash) {
-        try {
-            const auto remote = remoteAnalyze(paths,settings,analysis,wine);
-            for (auto it=remote.begin();it!=remote.end();++it)
-                analysis.plan.insert(it.key(),it.value());
-            usedRemote = true;
-        } catch (const Error &error) {
-            notice = QStringLiteral("远程分析失败，已改用本地分析。") + QString::fromUtf8(error.what());
-            try { saveProvider(paths,{{"provider","local"},{"url",url}},settings); }
-            catch (const Error &) { notice += QStringLiteral("本地模式设置保存失败。"); }
-            analysis = analyze(paths,path,true);
+    const auto quick = analyze(paths,path,false,false);
+    const auto signature = requirementSignature(quick.plan);
+    qint64 dependencyPlanId = 0;
+    Analysis analysis = quick;
+    if (!approved && !signature.isEmpty()) {
+        const auto prior = db.one("SELECT p.* FROM plan_signatures s JOIN plans p ON p.id=s.plan_id "
+            "WHERE s.signature=? AND p.source IN ('local','key_hash')",{signature});
+        if (!prior.isEmpty()) {
+            const auto stored = cachedPlan(prior,path);
+            if (requirementSignature(stored) == signature && stored["dependencies"].isArray()) {
+                auto &plan = analysis.plan;
+                auto dependencies = plan["dependencies"].toArray();
+                QSet<QString> names;
+                for (const auto &item : dependencies)
+                    names.insert(value(item.toObject(),"name").toCaseFolded());
+                for (const auto &item : stored["dependencies"].toArray()) {
+                    const auto name = value(item.toObject(),"name").toCaseFolded();
+                    if (!name.isEmpty() && !names.contains(name)) {
+                        dependencies.append(item);
+                        names.insert(name);
+                        if (item.toObject()["source"] == "manual")
+                            plan["needs_manual"] = true;
+                    }
+                }
+                dependencyPlanId = identifier(prior);
+                plan["dependency_reuse"] = QJsonObject{{"signature",signature},{"plan_id",double(dependencyPlanId)}};
+                plan["dependencies"] = dependencies;
+                auto notes = plan["notes"].toArray();
+                notes.append(QStringLiteral("导入库签名命中，已复用本机记录的依赖清单。"));
+                plan["notes"] = notes;
+                plan["backend"] = "rules+signature";
+                plan["confidence"] = qMin(0.7,plan["confidence"].toDouble());
+            }
         }
     }
+    if (!dependencyPlanId) {
+        if (options.cacheOnly)
+            return decorate({{"hit","miss"}});
+        const bool requireRea = options.modelOperated
+            && QFileInfo(path).suffix().compare("exe",Qt::CaseInsensitive) == 0;
+        if (requireRea && findRea(paths).isEmpty())
+            throw Error(QStringLiteral("此 EXE 没有可复用的分析证据。请先部署 REA 和 Ghidra，再重试 AI 安装。"));
+        analysis = analyze(paths,path,!approved && (options.modelOperated || mode != "offline"),!options.modelOperated);
+        const auto evidence = analysis.plan["evidence"].toArray();
+        if (requireRea && !evidence.contains("rea:json") && !evidence.contains("rea:structure")
+            && !evidence.contains("rea:pe-imports"))
+            throw Error(QStringLiteral("REA 未返回此 EXE 的逆向证据，请检查 REA 和 Ghidra 的运行状态。"));
+        if (approved && value(analysis.plan,"sha256") == hash) {
+            try {
+                const auto remote = remoteAnalyze(paths,settings,analysis,wine);
+                for (auto it=remote.begin();it!=remote.end();++it)
+                    analysis.plan.insert(it.key(),it.value());
+                usedRemote = true;
+            } catch (const Error &error) {
+                notice = QStringLiteral("远程分析失败，已改用本地分析。") + QString::fromUtf8(error.what());
+                try { saveProvider(paths,{{"provider","local"},{"url",url}},settings); }
+                catch (const Error &) { notice += QStringLiteral("本地模式设置保存失败。"); }
+                analysis = analyze(paths,path,true);
+            }
+        }
+        if (!options.remoteUrl.isEmpty() && !approved)
+            notice = QStringLiteral("远程设置已更改，已改用本地分析。");
+    }
+
     if (value(analysis.plan,"sha256") != hash)
         throw Error(QStringLiteral("安装文件在分析后已发生变化，请关闭向导并重新打开。"));
-    if (!options.remoteUrl.isEmpty() && !approved)
-        notice = QStringLiteral("远程设置已更改，已改用本地分析。");
 
     auto record = analysis.binary;
     record.insert("created_at",now());
@@ -879,7 +933,7 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
     auto plan = analysis.plan;
     db.query("INSERT INTO analyses(binary_id,backend,model,result_json,confidence,created_at) VALUES(?,?,?,?,?,?)",
         {binaryId,field(plan,"backend"),field(plan,"model"),compact(plan),field(plan,"confidence"),now()});
-    db.audit("analyze",value(plan,"appid"),{{"sha256",hash},{"hit","new"},{"backend",plan["backend"]},
+    db.audit("analyze",value(plan,"appid"),{{"sha256",hash},{"hit",dependencyPlanId ? "signature" : "new"},{"backend",plan["backend"]},
                                              {"installer",plan["installer"]},{"framework",plan["framework"]}});
     const auto similar = db.one("SELECT p.* FROM binaries b JOIN plans p ON p.binary_id=b.id "
         "WHERE b.id<>? AND b.key_hash=? AND b.file_type=? AND b.installer=? AND b.framework=? "
@@ -905,8 +959,16 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
     }
     const auto saved = db.query("INSERT INTO plans(binary_id,windows_version,arch,plan_json,source,created_at) "
         "VALUES(?,?,?,?,?,?)",{binaryId,field(plan,"win_version"),field(plan,"arch"),
-        compact(plan),usedRemote ? remoteSource : similar.isEmpty() ? "local" : "key_hash",now()});
-    return prepared(plan,similar.isEmpty() ? "new" : "key_hash",saved.lastInsertId().toLongLong(),notice);
+        compact(plan),dependencyPlanId ? "signature" : usedRemote ? remoteSource : similar.isEmpty() ? "local" : "key_hash",now()});
+    const auto planId = saved.lastInsertId().toLongLong();
+    if (dependencyPlanId) {
+        db.audit("plan.signature",value(plan,"appid"),plan["dependency_reuse"].toObject());
+    } else if (!signature.isEmpty() && !usedRemote) {
+        db.query("INSERT INTO plan_signatures(signature,plan_id,created_at) VALUES(?,?,?) "
+                 "ON CONFLICT(signature) DO UPDATE SET plan_id=excluded.plan_id,created_at=excluded.created_at",
+                 {signature,planId,now()});
+    }
+    return prepared(plan,dependencyPlanId ? "signature" : similar.isEmpty() ? "new" : "key_hash",planId,notice);
 }
 
 QJsonObject Lifecycle::install(const QString &source, const InstallOptions &options)
