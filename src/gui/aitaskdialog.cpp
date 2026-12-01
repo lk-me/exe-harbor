@@ -316,6 +316,8 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
             conversation->appendPlainText(tr("AI 选择使用 64 位 Wine 前缀重新试装。"));
         else if (action=="retry_win10")
             conversation->appendPlainText(tr("AI 选择改用 Windows 10 兼容配置进行隔离复验。"));
+        else if (action=="retry_appdb")
+            conversation->appendPlainText(tr("AI 选择用匹配的 WineHQ AppDB 建议进行隔离复验。"));
         else if (action=="retry_cached_runtime")
             conversation->appendPlainText(tr("AI 选择使用已缓存的运行库重新试装。"));
         else if (action=="retry_cached_mono")

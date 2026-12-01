@@ -23,6 +23,22 @@ CREATE TABLE IF NOT EXISTS binaries (
 );
 CREATE INDEX IF NOT EXISTS idx_binaries_key_hash ON binaries(key_hash);
 
+CREATE TABLE IF NOT EXISTS compatibility_hints (
+  source_url TEXT PRIMARY KEY,
+  product TEXT NOT NULL,
+  product_version TEXT NOT NULL,
+  rating TEXT NOT NULL CHECK(rating IN ('bronze','silver','gold','platinum')),
+  sha256 TEXT NOT NULL,
+  arch TEXT NOT NULL,
+  wine_version TEXT NOT NULL,
+  win_version TEXT NOT NULL,
+  runtime_verbs TEXT NOT NULL,
+  notes TEXT NOT NULL,
+  metadata_json TEXT NOT NULL,
+  imported_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_compatibility_hints_match ON compatibility_hints(sha256,arch,wine_version);
+
 CREATE TABLE IF NOT EXISTS analyses (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   binary_id INTEGER NOT NULL REFERENCES binaries(id) ON DELETE CASCADE,

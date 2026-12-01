@@ -22,6 +22,8 @@ install(FILES ${window_probes} DESTINATION "${CMAKE_INSTALL_LIBEXECDIR}/exeharbo
 add_library(exeharbor_backend STATIC
     common.cpp
     common.h
+    appdb.cpp
+    appdb.h
     analysis.cpp
     analysis.h
     network.cpp

@@ -1,4 +1,5 @@
 #include "taskstream.h"
+#include "appdb.h"
 #include "aiprofile.h"
 #include "lifecycle.h"
 #include "network.h"
@@ -19,7 +20,7 @@ namespace ExeHarbor {
 namespace {
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 9;
+constexpr int RulesVersion = 10;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -209,6 +210,7 @@ public:
                 "Use retry_cached_runtime when the observed missing DLLs match the offered offline runtime repair. "
                 "If retry_cached_mono is offered, test the matched offline CLR and require the same startup evidence. "
                 "Use retry_timeout only for the stage reported to have timed out. "
+                "Use retry_appdb only for the supplied exact-package AppDB recommendation, then verify startup locally. "
                 "Use open_interactive for an observed wizard or when the offered evidence supports trying the normal installer UI. "
                 "Interactive handoff requires the user's confirmation and preserves the acceptance requirements. "
                 "During verify_trial and verify_formal, use the startup evidence, installer diagnostics and uninstall registry evidence. "
@@ -507,6 +509,7 @@ private:
         }
         auto extension=TrialExtension::None;
         QStringList appliedRepairs;
+        QJsonObject appliedAppDb;
         for (int attempt=1;attempt<=MaxAttempts;++attempt) {
             const auto signature=signatureFor(plan);
             auto evidence=retryTrial?QJsonObject{}:findProof(signature);
@@ -529,6 +532,8 @@ private:
                 evidence["verified_arch"]=plan["arch"];
                 evidence["verified_windows"]=plan["win_version"];
             }
+            if (!appliedAppDb.isEmpty())
+                evidence["appdb_repair"]=appliedAppDb;
             publish("evidence","trial",{{"reused",false},{"attempt",attempt},{"arch",plan["arch"]},{"report",evidence}});
             const auto reason=trialFailure(evidence);
             if (reason.isEmpty()) {
@@ -582,6 +587,9 @@ private:
                 && !cachedWineMono(wine).isEmpty();
             if (offlineMono)
                 actions.append("retry_cached_mono");
+            const auto appDb=attempt<MaxAttempts && appliedAppDb.isEmpty()?appDbRepair(*audit,plan,wine,reason):QJsonObject{};
+            if (!appDb.isEmpty())
+                actions.append("retry_appdb");
             const bool timedOut=reason=="window_timeout" || reason=="installer_timeout";
             const bool canExtend=timedOut && extension==TrialExtension::None && attempt<MaxAttempts;
             if (canExtend)
@@ -634,6 +642,9 @@ private:
                 facts["verification_target"]=window==DetectLogin?"login":"main_or_login";
                 facts["verification"]=verificationFacts(evidence);
             }
+            if (!appDb.isEmpty())
+                facts["appdb"]=QJsonObject{{"rating",appDb["rating"]},{"win_version",appDb["win_version"]},
+                                            {"runtime_verbs",appDb["runtime_verbs"]}};
             QString action;
             QString decisionSource="model";
             try {
@@ -659,6 +670,13 @@ private:
                 plan["arch"]="x64";
             } else if (action=="retry_win10") {
                 plan["win_version"]="win10";
+            } else if (action=="retry_appdb") {
+                appliedAppDb=appDb;
+                const auto verbs=strings(appDb["runtime_verbs"].toArray());
+                addRuntimeRepairs(plan,verbs);
+                appliedRepairs.append(verbs);
+                plan["win_version"]=appDb["win_version"];
+                publish("evidence","appdb_repair",appDb);
             } else if (action=="retry_cached_runtime") {
                 addRuntimeRepairs(plan,offlineRepairs);
                 appliedRepairs.append(offlineRepairs);

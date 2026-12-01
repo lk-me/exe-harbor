@@ -1,5 +1,6 @@
 #include "analysis.h"
 #include "aiprofile.h"
+#include "appdb.h"
 #include "lifecycle.h"
 #include "remote.h"
 #include "readiness.h"
@@ -64,6 +65,42 @@ class BackendTest : public QObject
 
 private slots:
     void initTestCase() { Q_INIT_RESOURCE(backend); }
+
+    void appDbImportsBronzeAndRequiresExactFileAndWineForRecovery()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto paths=Paths::under(directory.path());
+        const auto file=directory.filePath("appdb.json");
+        const QString hash(64,'a');
+        const QString url="https://appdb.winehq.org/objectManager.php?iId=11&sClass=version&iTestingId=12";
+        const QJsonObject bronze{{"product","Test application"},{"rating","Bronze"},{"source_url",url},
+            {"sha256",hash},{"arch","x86"},{"wine_version","wine-11.16"},{"win_version","win10"}};
+        auto garbage=bronze;
+        garbage["rating"]="garbage";
+        garbage["source_url"]="https://appdb.winehq.org/objectManager.php?sClass=version&iId=12";
+        const auto writeReports=[&](const QJsonArray &reports) {
+            writeFile(file,compact(QJsonObject{{"format","exeharbor-winehq-appdb"},
+                {"schema_version",1},{"reports",reports}}).toUtf8());
+        };
+        writeReports({bronze,garbage});
+        const auto result=importAppDb(paths,file);
+        QCOMPARE(result["imported"].toInt(),1);
+        QCOMPARE(result["filtered"].toInt(),1);
+        QCOMPARE(importAppDb(paths,file)["total"].toInt(),1);
+        Database db(paths.database(),":/exeharbor/manager.sql");
+        const QJsonObject plan{{"sha256",hash},{"arch","x86"},{"win_version","win7"},{"dependencies",QJsonArray{}}};
+        QCOMPARE(appDbRepair(db,plan,"wine-11.16","installer_failed")["win_version"],QJsonValue("win10"));
+        QVERIFY(appDbRepair(db,plan,"wine-11.15","installer_failed").isEmpty());
+        QVERIFY(appDbRepair(db,plan,"wine-11.16","login_controls_unverified").isEmpty());
+        auto different=plan;
+        different["sha256"]=QString(64,'b');
+        QVERIFY(appDbRepair(db,different,"wine-11.16","installer_failed").isEmpty());
+        QCOMPARE(db.one("SELECT count(*) AS total FROM verified_installations")["total"].toInt(),0);
+        garbage["source_url"]=url;
+        writeReports({garbage});
+        QCOMPARE(importAppDb(paths,file)["total"].toInt(),0);
+    }
 
     void startupVerificationDetectsErrorsAndRealUninstallRecords()
     {
