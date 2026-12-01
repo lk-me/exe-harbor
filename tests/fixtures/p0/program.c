@@ -51,6 +51,9 @@ static int login(void) {
 #endif
 
 int main(void) {
+#ifdef START_DELAY_MS
+    Sleep(START_DELAY_MS);
+#endif
     const char receipt[] = "started\n";
     DWORD written;
     HANDLE file = CreateFileW(L"C:\\ExeHarbor P0 launches.txt", FILE_APPEND_DATA,

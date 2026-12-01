@@ -242,7 +242,8 @@ QJsonObject approvalRoute(Database &db, const QJsonObject &request, bool consume
 }
 
 QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject &request, const QString &xvfb,
-                    const QString &window = {}, const QStringList &verbs = {})
+                    const QString &window = {}, const QStringList &verbs = {},
+                    TrialExtension extension = TrialExtension::None)
 {
     if (sha256(path)!=value(request,"sha256"))
         throw Error("installer_hash_mismatch");
@@ -307,7 +308,9 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
     args << "/opt/exe-manager" << "_trial-worker" << "--" << target << compact(request) << "/opt/harbor-xvfb";
     if (!window.isEmpty())
         args << window << compact(jsonArray(verbs));
-    const auto result=command("prlimit",args,window.isEmpty()?95000:120000);
+    if (extension!=TrialExtension::None)
+        args << (extension==TrialExtension::Installer ? QStringLiteral("installer") : QStringLiteral("startup"));
+    const auto result=command("prlimit",args,extension!=TrialExtension::None?180000:window.isEmpty()?95000:120000);
     if (result.exitCode!=0) {
         if (!result.detail().isEmpty())
             QTextStream(stderr) << "Isolated trial process: " << result.detail().right(240) << Qt::endl;
@@ -784,7 +787,7 @@ int serve(const Paths &paths, int port, bool json)
 }
 
 QJsonObject runLocalModelTrial(const QString &file, const QJsonObject &plan, const QString &wine,
-                               const QString &expectedWindow)
+                               const QString &expectedWindow, TrialExtension extension)
 {
     const auto xvfb=QStandardPaths::findExecutable("Xvfb");
     const auto suffix=QFileInfo(file).suffix().toLower();
@@ -799,14 +802,14 @@ QJsonObject runLocalModelTrial(const QString &file, const QJsonObject &plan, con
         {"args",jsonArray(installerArguments(plan))},{"environment",QJsonObject{
             {"arch",arch=="unknown"?QStringLiteral("x64"):arch},{"win_version",plan["win_version"]},{"wine",wine}}}};
     try {
-        return sandbox(file,suffix,spec(request,true),xvfb,expectedWindow,runtimeVerbs(plan));
+        return sandbox(file,suffix,spec(request,true),xvfb,expectedWindow,runtimeVerbs(plan),extension);
     } catch (const Error &error) {
         throw Error(QStringLiteral("无法运行隔离试装。%1").arg(QString::fromUtf8(error.what())));
     }
 }
 
 QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requested, const QString &xvfb,
-                           const QString &expectedWindow, const QStringList &verbs)
+                           const QString &expectedWindow, const QStringList &verbs, TrialExtension extension)
 {
     const auto trial=spec(requested,!expectedWindow.isEmpty());
     const auto env=trial["environment"].toObject();
@@ -844,7 +847,10 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
     const auto allowed=allowedRuntimes();
     if (std::any_of(verbs.begin(),verbs.end(),[&](const auto &verb) { return !allowed.contains(verb); }))
         throw Error(QStringLiteral("试装依赖不在支持的运行库范围内。"));
-    const auto outcome=performTrial(paths,installer,analysis,verbs,50,nullptr,{},expectedWindow);
+    const int installerSeconds=extension==TrialExtension::Installer?90:50;
+    const int startupMilliseconds=extension==TrialExtension::Startup?30000:18000;
+    const auto outcome=performTrial(paths,installer,analysis,verbs,{50,installerSeconds,startupMilliseconds},
+                                    nullptr,{},expectedWindow);
     if (value(outcome,"status")!="ok" && !value(outcome,"log_tail").isEmpty())
         QTextStream(stderr) << value(outcome,"log_tail").right(400) << Qt::endl;
     if (display.state()!=QProcess::NotRunning) {
@@ -875,13 +881,15 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
                       {"diff",diff},{"risk_flags",risks}};
     if (!expectedWindow.isEmpty()) {
         result["window_observed"]=outcome["window_observed"].toBool();
+        result["installer_timeout_seconds"]=installerSeconds;
+        result["startup_timeout_seconds"]=startupMilliseconds/1000;
         if (outcome["status"]!="ok")
             result["detail"]=value(outcome,"log_tail").right(1200);
         for (const auto *key : {"verified_entry","profile_entry","entry_sha256","reason","observed_window_titles",
                                "missing_dlls","wine_missing_api","launch_exit_code","launch_log_tail","attempted_entry","entry_attempts",
                                "mode","window","windows","console_probe","entry_managed","font_runtime_hints",
                                "registry_install_records","installer_error_log","failure_stage",
-                               "installer_log_evidence"})
+                               "installer_log_evidence","installer_execution"})
             if (outcome.contains(key))
                 result[key]=outcome[key];
     }

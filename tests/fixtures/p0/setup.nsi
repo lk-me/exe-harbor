@@ -36,6 +36,12 @@ Section
     Quit
     compatible:
 !endif
+!ifdef SILENT_ABORT
+    IfSilent 0 interactive
+    SetErrorLevel 2
+    Quit
+    interactive:
+!endif
 !ifdef WOW64
     IfFileExists "$WINDIR\syswow64\kernel32.dll" 0 done
     SetOutPath "$LOCALAPPDATA\ExeHarbor P0"

@@ -512,7 +512,8 @@ void verifyInstalledWindow(const Paths &paths, const QString &entry, const QStri
 }
 
 QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const QString &prefix,
-                                 const QString &arch,const QString &mode,bool reuseRunning=false)
+                                 const QString &arch,const QString &mode,bool reuseRunning=false,
+                                 const QString &expectedTitle = {})
 {
     QTemporaryFile log(paths.logs()+"/formal-startup-XXXXXX");
     if (!log.open())
@@ -536,7 +537,9 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
             throw Error(QStringLiteral("正式启动检测到错误。请检查 launch.log。"));
         }
         const auto observed=value(evidence,"mode");
-        if (!observed.isEmpty() && (observed==mode || mode.isEmpty()) && (observed=="login" || wait.elapsed()>=5500)) {
+        const bool titleMatches=expectedTitle.isEmpty() || evidence["window"].toObject()["title"]==expectedTitle;
+        if (titleMatches && !observed.isEmpty() && (observed==mode || mode.isEmpty())
+                && (observed=="login" || wait.elapsed()>=5500)) {
             appendLog(paths,"launch.log",output);
             return evidence;
         }
@@ -544,6 +547,8 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
     }
     if (evidence["reason"]=="blank_window")
         throw Error(QStringLiteral("正式启动后应用持续白屏，安装未通过验收。"));
+    if (!expectedTitle.isEmpty())
+        throw Error(QStringLiteral("正式启动未验证目标窗口「%1」。请查看 launch.log。").arg(expectedTitle));
     throw Error(mode=="login"?QStringLiteral("正式启动未验证登录所需的输入控件。"):
                               QStringLiteral("正式启动未验证应用主窗口。"));
 }
@@ -757,8 +762,8 @@ QString requirementSignature(const QJsonObject &plan)
 }
 
 QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObject &plan,
-                         const QStringList &verbs, int timeout, Database *db, const QJsonArray &custom,
-                         const QString &expectedWindow)
+                         const QStringList &verbs, const TrialTimeouts &limits, Database *db,
+                         const QJsonArray &custom, const QString &expectedWindow)
 {
     makeDirectory(paths.cache + "/preinstall");
     QTemporaryDir workspace(paths.cache + "/preinstall/trial-XXXXXX");
@@ -771,17 +776,17 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
     QElapsedTimer timer;
     timer.start();
     QJsonObject result{{"status","failed"},{"exit_code",-1},{"log_tail",QString{}},
-                       {"diff",QJsonObject{}},{"runtime_dlls",QJsonArray{}}};
+                       {"diff",QJsonObject{}},{"runtime_dlls",QJsonArray{}},{"installer_execution","not_run"}};
     QString trialPhase="prefix_setup";
     try {
         initialize(prefix,arch,value(plan,"win_version"));
         trialPhase="runtime_setup";
-        installVerbs(paths,prefix,arch,verbs,timeout);
+        installVerbs(paths,prefix,arch,verbs,limits.runtimeSeconds);
         const auto before = snapshot(prefix);
         const auto beforeRegistry = registry(prefix);
         const auto beforeRecords=detectsWindow(expectedWindow)?installationRecords(prefix):QStringList{};
         if (db)
-            applyDependencies(*db,paths,prefix,plan,custom,"trial",timeout);
+            applyDependencies(*db,paths,prefix,plan,custom,"trial",limits.runtimeSeconds);
         const auto entries = custom.isEmpty() ? QMap<QString,QString>{} : snapshot(prefix);
         trialPhase="installer_failed";
         const bool portable=plan["kind"]=="executable" && (installer=="none" || installer=="pyinstaller");
@@ -792,6 +797,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
             copied=portableDestination(prefix,plan,file,true);
             verifiedCopy(file,copied,value(plan,"sha256"));
             execution.exitCode=0;
+            result["installer_execution"]="not_applicable";
         } else {
             QString diagnostic;
             if (detectsWindow(expectedWindow) && (installer=="msi" || installer=="wix" || installer=="inno")
@@ -799,18 +805,21 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                 diagnostic=installerLog.fileName();
                 installerLog.close();
             }
-            execution=runInstaller(paths,prefix,arch,file,installer,installerArguments(plan),timeout,true,false,diagnostic);
+            execution=runInstaller(paths,prefix,arch,file,installer,installerArguments(plan),limits.installerSeconds,
+                                   true,false,diagnostic);
+            result["installer_execution"]=execution.timedOut?"timeout":execution.exitCode==0?"exited_zero":"error";
         }
         if (execution.exitCode == 0 && db && !custom.isEmpty()) {
             const auto entry = findEntry(prefix,plan,&entries);
             if (!entry.isEmpty())
-                applyDependencies(*db,paths,prefix,plan,custom,"trial",timeout,entry);
+                applyDependencies(*db,paths,prefix,plan,custom,"trial",limits.runtimeSeconds,entry);
         }
         if (execution.exitCode==0 && !expectedWindow.isEmpty()) {
             trialPhase="launch_unavailable";
             const auto entries=portable?QStringList{copied}:entryCandidates(prefix,plan,&before);
             if (entries.isEmpty()) {
                 result["reason"]="no_program_entry";
+                result["failure_stage"]="entry";
             } else {
                 QJsonObject observation;
                 QJsonArray attempts;
@@ -820,7 +829,8 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                     const auto entrySha=sha256(entry);
                     observation=expectedWindow==DetectWindow?observeConsole(entry,env):QJsonObject{};
                     if (observation.isEmpty())
-                        observation=observeTrialWindow(entry,expectedWindow,arch,env,index==0?18000:10000);
+                        observation=observeTrialWindow(entry,expectedWindow,arch,env,
+                                                       index==0?limits.startupMilliseconds:limits.startupMilliseconds-8000);
                     observation["attempted_entry"]=relative;
                     if (isManagedExecutable(entry))
                         observation["entry_managed"]=true;
@@ -844,6 +854,8 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                 for (auto it=observation.constBegin();it!=observation.constEnd();++it)
                     result.insert(it.key(),it.value());
                 result["entry_attempts"]=attempts;
+                if (result["window_observed"]!=true && !consoleProof(result))
+                    result["failure_stage"]="startup";
             }
         }
         const auto diagnostics=execution.output+'\n'+execution.error;
@@ -921,6 +933,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                 result.remove("entry_sha256");
                 result.remove("profile_entry");
                 result["reason"]="interactive_installer_window";
+                result["failure_stage"]="startup";
             }
             QStringList records;
             for (const auto &item : installationRecords(prefix))
@@ -950,8 +963,10 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         result["log_tail"] = execution.detail();
     } catch (const Error &error) {
         result["log_tail"] = QString::fromUtf8(error.what());
-        if (!expectedWindow.isEmpty())
+        if (!expectedWindow.isEmpty()) {
             result["reason"]=trialPhase;
+            result["failure_stage"]=trialPhase=="installer_failed"?"installer":trialPhase=="launch_unavailable"?"startup":trialPhase;
+        }
     }
     command(wineTool("wineserver",prefix),{"-k"},15000,env);
     result["duration_ms"] = double(timer.elapsed());
@@ -1195,13 +1210,39 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     const auto hash = value(info,"sha256");
     const auto appid = value(info,"appid");
     const FileLock fileLock(paths.root + "/locks/" + hash,false);
+    QJsonObject handoff;
+    auto repairs=strings(options.verifiedWindow["runtime_repairs"].toArray());
+    if (!options.recoveryTask.isEmpty()) {
+        static const QRegularExpression taskId(QStringLiteral("\\A[0-9a-f]{32}\\z"));
+        if (!options.interactive || !options.forceInstaller || !options.runInstaller || !options.launch
+                || !options.remoteTrialUrl.isEmpty() || options.reviewed.expectedSha!=hash
+                || !taskId.match(options.recoveryTask).hasMatch())
+            throw Error(QStringLiteral("交互恢复必须使用原安装包，并在安装后验证启动。"));
+        const auto row=db.one(
+            "SELECT e.detail_json FROM audit e WHERE e.target=? AND e.action='ai.task.result' "
+            "AND json_extract(e.detail_json,'$.payload.status')='interactive-required' "
+            "AND EXISTS (SELECT 1 FROM audit f WHERE f.target=e.target AND f.action='ai.task.evidence' "
+            "AND json_extract(f.detail_json,'$.stage')='fingerprint' "
+            "AND json_extract(f.detail_json,'$.payload.sha256')=?) ORDER BY e.id DESC LIMIT 1",
+            {options.recoveryTask,hash});
+        if (row.isEmpty())
+            throw Error(QStringLiteral("找不到与安装包匹配的交互恢复任务。"));
+        handoff=parseJson(value(row,"detail_json").toUtf8()).toObject()["payload"].toObject();
+        repairs=strings(handoff["runtime_repairs"].toArray());
+        if ((!repairs.isEmpty() && !options.dependencies) || (handoff["require_login"]==true && !options.requireLogin))
+            throw Error(QStringLiteral("交互安装须沿用原任务的依赖和登录验收要求。"));
+    }
+    const auto expectedTitle=value(handoff,"ready_window");
     const auto existing = db.one("SELECT * FROM apps WHERE exe_sha256=? ORDER BY id DESC LIMIT 1",{hash});
     if (value(info,"hit") == "installed" || (!existing.isEmpty() && QFileInfo(value(existing,"entry")).isFile())) {
         if (!options.custom.isEmpty())
             throw Error(QStringLiteral("此应用已安装，未执行本地依赖。"));
         const auto container = db.one("SELECT * FROM containers WHERE id=?",{field(existing,"container_id")});
         const auto prefix = validatedPrefix(paths,container);
-        if (options.requireLogin)
+        if (!expectedTitle.isEmpty())
+            verifyDetectedWindow(paths,drivePath(prefix,value(existing,"entry")),prefix,value(container,"arch"),
+                                 options.requireLogin?QStringLiteral("login"):QString{},true,expectedTitle);
+        else if (options.requireLogin)
             verifyLaunch(value(existing,"appid"),true);
         else if (options.launch)
             manage("run",value(existing,"appid"),true);
@@ -1212,38 +1253,19 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     const auto path = value(plan,"source_exe");
     if (plan["needs_extraction"].toBool())
         throw Error(QStringLiteral("请先解压压缩包，再打开其中的 Windows 安装程序。"));
-    const auto verifiedArch=value(options.verifiedWindow,"arch");
-    if (!verifiedArch.isEmpty() && verifiedArch!=archFor(plan)) {
-        if (!options.reviewed.modelOperated || plan["arch"]!="x86" || plan["installer"]!="nsis" || verifiedArch!="x64")
+    const auto verifiedArch=value(handoff.isEmpty()?options.verifiedWindow:handoff,"arch");
+    if (!verifiedArch.isEmpty() && verifiedArch!="unknown" && verifiedArch!=archFor(plan)) {
+        if ((!options.reviewed.modelOperated && handoff.isEmpty())
+                || plan["arch"]!="x86" || plan["installer"]!="nsis" || verifiedArch!="x64")
             throw Error(QStringLiteral("正式安装的架构与试装验证不一致。"));
         plan["arch"]=verifiedArch;
     }
     const auto arch = archFor(plan);
-    const auto verifiedVersion=value(options.verifiedWindow,"win_version");
+    const auto verifiedVersion=value(handoff.isEmpty()?options.verifiedWindow:handoff,"win_version");
     if (!verifiedVersion.isEmpty() && verifiedVersion!=plan["win_version"].toString()) {
-        if (!options.reviewed.modelOperated || plan["win_version"]!="win7" || verifiedVersion!="win10")
+        if ((!options.reviewed.modelOperated && handoff.isEmpty()) || plan["win_version"]!="win7" || verifiedVersion!="win10")
             throw Error(QStringLiteral("正式安装的 Windows 版本与试装不一致。"));
         plan["win_version"]=verifiedVersion;
-    }
-    auto repairs=strings(options.verifiedWindow["runtime_repairs"].toArray());
-    if (!options.recoveryTask.isEmpty()) {
-        static const QRegularExpression taskId(QStringLiteral("\\A[0-9a-f]{32}\\z"));
-        if (!options.forceInstaller || !options.dependencies || !options.remoteTrialUrl.isEmpty()
-                || options.reviewed.expectedSha!=hash || !taskId.match(options.recoveryTask).hasMatch())
-            throw Error(QStringLiteral("交互恢复必须指定同一安装包和已确认的离线运行库。"));
-        const auto row=db.one(
-            "SELECT e.detail_json FROM audit e WHERE e.target=? AND e.action='ai.task.result' "
-            "AND json_extract(e.detail_json,'$.payload.status')='interactive-required' "
-            "AND EXISTS (SELECT 1 FROM audit f WHERE f.target=e.target AND f.action='ai.task.evidence' "
-            "AND json_extract(f.detail_json,'$.stage')='fingerprint' "
-            "AND json_extract(f.detail_json,'$.payload.sha256')=?) ORDER BY e.id DESC LIMIT 1",
-            {options.recoveryTask,hash});
-        if (row.isEmpty())
-            throw Error(QStringLiteral("找不到与安装包匹配的交互恢复任务。"));
-        const auto handoff=parseJson(value(row,"detail_json").toUtf8()).toObject()["payload"].toObject();
-        repairs=strings(handoff["runtime_repairs"].toArray());
-        if (repairs.isEmpty() || (handoff["require_login"]==true && !options.requireLogin))
-            throw Error(QStringLiteral("交互安装须沿用原任务的依赖和登录验收要求。"));
     }
     if (!repairs.isEmpty()) {
         if ((!options.reviewed.modelOperated && options.recoveryTask.isEmpty()) || !options.dependencies)
@@ -1332,7 +1354,8 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             trial = {{"status","reused"},{"exit_code",previous["exit_code"]},{"diff",difference}};
             db.audit("preinstall.cache",appid);
         } else {
-            trial = performTrial(paths,path,plan,verbs,qMin(timeout,900),&db,custom);
+            const int trialTimeout=qMin(timeout,900);
+            trial = performTrial(paths,path,plan,verbs,{trialTimeout,trialTimeout},&db,custom);
             difference = trial["diff"].toObject();
             difference.insert("environment",cacheKey);
             db.query("INSERT INTO preinstalls(binary_id,diff_json,runtime_dlls_json,exit_code,duration_ms,result,created_at) "
@@ -1468,7 +1491,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                         throw Error(QStringLiteral("正式安装的命令行程序未通过启动验证。"));
                     evidence["installed_records"]=jsonArray(installationRecords(prefix));
                 } else {
-                    evidence=verifyDetectedWindow(paths,entry,prefix,arch,readinessMode);
+                    evidence=verifyDetectedWindow(paths,entry,prefix,arch,readinessMode,false,expectedTitle);
                 }
                 reportStage("formal_verification");
                 const auto installed=strings(evidence["installed_records"].toArray());
@@ -1489,9 +1512,9 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                 if (options.verifyFormal)
                     options.verifyFormal(evidence);
             }
-            db.audit("app.window",appid,{{"entry",entry},{"title",options.verifiedWindow["title"]},
+            db.audit("app.window",appid,{{"entry",entry},{"title",handoff.isEmpty()?options.verifiedWindow["title"]:QJsonValue(expectedTitle)},
                      {"container",prefix},{"readiness",evidence},{"entry_sha256",sha256(entry)},
-                     {"wine_runtime",wineRuntimeDirectory(prefix)}});
+                     {"wine_runtime",wineRuntimeDirectory(prefix)},{"recovery_task",options.recoveryTask}});
         }
         reportStage("formal_shortcut");
         desktop=appShortcut(paths,appid,name,console);
@@ -1520,7 +1543,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                 db.query("UPDATE containers SET status='error' WHERE id=?",{containerId});
         }
         db.audit("app.install",appid,{{"error",QString::fromUtf8(error.what())},{"stage",stage},
-                                    {"container",prefix},{"sha256",hash}},"failed");
+                                    {"container",prefix},{"sha256",hash},{"recovery_task",options.recoveryTask}},"failed");
         throw;
     }
 
@@ -1530,7 +1553,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
              "desktop_file=excluded.desktop_file,installed_at=excluded.installed_at,source_exe=excluded.source_exe",
              {appid,name,hash,containerId,QFileInfo(entry).absolutePath(),entry,desktop,now(),path});
     db.audit("app.install",appid,{{"entry",entry},{"desktop",desktop},{"container",prefix},{"hit",info["hit"]},
-                                 {"plan_id",info["plan_id"]}});
+                                 {"plan_id",info["plan_id"]},{"recovery_task",options.recoveryTask}});
     if (value(info,"hit")=="new" || value(info,"hit")=="key_hash") {
         try {
             const auto binary=db.one("SELECT id,key_hash FROM binaries WHERE sha256=?",{hash});

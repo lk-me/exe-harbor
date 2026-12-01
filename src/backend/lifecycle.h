@@ -58,8 +58,14 @@ private:
 
 QString wineVersion();
 QString requirementSignature(const QJsonObject &plan);
+struct TrialTimeouts {
+    int runtimeSeconds;
+    int installerSeconds;
+    int startupMilliseconds=18000;
+};
+
 QJsonObject performTrial(const Paths &paths, const QString &source, const QJsonObject &plan,
-                         const QStringList &verbs, int timeout, Database *db = nullptr,
+                         const QStringList &verbs, const TrialTimeouts &limits, Database *db = nullptr,
                          const QJsonArray &custom = {}, const QString &expectedWindow = {});
 QString registerMime(const Paths &paths, const QString &gui);
 QJsonArray readAudit(const Paths &paths, int limit);

@@ -286,6 +286,14 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
         const auto report=payload["report"].toObject();
         if (payload["reused"]==true)
             conversation->appendPlainText(tr("已返回上次成功的试装结果。"));
+        else if (report["installer_execution"]=="timeout")
+            conversation->appendPlainText(tr("安装器在 %1 秒内未完成。").arg(report["installer_timeout_seconds"].toInt()));
+        else if (report["installer_execution"]=="error" || report["failure_stage"]=="installer")
+            conversation->appendPlainText(tr("安装器执行失败，退出码 %1。").arg(report["exit_code"].toInt()));
+        else if (report["console_probe"].isObject())
+            conversation->appendPlainText(tr("试装已观察到命令行启动证据。"));
+        else if (report["installer_execution"]=="exited_zero" && report["window_observed"]!=true)
+            conversation->appendPlainText(tr("安装器返回成功，应用尚未通过启动验收。"));
         else
             conversation->appendPlainText(report["window_observed"]==true
                 ? tr("试装已验证应用窗口。") : tr("试装未通过窗口验证。"));
@@ -299,7 +307,10 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
         retry.setDefaultButton(QMessageBox::No);
         writeFrame("input",{{"retry",retry.exec()==QMessageBox::Yes}});
     } else if (type=="diagnosis") {
-        conversation->appendPlainText(tr("试装诊断 · %1").arg(payload["message"].toString()));
+        conversation->appendPlainText((stage=="diagnose_formal"?tr("正式安装诊断 · %1"):tr("试装诊断 · %1"))
+            .arg(payload["message"].toString()));
+        if (payload["decision_source"]=="local_evidence")
+            conversation->appendPlainText(tr("模型未给出有效决定，已按本机证据继续处理。"));
         const auto action=payload["action"].toString();
         if (action=="retry_x64")
             conversation->appendPlainText(tr("AI 选择使用 64 位 Wine 前缀重新试装。"));
@@ -310,7 +321,9 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
         else if (action=="retry_cached_mono")
             conversation->appendPlainText(tr("AI 选择用与当前 Wine 匹配的离线 Mono 重新试装。"));
         else if (action=="retry_timeout")
-            conversation->appendPlainText(tr("AI 选择重新试装一次，以排除临时超时。"));
+            conversation->appendPlainText(tr("延长超时阶段的等待时间并重新试装一次。"));
+        else if (action=="open_interactive")
+            conversation->appendPlainText(tr("转入交互安装向导，并沿用原任务的验收要求。"));
         else if (action=="confirm_window_title")
             conversation->appendPlainText(tr("AI 选择在本轮任务中重新确认目标窗口标题。"));
         for (const auto &dll : payload["missing_dlls"].toArray())
@@ -340,8 +353,7 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
         const auto status=payload["status"].toString();
         if (status=="interactive-required") {
             terminal=true;
-            handoffRequireLogin=payload["require_login"].toBool();
-            handoffRuntimes=payload["runtime_repairs"].toArray();
+            handoff=payload;
             useBuiltinRules=true;
             interactiveInstaller=true;
             QMessageBox::information(this,tr("交互安装"),tr("接下来将打开交互安装向导。可以启用自动操作，协议和安装选项由你确认。"));

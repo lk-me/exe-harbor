@@ -203,10 +203,16 @@ int dispatch(const QCommandLineParser &parser)
     }
 
     if (operation == "_trial-worker") {
-        if (args.size()!=5)
+        if (args.size()!=5 && args.size()!=6)
             require(3);
-        const auto verbs=args.size()==5?strings(parseJson(args[4].toUtf8()).toArray()):QStringList{};
-        print(runTrialWorker(args[0],parseJson(args[1].toUtf8()).toObject(),args[2],args.value(3),verbs),true);
+        const auto verbs=args.size()>=5?strings(parseJson(args[4].toUtf8()).toArray()):QStringList{};
+        auto extension=TrialExtension::None;
+        if (args.size()==6) {
+            if (args[3].isEmpty() || (args[5]!="installer" && args[5]!="startup"))
+                throw Error("invalid_trial_extension");
+            extension=args[5]=="installer"?TrialExtension::Installer:TrialExtension::Startup;
+        }
+        print(runTrialWorker(args[0],parseJson(args[1].toUtf8()).toObject(),args[2],args.value(3),verbs,extension),true);
         return 0;
     }
     if (operation=="key") {

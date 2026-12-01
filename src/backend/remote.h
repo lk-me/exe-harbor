@@ -4,6 +4,8 @@
 
 namespace ExeHarbor {
 
+enum class TrialExtension { None, Installer, Startup };
+
 QJsonObject remoteRequest(const QJsonObject &settings, const QString &route,
                           const QJsonObject *payload = nullptr, int timeoutMs = 5000);
 QString endpoint(const QString &input);
@@ -14,8 +16,10 @@ QJsonObject publishArtifact(const Paths &paths, const QString &source, bool tria
 QJsonObject downloadArtifact(const Paths &paths, const QString &sha, const QString &expectedUrl);
 int serve(const Paths &paths, int port, bool json);
 QJsonObject runTrialWorker(const QString &installer, const QJsonObject &spec, const QString &xvfb,
-                           const QString &expectedWindow = {}, const QStringList &verbs = {});
+                           const QString &expectedWindow = {}, const QStringList &verbs = {},
+                           TrialExtension extension = TrialExtension::None);
 QJsonObject runLocalModelTrial(const QString &file, const QJsonObject &plan,
-                               const QString &wine, const QString &expectedWindow);
+                               const QString &wine, const QString &expectedWindow,
+                               TrialExtension extension = TrialExtension::None);
 
 }

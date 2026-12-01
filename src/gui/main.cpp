@@ -469,9 +469,9 @@ class InstallDialog final : public QDialog
 {
 public:
     explicit InstallDialog(QString path,QWidget *parent,bool interactive=false,bool loginRequired=false,
-                           QString task={},const QJsonArray &runtimes={})
+                           QString task={},const QJsonObject &recovery={})
         : QDialog(parent),file(std::move(path)),forceInstaller(interactive),requireLogin(loginRequired),
-          recoveryTask(std::move(task))
+          recoveryTask(std::move(task)),recoveryContext(recovery)
     {
         setWindowTitle(QStringLiteral("安装 %1").arg(QFileInfo(file).fileName()));
         resize(640, 490);
@@ -506,7 +506,8 @@ public:
         localLayout->addWidget(localList);
         layout->addWidget(localPanel);
         dependencies = new QCheckBox(QStringLiteral("安装检测到的运行库（Winetricks）"), this);
-        if (!recoveryTask.isEmpty()) {
+        const auto runtimes=recoveryContext["runtime_repairs"].toArray();
+        if (!runtimes.isEmpty()) {
             QStringList names;
             for (const auto &entry : runtimes)
                 names.append(entry.toString());
@@ -608,7 +609,7 @@ private:
         trial->setText(trialAvailable && interactive
             ? QStringLiteral("交互运行库将在正式安装时运行，跳过试装")
             : QStringLiteral("使用临时 Wine 前缀试装"));
-        dependencies->setEnabled(!busy && recoveryTask.isEmpty()
+        dependencies->setEnabled(!busy && recoveryContext["runtime_repairs"].toArray().isEmpty()
             && value(prepared, "analysis_provider") != QStringLiteral("offline"));
         const bool supportsRemoteTrial = prepared.value(QStringLiteral("remote_capabilities")).toArray()
             .contains(QJsonValue(QStringLiteral("trial:approved-installers")));
@@ -622,7 +623,7 @@ private:
             remoteTrial->setChecked(false);
         remoteTrial->setVisible(supportsRemoteTrial && trialAvailable);
         remoteTrial->setEnabled(!busy && canRunRemote);
-        launch->setEnabled(!busy && !requireLogin);
+        launch->setEnabled(!busy && !requireLogin && recoveryTask.isEmpty());
     }
 
     static QString argumentText(const QJsonObject &entry)
@@ -852,11 +853,14 @@ private:
             trial->setChecked(trialAvailable);
             const QString dependencyNames = notes.isEmpty() ? QStringLiteral("无") : notes.join(", ");
             const QString mode = value(plan, "backend");
+            const auto environment=recoveryContext.isEmpty()?plan:recoveryContext;
             QString text = QStringLiteral("文件：%1\nSHA-256：%2\n分析：%3 / %4\n"
                                           "容器：%5-%6\n安装器：%7\n依赖：%8")
                                .arg(file, value(prepared, "sha256"), mode, value(prepared, "hit"),
-                                    value(plan, "win_version"), value(plan, "arch"),
+                                    value(environment, "win_version"), value(environment, "arch"),
                                     value(plan, "installer"), dependencyNames);
+            if (!value(recoveryContext,"ready_window").isEmpty())
+                text += QStringLiteral("\n验收窗口：%1").arg(value(recoveryContext,"ready_window"));
             const QString analysisId = value(plan, "analysis_id");
             if (!analysisId.isEmpty())
                 text += QStringLiteral("\n远程分析编号：%1").arg(analysisId);
@@ -1020,6 +1024,7 @@ private:
     const bool forceInstaller;
     const bool requireLogin;
     const QString recoveryTask;
+    const QJsonObject recoveryContext;
     QJsonObject prepared;
     QJsonArray custom;
     bool busy = false;
@@ -1452,7 +1457,7 @@ public:
                         return;
                     }
                     installWithRules(file,dialog.needsInteractiveInstaller(),dialog.requiresLoginAfterHandoff(),
-                                     dialog.recoveryTask(),dialog.recoveryRuntimes());
+                                     dialog.recoveryTask(),dialog.recoveryContext());
                     return;
                 }
                 installWithRules(file);
@@ -1463,9 +1468,9 @@ public:
     }
 
     void installWithRules(const QString &file,bool interactive=false,bool requireLogin=false,
-                          const QString &task={},const QJsonArray &runtimes={})
+                          const QString &task={},const QJsonObject &recovery={})
     {
-        InstallDialog dialog(file,this,interactive,requireLogin,task,runtimes);
+        InstallDialog dialog(file,this,interactive,requireLogin,task,recovery);
         dialog.exec();
         refresh();
     }

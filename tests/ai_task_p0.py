@@ -26,7 +26,11 @@ class Model(BaseHTTPRequestHandler):
         history = request["messages"]
         message = json.loads(history[-1]["content"])
         self.server.requests.append((request["model"], history))
-        choice = message["allowed_actions"][0] if request["model"] != "invalid-tool" else "run_command"
+        invalid = request["model"] == "invalid-tool" or (
+            request["model"] == "invalid-diagnosis" and message["stage"] == "diagnose_trial"
+            and message["evidence"]["installer_exit_code"] == 2
+        )
+        choice = "run_command" if invalid else message["allowed_actions"][0]
         response = json.dumps({"message": {"content": json.dumps({"action": choice})}}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -165,6 +169,59 @@ def verify_cached_results(work, cli, app, sample):
     print("AI cached results passed: trial proof, installed result, historic retry, and Qt decline.", flush=True)
 
 
+def verify_failure_recovery(work, cli, slow, aborted):
+    slow_home = work / "slow-startup-state"
+    subprocess.run([cli, "--home", slow_home, "--json", "prepare", "--", slow],
+                   check=True, capture_output=True, timeout=15)
+    with task(cli, slow, slow_home, require_login=True) as (send, until, events, process):
+        until("approval_required")
+        reports = [e["payload"]["report"] for e in events if e["type"] == "evidence" and e["stage"] == "trial"]
+        assert len(reports) == 2 and reports[0]["reason"] == "window_timeout", reports
+        assert reports[0]["failure_stage"] == "startup" and reports[0]["installer_execution"] == "exited_zero", reports
+        assert [item["startup_timeout_seconds"] for item in reports] == [18, 30], reports
+        assert [item["installer_timeout_seconds"] for item in reports] == [50, 50], reports
+        assert reports[1]["window_observed"] is True and reports[1]["mode"] == "login", reports
+        send("cancel")
+        assert until("result")["status"] == "cancelled" and process.wait(timeout=5) == 0
+
+    abort_home = work / "silent-abort-state"
+    prepared = json.loads(subprocess.check_output([cli, "--home", abort_home, "--json", "prepare", "--", aborted], timeout=15))
+    with task(cli, aborted, abort_home, model="invalid-diagnosis", require_login=True) as (_, until, events, process):
+        if prepared["plan"]["win_version"] == "win7":
+            first_diagnosis = until("diagnosis")
+            assert first_diagnosis["action"] == "retry_win10", first_diagnosis
+        diagnosis = until("diagnosis")
+        assert diagnosis["reason"] == "installer_failed" and diagnosis["failure_stage"] == "installer", diagnosis
+        assert diagnosis["action"] == "open_interactive" and diagnosis["decision_source"] == "local_evidence", diagnosis
+        handoff = until("result")
+        assert handoff["status"] == "interactive-required" and handoff["require_login"] is True, handoff
+        assert handoff["win_version"] == "win10" and handoff["arch"] == prepared["plan"]["arch"], handoff
+        assert not any(event["type"] == "approval_required" for event in events)
+        job = events[0]["task_id"]
+        assert process.wait(timeout=5) == 0
+
+    install = [cli, "--home", abort_home, "--json", "install", "--yes", "--interactive", "--force-installer",
+               "--expected-sha", prepared["sha256"], "--recovery-task", job]
+    refused = subprocess.run([*install, "--", aborted],
+                             capture_output=True, timeout=15)
+    assert refused.returncode != 0 and "登录验收" in (refused.stdout + refused.stderr).decode(), refused
+    with sqlite3.connect(abort_home / "manager.db") as db:
+        assert db.execute("SELECT count(*) FROM apps").fetchone() == (0,)
+        assert db.execute("SELECT count(*) FROM verified_installations").fetchone() == (0,)
+
+    installed = subprocess.run([*install, "--require-login", "--auto-wizard", "--timeout", "90", "--", aborted],
+                               capture_output=True, timeout=190)
+    assert installed.returncode == 0, (installed.stdout, installed.stderr)
+    assert json.loads(installed.stdout)["launch_verified"] is True, installed.stdout
+    with sqlite3.connect(abort_home / "manager.db") as db:
+        assert db.execute("SELECT c.win_version FROM containers c JOIN apps a ON a.container_id=c.id").fetchone() == ("win10",)
+        assert db.execute("SELECT 1 FROM audit WHERE action='app.window' "
+                          "AND json_extract(detail_json,'$.recovery_task')=? "
+                          "AND json_extract(detail_json,'$.readiness.mode')='login'", (job,)).fetchone() == (1,)
+    subprocess.run([cli, "--home", abort_home, "stop", "--all", "--yes"], check=True, capture_output=True, timeout=30)
+    print(f"AI failure recovery passed: delayed startup, reviewed NSIS handoff {job} and Win10 login.", flush=True)
+
+
 def main(work, deployment, handoff_only=False):
     sample = build_fixture(work)
     rea = work / "rea-fixture"
@@ -210,7 +267,9 @@ esac
             plan["silent_args"] = ""
             altered.execute("UPDATE plans SET plan_json=? WHERE id=?", (json.dumps(plan), plan_id))
         with task(cli, sample, handoff, model="handoff-model", require_login=True) as (_, until, events, process):
-            assert until("result") == {"status": "interactive-required", "require_login": True}
+            result = until("result")
+            assert result["status"] == "interactive-required" and result["require_login"] is True, result
+            assert result["reason"] == "no_silent_arguments" and result["ready_window"] == "", result
             assert all(event["stage"] != "trial" for event in events)
             assert process.wait(timeout=5) == 0
 
@@ -243,6 +302,14 @@ esac
         if handoff_only:
             return
 
+        slow_work = work / "slow-startup"
+        slow_work.mkdir()
+        slow = build_fixture(slow_work, (), ("-DLOGIN_FIELDS", "-DSTART_DELAY_MS=22000"))
+        abort_work = work / "silent-abort"
+        abort_work.mkdir()
+        aborted = build_fixture(abort_work, ("-DWIZARD", "-DSILENT_ABORT", "-DONLY_WIN10"), ("-DLOGIN_FIELDS",))
+        verify_failure_recovery(work, cli, slow, aborted)
+
         with task(cli, sample, home) as (send, until, events, process):
             approval = until("approval_required")
             trial = next(item["payload"] for item in events if item["type"] == "evidence" and item["stage"] == "trial")
@@ -257,7 +324,7 @@ esac
         cancelled_export = work / "cancelled AI task.json"
         subprocess.run([cli, "--home", home, "export-task", first_id, cancelled_export], check=True, timeout=10)
         transcript = json.loads(cancelled_export.read_text())
-        assert transcript["rules_version"] == 3 and transcript["task_id"] == first_id
+        assert transcript["rules_version"] == 9 and transcript["task_id"] == first_id
         assert transcript["messages"][0]["role"] == "system"
         assert transcript["events"][-1]["payload"]["status"] == "cancelled"
         assert approval["plan_token"] not in cancelled_export.read_text()
@@ -329,7 +396,7 @@ esac
             subprocess.run(["xdotool", "key", "Return"], check=True)
             wait_window("^AI 对话已导出$", process)
             exported = json.loads(destination.read_text())
-            assert exported["task_id"] != first_id and exported["rules_version"] == 3
+            assert exported["task_id"] != first_id and exported["rules_version"] == 9
             assert exported["messages"][0]["content"] == transcript["messages"][0]["content"]
             assert exported["events"][-1]["payload"]["window_verified"] is True
 
