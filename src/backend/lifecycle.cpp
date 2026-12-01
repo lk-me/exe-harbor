@@ -133,7 +133,9 @@ void initialize(const QString &prefix, const QString &arch, const QString &versi
 {
     makeDirectory(prefix);
     const auto env = wineEnv(prefix, arch);
-    checkedCommand(wineTool("wineboot",prefix), {"--init"}, 600000, env);
+    auto boot=env;
+    boot.insert("WINEDLLOVERRIDES",env.value("WINEDLLOVERRIDES")+";mscoree,mshtml=");
+    checkedCommand(wineTool("wineboot",prefix), {"--init"}, 600000, boot);
     checkedCommand(wineTool("wineserver",prefix), {"-w"}, 60000, env);
     if (!healthy(prefix))
         throw Error(QStringLiteral("Wine 前缀初始化不完整。"));
@@ -242,19 +244,21 @@ QMap<QString, QString> registry(const QString &prefix)
     return result;
 }
 
-QString findEntry(const QString &prefix, const QJsonObject &plan, const QMap<QString,QString> *previous = nullptr)
+QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const QMap<QString,QString> *previous)
 {
     const auto target = value(plan,"name").toLower();
+    static const QRegularExpression separator("[^\\p{L}\\p{N}]+");
+    auto normalizedTarget=target;
+    normalizedTarget.remove(separator);
     const bool sevenZip = plan["installer"] == "7zip";
     const QStringList excluded{"unins","uninstall","setup.exe","install.exe","update.exe",
-                               "vc_redist","msiexec","helper.exe"};
-    int highest = -1;
-    QString entry;
+                               "vc_redist","msiexec","helper.exe","crashpad_handler","crashreporter"};
+    QList<QPair<int,QString>> ranked;
     const auto files = snapshot(prefix);
     for (auto file = files.cbegin(); file != files.cend(); ++file) {
         const auto relative = file.key().toLower();
         const auto base = QFileInfo(relative).fileName();
-        if (relative.startsWith("drive_c/windows/") || relative.count('/') > 7
+        if (relative.startsWith("drive_c/windows/") || relative.contains("/appdata/local/temp/")
                 || !base.endsWith(".exe") || base.startsWith("wine") || base == "explorer.exe"
                 || (sevenZip && base != "7zfm.exe")
                 || (previous && previous->value(file.key()) == file.value()))
@@ -262,15 +266,28 @@ QString findEntry(const QString &prefix, const QJsonObject &plan, const QMap<QSt
         if (std::any_of(excluded.begin(), excluded.end(), [&](const auto &text) { return base.contains(text); }))
             continue;
         const auto stem = QFileInfo(base).completeBaseName();
-        const int score = (stem == target ? 5 : stem.contains(target) ? 3 : 0)
-            + (QFileInfo(relative).path().contains(target) ? 2 : 0)
-            + (relative.contains("program files") ? 2 : 0);
-        if (score > highest) {
-            highest = score;
-            entry = prefix + '/' + file.key();
-        }
+        auto normalizedStem=stem;
+        normalizedStem.remove(separator);
+        const auto folder=QFileInfo(QFileInfo(relative).path()).fileName().remove(separator);
+        const int score = (stem == target ? 8 : stem.contains(target) ? 5 : 0)
+            + (normalizedStem.size()>=4 && normalizedTarget.contains(normalizedStem)?4:0)
+            + (folder.size()>=4 && normalizedTarget.contains(folder)?3:0)
+            + (relative.contains("program files") || relative.contains("/appdata/local/")?2:0);
+        ranked.append({score,prefix+'/'+file.key()});
     }
-    return entry;
+    std::stable_sort(ranked.begin(),ranked.end(),[](const auto &a,const auto &b) { return a.first>b.first; });
+    QStringList entries;
+    for (const auto &item : ranked) {
+        if (entries.size()==3)
+            break;
+        entries.append(item.second);
+    }
+    return entries;
+}
+
+QString findEntry(const QString &prefix,const QJsonObject &plan,const QMap<QString,QString> *previous=nullptr)
+{
+    return entryCandidates(prefix,plan,previous).value(0);
 }
 
 QString portableDestination(const QString &prefix,const QJsonObject &plan,const QString &source,bool unique)
@@ -326,7 +343,8 @@ bool visibleApplicationWindow(const QString &entry, const QString &title, const 
     return false;
 }
 
-QJsonObject observeTrialWindow(const QString &entry,const QString &title,const QString &arch,const QProcessEnvironment &env)
+QJsonObject observeTrialWindow(const QString &entry,const QString &title,const QString &arch,const QProcessEnvironment &env,
+                               int deadline=18000)
 {
     // Windows apps under Wine can expect inherited standard error to be a file or console.
     const auto prefix=env.value("WINEPREFIX");
@@ -350,8 +368,15 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
     bool observed = false;
     QStringList titles;
     QJsonObject readiness;
-    while (wait.elapsed()<18000 && !observed) {
+    QByteArray startup;
+    QJsonObject failure;
+    while (wait.elapsed()<deadline && !observed) {
         if (automatic) {
+            logFile.seek(qMax<qint64>(0,logFile.size()-16384));
+            startup=logFile.read(16384);
+            failure=launchFailure(startup);
+            if (!failure.isEmpty())
+                break;
             readiness=inspectReadiness(entry,arch,env);
             observed=(readiness["mode"]=="login" && wait.elapsed()>=1000)
                 || (title!=DetectLogin && readiness["mode"]=="main" && wait.elapsed()>=5500);
@@ -365,20 +390,28 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
     }
     const bool exited=application.state()==QProcess::NotRunning;
     const int exitCode=application.exitCode();
-    if (automatic)
+    if (automatic) {
         logFile.seek(qMax<qint64>(0,logFile.size()-16384));
-    const auto startup=automatic?logFile.read(16384):QByteArray{};
+        startup=logFile.read(16384);
+        failure=launchFailure(startup);
+    }
     command(wineTool("wineserver",prefix),{"-k"},15000,env);
     if (!application.waitForFinished(2000) && application.state()!=QProcess::NotRunning) {
         application.kill();
         application.waitForFinished(2000);
     }
     if (automatic) {
-        readiness["window_observed"]=observed && !startupError(startup);
-        if (startupError(startup))
-            readiness["reason"]="launch_error_log";
+        readiness["window_observed"]=observed && failure.isEmpty();
+        if (!failure.isEmpty()) {
+            for (auto it=failure.constBegin();it!=failure.constEnd();++it)
+                readiness.insert(it.key(),it.value());
+        }
         else if (!observed && title==DetectLogin && readiness["mode"]=="main")
             readiness["reason"]="login_required_main_window";
+        else if (!observed && exited && readiness["reason"]=="window_timeout" && readiness["windows"].toArray().isEmpty())
+            readiness["reason"]="application_exited";
+        if (exited)
+            readiness["launch_exit_code"]=exitCode;
         if (readiness["window_observed"]!=true)
             readiness["launch_log_tail"]=QString::fromUtf8(startup).trimmed().right(1200);
         return readiness;
@@ -714,23 +747,35 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         }
         if (execution.exitCode==0 && !expectedWindow.isEmpty()) {
             trialPhase="launch_unavailable";
-            const auto entry=portable?copied:findEntry(prefix,plan,&before);
-            if (entry.isEmpty()) {
+            const auto entries=portable?QStringList{copied}:entryCandidates(prefix,plan,&before);
+            if (entries.isEmpty()) {
                 result["reason"]="no_program_entry";
             } else {
-                const auto relative=QDir(prefix).relativeFilePath(entry);
-                result["attempted_entry"]=relative;
-                const auto entrySha=sha256(entry);
-                const auto observation=observeTrialWindow(entry,expectedWindow,arch,env);
+                QJsonObject observation;
+                QJsonArray attempts;
+                for (qsizetype index=0;index<entries.size();++index) {
+                    const auto &entry=entries[index];
+                    const auto relative=QDir(prefix).relativeFilePath(entry);
+                    const auto entrySha=sha256(entry);
+                    observation=observeTrialWindow(entry,expectedWindow,arch,env,index==0?18000:10000);
+                    observation["attempted_entry"]=relative;
+                    attempts.append(QJsonObject{{"entry",relative},{"reason",observation["reason"]},
+                                                {"window_observed",observation["window_observed"]}});
+                    if (observation["window_observed"]==true) {
+                        const auto profile="drive_c/users/"+env.value("USER")+'/';
+                        observation["verified_entry"]=relative;
+                        if (!env.value("USER").isEmpty() && relative.startsWith(profile,Qt::CaseInsensitive))
+                            observation["profile_entry"]=relative.mid(profile.size());
+                        observation["entry_sha256"]=entrySha;
+                        break;
+                    }
+                    const auto reason=value(observation,"reason");
+                    if (!detectsWindow(expectedWindow) || (reason!="window_timeout" && reason!="application_exited"))
+                        break;
+                }
                 for (auto it=observation.constBegin();it!=observation.constEnd();++it)
                     result.insert(it.key(),it.value());
-                if (result["window_observed"]==true) {
-                    const auto profile="drive_c/users/"+env.value("USER")+'/';
-                    result["verified_entry"]=relative;
-                    if (!env.value("USER").isEmpty() && relative.startsWith(profile,Qt::CaseInsensitive))
-                        result["profile_entry"]=relative.mid(profile.size());
-                    result["entry_sha256"]=entrySha;
-                }
+                result["entry_attempts"]=attempts;
             }
         }
         command(wineTool("wineserver",prefix),{"-k"},15000,env);
@@ -752,6 +797,16 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         result["diff"] = QJsonObject{{"added",jsonArray(added.mid(0,2000))},{"removed",jsonArray(removed.mid(0,2000))},
             {"modified",jsonArray(modified.mid(0,2000))},{"registry_changed",jsonArray(changed)}};
         if (detectsWindow(expectedWindow)) {
+            if (portable && std::any_of(added.cbegin(),added.cend(),[](const auto &path) {
+                const auto lower=path.toLower();
+                return lower.contains("/appdata/local/temp/") && lower.endsWith("/setup.exe");
+            })) {
+                result["window_observed"]=false;
+                result.remove("verified_entry");
+                result.remove("entry_sha256");
+                result.remove("profile_entry");
+                result["reason"]="interactive_installer_window";
+            }
             QStringList records;
             for (const auto &item : installationRecords(prefix))
                 if (!beforeRecords.contains(item))

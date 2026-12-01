@@ -267,7 +267,14 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
         "--ro-bind",path,target,"--setenv","PATH","/usr/bin:/bin","--setenv","HOME","/work/home",
         "--setenv","USER","harbor","--setenv","LOGNAME","harbor",
         "--setenv","XDG_RUNTIME_DIR","/work/run","--setenv","LANG","C.UTF-8",
-        "--setenv","WINEDLLOVERRIDES","mscoree,mshtml,winemenubuilder.exe="};
+        "--setenv","WINEDLLOVERRIDES","winemenubuilder.exe="};
+    if (!verbs.isEmpty()) {
+        const auto standard=QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)+"/winetricks";
+        const auto packages=QFileInfo(qEnvironmentVariable("EXEHARBOR_RUNTIME_CACHE",standard)).canonicalFilePath();
+        if (!packages.isEmpty() && QFileInfo(packages).isDir() && packages!=QDir::rootPath())
+            args << "--ro-bind" << packages << "/opt/harbor-runtime-cache"
+                 << "--setenv" << "W_CACHE" << "/opt/harbor-runtime-cache";
+    }
     const auto runtime=wineRuntimeDirectory();
     if (!runtime.isEmpty()) {
         const QString mount="/opt/exeharbor-wine";
@@ -864,7 +871,7 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
         if (outcome["status"]!="ok")
             result["detail"]=value(outcome,"log_tail").right(1200);
         for (const auto *key : {"verified_entry","profile_entry","entry_sha256","reason","observed_window_titles",
-                               "missing_dlls","launch_exit_code","launch_log_tail","attempted_entry",
+                               "missing_dlls","wine_missing_api","launch_exit_code","launch_log_tail","attempted_entry","entry_attempts",
                                "mode","window","windows","registry_install_records","installer_error_log"})
             if (outcome.contains(key))
                 result[key]=outcome[key];

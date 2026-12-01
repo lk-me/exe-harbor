@@ -113,6 +113,7 @@ QString trialFailureMessage(const QString &reason)
         {"no_program_entry",QStringLiteral("安装器退出成功，但没有找到可启动的程序。请核对安装包是否包含完整应用。")},
         {"window_title_mismatch",QStringLiteral("找到了程序窗口，但标题与目标不一致。请核对实际的登录窗口标题。")},
         {"missing_runtime",QStringLiteral("Wine 报告缺少 DLL。请按诊断中列出的名称核对或补充受支持的运行库。")},
+        {"wine_unimplemented_api",QStringLiteral("当前 Wine 运行时缺少程序调用的 Windows 接口。")},
         {"application_error_window",QStringLiteral("应用启动时只出现错误对话框。请查看对话导出中的启动日志。")},
         {"installer_error_log",QStringLiteral("安装器虽返回成功，但 Wine 安装日志有明确错误。")},
         {"launch_error_log",QStringLiteral("Windows 程序启动日志有明确错误。")},
@@ -493,11 +494,16 @@ private:
             }
             actions.append("stop_trial");
             const auto missing=evidence["missing_dlls"].toArray();
-            const auto message=trialFailureMessage(reason);
+            auto message=trialFailureMessage(reason);
+            if (reason=="wine_unimplemented_api" && !value(evidence,"wine_missing_api").isEmpty())
+                message+=QStringLiteral("接口 %1。").arg(value(evidence,"wine_missing_api"));
+            if (reason=="runtime_setup" && value(evidence,"detail").contains("unable to resolve host",Qt::CaseInsensitive))
+                message+=QStringLiteral("隔离环境未找到所需的离线运行库包。");
             QJsonObject facts{{"reason",reason},{"architecture",plan["arch"]},{"installer",plan["installer"]},
                 {"attempt",attempt},{"installer_exit_code",evidence["exit_code"]},{"launch_exit_code",evidence["launch_exit_code"]},
                 {"windows_target",plan["win_version"]},
-                {"visible_window_count",titles.size()},{"missing_dlls",missing},{"risk_flags",evidence["risk_flags"]}};
+                {"visible_window_count",titles.size()},{"missing_dlls",missing},{"wine_missing_api",evidence["wine_missing_api"]},
+                {"risk_flags",evidence["risk_flags"]}};
             if (detectsWindow(window)) {
                 facts["verification_target"]=window==DetectLogin?"login":"main_or_login";
                 facts["verification"]=verificationFacts(evidence);
@@ -510,7 +516,8 @@ private:
                 throw Error(message+QStringLiteral(" AI 未能给出有效的处理决定。"));
             }
             publish("diagnosis","diagnose_trial",{{"reason",reason},{"message",message},{"action",action},
-                {"observed_window_titles",titles},{"missing_dlls",missing},{"runtime_hints",jsonArray(runtimeHints(strings(missing)))}});
+                {"observed_window_titles",titles},{"missing_dlls",missing},{"wine_missing_api",evidence["wine_missing_api"]},
+                {"runtime_hints",jsonArray(runtimeHints(strings(missing)))}});
             if (action=="retry_x64") {
                 plan["arch"]="x64";
             } else if (action=="retry_win10") {

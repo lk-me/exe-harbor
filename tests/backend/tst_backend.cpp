@@ -69,6 +69,12 @@ private slots:
         QVERIFY(startupError("wine: Unhandled exception in thread 123"));
         QVERIFY(startupError("err:module:import_dll Library named.dll not found"));
         QVERIFY(!startupError("fixme:ntdll:Win32 routine note\nerr:service:sample"));
+        const auto missing=launchFailure("0164:err:module:fixup_imports_ilonly mscoree.dll not found, IL-only binary cannot be loaded\n"
+                                         "err:module:import_dll Library VCRUNTIME140.dll (needed by a.exe) not found");
+        QCOMPARE(missing["reason"].toString(),QStringLiteral("missing_runtime"));
+        QCOMPARE(missing["missing_dlls"].toArray(),(QJsonArray{"mscoree.dll","vcruntime140.dll"}));
+        QCOMPARE(launchFailure("wine: Call from 000 to unimplemented function ntdll.dll.RtlDosSearchPath_Ustr, aborting")
+            ["wine_missing_api"].toString(),QStringLiteral("ntdll.dll.RtlDosSearchPath_Ustr"));
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
         writeFile(temp.filePath("user.reg"),

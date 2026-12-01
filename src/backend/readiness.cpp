@@ -82,13 +82,35 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
     return {{"reason","window_timeout"},{"windows",windows}};
 }
 
-bool startupError(const QByteArray &log)
+QJsonObject launchFailure(const QByteArray &log)
 {
+    const auto text=QString::fromUtf8(log);
+    static const QRegularExpression unimplemented(QStringLiteral(
+        R"rea(\bunimplemented function ([A-Za-z0-9_.@+-]{1,160}), aborting)rea"),QRegularExpression::CaseInsensitiveOption);
+    const auto api=unimplemented.match(text);
+    if (api.hasMatch())
+        return {{"reason","wine_unimplemented_api"},{"wine_missing_api",api.captured(1)}};
+    static const QRegularExpression missing(QStringLiteral(
+        R"rea(err:module:(?:import_dll|fixup_imports_ilonly)\s+(?:Library\s+)?([A-Za-z0-9_.+-]{1,76}\.dll)\b[^\r\n]*\bnot found\b)rea"),
+        QRegularExpression::CaseInsensitiveOption);
+    QStringList dlls;
+    auto matches=missing.globalMatch(text);
+    while (matches.hasNext() && dlls.size()<16) {
+        const auto name=matches.next().captured(1).toLower();
+        if (!dlls.contains(name))
+            dlls.append(name);
+    }
+    if (!dlls.isEmpty())
+        return {{"reason","missing_runtime"},{"missing_dlls",jsonArray(dlls)}};
+    if (text.contains("Wine Mono is not installed",Qt::CaseInsensitive))
+        return {{"reason","missing_runtime"},{"missing_dlls",QJsonArray{"mscoree.dll"}}};
     static const QRegularExpression fatal(QStringLiteral(
         R"rea((?:err:module:import_dll[^\r\n]*\bnot found\b|Unhandled exception(?: in thread|:)|A JavaScript error occurred in the main process|An unhandled exception occurred at))rea"),
         QRegularExpression::CaseInsensitiveOption);
-    return fatal.match(QString::fromUtf8(log)).hasMatch();
+    return fatal.match(text).hasMatch()?QJsonObject{{"reason","launch_error_log"}}:QJsonObject{};
 }
+
+bool startupError(const QByteArray &log) { return !launchFailure(log).isEmpty(); }
 
 QStringList installationRecords(const QString &prefix)
 {
