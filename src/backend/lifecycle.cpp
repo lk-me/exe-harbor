@@ -106,7 +106,10 @@ QProcessEnvironment wineEnv(const QString &prefix, const QString &arch, bool tra
             overrides+=';';
         env.insert("WINEDLLOVERRIDES",overrides+"winemenubuilder.exe=");
     }
-    env.insert("WINEARCH",arch=="x86" && !wineRuntimeWow64(prefix)?QStringLiteral("win32"):QStringLiteral("win64"));
+    // 真实 64 位 Windows 上 32 位安装器同样看到 64 位系统；部分安装器会据此拒绝安装，
+    // 因此统一使用 win64 前缀，32 位程序由 Wine 的 32 位支持运行。
+    Q_UNUSED(arch);
+    env.insert("WINEARCH",QStringLiteral("win64"));
     const auto directory=wineRuntimeDirectory(prefix);
     if (!directory.isEmpty()) {
         const auto loader=directory+"/bin/wine";
