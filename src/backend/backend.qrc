@@ -2,5 +2,7 @@
   <qresource prefix="/exeharbor">
     <file>manager.sql</file>
     <file>server.sql</file>
+    <file>appdb-snapshot.sql</file>
+    <file>prompts/installer-system.en.txt</file>
   </qresource>
 </RCC>

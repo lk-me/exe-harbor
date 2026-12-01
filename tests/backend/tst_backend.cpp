@@ -77,6 +77,7 @@ private slots:
         const QString hash(64,'a');
         const QString url="https://appdb.winehq.org/objectManager.php?iId=11&sClass=version&iTestingId=12";
         const QJsonObject bronze{{"product","Test application"},{"rating","Bronze"},{"source_url",url},
+            {"artifact_url","https://example.org/releases/setup.exe"},
             {"sha256",hash},{"arch","x86"},{"wine_version","wine-11.16"},{"win_version","win10"}};
         auto garbage=bronze;
         garbage["rating"]="garbage";
@@ -155,9 +156,10 @@ private slots:
         QCOMPARE(first["queue"].toObject()["version"].toObject()["completed"].toInt(),0);
         const auto second=syncAppDb(paths,4,fetch);
         QCOMPARE(calls,QStringList({"list","application","version/true","report"}));
-        QVERIFY(second["completed_at"].toDouble()>0);
+        QVERIFY(second["completed_at"].toDouble()==0);
         QCOMPARE(second["reports"].toInt(),1);
-        QCOMPARE(second["verified_bindings"].toInt(),1);
+        QCOMPARE(second["verified_bindings"].toInt(),0);
+        QCOMPARE(second["last_round"].toObject()["deferred"].toInt(),1);
         const auto coverage=second["report_coverage"].toObject();
         QCOMPARE(coverage["declared"].toInt(),3);
         QCOMPARE(coverage["read"].toInt(),2);
@@ -170,6 +172,7 @@ private slots:
         QCOMPARE(report["rating"].toString(),QStringLiteral("bronze"));
         QCOMPARE(report["notes"].toString(),QStringLiteral("locally reviewed"));
         const auto facts=parseJson(report["metadata_json"].toString().toUtf8()).toObject();
+        QCOMPARE(facts["reported_wine_version"].toString(),QStringLiteral("wine-11.5-staging"));
         QCOMPARE(facts["windows_candidate"].toString(),QStringLiteral("win10"));
         QCOMPARE(facts["runtime_candidates"].toArray(),QJsonArray{"d3dcompiler_43"});
         QCOMPARE(db.one("SELECT count(*) AS total FROM verified_installations")["total"].toInt(),0);
@@ -181,6 +184,83 @@ private slots:
         QCOMPARE(blocked["last_round"].toObject()["requests"].toInt(),1);
         QVERIFY(blocked["not_before"].toDouble()>now()+3500);
         QCOMPARE(syncAppDb(restrictedPaths,8,throttled)["last_round"].toObject()["requests"].toInt(),0);
+    }
+
+    void appDbReviewedBindingAndPortableSnapshot()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto paths=Paths::under(directory.filePath("source"));
+        const auto other=Paths::under(directory.filePath("imported"));
+        const auto sample=directory.filePath("setup.exe");
+        writeFile(sample,minimalPe(42));
+        const auto hash=sha256(sample);
+        const QString source="https://appdb.winehq.org/objectManager.php?sClass=version&iId=17&iTestingId=100";
+        const auto bundle=directory.filePath("reports.json");
+        const auto reviewFile=directory.filePath("review.json");
+        QJsonObject report{{"source_url",source},{"product","Fixture"},{"rating","silver"},
+            {"wine_version","wine-11.16"},{"reported_wine_version","wine-11.16"},{"notes","private conversation"},
+            {"source_workaround","unreviewed comment"}};
+        writeFile(bundle,compact(QJsonObject{{"format","exeharbor-winehq-appdb"},{"schema_version",1},
+            {"reports",QJsonArray{report}}}).toUtf8());
+        QCOMPARE(importAppDb(paths,bundle)["total"].toInt(),1);
+        QVERIFY(matchAppDb(paths,sample,"wine-11.16")["exact"].toArray().isEmpty());
+        QJsonObject review{{"source_url",source},{"sha256",hash},{"arch","x86"},{"wine_version","wine-11.16"},
+            {"win_version","win10"},{"artifact_url","https://example.org/releases/setup.exe"}};
+        auto incorrect=review;
+        incorrect["arch"]="x64";
+        writeFile(reviewFile,compact(incorrect).toUtf8());
+        QVERIFY_EXCEPTION_THROWN(bindAppDb(paths,sample,"wine-11.16",reviewFile),Error);
+        writeFile(reviewFile,compact(review).toUtf8());
+        QVERIFY_EXCEPTION_THROWN(bindAppDb(paths,sample,"wine-11.16-staging",reviewFile),Error);
+        QCOMPARE(bindAppDb(paths,sample,"wine-11.16",reviewFile)["exact"].toArray().size(),1);
+        QCOMPARE(importAppDb(paths,bundle)["total"].toInt(),1);
+        QCOMPARE(matchAppDb(paths,sample,"wine-11.16")["exact"].toArray().size(),1);
+        QVERIFY(matchAppDb(paths,sample,"wine-11.16-staging")["exact"].toArray().isEmpty());
+        const auto snapshot=directory.filePath("appdb.sqlite3");
+        QCOMPARE(exportAppDb(paths,snapshot,false)["reports"].toInt(),1);
+        QVERIFY_EXCEPTION_THROWN(exportAppDb(paths,snapshot,false),Error);
+        Database exported(snapshot,{},true);
+        const auto portable=value(exported.one("SELECT bundle FROM appdb_report_bundle"),"bundle");
+        QVERIFY(!portable.contains("private conversation"));
+        QVERIFY(!portable.contains("unreviewed comment"));
+        writeFile(bundle,portable.toUtf8());
+        QCOMPARE(importAppDb(other,bundle)["total"].toInt(),1);
+        QCOMPARE(matchAppDb(other,sample,"wine-11.16")["exact"].toArray().size(),1);
+        Database target(other.database(),{},true);
+        QCOMPARE(target.one("SELECT count(*) AS total FROM verified_installations")["total"].toInt(),0);
+    }
+
+    void appDbResumesFromFailedPageWithoutBlockingOtherJobs()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto paths=Paths::under(directory.path());
+        bool online=false;
+        const AppDbFetcher fetch=[&](const QUrl &url) {
+            const auto page=QUrlQuery(url).queryItemValue("iPage");
+            if (page=="2" && !online)
+                throw Error("Connection interrupted");
+            QByteArray body="<html><head><title>WineHQ</title></head><body>";
+            if (!page.isEmpty())
+                body+="<div class='text-center'>Page "+page.toLatin1()+" of 2</div>"
+                      "<table class='whq-table'><tr><td><a href='?sClass=application&amp;iId=10'>"
+                      "Fixture</a></td></tr></table>";
+            else
+                body+="<table class='whq-table'></table>";
+            return HttpReply{200,body+"</body></html>",{{"content-type","text/html"}}};
+        };
+        QCOMPARE(syncAppDb(paths,1,fetch)["last_round"].toObject()["processed"].toInt(),1);
+        const auto interrupted=syncAppDb(paths,4,fetch);
+        QCOMPARE(interrupted["last_round"].toObject()["deferred"].toInt(),1);
+        QCOMPARE(interrupted["last_round"].toObject()["processed"].toInt(),1);
+        QCOMPARE(interrupted["completed_at"].toInt(),0);
+        Database db(paths.database(),{},false);
+        db.query("UPDATE appdb_sync_queue SET next_at=0 WHERE kind='list' AND object_id=2");
+        online=true;
+        const auto resumed=syncAppDb(paths,4,fetch);
+        QCOMPARE(resumed["last_round"].toObject()["requests"].toInt(),1);
+        QVERIFY(resumed["completed_at"].toDouble()>0);
     }
 
     void startupVerificationDetectsErrorsAndRealUninstallRecords()

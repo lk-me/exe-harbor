@@ -125,7 +125,7 @@ void setupParser(QCommandLineParser &parser)
     parser.addPositionalArgument("command", "analyze, prepare, inspect-dependencies, install, list, run, uninstall, processes, terminate, stop, "
         "open, key, mime, gui, audit, export-logs, setup-analysis, doctor, analysis-provider, serve-analysis, "
         "remote-artifact, publish-fingerprint, ai-profile, wine-runtime, task-stream, export-task, export-data, import-data, "
-        "import-appdb, appdb-sync, appdb-status, repair-shortcuts");
+        "import-appdb, export-appdb, appdb-match, appdb-bind, appdb-sync, appdb-status, repair-shortcuts");
     parser.addPositionalArgument("arguments",QStringLiteral("命令的文件、应用 ID 或其他位置参数。"),"[arguments...]");
     const QStringList switches{"json","no-rea","offer-remote","no-deps","local-dependencies-stdin",
         "no-run-installer","interactive","force-installer","auto-wizard","require-login","preinstall","no-launch","status","exact","purge","all",
@@ -200,6 +200,19 @@ int dispatch(const QCommandLineParser &parser)
     if (operation=="import-appdb") {
         require(1);
         print(importAppDb(paths,absolutePath(target)),true);
+        return 0;
+    }
+    if (operation=="export-appdb") {
+        require(1);
+        print(exportAppDb(paths,absolutePath(target),parser.isSet("overwrite")),true);
+        return 0;
+    }
+    if (operation=="appdb-match" || operation=="appdb-bind") {
+        require(operation=="appdb-match"?1:2);
+        const auto file=absolutePath(target);
+        const auto wine=wineVersion();
+        print(operation=="appdb-match"?matchAppDb(paths,file,wine)
+            :bindAppDb(paths,file,wine,absolutePath(args[1])),true);
         return 0;
     }
     if (operation=="appdb-sync" || operation=="appdb-status") {

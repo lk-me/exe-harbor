@@ -270,12 +270,13 @@ PageResult parsePage(const Job &job,const QByteArray &html)
             const auto rawDate=HtmlPage::content(cells[date]);
             const auto parsedDate=QLocale::c().toDate(rawDate,"MMM d yyyy");
             const auto wineRelease=HtmlPage::content(cells[wine]);
+            const auto reportedWine=wineRelease.isEmpty() || wineRelease.startsWith("wine-")?wineRelease:"wine-"+wineRelease;
             const bool hasWorkaround=HtmlPage::content(cells[used]).compare("yes",Qt::CaseInsensitive)==0;
             const Job reportJob{"report",testId,versionId,job.product,productVersion};
             QJsonObject report{{"source_url",jobUrl(reportJob).toString()},{"product",job.product},
                 {"product_version",productVersion},{"rating",rating},{"distribution",HtmlPage::content(cells[system])},
                 {"tested_at",parsedDate.isValid()?parsedDate.toString(Qt::ISODate):rawDate},
-                {"wine_version",wineRelease.isEmpty() || wineRelease.startsWith("wine-")?wineRelease:"wine-"+wineRelease},
+                {"wine_version",reportedWine},{"reported_wine_version",reportedWine},
                 {"installs",HtmlPage::content(cells[installs])},{"runs",HtmlPage::content(cells[runs])},
                 {"used_workaround",hasWorkaround?"yes":"no"}};
             if (job.kind=="report") {
@@ -334,11 +335,13 @@ QJsonObject syncStatus(Database &db)
     state["reports"]=db.one("SELECT count(*) AS total FROM compatibility_hints")["total"];
     state["ratings"]=db.all("SELECT rating,count(*) AS total FROM compatibility_hints GROUP BY rating ORDER BY rating");
     state["verified_bindings"]=db.one("SELECT count(*) AS total FROM compatibility_hints WHERE sha256<>'' "
-                                     "AND arch<>'' AND wine_version<>'' AND win_version<>''")["total"];
+                                     "AND arch<>'' AND wine_version<>'' AND win_version<>'' "
+                                     "AND instr(source_url,'&iTestingId=')>0 AND json_type(metadata_json,'$.artifact_url')='text' "
+                                     "AND coalesce(json_extract(metadata_json,'$.reported_wine_version'),wine_version)=wine_version")["total"];
     state["report_coverage"]=db.one("SELECT coalesce(sum(expected_reports),0) AS declared,"
                                    "coalesce(sum(observed_reports),0) AS read,"
                                    "count(CASE WHEN observed_reports<expected_reports THEN 1 END) AS version_gaps "
-                                   "FROM appdb_sync_queue WHERE kind='version' AND done=1 AND expected_reports>=0");
+                                   "FROM appdb_sync_queue WHERE kind='version' AND observed_reports>=0 AND expected_reports>=0");
     state["recent_errors"]=db.all("SELECT kind,object_id,version_id,attempts,next_at,last_error FROM appdb_sync_queue "
                                   "WHERE done=0 AND attempts>0 ORDER BY next_at DESC LIMIT 8");
     return state;
@@ -395,12 +398,13 @@ QJsonObject syncAppDb(const Paths &paths,int limit,const AppDbFetcher &fetch)
 
     QElapsedTimer timer;
     timer.start();
-    int requests=0,completedJobs=0,imported=0,filtered=0;
+    int requests=0,completedJobs=0,imported=0,filtered=0,deferred=0,transportFailures=0;
     while (requests<limit && timer.elapsed()<RunBudgetMs
             && db.one("SELECT not_before FROM appdb_sync_state WHERE id=1")["not_before"].toDouble()<=now()) {
         const auto row=db.one("SELECT * FROM appdb_sync_queue WHERE done=0 AND next_at<=? "
-                              "ORDER BY CASE kind WHEN 'version' THEN 0 WHEN 'application' THEN 1 "
-                              "WHEN 'report' THEN 2 ELSE 3 END,object_id LIMIT 1",{now()});
+                              "ORDER BY CASE WHEN kind='list' AND ? THEN -1 WHEN kind='version' THEN 0 "
+                              "WHEN kind='application' THEN 1 WHEN kind='list' THEN 2 ELSE 3 END,"
+                              "object_id LIMIT 1",{now(),requests==0});
         if (row.isEmpty())
             break;
         const Job job{value(row,"kind"),row["object_id"].toInteger(),row["version_id"].toInteger(),
@@ -414,10 +418,16 @@ QJsonObject syncAppDb(const Paths &paths,int limit,const AppDbFetcher &fetch)
                 {{"Accept","text/html"},{"User-Agent","ExeHarbor-AppDB/1.0 (+https://github.com/lk-me/exe-harbor)"}},
                 job.expectedReports>100?180000:65000,10*1024*1024);
         } catch (const Error &) {
-            defer(db,job,row["attempts"].toInt(),QStringLiteral("AppDB 连接超时或传输失败。"),0,true);
-            break;
+            ++deferred;
+            const bool offline=++transportFailures>=2;
+            defer(db,job,row["attempts"].toInt(),QStringLiteral("AppDB 连接超时或传输失败。"),0,offline);
+            if (offline)
+                break;
+            continue;
         }
+        transportFailures=0;
         if (reply.status!=200 || !reply.headers.value("content-type").toLower().startsWith("text/html")) {
+            ++deferred;
             const bool restricted=reply.status!=404;
             defer(db,job,row["attempts"].toInt(),QStringLiteral("AppDB 返回 HTTP %1 或非 HTML 响应。").arg(reply.status),
                   retryDelay(reply),restricted);
@@ -429,6 +439,7 @@ QJsonObject syncAppDb(const Paths &paths,int limit,const AppDbFetcher &fetch)
         try {
             page=parsePage(job,reply.body);
         } catch (const Error &error) {
+            ++deferred;
             const auto message=QString::fromUtf8(error.what());
             const bool restricted=message.contains(QStringLiteral("访问保护"));
             defer(db,job,row["attempts"].toInt(),message,0,restricted);
@@ -444,20 +455,27 @@ QJsonObject syncAppDb(const Paths &paths,int limit,const AppDbFetcher &fetch)
         const auto saved=storeAppDbReports(db,page.reports,AppDbReportOrigin::Catalog);
         imported+=saved["imported"].toInt();
         filtered+=saved["filtered"].toInt();
-        db.query("UPDATE appdb_sync_queue SET done=1,observed_reports=?,last_error='' "
-                 "WHERE kind=? AND object_id=? AND version_id=?",{page.observedReports,job.kind,job.id,job.version});
+        const bool gap=job.kind=="version" && job.expectedReports>=0 && page.observedReports<job.expectedReports;
+        db.query("UPDATE appdb_sync_queue SET done=?,observed_reports=?,last_error='' "
+                 "WHERE kind=? AND object_id=? AND version_id=?",{!gap,page.observedReports,job.kind,job.id,job.version});
+        if (gap) {
+            ++deferred;
+            defer(db,job,row["attempts"].toInt(),QStringLiteral("公开测试报告少于目录声明数量，等待复核。"));
+        } else {
+            ++completedJobs;
+        }
         db.query("COMMIT");
-        ++completedJobs;
     }
     if (db.one("SELECT 1 FROM appdb_sync_queue WHERE done=0 LIMIT 1").isEmpty())
         db.query("UPDATE appdb_sync_state SET completed_at=? WHERE id=1 AND completed_at=0",{now()});
-    const QJsonObject round{{"requests",requests},{"processed",completedJobs},{"imported",imported},{"filtered",filtered}};
+    const QJsonObject round{{"requests",requests},{"processed",completedJobs},{"imported",imported},
+        {"filtered",filtered},{"deferred",deferred}};
     db.query("UPDATE appdb_sync_state SET last_run=?,last_run_json=? WHERE id=1",{now(),compact(round)});
     const auto status=syncStatus(db);
     if (requests)
         db.audit("appdb.sync","winehq",{{"round",round},{"queue",status["queue"]},{"reports",status["reports"]},
                                        {"source_pages",status["source_pages"]},{"coverage",status["report_coverage"]},
-                                       {"recent_errors",status["recent_errors"]}});
+                                       {"recent_errors",status["recent_errors"]}},deferred?"partial":"ok");
     return status;
 }
 

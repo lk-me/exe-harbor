@@ -5,6 +5,9 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QRegularExpression>
+#include <QSaveFile>
+#include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QUrl>
 #include <QUrlQuery>
 
@@ -29,6 +32,59 @@ QString sourceUrl(const QJsonObject &entry)
     return source;
 }
 
+QString packageArch(const QJsonObject &plan,const QString &file)
+{
+    auto arch=value(plan,"arch");
+    if (arch=="unknown" && value(plan,"installer")=="msi" && !file.isEmpty()) {
+        const auto reader=QStandardPaths::findExecutable("msiinfo");
+        if (!reader.isEmpty()) {
+            auto environment=QProcessEnvironment::systemEnvironment();
+            environment.insert("LC_ALL","C");
+            const auto result=command(reader,{"suminfo",file},5000,environment);
+            static const QRegularExpression platform(
+                QStringLiteral("^Template:[ \\t]*(Intel|x64|Intel64|Arm64|Arm)?[ \\t]*(?:;|$)"),
+                QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
+            const auto match=platform.match(QString::fromUtf8(result.output));
+            if (result.exitCode==0 && match.hasMatch()) {
+                const auto name=match.captured(1).toLower();
+                if (name.isEmpty() || name=="intel") {
+                    const auto table=command(reader,{"export",file,"Component"},5000,environment);
+                    const auto rows=table.output.split('\n');
+                    const auto index=rows.first().trimmed().split('\t').indexOf("Attributes");
+                    if (table.exitCode!=0 || index<0 || rows.size()<3)
+                        return arch;
+                    for (qsizetype line=3;line<rows.size();++line) {
+                        if (rows[line].trimmed().isEmpty())
+                            continue;
+                        bool valid=false;
+                        const auto attributes=rows[line].split('\t').value(index).toInt(&valid);
+                        if (!valid || (attributes&256)!=0)
+                            return arch;
+                    }
+                    arch="x86";
+                }
+                else if (name=="x64") arch="x64";
+                else if (name=="arm" || name=="arm64") arch=name;
+            }
+        }
+    }
+    return arch;
+}
+
+QJsonObject sampleIdentity(const Paths &paths,const QString &file,const QString &wine)
+{
+    const auto package=analyze(paths,file,false,false).plan;
+    return {{"sha256",package["sha256"]},{"arch",packageArch(package,file)},{"wine_version",wine},
+            {"installer",package["installer"]}};
+}
+
+bool publicArtifactUrl(const QString &text)
+{
+    const QUrl url(text,QUrl::StrictMode);
+    return url.isValid() && url.scheme()=="https" && !url.host().isEmpty() && url.port(-1)==-1
+        && url.userInfo().isEmpty() && !url.hasQuery() && !url.hasFragment() && text.size()<=1024;
+}
+
 }
 
 QJsonObject importAppDb(const Paths &paths,const QString &file)
@@ -50,6 +106,119 @@ QJsonObject importAppDb(const Paths &paths,const QString &file)
     return result;
 }
 
+QJsonObject matchAppDb(const Paths &paths,const QString &sample,const QString &wine)
+{
+    auto result=sampleIdentity(paths,sample,wine);
+    Database db(paths.database(),{},true);
+    result["reports"]=db.all(
+        "SELECT source_url,product,product_version,rating,arch,wine_version,win_version "
+        "FROM compatibility_hints WHERE sha256=? ORDER BY source_url",{result["sha256"].toString()});
+    result["exact"]=db.all(
+        "SELECT source_url,product,product_version,rating,win_version,runtime_verbs "
+        "FROM compatibility_hints WHERE sha256=? AND arch=? AND wine_version=? "
+        "AND coalesce(json_extract(metadata_json,'$.reported_wine_version'),wine_version)=wine_version "
+        "AND instr(source_url,'&iTestingId=')>0 AND json_type(metadata_json,'$.artifact_url')='text' "
+        "AND win_version IN ('win7','win10') ORDER BY source_url",
+        {result["sha256"].toString(),result["arch"].toString(),wine});
+    return result;
+}
+
+QJsonObject exportAppDb(const Paths &paths,const QString &file,bool overwrite)
+{
+    if (!overwrite && QFileInfo::exists(file))
+        throw Error(QStringLiteral("AppDB 快照已存在。"));
+    QTemporaryDir work;
+    if (!work.isValid())
+        throw Error(QStringLiteral("无法创建 AppDB 快照临时目录。"));
+    const auto snapshotPath=work.filePath("appdb.sqlite3");
+    Database source(paths.database(),{},true);
+    const auto allowed=allowedRuntimes();
+    int count=0;
+    {
+        Database target(snapshotPath,":/exeharbor/appdb-snapshot.sql");
+        target.query("BEGIN IMMEDIATE");
+        auto rows=source.query(
+            "SELECT source_url,product,product_version,rating,sha256,arch,wine_version,win_version,runtime_verbs,"
+            "json_extract(metadata_json,'$.reported_wine_version'),json_extract(metadata_json,'$.tested_at'),"
+            "json_extract(metadata_json,'$.installs'),json_extract(metadata_json,'$.runs'),"
+            "json_extract(metadata_json,'$.used_workaround'),json_extract(metadata_json,'$.artifact_url'),"
+            "json_extract(metadata_json,'$.runtime_candidates'),json_extract(metadata_json,'$.windows_candidate') "
+            "FROM compatibility_hints ORDER BY source_url");
+        while (rows.next()) {
+            QVariantList fields;
+            for (int column=0;column<15;++column)
+                fields.append(rows.value(column));
+            if (!publicArtifactUrl(fields.last().toString()))
+                fields.last()=QVariant{};
+            QStringList candidates;
+            if (!rows.value(15).isNull()) {
+                for (const auto &candidate : strings(parseJson(rows.value(15).toByteArray()).toArray()))
+                    if (allowed.contains(candidate) && !candidates.contains(candidate))
+                        candidates.append(candidate);
+            }
+            fields.append(compact(jsonArray(candidates)));
+            const auto windows=rows.value(16).toString();
+            fields.append(windows=="win7" || windows=="win10"?windows:QString{});
+            target.query("INSERT INTO compatibility_hints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",fields);
+            ++count;
+        }
+        target.query("COMMIT");
+        target.query("PRAGMA wal_checkpoint(TRUNCATE)");
+        target.query("PRAGMA journal_mode=DELETE");
+    }
+    makeDirectory(QFileInfo(file).absolutePath());
+    QFile snapshot(snapshotPath);
+    QSaveFile output(file);
+    if (!snapshot.open(QIODevice::ReadOnly) || !output.open(QIODevice::WriteOnly))
+        throw Error(QStringLiteral("无法保存 AppDB 快照。"));
+    while (!snapshot.atEnd()) {
+        const auto block=snapshot.read(65536);
+        if (block.isEmpty() || output.write(block)!=block.size())
+            throw Error(QStringLiteral("写入 AppDB 快照失败。"));
+    }
+    if (!output.commit())
+        throw Error(QStringLiteral("无法提交 AppDB 快照。"));
+    return {{"reports",count}};
+}
+
+QJsonObject bindAppDb(const Paths &paths,const QString &sample,const QString &wine,const QString &review)
+{
+    const auto evidence=readObject(review);
+    const auto url=sourceUrl(evidence);
+    const auto artifact=value(evidence,"artifact_url");
+    const auto identity=sampleIdentity(paths,sample,wine);
+    const auto sha=value(identity,"sha256");
+    const auto arch=value(identity,"arch");
+    const auto windows=value(evidence,"win_version");
+    if (!url.contains("&iTestingId=") || !publicArtifactUrl(artifact) || !isSha(sha)
+            || value(evidence,"sha256").toLower()!=sha
+            || !QStringList{"x86","x64","arm","arm64","armv7"}.contains(arch)
+            || value(evidence,"arch")!=arch || wine.isEmpty() || value(evidence,"wine_version")!=wine
+            || (windows!="win7" && windows!="win10"))
+        throw Error(QStringLiteral("绑定需要具体报告、公开制品地址和一致的安装包摘要、架构与当前 Wine。"));
+    Database db(paths.database(),":/exeharbor/manager.sql");
+    db.query("BEGIN IMMEDIATE");
+    auto report=db.one("SELECT * FROM compatibility_hints WHERE source_url=?",{url});
+    if (report.isEmpty())
+        throw Error(QStringLiteral("本机库中没有该 WineHQ 测试报告。"));
+    const auto metadata=parseJson(value(report,"metadata_json").toUtf8()).toObject();
+    const auto reportedWine=value(metadata,"reported_wine_version");
+    if ((reportedWine.isEmpty()?value(report,"wine_version"):reportedWine)!=wine
+            || (!value(report,"sha256").isEmpty() && value(report,"sha256")!=sha))
+        throw Error(QStringLiteral("报告的原始 Wine 版本或已有安装包绑定与此次复核不一致。"));
+    report["sha256"]=sha;
+    report["arch"]=arch;
+    report["wine_version"]=wine;
+    report["reported_wine_version"]=wine;
+    report["win_version"]=windows;
+    report["artifact_url"]=artifact;
+    report["runtime_verbs"]=evidence["runtime_verbs"];
+    storeAppDbReports(db,{report},AppDbReportOrigin::Import);
+    db.audit("appdb.bind",url,{{"sha256",sha},{"arch",arch},{"wine_version",wine},{"artifact_url",artifact}});
+    db.query("COMMIT");
+    return matchAppDb(paths,sample,wine);
+}
+
 QJsonObject storeAppDbReports(Database &db,const QJsonArray &reports,AppDbReportOrigin origin)
 {
     const QStringList ratings{"bronze","silver","gold","platinum"};
@@ -62,8 +231,13 @@ QJsonObject storeAppDbReports(Database &db,const QJsonArray &reports,AppDbReport
             "notes=CASE WHEN compatibility_hints.notes='' THEN excluded.notes ELSE compatibility_hints.notes END,"
             "metadata_json=json_patch(compatibility_hints.metadata_json,excluded.metadata_json),imported_at=excluded.imported_at")
         : QStringLiteral("product=excluded.product,product_version=excluded.product_version,rating=excluded.rating,"
-            "sha256=excluded.sha256,arch=excluded.arch,wine_version=excluded.wine_version,"
-            "win_version=excluded.win_version,runtime_verbs=excluded.runtime_verbs,notes=excluded.notes,"
+            "sha256=coalesce(nullif(excluded.sha256,''),compatibility_hints.sha256),"
+            "arch=CASE WHEN excluded.sha256='' THEN compatibility_hints.arch ELSE excluded.arch END,"
+            "wine_version=CASE WHEN excluded.sha256='' AND compatibility_hints.sha256<>'' "
+            "THEN compatibility_hints.wine_version ELSE excluded.wine_version END,"
+            "win_version=CASE WHEN excluded.sha256='' THEN compatibility_hints.win_version ELSE excluded.win_version END,"
+            "runtime_verbs=CASE WHEN excluded.sha256='' THEN compatibility_hints.runtime_verbs ELSE excluded.runtime_verbs END,"
+            "notes=coalesce(nullif(excluded.notes,''),compatibility_hints.notes),"
             "metadata_json=json_patch(compatibility_hints.metadata_json,excluded.metadata_json),imported_at=excluded.imported_at");
     for (const auto &item : reports) {
         const auto report=item.toObject();
@@ -91,9 +265,11 @@ QJsonObject storeAppDbReports(Database &db,const QJsonArray &reports,AppDbReport
         const auto archValue=QStringList{"x86","x64","arm","arm64","armv7"}.contains(arch)?arch:QString{};
         QJsonObject metadata;
         for (const auto *key : {"publisher","distribution","tested_at","installs","runs","used_workaround",
-                                "source_workaround","windows_candidate"})
+                                "source_workaround","windows_candidate","reported_wine_version"})
             if (report[key].isString())
                 metadata[key]=value(report,key).left(QString(key)=="source_workaround"?4000:256);
+        if (publicArtifactUrl(value(report,"artifact_url")))
+            metadata["artifact_url"]=report["artifact_url"];
         if (report["runtime_candidates"].isArray())
             metadata["runtime_candidates"]=report["runtime_candidates"].toArray();
         db.query("INSERT INTO compatibility_hints(source_url,product,product_version,rating,sha256,arch,wine_version,"
@@ -121,9 +297,13 @@ QJsonObject appDbRepair(Database &db,const QJsonObject &plan,const QString &wine
     const auto installed=runtimeVerbs(plan);
     const auto cache=winetricksCache();
     const auto allowed=allowedRuntimes();
+    const auto arch=packageArch(plan,value(plan,"source_exe"));
     auto reports=db.query("SELECT source_url,rating,win_version,runtime_verbs FROM compatibility_hints "
-                          "WHERE sha256=? AND arch=? AND wine_version=? ORDER BY source_url",
-                          {value(plan,"sha256"),value(plan,"arch"),wine});
+                          "WHERE sha256=? AND arch=? AND wine_version=? AND "
+                          "coalesce(json_extract(metadata_json,'$.reported_wine_version'),wine_version)=wine_version "
+                          "AND instr(source_url,'&iTestingId=')>0 AND json_type(metadata_json,'$.artifact_url')='text' "
+                          "ORDER BY source_url",
+                          {value(plan,"sha256"),arch,wine});
     QJsonObject repair;
     while (reports.next()) {
         const auto windows=reports.value(2).toString();
