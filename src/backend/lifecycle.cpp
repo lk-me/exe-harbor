@@ -201,9 +201,13 @@ CommandResult runInstaller(const Paths &paths, const QString &prefix, const QStr
     const auto environment = wineEnv(prefix,arch,trace);
     QStringList commandLine = installer == "msi" ? QStringList{"msiexec","/i",file} : QStringList{file};
     commandLine << args;
-    if (!diagnosticLog.isEmpty())
-        commandLine << (installer=="msi"?QStringLiteral("/L*V"):QStringLiteral("-l"))
-                    << windowsEntry(prefix,diagnosticLog);
+    if (!diagnosticLog.isEmpty()) {
+        const auto log=windowsEntry(prefix,diagnosticLog);
+        if (installer=="inno")
+            commandLine << "/LOG="+log;
+        else
+            commandLine << (installer=="msi"?QStringLiteral("/L*V"):QStringLiteral("-l")) << log;
+    }
     if (autoWizard) {
         const auto probe=windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?QStringLiteral("x86"):QStringLiteral("x64"));
         if (probe.isEmpty())
@@ -790,7 +794,8 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
             execution.exitCode=0;
         } else {
             QString diagnostic;
-            if (detectsWindow(expectedWindow) && (installer=="msi" || installer=="wix") && installerLog.open()) {
+            if (detectsWindow(expectedWindow) && (installer=="msi" || installer=="wix" || installer=="inno")
+                    && installerLog.open()) {
                 diagnostic=installerLog.fileName();
                 installerLog.close();
             }

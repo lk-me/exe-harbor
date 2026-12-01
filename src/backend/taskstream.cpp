@@ -135,6 +135,7 @@ QString trialFailureMessage(const QString &reason)
         {"installer_timeout",QStringLiteral("安装器运行超时。请确认该包支持静默安装。")},
         {"installer_failed",QStringLiteral("安装器执行失败。请查看诊断记录中的退出码。")},
         {"installer_network_unresolved",QStringLiteral("安装器访问网络时无法解析服务器名称。请核对离线安装包或其依赖。")},
+        {"installer_framework_missing",QStringLiteral("安装器找不到所需的 .NET Framework 安装包。")},
         {"prefix_setup",QStringLiteral("无法初始化试装 Wine 前缀。")},
         {"runtime_setup",QStringLiteral("试装需要的运行库安装失败。")},
         {"risk_review",QStringLiteral("试装发现需要人工复核的文件变化。")},
@@ -559,7 +560,8 @@ private:
             const bool managedStartup=(reason=="missing_runtime" && missing.contains("mscoree.dll"))
                 || ((reason=="application_exited" || reason=="launch_error_log") && evidence["entry_managed"]==true);
             const bool offlineMono=attempt<MaxAttempts && !current.contains("wine-mono")
-                && (failedFramework || managedStartup) && !cachedWineMono(wine).isEmpty();
+                && (failedFramework || managedStartup || reason=="installer_framework_missing")
+                && !cachedWineMono(wine).isEmpty();
             if (offlineMono)
                 actions.append("retry_cached_mono");
             if (attempt<MaxAttempts) {

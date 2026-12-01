@@ -112,6 +112,11 @@ private slots:
             "Error 1722. Private installer text\nMainEngineThread is returning 1603")));
         QCOMPARE(msi, (QJsonObject{{"error_codes",QJsonArray{"1722"}},
                                     {"msi_result",1603},{"msi_action_failed",true}}));
+        const auto inno=installerLogEvidence("2026-12-01 00:12:23.924   PrepareToInstall failed: "
+            "Failed to launch .NET Framework Installer with error \"File not found\". More installer details");
+        QCOMPARE(inno,(QJsonObject{{"framework_installer_missing",true}}));
+        QVERIFY(installerLogEvidence("PrepareToInstall failed: File not found.").isEmpty());
+        QCOMPARE(installerExecutionFailure(false,7,inno,{})["reason"],QJsonValue("installer_framework_missing"));
     }
 
     void runtimeRepairOnlyAddsAllowedDependencies()

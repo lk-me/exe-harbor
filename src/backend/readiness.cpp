@@ -148,6 +148,9 @@ QJsonObject installerLogEvidence(const QByteArray &log)
                                              QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression errors(R"(\b(?:error|result\s*:)\s+(0x[0-9a-f]{8}|\d{3,5})\b)",
                                           QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression missingFrameworkInstaller(
+        R"rea(\bPrepareToInstall failed:[ \t]+Failed to launch \.NET Framework Installer with error[ \t]+"File not found")rea",
+        QRegularExpression::CaseInsensitiveOption);
     QJsonObject evidence;
     for (auto results=msiResult.globalMatch(text);results.hasNext();)
         evidence["msi_result"]=results.next().captured(1).toInt();
@@ -163,6 +166,8 @@ QJsonObject installerLogEvidence(const QByteArray &log)
         evidence["network_name_unresolved"]=true;
     if (text.contains("Return value 3.",Qt::CaseInsensitive))
         evidence["msi_action_failed"]=true;
+    if (missingFrameworkInstaller.match(text).hasMatch())
+        evidence["framework_installer_missing"]=true;
     return evidence;
 }
 
@@ -205,6 +210,8 @@ QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObje
         return {{"reason","installer_timeout"}};
     if (installerLog["network_name_unresolved"]==true)
         return {{"reason","installer_network_unresolved"}};
+    if (installerLog["framework_installer_missing"]==true)
+        return {{"reason","installer_framework_missing"}};
     const auto failure=launchFailure(diagnostics);
     const auto reason=value(failure,"reason");
     if (reason=="missing_runtime" || reason=="missing_font_family" || reason=="wine_unimplemented_api")
