@@ -1,6 +1,7 @@
 """Drive the native task stream with a model protocol fixture and a real Wine installer."""
 
 from contextlib import contextmanager
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -84,6 +85,86 @@ def task(cli, source, home, model="task-model", title="", env=None, require_logi
                 process.wait(timeout=5)
 
 
+def verify_cached_results(work, cli, app, sample):
+    home = work / "reuse-results"
+    prepared = json.loads(subprocess.check_output([cli, "--home", home, "--json", "prepare", "--", sample], timeout=15))
+    plan = prepared["plan"]
+    wine = json.loads(subprocess.check_output([cli, "--home", home, "wine-runtime", "status"], timeout=15))
+    environment = {"version": 5, "win_version": plan["win_version"], "arch": plan["arch"],
+                   "wine": wine["version"], "installer": plan["installer"], "args": plan["silent_args"].split(),
+                   "dependencies": [d["name"] for d in plan["dependencies"] if d["source"] == "winetricks"],
+                   "window": "<detect-window>"}
+    if wine.get("directory"):
+        environment["wine_runtime"] = wine["directory"]
+    key = sha256(json.dumps(environment, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    proof = {"status": "ok", "window_observed": True, "mode": "main",
+             "verified_entry": "drive_c/Program Files/Fixture.exe", "entry_sha256": "1" * 64}
+    with sqlite3.connect(home / "manager.db") as db:
+        db.execute("INSERT INTO verified_installations VALUES (?,?,?,?)", (prepared["sha256"], key, json.dumps(proof), time.time()))
+    with task(cli, sample, home, model="invalid-tool") as (send, until, events, process):
+        until("approval_required")
+        assert any(event["type"] == "evidence" and event["payload"].get("report") == proof for event in events)
+        assert not any(event["type"] == "progress" and event["payload"].get("status") == "awaiting_model" for event in events)
+        send("cancel")
+        assert until("result")["status"] == "cancelled"
+        assert process.wait(timeout=5) == 0
+
+    previous = "1" * 32
+    with sqlite3.connect(home / "manager.db") as db:
+        db.execute("DELETE FROM verified_installations")
+        for sequence, (action, stage, payload) in enumerate([
+            ("accepted", "start", {"require_login": False}),
+            ("evidence", "fingerprint", {"sha256": prepared["sha256"]}),
+            ("evidence", "analyze", {"plan": plan}),
+            ("error", "diagnose_trial", {"message": "Fixture failure"}),
+        ], 1):
+            detail = json.dumps({"seq": sequence, "stage": stage, "payload": payload})
+            db.execute("INSERT INTO audit(action,target,detail_json,result,created_at) VALUES(?,?,?,?,?)",
+                       ("ai.task."+action, previous, detail, "failed" if action == "error" else "ok", time.time()))
+    with task(cli, sample, home, model="invalid-tool") as (send, until, events, process):
+        retry = until("input_required")
+        assert retry["field"] == "retry" and retry["previous"]["task"] == previous, retry
+        send("input", retry=True)
+        assert "不可用" in until("error")["message"]
+        assert any(event["stage"] == "trial" and event["type"] == "progress" for event in events)
+        assert process.wait(timeout=5) == 1
+
+    (home / "config/ai-profile.json").write_text(json.dumps({
+        "provider": "ollama", "models": {"ollama": "invalid-tool"},
+    }))
+    with patch.dict(os.environ, EXE_MANAGER_HOME=str(home)), desktop(app, str(sample)) as process:
+        wait_window("^AI 安装", process)
+        press("开始 AI 分析")
+        modal = wait_window("^是否重试安装$", process)
+        subprocess.run(["xdotool", "windowactivate", "--sync", modal, "key", "Return"], check=True)
+        def cancelled():
+            with sqlite3.connect(home / "manager.db") as db:
+                return db.execute("SELECT 1 FROM audit WHERE action='ai.task.input_received' "
+                    "AND json_extract(detail_json,'$.stage')='retry' AND json_extract(detail_json,'$.payload.retry')=0").fetchone()
+        wait_for("Qt decline retry", cancelled)
+
+    appid = plan["appid"]
+    prefix = home / "containers" / appid / (plan["win_version"]+"-"+plan["arch"])
+    entry = prefix / "drive_c/Program Files/Fixture.exe"
+    entry.parent.mkdir(parents=True)
+    entry.write_bytes(b"previously verified entry")
+    with sqlite3.connect(home / "manager.db") as db:
+        container = db.execute("INSERT INTO containers(appid,win_version,arch,path,wine_version,created_at) VALUES(?,?,?,?,?,?)",
+            (appid,plan["win_version"],plan["arch"],str(prefix),wine["version"],time.time())).lastrowid
+        db.execute("INSERT INTO apps(appid,name,exe_sha256,container_id,entry,installed_at) VALUES(?,?,?,?,?,?)",
+                   (appid,plan["name"],prepared["sha256"],container,str(entry),time.time()))
+        detail = {"entry":str(entry),"readiness":{"mode":"main"},"wine_runtime":wine.get("directory", ""),
+                  "entry_sha256":sha256(entry.read_bytes()).hexdigest()}
+        db.execute("INSERT INTO audit(action,target,detail_json,result,created_at) VALUES('app.window',?,?,'ok',?)",
+                   (appid,json.dumps(detail),time.time()))
+    with task(cli, sample, home, model="invalid-tool") as (_, until, events, process):
+        result = until("result")
+        assert result["status"] == "already-installed" and result["window_verified"] is True, result
+        assert not any(event["type"] == "progress" for event in events)
+        assert process.wait(timeout=5) == 0
+    print("AI cached results passed: trial proof, installed result, historic retry, and Qt decline.", flush=True)
+
+
 def main(work, deployment, handoff_only=False):
     sample = build_fixture(work)
     rea = work / "rea-fixture"
@@ -158,6 +239,7 @@ esac
             else:
                 raise AssertionError("Interactive wizard lost the login requirement")
         print("Interactive AI handoff passed: task result and Qt wizard preserve the login requirement.", flush=True)
+        verify_cached_results(work, cli, app, sample)
         if handoff_only:
             return
 

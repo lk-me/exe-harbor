@@ -71,6 +71,16 @@ CREATE TABLE IF NOT EXISTS verified_installations (
   PRIMARY KEY (sha256, environment)
 );
 
+CREATE TABLE IF NOT EXISTS installation_failures (
+  sha256 TEXT NOT NULL REFERENCES binaries(sha256) ON DELETE CASCADE,
+  environment TEXT NOT NULL,
+  task TEXT NOT NULL,
+  stage TEXT NOT NULL,
+  message TEXT NOT NULL,
+  created_at REAL NOT NULL,
+  PRIMARY KEY (sha256, environment)
+);
+
 CREATE TABLE IF NOT EXISTS prototypes (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   proto_key TEXT NOT NULL UNIQUE,
@@ -162,6 +172,7 @@ CREATE TABLE IF NOT EXISTS audit (
   result TEXT,
   created_at REAL NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_audit_target_action ON audit(target,action);
 
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,

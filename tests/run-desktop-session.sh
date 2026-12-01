@@ -25,7 +25,7 @@ if [[ $1 != --session ]]; then
         tail -n 50 "$session/session.log" >&2
         exit 1
     fi
-    grep -E '^(Desktop|Management|Local dependencies|Key rotation|Remote analysis|Remote install|AI task|Interactive AI handoff) passed:' "$session/session.log"
+    grep -E '^(Desktop|Management|Local dependencies|Key rotation|Remote analysis|Remote install|AI task|Interactive AI handoff|AI cached results) passed:' "$session/session.log"
     exit 0
 fi
 

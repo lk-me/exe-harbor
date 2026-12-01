@@ -41,6 +41,7 @@ public:
     QJsonObject install(const QString &source, const InstallOptions &options);
     QJsonArray list(bool status);
     QJsonObject verifyLaunch(const QString &appid,bool requireLogin=false);
+    QJsonObject installedProof(const QString &appid,bool requireLogin);
     int repairShortcuts();
     QJsonObject manage(const QString &operation, const QString &key, bool option = false,
                        int pid = 0, const QString &image = {});

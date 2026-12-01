@@ -284,8 +284,20 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
             conversation->appendPlainText(tr("AI 建议复核依赖 · %1").arg(candidate.toString()));
     } else if (type=="evidence" && stage=="trial") {
         const auto report=payload["report"].toObject();
-        conversation->appendPlainText(report["window_observed"]==true
-            ?tr("试装已验证应用窗口。") : tr("试装未通过窗口验证。"));
+        if (payload["reused"]==true)
+            conversation->appendPlainText(tr("已返回上次成功的试装结果。"));
+        else
+            conversation->appendPlainText(report["window_observed"]==true
+                ? tr("试装已验证应用窗口。") : tr("试装未通过窗口验证。"));
+    } else if (type=="input_required" && payload["field"]=="retry") {
+        const auto previous=payload["previous"].toObject();
+        QMessageBox retry(QMessageBox::Question,tr("是否重试安装"),
+            tr("上一次安装任务失败。\n%1\n任务编号 %2\n\n是否重试？")
+                .arg(previous["message"].toString(),previous["task"].toString()),
+            QMessageBox::Yes|QMessageBox::No,this);
+        retry.setTextFormat(Qt::PlainText);
+        retry.setDefaultButton(QMessageBox::No);
+        writeFrame("input",{{"retry",retry.exec()==QMessageBox::Yes}});
     } else if (type=="diagnosis") {
         conversation->appendPlainText(tr("试装诊断 · %1").arg(payload["message"].toString()));
         const auto action=payload["action"].toString();

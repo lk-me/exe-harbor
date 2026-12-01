@@ -1280,7 +1280,8 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                     options.verifyFormal(evidence);
             }
             db.audit("app.window",appid,{{"entry",entry},{"title",options.verifiedWindow["title"]},
-                     {"container",prefix},{"readiness",evidence}});
+                     {"container",prefix},{"readiness",evidence},{"entry_sha256",sha256(entry)},
+                     {"wine_runtime",wineRuntimeDirectory(prefix)}});
         }
         reportStage("formal_shortcut");
         desktop=appShortcut(paths,appid,name);
@@ -1357,6 +1358,32 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     if (requiresWindow)
         result["window_verified"]=true;
     return result;
+}
+
+QJsonObject Lifecycle::installedProof(const QString &appid,bool requireLogin)
+{
+    const auto record=db.one("SELECT a.entry,a.exe_sha256,c.path,c.wine_version FROM apps a JOIN containers c "
+                             "ON c.id=a.container_id WHERE a.appid=?",{appid});
+    if (wine.isEmpty() || record["wine_version"]!=wine)
+        return {};
+    const auto previous=db.one("SELECT detail_json FROM audit WHERE action='app.window' AND target=? AND result='ok' "
+                               "ORDER BY id DESC LIMIT 1",{appid});
+    if (previous.isEmpty())
+        return {};
+    const auto detail=parseJson(value(previous,"detail_json").toUtf8()).toObject();
+    const auto proof=detail["readiness"].toObject();
+    if (detail["entry"]!=record["entry"] || (proof["mode"]!="login" && (requireLogin || proof["mode"]!="main")))
+        return {};
+    const auto path=value(record,"entry");
+    if (!QFileInfo(path).isFile())
+        return {};
+    const auto hash=sha256(path);
+    if (detail.contains("entry_sha256"))
+        return detail["entry_sha256"]==hash && detail["wine_runtime"]==wineRuntimeDirectory(value(record,"path"))
+            ?proof:QJsonObject{};
+    const auto trial=db.one("SELECT sha256 FROM verified_installations WHERE sha256=? "
+                            "AND json_extract(result_json,'$.entry_sha256')=? LIMIT 1",{value(record,"exe_sha256"),hash});
+    return trial.isEmpty()?QJsonObject{}:proof;
 }
 
 QJsonObject Lifecycle::verifyLaunch(const QString &appid,bool requireLogin)

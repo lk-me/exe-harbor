@@ -193,15 +193,23 @@ public:
             PrepareOptions scan;
             scan.cacheOnly=true;
             scan.modelOperated=true;
-            choose("fingerprint");
             const auto probe=backend.prepare(file,scan);
+            if (probe["hit"]=="miss")
+                choose("fingerprint");
+            else
+                publish("tool","fingerprint",{{"hit",probe["hit"]}});
             scan.expectedSha=value(probe,"sha256");
             publish("evidence","fingerprint",{{"sha256",scan.expectedSha},{"hit",probe["hit"]}});
             if (probe["hit"]=="installed") {
-                choose("reuse_installed",{{"installed",true}});
-                if (detectsWindow(window))
-                    verifyReadiness("verify_formal",backend.verifyLaunch(value(probe["app"].toObject(),"appid"),window==DetectLogin));
-                publish("result","complete",{{"status","already-installed"},{"app",probe["app"]}});
+                const auto appid=value(probe["app"].toObject(),"appid");
+                auto proof=detectsWindow(window)?backend.installedProof(appid,requireLogin):QJsonObject{};
+                if (proof.isEmpty() && detectsWindow(window)) {
+                    choose("reuse_installed",{{"installed",true}});
+                    proof=backend.verifyLaunch(appid,requireLogin);
+                    verifyReadiness("verify_formal",proof);
+                }
+                publish("result","complete",{{"status","already-installed"},{"app",probe["app"]},
+                                             {"window_verified",!proof.isEmpty()},{"report",proof}});
                 return 0;
             }
 
@@ -288,6 +296,9 @@ public:
             }
             if (result["status"]=="installed" && result["window_verified"]!=true)
                 throw Error(QStringLiteral("正式安装未验证目标窗口。"));
+            try {
+                audit->query("DELETE FROM installation_failures WHERE sha256=? AND environment=?",{failureSha,failureEnvironment});
+            } catch (const Error &) {}
             publish("result","complete",result);
             return 0;
         } catch (const Cancelled &) {
@@ -297,7 +308,16 @@ public:
             publish("result","complete",{{"status","interactive-required"},{"require_login",requireLogin}});
             return 0;
         } catch (const Error &error) {
-            publish("error",stage,{{"message",QString::fromUtf8(error.what())}});
+            const auto message=QString::fromUtf8(error.what());
+            if (!failureEnvironment.isEmpty()) {
+                try {
+                    audit->query("INSERT INTO installation_failures(sha256,environment,task,stage,message,created_at) "
+                        "VALUES(?,?,?,?,?,?) ON CONFLICT(sha256,environment) DO UPDATE SET task=excluded.task,"
+                        "stage=excluded.stage,message=excluded.message,created_at=excluded.created_at",
+                        {failureSha,failureEnvironment,job,stage,message,now()});
+                } catch (const Error &) {}
+            }
+            publish("error",stage,{{"message",message}});
             return 1;
         }
     }
@@ -313,6 +333,8 @@ private:
     int sequence=0;
     QJsonArray conversation;
     QJsonObject pendingProfile;
+    QString failureSha;
+    QString failureEnvironment;
 
     void verifyReadiness(const QString &phase,const QJsonObject &report)
     {
@@ -323,6 +345,31 @@ private:
         if (choose(phase,facts,QJsonArray{action,"reject_install"})["action"]!=action)
             throw Error(QStringLiteral("AI 未通过安装证据验收。"));
         publish("readiness",phase,facts);
+    }
+
+    QJsonObject previousFailure(const QString &sha,const QString &environment,const QJsonObject &plan,
+                               const QString &window,bool hasProof)
+    {
+        const auto previous=audit->one("SELECT task,stage,message,created_at FROM installation_failures "
+                                      "WHERE sha256=? AND environment=?",{sha,environment});
+        if (!previous.isEmpty() || hasProof || !detectsWindow(window))
+            return previous;
+
+        // Earlier versions logged failures without the Wine environment digest. Use them only to ask the user.
+        return audit->one("SELECT e.target AS task,json_extract(e.detail_json,'$.stage') AS stage,"
+            "json_extract(e.detail_json,'$.payload.message') AS message,e.created_at "
+            "FROM audit e WHERE e.action='ai.task.error' AND e.target<>? "
+            "AND (json_extract(e.detail_json,'$.stage') IN ('trial','diagnose_trial','verify_trial','record') "
+                "OR json_extract(e.detail_json,'$.stage') LIKE 'formal_%') "
+            "AND EXISTS (SELECT 1 FROM audit f WHERE f.target=e.target AND f.action='ai.task.evidence' "
+                "AND json_extract(f.detail_json,'$.stage')='fingerprint' AND json_extract(f.detail_json,'$.payload.sha256')=?) "
+            "AND EXISTS (SELECT 1 FROM audit a WHERE a.target=e.target AND a.action='ai.task.accepted' "
+                "AND json_extract(a.detail_json,'$.payload.require_login')=?) "
+            "AND EXISTS (SELECT 1 FROM audit p WHERE p.target=e.target AND p.action='ai.task.evidence' "
+                "AND json_extract(p.detail_json,'$.stage')='analyze' AND json_extract(p.detail_json,'$.payload.plan.installer')=? "
+                "AND json_extract(p.detail_json,'$.payload.plan.arch')=? AND json_extract(p.detail_json,'$.payload.plan.win_version')=?) "
+            "ORDER BY e.id DESC LIMIT 1",{job,sha,window==DetectLogin?1:0,value(plan,"installer"),
+                                         value(plan,"arch"),value(plan,"win_version")});
     }
 
     QJsonObject verifyTrial(const QString &file,const QString &sha,QJsonObject &plan,
@@ -349,32 +396,66 @@ private:
             const auto proof=parseJson(value(row,"result_json").toUtf8()).toObject();
             return trialFailure(proof).isEmpty()?proof:QJsonObject{};
         };
+        const auto requested=signatureFor(plan);
+        auto resolved=plan;
+        auto cached=findProof(requested);
+        if (cached.isEmpty() && canTryX64) {
+            auto x64=plan;
+            x64["arch"]="x64";
+            cached=findProof(signatureFor(x64));
+            if (!cached.isEmpty())
+                resolved=x64;
+        }
+        if (cached.isEmpty() && plan["win_version"]=="win7") {
+            for (const auto &arch : QStringList{value(plan,"arch"),canTryX64?QStringLiteral("x64"):QString{}}) {
+                if (arch.isEmpty())
+                    continue;
+                auto alternative=plan;
+                alternative["arch"]=arch;
+                alternative["win_version"]="win10";
+                const auto proof=findProof(signatureFor(alternative));
+                if (proof["requested_environment"]==requested) {
+                    cached=proof;
+                    resolved=alternative;
+                    break;
+                }
+            }
+        }
+        const auto failed=previousFailure(sha,requested,plan,window,!cached.isEmpty());
+        const auto previousStage=value(failed,"stage");
+        const bool retryTrial=!failed.isEmpty() && previousStage!="install" && !previousStage.startsWith("formal_");
+        if (!failed.isEmpty()) {
+            publish("input_required","retry",{{"field","retry"},{"previous",failed}});
+            const auto decision=receive("input")["payload"].toObject()["retry"].toBool();
+            publish("input_received","retry",{{"retry",decision}});
+            if (!decision)
+                throw Cancelled{};
+        }
+        failureSha=sha;
+        failureEnvironment=requested;
+        const auto reuse = [&](const QJsonObject &evidence,int attempt) {
+            publish("tool","reuse_trial",{{"architecture",plan["arch"]},{"attempt",attempt}});
+            publish("evidence","trial",{{"reused",true},{"attempt",attempt},{"arch",plan["arch"]},{"report",evidence}});
+            return evidence;
+        };
+        if (!cached.isEmpty() && !retryTrial) {
+            plan=resolved;
+            return reuse(cached,0);
+        }
         bool retriedTimeout=false;
         for (int attempt=1;attempt<=MaxAttempts;++attempt) {
-            auto signature=signatureFor(plan);
-            auto evidence=findProof(signature);
-            if (evidence.isEmpty() && canTryX64 && plan["arch"]=="x86") {
-                auto x64=plan;
-                x64["arch"]="x64";
-                const auto x64Signature=signatureFor(x64);
-                evidence=findProof(x64Signature);
-                if (!evidence.isEmpty()) {
-                    signature=x64Signature;
-                    plan=x64;
-                }
+            const auto signature=signatureFor(plan);
+            auto evidence=retryTrial?QJsonObject{}:findProof(signature);
+            if (!evidence.isEmpty())
+                return reuse(evidence,attempt);
+            choose("trial",{{"architecture",plan["arch"]},{"installer",plan["installer"]},{"attempt",attempt}});
+            try {
+                evidence=runLocalModelTrial(file,plan,wine,window);
+            } catch (const Error &error) {
+                evidence={{"status","failed"},{"reason","sandbox_unavailable"},
+                          {"detail",QString::fromUtf8(error.what()).left(800)}};
             }
-            const bool reused=!evidence.isEmpty();
-            choose(reused?QStringLiteral("reuse_trial"):QStringLiteral("trial"),
-                   {{"architecture",plan["arch"]},{"installer",plan["installer"]},{"attempt",attempt}});
-            if (!reused) {
-                try {
-                    evidence=runLocalModelTrial(file,plan,wine,window);
-                } catch (const Error &error) {
-                    evidence={{"status","failed"},{"reason","sandbox_unavailable"},
-                              {"detail",QString::fromUtf8(error.what()).left(800)}};
-                }
-            }
-            publish("evidence","trial",{{"reused",reused},{"attempt",attempt},{"arch",plan["arch"]},{"report",evidence}});
+            publish("evidence","trial",{{"reused",false},{"attempt",attempt},{"arch",plan["arch"]},{"report",evidence}});
             const auto reason=trialFailure(evidence);
             if (reason=="interactive_installer_window") {
                 choose("diagnose_trial",{{"reason",reason}},QJsonArray{"open_interactive"});
@@ -384,10 +465,12 @@ private:
                 if (detectsWindow(window))
                     verifyReadiness("verify_trial",evidence);
                 choose("record",{{"window_observed",true},{"architecture",plan["arch"]}});
-                if (!reused)
-                    audit->query("INSERT INTO verified_installations(sha256,environment,result_json,created_at) VALUES(?,?,?,?) "
-                                 "ON CONFLICT(sha256,environment) DO UPDATE SET result_json=excluded.result_json,created_at=excluded.created_at",
-                                 {sha,signature,compact(evidence),now()});
+                evidence["requested_environment"]=requested;
+                audit->query("INSERT INTO verified_installations(sha256,environment,result_json,created_at) VALUES(?,?,?,?) "
+                             "ON CONFLICT(sha256,environment) DO UPDATE SET result_json=excluded.result_json,created_at=excluded.created_at",
+                             {sha,signature,compact(evidence),now()});
+                audit->query("DELETE FROM installation_failures WHERE sha256=? AND environment=? AND stage NOT LIKE 'formal_%'",
+                             {sha,requested});
                 return evidence;
             }
             auto titles=evidence["observed_window_titles"].toArray();
