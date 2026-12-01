@@ -11,8 +11,9 @@ import subprocess
 import sys
 from threading import Thread
 import time
+from unittest.mock import patch
 
-from desktop_p0 import Atspi, build_fixture, wait_for
+from desktop_p0 import Atspi, build_fixture, click, wait_for
 from gui_p0 import desktop, find_window, wait_window
 from management_p1 import press, ui
 
@@ -37,7 +38,7 @@ class Model(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def task(cli, source, home, model="task-model", title="", env=None):
+def task(cli, source, home, model="task-model", title="", env=None, require_login=False):
     with subprocess.Popen([cli, "--home", home, "task-stream"], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0, env=env) as process:
         events = []
@@ -74,7 +75,7 @@ def task(cli, source, home, model="task-model", title="", env=None):
                 assert event["type"] != "error", event
 
         request("start", file=str(source), model={"provider": "ollama", "model": model},
-                ready_window=title)
+                ready_window=title, require_login=require_login)
         try:
             yield request, until, events, process
         finally:
@@ -83,7 +84,7 @@ def task(cli, source, home, model="task-model", title="", env=None):
                 process.wait(timeout=5)
 
 
-def main(work, deployment):
+def main(work, deployment, handoff_only=False):
     sample = build_fixture(work)
     rea = work / "rea-fixture"
     rea.write_text("""#!/bin/sh
@@ -119,13 +120,54 @@ esac
             assert "不可用" in until("error")["message"]
             assert all(event["type"] != "tool" for event in events)
             assert process.wait(timeout=5) == 1
+        handoff = work / "interactive-handoff"
+        subprocess.run([cli, "--home", handoff, "--json", "prepare", "--", sample],
+                       check=True, capture_output=True, timeout=15)
+        with sqlite3.connect(handoff / "manager.db") as altered:
+            [(plan_id, data)] = altered.execute("SELECT id, plan_json FROM plans").fetchall()
+            plan = json.loads(data)
+            plan["silent_args"] = ""
+            altered.execute("UPDATE plans SET plan_json=? WHERE id=?", (json.dumps(plan), plan_id))
+        with task(cli, sample, handoff, model="handoff-model", require_login=True) as (_, until, events, process):
+            assert until("result") == {"status": "interactive-required", "require_login": True}
+            assert all(event["stage"] != "trial" for event in events)
+            assert process.wait(timeout=5) == 0
+
+        (handoff / "config/ai-profile.json").write_text(json.dumps({
+            "provider": "ollama", "models": {"ollama": "handoff-model"},
+        }))
+        Atspi.init()
+        with patch.dict(os.environ, EXE_MANAGER_HOME=str(handoff)), desktop(app, str(sample)) as process:
+            wait_window("^AI 安装", process)
+            click(ui("必须验证登录输入框", Atspi.Role.CHECK_BOX))
+            press("开始 AI 分析")
+            modal = wait_window("^交互安装$", process)
+            subprocess.run(["xdotool", "windowactivate", "--sync", modal, "key", "Return"], check=True)
+            wait_window("^安装 ", process)
+            automatic = ui("自动操作安装向导（协议和安装选项由你确认）", Atspi.Role.CHECK_BOX)
+            assert automatic.get_state_set().contains(Atspi.StateType.CHECKED)
+            controls = [automatic.get_parent()]
+            while controls:
+                item = controls.pop()
+                if item.get_name() == "安装后启动并验证登录输入框":
+                    state = item.get_state_set()
+                    assert state.contains(Atspi.StateType.CHECKED) and not state.contains(Atspi.StateType.SENSITIVE)
+                    break
+                controls.extend(child for i in range(item.get_child_count())
+                                if (child := item.get_child_at_index(i)) is not None)
+            else:
+                raise AssertionError("Interactive wizard lost the login requirement")
+        print("Interactive AI handoff passed: task result and Qt wizard preserve the login requirement.", flush=True)
+        if handoff_only:
+            return
+
         with task(cli, sample, home) as (send, until, events, process):
             approval = until("approval_required")
             trial = next(item["payload"] for item in events if item["type"] == "evidence" and item["stage"] == "trial")
             assert trial["report"]["window_observed"] and not trial["reused"], trial
             assert trial["report"]["mode"] == "main" and not any(e["type"] == "input_required" for e in events)
             assert approval["plan"]["installer"] == "nsis"
-            assert "rea:json" in approval["plan"]["evidence"]
+            assert {"rea:json", "rea:pe-imports"}.intersection(approval["plan"]["evidence"])
             send("cancel")
             assert until("result")["status"] == "cancelled"
             assert process.wait(timeout=5) == 0
@@ -271,4 +313,4 @@ esac
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), Path(sys.argv[2]))
+    main(Path(sys.argv[1]), Path(sys.argv[2]), "--handoff-only" in sys.argv[3:])

@@ -6,6 +6,28 @@ Name "ExeHarbor P0"
 OutFile "${OUTPUT}"
 RequestExecutionLevel user
 
+!ifdef WIZARD
+    !include MUI2.nsh
+    !include nsDialogs.nsh
+    !insertmacro MUI_PAGE_WELCOME
+    Page custom ShowReview
+    !insertmacro MUI_PAGE_INSTFILES
+    !insertmacro MUI_PAGE_FINISH
+    !insertmacro MUI_LANGUAGE "English"
+
+    Function ShowReview
+        nsDialogs::Create 1018
+        Pop $0
+        ${NSD_CreateLabel} 0 0 100% 16u "Ready to install the fixture"
+        Pop $0
+!ifdef WIZARD_OPTIONS
+        ${NSD_CreateCheckbox} 0 20u 100% 16u "Choose an installation option"
+        Pop $0
+!endif
+        nsDialogs::Show
+    FunctionEnd
+!endif
+
 Section
 !ifdef ONLY_WIN10
     ReadRegStr $0 HKCU "Software\Wine" "Version"

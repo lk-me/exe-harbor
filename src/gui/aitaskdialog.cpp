@@ -322,9 +322,11 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
     } else if (type=="result") {
         const auto status=payload["status"].toString();
         if (status=="interactive-required") {
-            QMessageBox::information(this,tr("交互安装"),tr("此安装器需要在 Windows 安装界面完成操作。接下来将打开交互安装向导。"));
+            terminal=true;
+            handoffRequireLogin=payload["require_login"].toBool();
             useBuiltinRules=true;
             interactiveInstaller=true;
+            QMessageBox::information(this,tr("交互安装"),tr("接下来将打开交互安装向导。可以启用自动操作，协议和安装选项由你确认。"));
             QDialog::reject();
         } else if (status=="installed" && payload["window_verified"]==true) {
             auto message=tr("安装完成，已验证正式启动的目标窗口并创建桌面启动项。\n%1").arg(payload["entry"].toString());

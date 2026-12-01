@@ -20,12 +20,12 @@ if [[ $1 != --session ]]; then
         --bind "$session/shm" /dev/shm --bind "$session/user-run" "/run/user/$(id -u)" \
         "${bounds[@]}" --chdir "$isolated" --setenv TMPDIR /tmp \
         --setenv XDG_RUNTIME_DIR "/run/user/$(id -u)" \
-        dbus-run-session -- bash "$project_dir/tests/run-desktop-session.sh" --session "$isolated" "$scenario" \
+        dbus-run-session -- bash "$project_dir/tests/run-desktop-session.sh" --session "$isolated" "$scenario" "${@:3}" \
         > "$session/session.log" 2>&1; then
         tail -n 50 "$session/session.log" >&2
         exit 1
     fi
-    grep -E '^(Desktop|Management|Local dependencies|Key rotation|Remote analysis|Remote install|AI task) passed:' "$session/session.log"
+    grep -E '^(Desktop|Management|Local dependencies|Key rotation|Remote analysis|Remote install|AI task|Interactive AI handoff) passed:' "$session/session.log"
     exit 0
 fi
 
@@ -83,4 +83,4 @@ elif [[ $scenario == ai_task ]]; then
     unset EXEHARBOR_AI_TASKS
     phase=p0
 fi
-python3 "$project_dir/tests/${scenario}_${phase}.py" "$session" "$root/deployment"
+python3 "$project_dir/tests/${scenario}_${phase}.py" "$session" "$root/deployment" "${@:4}"

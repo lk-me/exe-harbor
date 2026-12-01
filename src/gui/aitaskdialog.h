@@ -18,6 +18,7 @@ public:
     AiTaskDialog(const QString &file, const QString &backend, QWidget *parent);
     bool useRules() const { return useBuiltinRules; }
     bool needsInteractiveInstaller() const { return interactiveInstaller; }
+    bool requiresLoginAfterHandoff() const { return handoffRequireLogin; }
 
     void reject() override;
 
@@ -50,6 +51,7 @@ private:
     QJsonObject modelProfile;
     bool useBuiltinRules = false;
     bool interactiveInstaller = false;
+    bool handoffRequireLogin = false;
     bool terminal = false;
     bool auditWarning = false;
 };

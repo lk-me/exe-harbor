@@ -171,12 +171,25 @@ void installVerbs(const Paths &paths, const QString &prefix, const QString &arch
 
 CommandResult runInstaller(const Paths &paths, const QString &prefix, const QString &arch,
                            const QString &file, const QString &installer, const QStringList &args,
-                           int timeout, bool trace = false)
+                           int timeout, bool trace = false, bool autoWizard = false)
 {
+    const auto wine = wineTool("wine",prefix);
+    const auto environment = wineEnv(prefix,arch,trace);
     QStringList commandLine = installer == "msi" ? QStringList{"msiexec","/i",file} : QStringList{file};
     commandLine << args;
+    if (autoWizard) {
+        const auto probe=windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?QStringLiteral("x86"):QStringLiteral("x64"));
+        if (probe.isEmpty())
+            throw Error(QStringLiteral("缺少自动操作安装向导所需的 Windows 窗口探针。"));
+        const auto target=checkedCommand(wine,{"winepath.exe","-w",file},10000,environment);
+        if (target.isEmpty())
+            throw Error(QStringLiteral("无法转换安装程序的 Wine 路径。"));
+        commandLine={probe,"--drive-wizard",target};
+        if (installer=="msi")
+            commandLine << "--msi";
+    }
     appendLog(paths, "container.log", ("wine " + commandLine.join(' ') + '\n').toUtf8());
-    auto result=command(wineTool("wine",prefix), commandLine, timeout * 1000, wineEnv(prefix, arch, trace));
+    auto result=command(wine,commandLine,timeout * 1000,environment);
     appendLog(paths,"container.log",QStringLiteral("wine exit=%1 timeout=%2\n").arg(result.exitCode)
         .arg(result.timedOut ? 1 : 0).toUtf8()+result.output.right(4096)+'\n'+result.error.right(4096)+'\n');
     return result;
@@ -973,6 +986,10 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
 
 QJsonObject Lifecycle::install(const QString &source, const InstallOptions &options)
 {
+    if (options.autoWizard && (!options.interactive || !options.forceInstaller || !options.runInstaller))
+        throw Error(QStringLiteral("自动操作向导需要运行交互式安装器。"));
+    if (options.requireLogin && !options.launch)
+        throw Error(QStringLiteral("登录验收要求安装后启动程序。"));
     const auto info = prepare(source,options.reviewed);
     const auto hash = value(info,"sha256");
     const auto appid = value(info,"appid");
@@ -983,7 +1000,9 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             throw Error(QStringLiteral("此应用已安装，未执行本地依赖。"));
         const auto container = db.one("SELECT * FROM containers WHERE id=?",{field(existing,"container_id")});
         const auto prefix = validatedPrefix(paths,container);
-        if (options.launch)
+        if (options.requireLogin)
+            verifyLaunch(value(existing,"appid"),true);
+        else if (options.launch)
             manage("run",value(existing,"appid"),true);
         return outcome("already-installed",existing,{},prefix,options.launch);
     }
@@ -1106,8 +1125,8 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         throw Error(QStringLiteral("安装文件在确认后已发生变化。"));
 
     const bool existed = QFileInfo::exists(prefix);
-    const bool requiresWindow=!options.verifiedWindow.isEmpty() || (options.forceInstaller && options.launch);
-    const auto readinessMode=value(options.verifiedWindow,"mode");
+    const bool requiresWindow=options.requireLogin || !options.verifiedWindow.isEmpty() || (options.forceInstaller && options.launch);
+    const auto readinessMode=options.requireLogin?QStringLiteral("login"):value(options.verifiedWindow,"mode");
     const auto name=value(plan,"name");
     QString entry;
     QString desktop;
@@ -1128,7 +1147,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     qint64 containerId = 0;
     try {
         reportStage("formal_prefix");
-        if (requiresWindow && command("xwininfo",{"-root","-stats"},2000).exitCode!=0)
+        if ((requiresWindow || options.autoWizard) && command("xwininfo",{"-root","-stats"},2000).exitCode!=0)
             throw Error(QStringLiteral("无法读取正式桌面上的窗口。请在已登录的桌面会话里运行 ExeHarbor。"));
         if (QFileInfo(prefix).isSymLink() || QFileInfo(QFileInfo(prefix).absolutePath()).isSymLink())
             throw Error(QStringLiteral("容器路径包含符号链接。"));
@@ -1160,7 +1179,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         }
         customResult = applyDependencies(db,paths,prefix,plan,custom,"install",timeout,{},containerId);
         reportStage("formal_installer");
-        if (!readinessMode.isEmpty()) {
+        if (requiresWindow && (options.forceInstaller || !readinessMode.isEmpty())) {
             beforeInstallRecords=installationRecords(prefix);
             beforeInstallRegistry=registry(prefix);
         }
@@ -1169,7 +1188,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             verifiedCopy(path,entry,hash);
         } else if (options.runInstaller) {
             const auto previous = custom.isEmpty() && !shared && !options.forceInstaller?QMap<QString,QString>{}:snapshot(prefix);
-            const auto execution=runInstaller(paths,prefix,arch,path,installer,args,timeout);
+            const auto execution=runInstaller(paths,prefix,arch,path,installer,args,timeout,false,options.autoWizard);
             failInstaller(execution);
             if ((!readinessMode.isEmpty() || options.forceInstaller) && startupError(execution.output+execution.error))
                 throw Error(QStringLiteral("安装器退出后仍检测到错误。请检查 container.log。"));
@@ -1208,9 +1227,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         if (requiresWindow) {
             reportStage("formal_window");
             QJsonObject evidence;
-            if (options.forceInstaller) {
-                evidence=verifyDetectedWindow(paths,entry,prefix,arch,{});
-            } else if (readinessMode.isEmpty()) {
+            if (!options.forceInstaller && readinessMode.isEmpty()) {
                 verifyInstalledWindow(paths,entry,value(options.verifiedWindow,"title"),prefix,arch);
             } else {
                 evidence=verifyDetectedWindow(paths,entry,prefix,arch,readinessMode);

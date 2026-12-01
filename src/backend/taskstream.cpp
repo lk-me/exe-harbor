@@ -152,6 +152,7 @@ public:
 
     int run()
     {
+        bool requireLogin=false;
         try {
             const auto request=frame(input);
             if (request["type"]!="start" || request["operation"]!="install" || !request["payload"].isObject())
@@ -171,7 +172,8 @@ public:
                 pendingProfile={{"provider",configuration["provider"]},{"model",configuration["model"]},
                                 {"api_key",requested["api_key"]}};
             QString window=requestedTitle(payload["ready_window"]);
-            if (payload["require_login"]==true)
+            requireLogin=payload["require_login"]==true;
+            if (requireLogin)
                 window=QLatin1String(DetectLogin);
             else if (window.isEmpty())
                 window=QLatin1String(DetectWindow);
@@ -210,10 +212,8 @@ public:
             const bool reused=prepared["hit"]=="sha256" || prepared["hit"]=="signature";
             auto plan=prepared["plan"].toObject();
             publish("evidence","analyze",{{"plan",plan},{"hit",prepared["hit"]}});
-            if (plan["kind"]=="installer" && installerArguments(plan).isEmpty()) {
-                publish("result","complete",{{"status","interactive-required"}});
-                return 0;
-            }
+            if (plan["kind"]=="installer" && installerArguments(plan).isEmpty())
+                throw InteractiveRequired{};
             if (plan["kind"]!="installer" && plan["kind"]!="executable")
                 throw Error(QStringLiteral("请先解压文件，再选择其中的 Windows 安装器或程序。"));
             if (!reused) {
@@ -242,6 +242,7 @@ public:
             publish("input_received","review",{{"approved",true}});
             choose("install",{{"window_observed",true},{"user_approved",true}});
             InstallOptions installation;
+            installation.requireLogin=requireLogin;
             installation.reviewed.expectedSha=scan.expectedSha;
             installation.reviewed.reviewedPlan=prepared["plan_id"].toInteger();
             installation.reviewed.modelOperated=true;
@@ -291,7 +292,7 @@ public:
             publish("result","complete",{{"status","cancelled"}});
             return 0;
         } catch (const InteractiveRequired &) {
-            publish("result","complete",{{"status","interactive-required"}});
+            publish("result","complete",{{"status","interactive-required"},{"require_login",requireLogin}});
             return 0;
         } catch (const Error &error) {
             publish("error",stage,{{"message",QString::fromUtf8(error.what())}});

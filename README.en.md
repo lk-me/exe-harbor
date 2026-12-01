@@ -99,6 +99,8 @@ Replace the sample path with your installer. The `analyze` command inspects the 
 
 If the installer has no known silent arguments, use `--interactive` in place of `--preinstall` to open its installation window.
 
+For interactive installs, the Qt wizard can click recognized Next, Install, and Finish buttons. Review agreements and installation options yourself. The interactive fallback also preserves the AI task’s login verification requirement.
+
 ### Use the GUI
 
 On Debian 13, install the build tools and compile the application with CMake. Select a file in ExeHarbor or pass its path directly.

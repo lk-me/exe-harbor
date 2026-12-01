@@ -468,8 +468,8 @@ private:
 class InstallDialog final : public QDialog
 {
 public:
-    explicit InstallDialog(QString path,QWidget *parent,bool interactive=false)
-        : QDialog(parent),file(std::move(path)),forceInstaller(interactive)
+    explicit InstallDialog(QString path,QWidget *parent,bool interactive=false,bool loginRequired=false)
+        : QDialog(parent),file(std::move(path)),forceInstaller(interactive),requireLogin(loginRequired)
     {
         setWindowTitle(QStringLiteral("安装 %1").arg(QFileInfo(file).fileName()));
         resize(640, 490);
@@ -512,7 +512,11 @@ public:
         remoteTrial = new QCheckBox(QStringLiteral("使用服务端试装并申请放行"), this);
         remoteTrial->hide();
         layout->addWidget(remoteTrial);
-        launch = new QCheckBox(QStringLiteral("安装完成后自动启动"), this);
+        autoWizard = new QCheckBox(QStringLiteral("自动操作安装向导（协议和安装选项由你确认）"),this);
+        autoWizard->setChecked(forceInstaller);
+        layout->addWidget(autoWizard);
+        launch = new QCheckBox(requireLogin ? QStringLiteral("安装后启动并验证登录输入框")
+                                           : QStringLiteral("安装完成后自动启动"),this);
         launch->setChecked(true);
         layout->addWidget(launch);
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
@@ -528,6 +532,7 @@ public:
         });
         connect(localList, &QListWidget::currentRowChanged, this, [this] { updateActions(); });
         connect(dependencies, &QCheckBox::toggled, this, [this] { updateActions(); });
+        connect(autoWizard,&QCheckBox::toggled,this,[this] { updateActions(); });
         connect(remoteTrial, &QCheckBox::toggled, this, [this](bool checked) {
             if (checked)
                 trial->setChecked(false);
@@ -585,7 +590,13 @@ private:
         const bool interactive = std::any_of(custom.begin(), custom.end(), [](const QJsonValue &item) {
             return interactiveDependency(item.toObject());
         });
-        trial->setEnabled(!busy && trialAvailable && !interactive);
+        const bool canUseWizard = !plan.isEmpty() && (forceInstaller || plan["kind"]=="installer");
+        const bool useWizard = forceInstaller || (canUseWizard && autoWizard->isChecked());
+        autoWizard->setVisible(canUseWizard);
+        autoWizard->setEnabled(editable);
+        if (useWizard)
+            trial->setChecked(false);
+        trial->setEnabled(!busy && trialAvailable && !interactive && !useWizard);
         trial->setText(trialAvailable && interactive
             ? QStringLiteral("交互运行库将在正式安装时运行，跳过试装")
             : QStringLiteral("使用临时 Wine 前缀试装"));
@@ -597,12 +608,12 @@ private:
             && std::any_of(detected.begin(), detected.end(), [](const QJsonValue &item) {
                 return value(item.toObject(), "source") == QStringLiteral("winetricks");
             });
-        const bool canRunRemote = supportsRemoteTrial && trialAvailable && custom.isEmpty() && !runsVerbs;
+        const bool canRunRemote = supportsRemoteTrial && trialAvailable && custom.isEmpty() && !runsVerbs && !useWizard;
         if (!canRunRemote)
             remoteTrial->setChecked(false);
         remoteTrial->setVisible(supportsRemoteTrial && trialAvailable);
         remoteTrial->setEnabled(!busy && canRunRemote);
-        launch->setEnabled(!busy);
+        launch->setEnabled(!busy && !requireLogin);
     }
 
     static QString argumentText(const QJsonObject &entry)
@@ -878,7 +889,10 @@ private:
     {
         if (value(prepared, "hit") == QStringLiteral("installed")) {
             setBusy(true, QStringLiteral("正在启动…"));
-            runBackend({QStringLiteral("run"), value(prepared, "appid")}, this,
+            QStringList args{QStringLiteral("run"),value(prepared,"appid")};
+            if (requireLogin)
+                args << QStringLiteral("--require-login");
+            runBackend(args, this,
                        [this](const ProcessResult &result) {
                 busy = false;
                 if (result.error.isEmpty())
@@ -912,18 +926,25 @@ private:
         }
         if (!dependencies->isChecked())
             args << QStringLiteral("--no-deps");
-        if (trial->isChecked() && !forceInstaller)
+        const bool automate = autoWizard->isVisible() && autoWizard->isChecked();
+        if (trial->isChecked() && !forceInstaller && !automate)
             args << QStringLiteral("--preinstall");
         if (remoteTrial->isChecked())
             args << QStringLiteral("--remote-trial-url") << value(prepared, "remote_url");
         if (!launch->isChecked())
             args << QStringLiteral("--no-launch");
-        if (forceInstaller)
+        if (requireLogin)
+            args << QStringLiteral("--require-login");
+        if (forceInstaller || automate)
             args << QStringLiteral("--interactive") << QStringLiteral("--force-installer");
         else if (value(prepared.value(QStringLiteral("plan")).toObject(), "silent_args").isEmpty())
             args << QStringLiteral("--interactive");
+        if (automate)
+            args << QStringLiteral("--auto-wizard");
         args << QStringLiteral("--") << file;
-        setBusy(true, QStringLiteral("正在试装或安装 Windows 程序…"));
+        setBusy(true, automate
+            ? QStringLiteral("正在自动操作安装向导。需要确认协议或选项时，请在 Windows 安装窗口操作。")
+            : QStringLiteral("正在试装或安装 Windows 程序…"));
         runBackend(args, this, [this](const ProcessResult &result) {
             if (!result.error.isEmpty()) {
                 showFailure(result.error);
@@ -986,6 +1007,7 @@ private:
 
     const QString file;
     const bool forceInstaller;
+    const bool requireLogin;
     QJsonObject prepared;
     QJsonArray custom;
     bool busy = false;
@@ -1001,6 +1023,7 @@ private:
     QCheckBox *dependencies = nullptr;
     QCheckBox *trial = nullptr;
     QCheckBox *remoteTrial = nullptr;
+    QCheckBox *autoWizard = nullptr;
     QCheckBox *launch = nullptr;
     QPushButton *action = nullptr;
 };
@@ -1371,7 +1394,7 @@ public:
                         refresh();
                         return;
                     }
-                    installWithRules(file,dialog.needsInteractiveInstaller());
+                    installWithRules(file,dialog.needsInteractiveInstaller(),dialog.requiresLoginAfterHandoff());
                     return;
                 }
                 installWithRules(file);
@@ -1381,9 +1404,9 @@ public:
         installWithRules(file);
     }
 
-    void installWithRules(const QString &file,bool interactive=false)
+    void installWithRules(const QString &file,bool interactive=false,bool requireLogin=false)
     {
-        InstallDialog dialog(file,this,interactive);
+        InstallDialog dialog(file,this,interactive,requireLogin);
         dialog.exec();
         refresh();
     }

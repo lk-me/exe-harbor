@@ -4,8 +4,56 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
+
+
+def verify_interactive_wizard(run_directory: Path, backend: str, fixture: Path, env: dict) -> None:
+    work = run_directory / "wizard-fixture"
+    work.mkdir()
+    shutil.copyfile(fixture / "setup.nsi", work / "setup.nsi")
+    state = run_directory / "state" / "wizard"
+    env = dict(env, EXE_MANAGER_HOME=str(state), XDG_DESKTOP_DIR=str(work / "desktop"))
+    Path(env["XDG_DESKTOP_DIR"]).mkdir()
+
+    def run_install(login: bool, has_options: bool = False):
+        sample = "确认选项 Setup.exe" if has_options else f"{'Login' if login else 'Main'} Setup.exe"
+        gcc = ["i686-w64-mingw32-gcc", "-Os", "-mwindows"]
+        if login:
+            gcc.append("-DLOGIN_FIELDS")
+        subprocess.run([*gcc, str(fixture / "program.c"), "-o", str(work / "payload.exe")], check=True)
+        nsis = ["makensis", "-V2", "-DWIZARD", "-DREGISTER_APP", f"-DOUTPUT={sample}"]
+        if has_options:
+            nsis.append("-DWIZARD_OPTIONS")
+        subprocess.run([*nsis, "setup.nsi"], cwd=work, check=True)
+        return subprocess.run([backend, "--json", "install", "--yes", "--no-deps", "--interactive",
+                               "--force-installer", "--auto-wizard", "--require-login", "--timeout",
+                               "10" if has_options else "35",
+                               "--", str(work / sample)], env=env, capture_output=True, text=True, timeout=210)
+
+    main_only = run_install(False)
+    assert main_only.returncode == 1 and "未验证登录所需的输入控件" in main_only.stderr, main_only
+    assert not list(Path(env["XDG_DESKTOP_DIR"]).glob("*.desktop"))
+    with sqlite3.connect(state / "manager.db") as db:
+        assert db.execute("SELECT count(*) FROM apps").fetchone() == (0,)
+
+    login = run_install(True)
+    assert login.returncode == 0, login
+    result = json.loads(login.stdout)
+    assert result["window_verified"] and Path(result["desktop_file"]).is_file(), result
+    with sqlite3.connect(state / "manager.db") as db:
+        [(proof,)] = db.execute("SELECT detail_json FROM audit WHERE action='app.window'").fetchall()
+        assert json.loads(proof)["readiness"]["mode"] == "login", proof
+    logs = state / "logs" / "container.log"
+    log = logs.read_text()
+    for action in ("next", "install", "finish"):
+        assert log.count(f"wizard action={action}") >= 2, log[-2400:]
+    options = run_install(False, has_options=True)
+    paused = logs.read_text()[len(log):]
+    assert options.returncode == 1 and "安装程序执行超时" in options.stderr, options
+    assert "wizard paused=manual_input" in paused and "wizard action=install" not in paused, paused
+    print("Interactive wizard passed: automated navigation, manual options, and strict login verification.")
 
 
 def main(run_directory: Path, backend: str) -> None:
@@ -64,6 +112,7 @@ def main(run_directory: Path, backend: str) -> None:
     assert changed["container_path"] != first["container_path"], changed
     assert Path(changed["entry"]).is_file(), changed
     print("Wine passed: fresh trial, reusable trial, and fresh trial for a changed Windows target.")
+    verify_interactive_wizard(run_directory, backend, fixture, env)
 
 
 if __name__ == "__main__":

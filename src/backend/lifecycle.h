@@ -21,6 +21,8 @@ struct InstallOptions {
     bool trial = false;
     bool interactive = false;
     bool forceInstaller = false;
+    bool autoWizard = false;
+    bool requireLogin = false;
     bool launch = true;
     bool runInstaller = true;
     int timeout = 1800;

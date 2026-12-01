@@ -283,10 +283,181 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
     return search.windows<8;
 }
 
+std::wstring buttonLabel(std::wstring label)
+{
+    label.erase(std::remove(label.begin(),label.end(),L'&'),label.end());
+    while (!label.empty() && (std::iswspace(label.back()) || label.back()==L'>'))
+        label.pop_back();
+    if (label.size()>=3 && label.back()==L')' && label[label.size()-3]==L'('
+            && std::iswalpha(label[label.size()-2]))
+        label.resize(label.size()-3);
+    const auto first=label.find_first_not_of(L" \t<");
+    const auto last=label.find_last_not_of(L" \t");
+    if (first==label.npos || first>last)
+        return {};
+    label=label.substr(first,last-first+1);
+    std::transform(label.begin(),label.end(),label.begin(),[](wchar_t c) { return std::towlower(c); });
+    return label;
+}
+
+struct WizardPage {
+    HWND button = nullptr;
+    const char *action = nullptr;
+    std::wstring contents;
+    unsigned controls = 0;
+    bool navigation = false;
+    bool manual = false;
+};
+
+BOOL CALLBACK wizardControl(HWND window,LPARAM argument)
+{
+    auto &page=*reinterpret_cast<WizardPage *>(argument);
+    if (!IsWindowVisible(window))
+        return TRUE;
+    if (++page.controls>128) {
+        page.manual=true;
+        return FALSE;
+    }
+    wchar_t name[64]{};
+    GetClassNameW(window,name,64);
+    const auto style=GetWindowLongPtrW(window,GWL_STYLE);
+    const bool enabled=IsWindowEnabled(window);
+    if (enabled && ((!_wcsicmp(name,L"Edit") && !(style&ES_READONLY))
+                 || !_wcsicmp(name,L"ComboBox") || !_wcsicmp(name,L"ListBox")
+                 || !_wcsicmp(name,L"SysTreeView32")))
+        page.manual=true;
+    if (!_wcsicmp(name,L"Static") || !_wcsicmp(name,L"TNewStaticText")) {
+        const auto label=labelText(window);
+        page.contents+=L'\n'+label;
+        page.manual|=contains(label,{L"license agreement",L"terms and conditions",L"accept the terms",
+                                     L"许可协议",L"许可证协议",L"使用条款",L"同意协议"});
+    }
+    if (_wcsicmp(name,L"Button") && _wcsicmp(name,L"TNewButton"))
+        return TRUE;
+    const auto label=buttonLabel(labelText(window));
+    page.contents+=L'\n'+label;
+    page.navigation|=label==L"cancel" || label==L"back" || label==L"取消" || label==L"上一步" || label==L"返回";
+    if (!enabled)
+        return TRUE;
+    const auto type=style&BS_TYPEMASK;
+    if (type==BS_CHECKBOX || type==BS_AUTOCHECKBOX || type==BS_RADIOBUTTON || type==BS_AUTORADIOBUTTON
+            || type==BS_3STATE || type==BS_AUTO3STATE) {
+        page.manual=true;
+        return TRUE;
+    }
+    const char *action=label==L"next" || label==L"下一步" ? "next"
+        : label==L"install" || label==L"安装" ? "install"
+        : label==L"finish" || label==L"完成" ? "finish" : nullptr;
+    if (action) {
+        page.manual|=page.button!=nullptr;
+        page.button=window;
+        page.action=action;
+    }
+    return TRUE;
+}
+
+struct InstallerWindows {
+    DWORD pid;
+    HWND window = nullptr;
+    unsigned count = 0;
+};
+
+BOOL CALLBACK installerWindow(HWND window,LPARAM argument)
+{
+    auto &windows=*reinterpret_cast<InstallerWindows *>(argument);
+    DWORD pid=0;
+    GetWindowThreadProcessId(window,&pid);
+    if (pid==windows.pid && IsWindowVisible(window) && !IsIconic(window)) {
+        windows.window=window;
+        ++windows.count;
+    }
+    return windows.count<2;
+}
+
+int driveInstaller(const std::wstring &file,bool msi)
+{
+    if (file.empty() || file.find_first_of(L"\"\r\n")!=file.npos)
+        return 2;
+    std::wstring program=file;
+    if (msi) {
+        wchar_t system[MAX_PATH]{};
+        const auto length=GetSystemDirectoryW(system,MAX_PATH);
+        if (!length || length>=MAX_PATH)
+            return 2;
+        program=std::wstring(system)+L"\\msiexec.exe";
+    }
+    std::wstring arguments=L'"'+program+L'"';
+    if (msi)
+        arguments+=L" /i \""+file+L'"';
+    const auto separator=file.find_last_of(L"\\/");
+    const auto folder=separator==file.npos?std::wstring{}:file.substr(0,separator+1);
+    STARTUPINFOW startup{};
+    startup.cb=sizeof(startup);
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(program.c_str(),arguments.data(),nullptr,nullptr,TRUE,0,nullptr,
+                        folder.empty()?nullptr:folder.c_str(),&startup,&process)) {
+        std::fprintf(stderr,"wizard start error=%lu\n",GetLastError());
+        return 2;
+    }
+    CloseHandle(process.hThread);
+    HWND previous=nullptr, clicked=nullptr;
+    std::wstring lastPage, clickedPage;
+    unsigned actions=0;
+    bool paused=false;
+    while (WaitForSingleObject(process.hProcess,300)==WAIT_TIMEOUT) {
+        InstallerWindows windows{process.dwProcessId};
+        EnumWindows(installerWindow,reinterpret_cast<LPARAM>(&windows));
+        if (windows.count!=1 || !IsWindowEnabled(windows.window)) {
+            previous=nullptr;
+            continue;
+        }
+        wchar_t name[64]{};
+        GetClassNameW(windows.window,name,64);
+        if (_wcsicmp(name,L"#32770") && _wcsicmp(name,L"TWizardForm")
+                && _wcsicmp(name,L"MsiDialogCloseClass") && _wcsicmp(name,L"MsiDialogNoCloseClass")) {
+            previous=nullptr;
+            continue;
+        }
+        WizardPage page;
+        page.contents=text(windows.window);
+        page.manual=contains(page.contents,{L"license agreement",L"许可协议"});
+        EnumChildWindows(windows.window,wizardControl,reinterpret_cast<LPARAM>(&page));
+        if (page.manual && !paused)
+            std::puts("wizard paused=manual_input");
+        paused=page.manual;
+        if (!page.manual && page.navigation && page.button && actions<24
+                && page.button==previous && page.contents==lastPage
+                && (page.button!=clicked || page.contents!=clickedPage)) {
+            DWORD owner=0;
+            GetWindowThreadProcessId(page.button,&owner);
+            if (owner==process.dwProcessId && IsWindowVisible(page.button) && IsWindowEnabled(page.button)) {
+                clicked=page.button;
+                clickedPage=page.contents;
+                ++actions;
+                DWORD_PTR reply=0;
+                if (SendMessageTimeoutW(page.button,BM_CLICK,0,0,SMTO_ABORTIFHUNG,1000,&reply))
+                    std::printf("wizard action=%s\n",page.action);
+            }
+        }
+        previous=page.button;
+        lastPage=page.contents;
+        std::fflush(stdout);
+    }
+    DWORD result=1;
+    GetExitCodeProcess(process.hProcess,&result);
+    CloseHandle(process.hProcess);
+    return static_cast<int>(result);
+}
+
 }
 
 int wmain(int argc,wchar_t **argv)
 {
+    if ((argc==3 || argc==4) && std::wcscmp(argv[1],L"--drive-wizard")==0) {
+        if (argc==4 && std::wcscmp(argv[3],L"--msi")!=0)
+            return 2;
+        return driveInstaller(argv[2],argc==4);
+    }
     if (argc!=2 && (argc!=3 || std::wcscmp(argv[2],L"--native")!=0))
         return 2;
     IUIAutomation *automation=nullptr;

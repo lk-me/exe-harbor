@@ -125,7 +125,7 @@ void setupParser(QCommandLineParser &parser)
         "remote-artifact, publish-fingerprint, ai-profile, wine-runtime, task-stream, export-task, repair-shortcuts");
     parser.addPositionalArgument("arguments",QStringLiteral("命令的文件、应用 ID 或其他位置参数。"),"[arguments...]");
     const QStringList switches{"json","no-rea","offer-remote","no-deps","local-dependencies-stdin",
-        "no-run-installer","interactive","force-installer","preinstall","no-launch","status","exact","purge","all",
+        "no-run-installer","interactive","force-installer","auto-wizard","require-login","preinstall","no-launch","status","exact","purge","all",
         "overwrite","for-trial","app","verify-window"};
     for (const auto &name : switches)
         parser.addOption(QCommandLineOption(name,name));
@@ -348,6 +348,8 @@ int dispatch(const QCommandLineParser &parser)
         options.trial=parser.isSet("preinstall");
         options.interactive=parser.isSet("interactive");
         options.forceInstaller=options.interactive && parser.isSet("force-installer");
+        options.autoWizard=parser.isSet("auto-wizard");
+        options.requireLogin=parser.isSet("require-login");
         options.launch=!parser.isSet("no-launch");
         options.runInstaller=!parser.isSet("no-run-installer");
         options.timeout=number(parser,"timeout",1,86400);
@@ -395,9 +397,9 @@ int dispatch(const QCommandLineParser &parser)
         print(lifecycle.publishFingerprint(target,planId(parser),parser.value("expected-url")),true);
     } else if (operation=="run" || operation=="open" || operation=="processes") {
         require(1);
-        if (operation=="run" && parser.isSet("verify-window")) {
+        if (operation=="run" && (parser.isSet("verify-window") || parser.isSet("require-login"))) {
             try {
-                print(lifecycle.verifyLaunch(target),true);
+                print(lifecycle.verifyLaunch(target,parser.isSet("require-login")),true);
             } catch (const Error &error) {
                 command("notify-send",{QStringLiteral("ExeHarbor 启动未通过"),QString::fromUtf8(error.what())},2000);
                 throw;
