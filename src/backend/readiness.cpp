@@ -211,6 +211,35 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
         evidence["framework_installer_missing"]=true;
         evidence["framework_payload"]=frameworkPayload.captured(1);
     }
+    // Burn 引导程序的前置检查失败只写自身日志，例如 Delinea 的 Netfx48Release >= 528040。
+    static const QRegularExpression bundleFrameworkCondition(
+        R"rea(\bCondition[ \t]+'[^'\r\n]{0,240}\bNetfx4(\d)Release[ \t]*>=[ \t]*\d+[^'\r\n]{0,80}'[ \t]+evaluates to false)rea",
+        QRegularExpression::CaseInsensitiveOption);
+    const auto bundleCondition=bundleFrameworkCondition.match(text);
+    if (bundleCondition.hasMatch()) {
+        evidence["framework_bundle_required"]=true;
+        evidence["msi_required_framework"]=QStringLiteral("4.")+bundleCondition.captured(1);
+    }
+    // Burn 的子 MSI 用 AppSearch 查找运行库：日志会记录查询属性，而 Property(S) 中没有取值即表示未找到。
+    static const QRegularExpression searchedProperty(
+        R"rea(\bProperty: (POWERSHELLEXE|VCRUNTIME[A-Z0-9_]{0,40}), Signature:)rea",
+        QRegularExpression::CaseInsensitiveOption);
+    QJsonArray requiredComponents;
+    QStringList seenProperties;
+    for (auto matches=searchedProperty.globalMatch(text);matches.hasNext();) {
+        const auto name=matches.next().captured(1);
+        if (seenProperties.contains(name,Qt::CaseInsensitive))
+            continue;
+        seenProperties.append(name);
+        if (text.contains("Property(S): "+name+" =",Qt::CaseInsensitive))
+            continue;
+        const auto component=name.startsWith("VCRUNTIME",Qt::CaseInsensitive)
+            ?QStringLiteral("vcruntime"):QStringLiteral("powershell");
+        if (!requiredComponents.contains(component))
+            requiredComponents.append(component);
+    }
+    if (!requiredComponents.isEmpty())
+        evidence["msi_required_components"]=requiredComponents;
     return evidence;
 }
 
@@ -280,9 +309,22 @@ QString requiredMsiFramework(const QJsonArray &conditions)
     return {};
 }
 
-bool startupError(const QByteArray &log) { return !launchFailure(log).isEmpty(); }
+QStringList requiredMsiComponents(const QJsonArray &conditions)
+{
+    static const QRegularExpression powershell(R"rea(\bPOWERSHELLEXE\b)rea", QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression vcruntime(R"rea(\bVCRUNTIME\b)rea", QRegularExpression::CaseInsensitiveOption);
+    QStringList components;
+    for (const auto &value : conditions) {
+        const auto condition=value.toString();
+        if (powershell.match(condition).hasMatch() && !components.contains(PowerShellRuntime))
+            components.append(PowerShellRuntime);
+        if (vcruntime.match(condition).hasMatch() && !components.contains("vcruntime"))
+            components.append("vcruntime");
+    }
+    return components;
+}
 
-qint64 nativeMsiProcessExit(const CommandResult &result)
+bool startupError(const QByteArray &log) { return !launchFailure(log).isEmpty(); }qint64 nativeMsiProcessExit(const CommandResult &result)
 {
     if (result.timedOut || result.exitCode<0)
         return -1;
@@ -310,8 +352,11 @@ QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObje
         return {{"reason","wine_unimplemented_api"},{"wine_missing_api",missingApi}};
     if (installerLog["framework_installer_missing"]==true)
         return {{"reason","installer_framework_missing"}};
-    if (installerLog["msi_failed_action"]=="LaunchConditions" && !value(installerLog,"msi_required_framework").isEmpty())
+    if ((installerLog["msi_failed_action"]=="LaunchConditions" || installerLog["framework_bundle_required"]==true)
+            && !value(installerLog,"msi_required_framework").isEmpty())
         return {{"reason","installer_msi_framework_required"}};
+    if (!installerLog["msi_required_components"].toArray().isEmpty())
+        return {{"reason","installer_msi_dependency_required"}};
     if (installerLog["network_name_unresolved"]==true)
         return {{"reason","installer_network_unresolved"}};
     if (reason=="missing_runtime" || reason=="missing_font_family")

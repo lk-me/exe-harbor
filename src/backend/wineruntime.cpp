@@ -138,17 +138,30 @@ QString winetricksCache()
 
 QString cachedWineMono(const QString &wine)
 {
-    // The filename and digest are the add-on pins in Wine 11.16's appwiz.cpl.
-    if (wine!="wine-11.16")
+    // The filename and digest are the add-on pins in each Wine release's appwiz.cpl.
+    // Distro builds append a suffix, e.g. "wine-10.0 (Debian 10.0~repack-6)".
+    const auto release=wine.section(' ',0,0);
+    QString filename;
+    qint64 size=0;
+    QString digest;
+    if (release=="wine-11.16") {
+        filename="wine-mono-11.3.0-x86.msi";
+        size=83348992;
+        digest="df2dfc1665c2511882e7cabd56eafd0c0a3d94e5a7e86f969277f6c189d418d3";
+    } else if (release=="wine-10.0") {
+        filename="wine-mono-10.2.0-x86.msi";
+        size=85497856;
+        digest="4e1ed3f02e92d053133d03ddfbefcf6db4a4dc231a9aed3367b17117a88847d8";
+    } else {
         return {};
+    }
     const auto standard=QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)+"/wine";
     const auto cache=qEnvironmentVariable("EXEHARBOR_WINE_ADDON_CACHE",standard);
-    const QFileInfo package(cache+"/wine-mono-11.3.0-x86.msi");
-    if (!package.isFile() || !package.isReadable() || package.isSymLink() || package.size()!=83348992)
+    const QFileInfo package(cache+'/'+filename);
+    if (!package.isFile() || !package.isReadable() || package.isSymLink() || package.size()!=size)
         return {};
     try {
-        return sha256(package.filePath())=="df2dfc1665c2511882e7cabd56eafd0c0a3d94e5a7e86f969277f6c189d418d3"
-            ?package.canonicalFilePath():QString{};
+        return sha256(package.filePath())==digest?package.canonicalFilePath():QString{};
     } catch (const Error &) {
         return {};
     }

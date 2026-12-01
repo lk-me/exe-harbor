@@ -335,6 +335,19 @@ private slots:
         QCOMPARE(burnFramework["network_name_unresolved"],QJsonValue(true));
         QCOMPARE(installerExecutionFailure(false,231,burnFramework,{})["reason"],
                  QJsonValue("installer_framework_missing"));
+        const auto burnCondition=installerLogEvidence(
+            "[016C:0184]i052: Condition 'NativeMachine = 43620 OR Netfx48Release >= 528040' evaluates to false.\r\n"
+            "[016C:0184]e000: Error 0x81f40001: Delinea Agents require .NET Framework 4.8 or later.");
+        QCOMPARE(burnCondition["framework_bundle_required"],QJsonValue(true));
+        QCOMPARE(burnCondition["msi_required_framework"],QJsonValue("4.8"));
+        const auto burnComponents=installerLogEvidence(
+            "Property: POWERSHELLEXE, Signature: POWERSHELLEXE_PATH\r\n"
+            "Action ended 20:41:50: LaunchConditions. Return value 0.\r\n");
+        QCOMPARE(burnComponents["msi_required_components"],QJsonArray({"powershell"}));
+        const auto resolvedComponent=installerLogEvidence(
+            "Property: POWERSHELLEXE, Signature: POWERSHELLEXE_PATH\r\n"
+            "Property(S): POWERSHELLEXE = C:\\windows\\system32\\WindowsPowerShell\\v1.0\\powershell.exe\r\n");
+        QVERIFY(!resolvedComponent.contains("msi_required_components"));
         const auto missingApplication=installerLogEvidence(
             "e000: Error 0x80072ee7: Failed to send request\r\n"
             "e313: Failed to acquire payload: App_x64.msi to working path: C:\\Temp\\NetFx48Web, error: 0x80072ee7.");

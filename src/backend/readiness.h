@@ -18,6 +18,7 @@ QString consoleProbeOutput(const QString &argument,const QByteArray &output);
 QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnostics = {});
 qint64 nativeMsiProcessExit(const CommandResult &result);
 QString requiredMsiFramework(const QJsonArray &conditions);
+QStringList requiredMsiComponents(const QJsonArray &conditions);
 QJsonObject launchFailure(const QByteArray &log);
 QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObject &installerLog,
                                       const QByteArray &diagnostics);

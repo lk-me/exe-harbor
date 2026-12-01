@@ -239,6 +239,51 @@ QJsonObject reaResult(const QString &binary, const QStringList &args, int timeou
     return {};
 }
 
+// REA 对原生 PE 的 analyze 只返回结构概览（节区/函数数/字符串数），不含导入导出与字符串内容。
+QJsonObject structureFacts(const QJsonObject &parsed)
+{
+    if (parsed.isEmpty() || !parsed.contains("procedure_count"))
+        return {};
+    const auto segments = parsed["segments"].toArray();
+    QStringList names;
+    QStringList suspicious;
+    QJsonArray layout;
+    qint64 codeBytes = 0;
+    static const QRegularExpression packedName(
+        QStringLiteral("^(upx|aspack|mpress|petite|themida|vmp|enigma|\\.packed)"),
+        QRegularExpression::CaseInsensitiveOption);
+    for (const auto &item : segments) {
+        const auto segment = item.toObject();
+        const QString name = value(segment, "name");
+        if (name.isEmpty())
+            continue;
+        names.append(name);
+        layout.append(QJsonObject{{"name", name}, {"length", segment["length"].toInt()}});
+        if (name.compare(QLatin1String(".text"), Qt::CaseInsensitive) == 0)
+            codeBytes = segment["length"].toInt();
+        if (packedName.match(name).hasMatch())
+            suspicious.append(QStringLiteral("异常节 ") + name);
+    }
+    const int procedures = parsed["procedure_count"].toInt();
+    const int strings = parsed["string_count"].toInt();
+    if (procedures <= 0)
+        suspicious.append(QStringLiteral("未识别到函数"));
+    else if (codeBytes >= 16 * 1024 && procedures < 5)
+        suspicious.append(QStringLiteral("代码段 %1 字节仅 %2 个函数").arg(codeBytes).arg(procedures));
+    if (strings <= 0)
+        suspicious.append(QStringLiteral("无可读字符串"));
+    return QJsonObject{
+        {"image_base", value(parsed, "image_base")},
+        {"segment_count", segments.size()},
+        {"procedure_count", procedures},
+        {"string_count", strings},
+        {"sections", jsonArray(names)},
+        {"layout", layout},
+        {"packed", !suspicious.isEmpty()},
+        {"packed_reason", suspicious.join(QStringLiteral("；"))},
+    };
+}
+
 void enrich(const Paths &paths, const QString &path, Analysis &result, bool useModel)
 {
     auto &plan = result.plan;
@@ -254,19 +299,24 @@ void enrich(const Paths &paths, const QString &path, Analysis &result, bool useM
             argument.replace("{file}", path);
         const auto report = reaResult(rea, arguments, 600000, env);
         if (!report.isEmpty()) {
-            plan.insert("backend", "rea+rules");
-            evidence.append("rea:json");
-            const auto dependencies = report["dependencies"].toArray();
-            for (const auto &item : dependencies) {
-                const auto name = (item.isObject() ? value(item.toObject(), "name") : item.toString())
-                    .trimmed().toLower();
-                if (DllName.match(name).hasMatch() || allowedRuntimes().contains(name))
-                    addHint(plan, name, QStringLiteral("REA 提示，需确认"));
+            const auto facts = structureFacts(report.value("normalized_result").toObject());
+            if (!facts.isEmpty()) {
+                plan.insert("backend", "rea+rules");
+                evidence.append("rea:structure");
+                plan.insert("structure_facts", facts);
+                if (facts.value("packed").toBool())
+                    addHint(plan, "packed",
+                            QStringLiteral("REA 结构特征疑似加壳：") + facts.value("packed_reason").toString(),
+                            "structure");
             }
         }
+        QStringList delayed;
+        int staticCount = 0;
+        bool inspected = false;
         const auto parsed = reaResult(rea, {"inspect-pe-imports", path, "--json"}, 30000, env)
             .value("normalized_result").toObject();
         if (parsed.value("imports").isArray() && parsed.value("delay_imports").isArray()) {
+            inspected = true;
             plan.insert("backend", "rea+rules");
             evidence.append("rea:pe-imports");
             for (const QString field : {QStringLiteral("imports"), QStringLiteral("delay_imports")}) {
@@ -275,10 +325,32 @@ void enrich(const Paths &paths, const QString &path, Analysis &result, bool useM
                     if (!DllName.match(name).hasMatch())
                         continue;
                     imports.append(name);
+                    if (field == "imports")
+                        ++staticCount;
+                    else
+                        delayed.append(name);
                     if (field == "delay_imports")
                         addHint(plan, name, QStringLiteral("REA 检测到延迟加载，需确认"), "dll");
                 }
             }
+        }
+        int exports = -1;
+        const auto exported = reaResult(rea, {"inspect-native-exports", path, "--json"}, 30000, env)
+            .value("normalized_result").toObject();
+        if (exported.value("exports").isArray()) {
+            inspected = true;
+            plan.insert("backend", "rea+rules");
+            evidence.append("rea:exports");
+            exports = exported["exports"].toArray().size();
+            plan.insert("rea_exports", QJsonObject{{"count", exports}});
+        }
+        if (inspected) {
+            delayed.removeDuplicates();
+            delayed.sort();
+            const QString summary = QStringLiteral("静态导入 %1 个 DLL，延迟加载 %2 个，导出 %3")
+                                        .arg(staticCount).arg(delayed.size())
+                                        .arg(exports < 0 ? QStringLiteral("不可用") : QString::number(exports));
+            plan.insert("rea_evidence", QJsonObject{{"dlls", jsonArray(delayed)}, {"summary", summary}});
         }
     }
     const auto model = useModel ? modelName(paths) : QString{};
@@ -296,10 +368,16 @@ void enrich(const Paths &paths, const QString &path, Analysis &result, bool useM
         names.sort();
         auto runtimes = allowedRuntimes().values();
         runtimes.sort();
+        const auto reaObject = plan["rea_evidence"].toObject();
+        const auto reaNames = strings(reaObject["dlls"].toArray());
+        const auto facts = plan["structure_facts"].toObject();
         const auto report = modelSuggestions(paths, model, {
             {"architecture",plan["arch"]},{"installer",plan["installer"]},{"framework",plan["framework"]},
             {"imports",jsonArray(validImports)},{"identified_dependencies",jsonArray(names)},
             {"known_runtimes",jsonArray(runtimes)},{"rea_used",value(plan,"backend").startsWith("rea")},
+            {"rea_detected",jsonArray(reaNames)},{"rea_summary",value(reaObject,"summary")},
+            {"procedure_count",facts["procedure_count"]},{"string_count",facts["string_count"]},
+            {"packed",facts["packed"]},
         });
         if (report.isEmpty()) {
             auto notes = plan["notes"].toArray();
@@ -310,8 +388,8 @@ void enrich(const Paths &paths, const QString &path, Analysis &result, bool useM
             plan.insert("model", model);
             evidence.append("ollama:dependency-suggestions");
             for (const auto &name : strings(report["dlls_to_confirm"].toArray()))
-                if (validImports.contains(name))
-                    addHint(plan, name, QStringLiteral("本机模型建议检查，需确认"));
+                if (validImports.contains(name) || reaNames.contains(name))
+                    addHint(plan, name, QStringLiteral("本机模型基于逆向证据建议检查，需确认"));
             for (const auto &name : strings(report["runtime_hints"].toArray()))
                 if (runtimes.contains(name))
                     addHint(plan, name, QStringLiteral("本机模型建议检查，需确认"));
@@ -336,7 +414,7 @@ QStringList installerArguments(const QJsonObject &plan)
 
 QSet<QString> allowedRuntimes()
 {
-    QSet<QString> runtimes{"dotnet48","wine-mono",Dotnet8X64Runtime,"corefonts"};
+    QSet<QString> runtimes{"dotnet48","wine-mono",Dotnet8X64Runtime,PowerShellRuntime,"corefonts"};
     for (const auto &rule : Rules)
         runtimes.insert(rule.verb);
     for (const auto &rule : FontRules)
@@ -385,9 +463,10 @@ QStringList runtimeVerbs(const QJsonObject &plan)
     for (const auto &item : plan["dependencies"].toArray()) {
         const auto dep = item.toObject();
         const auto source=value(dep,"source");
-        if (source=="winetricks" || source=="wine-addon" || source=="offline-runtime") {
+        if (source=="winetricks" || source=="wine-addon" || source=="offline-runtime" || source=="prefix-config") {
             const auto verb = value(dep, "name");
-            const auto expected=verb=="wine-mono"?"wine-addon":verb==Dotnet8X64Runtime?"offline-runtime":"winetricks";
+            const auto expected=verb=="wine-mono"?"wine-addon":verb==Dotnet8X64Runtime?"offline-runtime"
+                :verb==PowerShellRuntime?"prefix-config":"winetricks";
             if (!allowed.contains(verb) || source!=expected)
                 throw Error(QStringLiteral("依赖名不在白名单内。"));
             if (!results.contains(verb))
@@ -421,6 +500,9 @@ void addRuntimeRepairs(QJsonObject &plan, const QStringList &verbs)
             dependencies.append(dependency(verb,"wine-addon",{},QStringLiteral("匹配 Wine 版本的离线 CLR"),"runtime",true));
         else if (verb==Dotnet8X64Runtime)
             dependencies.append(dependency(verb,"offline-runtime",{},QStringLiteral("经摘要验证的 Microsoft .NET 8 x64"),"runtime",true));
+        else if (verb==PowerShellRuntime)
+            dependencies.append(dependency(verb,"prefix-config",{},
+                QStringLiteral("注册 Windows PowerShell 的 ShellIds 路径"),"runtime",true));
         else
             dependencies.append(dependency(verb,"winetricks","winetricks -q "+verb,
                 QStringLiteral("试装运行时依赖修复"),"runtime",true));
@@ -714,10 +796,16 @@ QJsonObject modelSuggestions(const Paths &paths, const QString &model, const QJs
         : readObject(paths.config + "/ollama.json").value("port").toInt(11434);
     if (port < 1 || port > 65535)
         return {};
+    QJsonObject context = evidence;
+    QJsonArray dllCandidates = context["imports"].toArray();
+    for (const auto &item : context["rea_detected"].toArray())
+        if (!dllCandidates.contains(item))
+            dllCandidates.append(item);
+    context.insert("imports", dllCandidates);
     QJsonObject properties;
     QJsonArray fields;
     for (const auto &pair : QList<QPair<QString,QString>>{{"dlls_to_confirm","imports"},{"runtime_hints","known_runtimes"}}) {
-        const auto candidates = evidence[pair.second].toArray();
+        const auto candidates = context[pair.second].toArray();
         QJsonObject items{{"type","string"}};
         if (!candidates.isEmpty())
             items.insert("enum", candidates);
@@ -726,8 +814,8 @@ QJsonObject modelSuggestions(const Paths &paths, const QString &model, const QJs
         fields.append(pair.first);
     }
     QJsonObject payload{{"model",model},{"stream",false},
-        {"messages",QJsonArray{QJsonObject{{"role","system"},{"content","Return only observed DLL names and allowed runtime identifiers."}},
-                               QJsonObject{{"role","user"},{"content",compact(evidence)}}}},
+        {"messages",QJsonArray{QJsonObject{{"role","system"},{"content","Return only observed DLL names and allowed runtime identifiers. Names in rea_detected are delay-load entries reported by REA; keep one only when the evidence supports it. packed=true means REA structure facts suggest packing, so prefer no runtime hint."}},
+                               QJsonObject{{"role","user"},{"content",compact(context)}}}},
         {"format",QJsonObject{{"type","object"},{"properties",properties},{"required",fields},{"additionalProperties",false}}},
         {"options",QJsonObject{{"temperature",0},{"num_predict",256}}}};
     try {

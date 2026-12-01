@@ -142,6 +142,7 @@ QString trialFailureMessage(const QString &reason)
         {"installer_network_unresolved",QStringLiteral("安装器访问网络时无法解析服务器名称。请核对离线安装包或其依赖。")},
         {"installer_framework_missing",QStringLiteral("安装器未找到所需的 .NET Framework。")},
         {"installer_msi_framework_required",QStringLiteral("MSI 前置条件检查失败，安装包声明需要 .NET Framework。")},
+        {"installer_msi_dependency_required",QStringLiteral("MSI 前置条件检查失败，安装包声明需要 Windows PowerShell 或 Visual C++ 运行库。")},
         {"installer_msi_summary_invalid",QStringLiteral("x64 MSI 声明的最低 Windows Installer 版本低于格式要求 200。")},
         {"prefix_setup",QStringLiteral("无法初始化试装 Wine 前缀。")},
         {"runtime_setup",QStringLiteral("试装需要的运行库安装失败。")},
@@ -594,6 +595,7 @@ private:
                         offlineRepairs.append(verb);
                 }
             }
+            const auto installerLog=evidence["installer_log_evidence"].toObject();
             const auto dotnetHost=evidence["dotnet_host"].toObject();
             const auto hostVersion=QVersionNumber::fromString(value(dotnetHost,"version"));
             const bool cachedDotnet=reason=="dotnet_host_missing" && attempt<MaxAttempts && dotnetHost["arch"]=="x64"
@@ -602,6 +604,21 @@ private:
                 && !cachedDotnet8X64().isEmpty();
             if (cachedDotnet)
                 offlineRepairs.append(Dotnet8X64Runtime);
+            if (reason=="installer_msi_dependency_required" && attempt<MaxAttempts) {
+                const auto cache=winetricksCache();
+                for (const auto &component : strings(installerLog["msi_required_components"].toArray())) {
+                    if (current.contains(component) || offlineRepairs.contains(component))
+                        continue;
+                    if (component==PowerShellRuntime) {
+                        offlineRepairs.append(PowerShellRuntime);
+                    } else if (component=="vcruntime") {
+                        const QFileInfo folder(cache+'/'+runtimeCacheSubdirectory("vcrun2022"));
+                        if (!cache.isEmpty() && !folder.isSymLink() && folder.isDir()
+                                && !QDir(folder.filePath()).entryList(QDir::Files|QDir::Readable|QDir::NoSymLinks).isEmpty())
+                            offlineRepairs.append("vcrun2022");
+                    }
+                }
+            }
             QJsonArray actions;
             if (!offlineRepairs.isEmpty())
                 actions.append("retry_cached_runtime");
@@ -615,12 +632,12 @@ private:
                 && !cachedWineMono(wine).isEmpty();
             if (offlineMono)
                 actions.append("retry_cached_mono");
-            const auto installerLog=evidence["installer_log_evidence"].toObject();
             const auto framework=value(installerLog,"msi_required_framework");
             const bool canSatisfyAssemblySupport=offlineMono && reason=="installer_msi_framework_required"
                 && (framework=="2.0" || framework=="4.0");
             const auto owner=reason=="installer_msi_summary_invalid"?QStringLiteral("vendor_package"):
                 (reason=="missing_runtime" || reason=="missing_font_family" || reason=="installer_msi_framework_required"
+                    || reason=="installer_msi_dependency_required"
                     || reason=="installer_framework_missing" || reason=="dotnet_host_missing")
                     ?QStringLiteral("container_dependency"):QStringLiteral("unknown");
             const auto appDb=attempt<MaxAttempts && appliedAppDb.isEmpty()?appDbRepair(*audit,plan,wine,reason):QJsonObject{};
@@ -647,7 +664,7 @@ private:
                                        "application_exited","launch_error_log","blank_window"}.contains(reason)))
                     actions.append("retry_win10");
             }
-            if (!canSatisfyAssemblySupport && !cachedDotnet)
+            if (!canSatisfyAssemblySupport && !cachedDotnet && offlineRepairs.isEmpty())
                 actions.append("stop_trial");
             auto message=trialFailureMessage(reason);
             if (!dotnetHost.isEmpty())

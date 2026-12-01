@@ -205,6 +205,24 @@ void installVerbs(const Paths &paths, const QString &prefix, const QString &arch
         if (!report.contains("Microsoft.NETCore.App 8.0.34 "))
             throw Error(QStringLiteral("Wine 前缀未找到已安装的 Microsoft.NETCore.App 8.0.34。"));
     }
+    if (winetricksVerbs.removeAll(PowerShellRuntime)) {
+        const auto tool=wineTool("wine",prefix);
+        const auto key=QStringLiteral(R"(HKLM\Software\Microsoft\PowerShell\1\ShellIds\Microsoft.PowerShell)");
+        const bool win64=arch!="x86" || wineRuntimeWow64(prefix);
+        // MSI 的 AppSearch 可能读取 32 位或 64 位注册表视图，两处都必须写入。
+        const QList<QPair<QString,QString>> views=win64
+            ? QList<QPair<QString,QString>>{
+                  {QStringLiteral("64"),QStringLiteral(R"(C:\windows\system32\WindowsPowerShell\v1.0\powershell.exe)")},
+                  {QStringLiteral("32"),QStringLiteral(R"(C:\windows\syswow64\WindowsPowerShell\v1.0\powershell.exe)")}}
+            : QList<QPair<QString,QString>>{
+                  {QStringLiteral("32"),QStringLiteral(R"(C:\windows\system32\WindowsPowerShell\v1.0\powershell.exe)")}};
+        for (const auto &view : views) {
+            const auto reg=QStringLiteral("/reg:")+view.first;
+            checkedCommand(tool,{"reg","add",key,"/v","Path","/t","REG_SZ","/d",view.second,"/f",reg},30000,environment);
+            checkedCommand(tool,{"reg","add",key,"/v","ExecutionPolicy","/t","REG_SZ","/d","RemoteSigned","/f",reg},30000,environment);
+        }
+        appendLog(paths,"container.log","Windows PowerShell: registered ShellIds paths\n");
+    }
     if (winetricksVerbs.isEmpty())
         return;
     appendLog(paths, "container.log", ("winetricks: " + winetricksVerbs.join(' ') + '\n').toUtf8());
@@ -262,6 +280,8 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
         const auto log=windowsEntry(prefix,diagnosticLog);
         if (installer=="inno")
             commandLine << "/LOG="+log;
+        else if (installer=="wix")
+            commandLine << "/log" << log;
         else
             commandLine << (installer=="msi"?QStringLiteral("/L*V"):QStringLiteral("-l")) << log;
     }
@@ -856,7 +876,31 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
     try {
         initialize(prefix,arch,value(plan,"win_version"));
         trialPhase="runtime_setup";
-        installVerbs(paths,prefix,arch,verbs,limits.runtimeSeconds);
+        auto required=verbs;
+        if (installer=="msi") {
+            // MSI 的 LaunchConditions 可能要求 Windows PowerShell 或 VC 运行库，试装前先按条件补齐依赖。
+            const auto wine=wineTool("wine",prefix);
+            const auto probe=windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?QStringLiteral("x86"):QStringLiteral("x64"));
+            const auto path=command(wine,{"winepath.exe","-w",file},5000,env);
+            if (!probe.isEmpty() && path.exitCode==0 && !path.output.trimmed().isEmpty()) {
+                const auto report=command(wine,{probe,"--msi-launch-conditions",QString::fromUtf8(path.output).trimmed()},5000,env);
+                if (report.exitCode==0) {
+                    const auto components=requiredMsiComponents(
+                        parseJson(report.output).toObject()["conditions"].toArray());
+                    const auto cache=winetricksCache();
+                    if (components.contains(PowerShellRuntime) && !required.contains(PowerShellRuntime))
+                        required.append(PowerShellRuntime);
+                    if (components.contains("vcruntime") && !required.contains("vcrun2022")) {
+                        const QFileInfo folder(cache+'/'+runtimeCacheSubdirectory("vcrun2022"));
+                        if (!cache.isEmpty() && !folder.isSymLink() && folder.isDir()
+                                && !QDir(folder.filePath()).entryList(QDir::Files|QDir::Readable|QDir::NoSymLinks).isEmpty())
+                            required.append("vcrun2022");
+                    }
+                }
+            }
+        }
+        installVerbs(paths,prefix,arch,required,limits.runtimeSeconds);
+        result["runtime_verbs"]=jsonArray(required);
         const auto before = snapshot(prefix);
         const auto beforeRegistry = registry(prefix);
         const auto beforeRecords=detectsWindow(expectedWindow)?installationRecords(prefix):QStringList{};
@@ -875,7 +919,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
             result["installer_execution"]="not_applicable";
         } else {
             QString diagnostic;
-            if (detectsWindow(expectedWindow) && (installer=="msi" || installer=="wix" || installer=="inno")
+            if ((detectsWindow(expectedWindow) || installer=="wix") && (installer=="msi" || installer=="wix" || installer=="inno")
                     && installerLog.open()) {
                 diagnostic=installerLog.fileName();
                 installerLog.close();
@@ -961,10 +1005,27 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                         installerLogData+=log.read(limit);
                 }
             }
+            if (installer=="wix") {
+                // Burn 把每个内嵌 MSI 的日志写在引导日志同目录，启动条件失败的证据只在子日志里。
+                const QFileInfo main(logPath);
+                const auto children=QDir(main.absolutePath()).entryInfoList(
+                    {main.completeBaseName()+"_*.log"},
+                    QDir::Files|QDir::Readable|QDir::NoSymLinks,QDir::Name);
+                int merged=0;
+                for (const auto &child : children) {
+                    if (merged>=12 || child.fileName().contains("rollback",Qt::CaseInsensitive))
+                        continue;
+                    QFile part(child.filePath());
+                    if (part.open(QIODevice::ReadOnly)) {
+                        installerLogData+='\n'+part.read(256*1024);
+                        ++merged;
+                    }
+                }
+            }
             installerLog.remove();
         }
         auto installerEvidence=installerLogEvidence(installerLogData,diagnostics);
-        if (detectsWindow(expectedWindow) && installer=="msi" && !installCompleted && !execution.timedOut) {
+        if (installer=="msi" && !installCompleted && !execution.timedOut) {
             const auto nativeExit=result["installer_native_exit_code"].toInteger(-1);
             // Older probes can only supply the POSIX low byte.
             const bool invalidSummary=nativeExit>=0?nativeExit==1620:execution.exitCode==(1620 & 0xff);
@@ -982,9 +1043,13 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                             for (auto it=package.constBegin();it!=package.constEnd();++it)
                                 installerEvidence.insert(it.key(),it.value());
                         } else {
-                            const auto framework=requiredMsiFramework(package["conditions"].toArray());
+                            const auto conditions=package["conditions"].toArray();
+                            const auto framework=requiredMsiFramework(conditions);
                             if (!framework.isEmpty())
                                 installerEvidence["msi_required_framework"]=framework;
+                            const auto components=requiredMsiComponents(conditions);
+                            if (!components.isEmpty())
+                                installerEvidence["msi_required_components"]=jsonArray(components);
                         }
                     }
                 }
@@ -1376,9 +1441,8 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     if (shared)
         sharedLock.emplace(applicationLockPath(paths,owner),false);
     const auto custom = reviewDependencies(options.custom,arch);
-    const auto verbs = options.dependencies && (options.reviewed.modelOperated || value(provider(paths),"provider") != "offline")
-        ? runtimeVerbs(plan) : repairs;
-    const bool portable = !options.forceInstaller && value(plan,"kind")=="executable"
+    auto verbs = options.dependencies && (options.reviewed.modelOperated || value(provider(paths),"provider") != "offline")
+        ? runtimeVerbs(plan) : repairs;    const bool portable = !options.forceInstaller && value(plan,"kind")=="executable"
         && (installer=="none" || installer=="pyinstaller");
     if (!portable && options.runInstaller && args.isEmpty() && !options.interactive)
         throw Error(QStringLiteral("无已知的静默安装参数，请使用交互安装。"));
@@ -1444,13 +1508,42 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         auto difference = previous.isEmpty() ? QJsonObject{} : parseJson(value(previous,"diff_json").toUtf8()).toObject();
         if (!wine.isEmpty() && value(previous,"result")=="ok" && value(difference,"environment")==cacheKey) {
             difference.remove("environment");
-            trial = {{"status","reused"},{"exit_code",previous["exit_code"]},{"diff",difference}};
+            trial = {{"status","reused"},{"exit_code",previous["exit_code"]},{"diff",difference},
+                     {"runtime_verbs",difference["runtime_verbs"]}};
             db.audit("preinstall.cache",appid);
         } else {
             const int trialTimeout=qMin(timeout,900);
-            trial = performTrial(paths,path,plan,verbs,{trialTimeout,trialTimeout},&db,custom);
+            for (;;) {
+                trial = performTrial(paths,path,plan,verbs,{trialTimeout,trialTimeout},&db,custom);
+                if (value(trial,"status")=="ok" || verbs.contains("wine-mono"))
+                    break;
+                const auto evidence=trial["installer_log_evidence"].toObject();
+                QStringList missing;
+                for (const auto &component : strings(evidence["msi_required_components"].toArray())) {
+                    if (component==PowerShellRuntime && !verbs.contains(PowerShellRuntime))
+                        missing.append(PowerShellRuntime);
+                    if (component=="vcruntime" && !verbs.contains("vcrun2022")) {
+                        const auto cache=winetricksCache();
+                        const QFileInfo folder(cache+'/'+runtimeCacheSubdirectory("vcrun2022"));
+                        if (!cache.isEmpty() && !folder.isSymLink() && folder.isDir()
+                                && !QDir(folder.filePath()).entryList(QDir::Files|QDir::Readable|QDir::NoSymLinks).isEmpty())
+                            missing.append("vcrun2022");
+                    }
+                }
+                if (!missing.isEmpty()) {
+                    verbs.append(missing);
+                    notes.append(QStringLiteral("试装缺少容器运行库（%1），已补齐后重新试装。").arg(missing.join(", ")));
+                    continue;
+                }
+                if (value(evidence,"msi_required_framework").isEmpty() || cachedWineMono(wine).isEmpty())
+                    break;
+                verbs.append("wine-mono");
+                notes.append(QStringLiteral("试装缺少 .NET Framework，已改用离线 Wine Mono 重新试装。"));
+            }
             difference = trial["diff"].toObject();
             difference.insert("environment",cacheKey);
+            if (!trial["runtime_verbs"].toArray().isEmpty())
+                difference.insert("runtime_verbs",trial["runtime_verbs"]);
             db.query("INSERT INTO preinstalls(binary_id,diff_json,runtime_dlls_json,exit_code,duration_ms,result,created_at) "
                      "VALUES(?,?,?,?,?,?,?)",{field(binary,"id"),compact(difference),compact(trial["runtime_dlls"].toArray()),
                     field(trial,"exit_code"),field(trial,"duration_ms"),field(trial,"status"),now()});
@@ -1463,6 +1556,9 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     } else if (options.trial && interactiveDependency) {
         notes.append(QStringLiteral("本地运行库需要交互安装，此次直接进行正式安装。"));
     }
+    for (const auto &verb : strings(trial["runtime_verbs"].toArray()))
+        if (!verbs.contains(verb))
+            verbs.append(verb);
     if (sha256(path) != hash)
         throw Error(QStringLiteral("安装文件在确认后已发生变化。"));
 
