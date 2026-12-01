@@ -468,8 +468,10 @@ private:
 class InstallDialog final : public QDialog
 {
 public:
-    explicit InstallDialog(QString path,QWidget *parent,bool interactive=false,bool loginRequired=false)
-        : QDialog(parent),file(std::move(path)),forceInstaller(interactive),requireLogin(loginRequired)
+    explicit InstallDialog(QString path,QWidget *parent,bool interactive=false,bool loginRequired=false,
+                           QString task={},const QJsonArray &runtimes={})
+        : QDialog(parent),file(std::move(path)),forceInstaller(interactive),requireLogin(loginRequired),
+          recoveryTask(std::move(task))
     {
         setWindowTitle(QStringLiteral("安装 %1").arg(QFileInfo(file).fileName()));
         resize(640, 490);
@@ -504,6 +506,12 @@ public:
         localLayout->addWidget(localList);
         layout->addWidget(localPanel);
         dependencies = new QCheckBox(QStringLiteral("安装检测到的运行库（Winetricks）"), this);
+        if (!recoveryTask.isEmpty()) {
+            QStringList names;
+            for (const auto &entry : runtimes)
+                names.append(entry.toString());
+            dependencies->setText(QStringLiteral("使用原任务补齐的离线运行库（%1）").arg(names.join(", ")));
+        }
         dependencies->setChecked(true);
         layout->addWidget(dependencies);
         trial = new QCheckBox(QStringLiteral("使用临时 Wine 前缀试装"), this);
@@ -600,7 +608,8 @@ private:
         trial->setText(trialAvailable && interactive
             ? QStringLiteral("交互运行库将在正式安装时运行，跳过试装")
             : QStringLiteral("使用临时 Wine 前缀试装"));
-        dependencies->setEnabled(!busy && value(prepared, "analysis_provider") != QStringLiteral("offline"));
+        dependencies->setEnabled(!busy && recoveryTask.isEmpty()
+            && value(prepared, "analysis_provider") != QStringLiteral("offline"));
         const bool supportsRemoteTrial = prepared.value(QStringLiteral("remote_capabilities")).toArray()
             .contains(QJsonValue(QStringLiteral("trial:approved-installers")));
         const QJsonArray detected = plan.value(QStringLiteral("dependencies")).toArray();
@@ -926,6 +935,8 @@ private:
         }
         if (!dependencies->isChecked())
             args << QStringLiteral("--no-deps");
+        if (!recoveryTask.isEmpty())
+            args << QStringLiteral("--recovery-task") << recoveryTask;
         const bool automate = autoWizard->isVisible() && autoWizard->isChecked();
         if (trial->isChecked() && !forceInstaller && !automate)
             args << QStringLiteral("--preinstall");
@@ -1008,6 +1019,7 @@ private:
     const QString file;
     const bool forceInstaller;
     const bool requireLogin;
+    const QString recoveryTask;
     QJsonObject prepared;
     QJsonArray custom;
     bool busy = false;
@@ -1439,7 +1451,8 @@ public:
                         refresh();
                         return;
                     }
-                    installWithRules(file,dialog.needsInteractiveInstaller(),dialog.requiresLoginAfterHandoff());
+                    installWithRules(file,dialog.needsInteractiveInstaller(),dialog.requiresLoginAfterHandoff(),
+                                     dialog.recoveryTask(),dialog.recoveryRuntimes());
                     return;
                 }
                 installWithRules(file);
@@ -1449,9 +1462,10 @@ public:
         installWithRules(file);
     }
 
-    void installWithRules(const QString &file,bool interactive=false,bool requireLogin=false)
+    void installWithRules(const QString &file,bool interactive=false,bool requireLogin=false,
+                          const QString &task={},const QJsonArray &runtimes={})
     {
-        InstallDialog dialog(file,this,interactive,requireLogin);
+        InstallDialog dialog(file,this,interactive,requireLogin,task,runtimes);
         dialog.exec();
         refresh();
     }

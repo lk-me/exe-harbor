@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QDialog>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QProcess>
 
@@ -19,6 +20,8 @@ public:
     bool useRules() const { return useBuiltinRules; }
     bool needsInteractiveInstaller() const { return interactiveInstaller; }
     bool requiresLoginAfterHandoff() const { return handoffRequireLogin; }
+    QJsonArray recoveryRuntimes() const { return handoffRuntimes; }
+    QString recoveryTask() const { return handoffRuntimes.isEmpty()?QString{}:taskId; }
 
     void reject() override;
 
@@ -52,6 +55,7 @@ private:
     bool useBuiltinRules = false;
     bool interactiveInstaller = false;
     bool handoffRequireLogin = false;
+    QJsonArray handoffRuntimes;
     bool terminal = false;
     bool auditWarning = false;
 };

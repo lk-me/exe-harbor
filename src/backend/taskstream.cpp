@@ -19,7 +19,7 @@ namespace ExeHarbor {
 namespace {
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 6;
+constexpr int RulesVersion = 7;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -93,7 +93,7 @@ QString requestedTitle(const QJsonValue &title)
 }
 
 class Cancelled {};
-class InteractiveRequired {};
+struct InteractiveRequired { QStringList runtimeRepairs; };
 
 QString trialFailure(const QJsonObject &report)
 {
@@ -314,8 +314,9 @@ public:
         } catch (const Cancelled &) {
             publish("result","complete",{{"status","cancelled"}});
             return 0;
-        } catch (const InteractiveRequired &) {
-            publish("result","complete",{{"status","interactive-required"},{"require_login",requireLogin}});
+        } catch (const InteractiveRequired &handoff) {
+            publish("result","complete",{{"status","interactive-required"},{"require_login",requireLogin},
+                                        {"runtime_repairs",jsonArray(handoff.runtimeRepairs)}});
             return 0;
         } catch (const Error &error) {
             const auto message=QString::fromUtf8(error.what());
@@ -505,7 +506,7 @@ private:
             const auto reason=trialFailure(evidence);
             if (reason=="interactive_installer_window") {
                 choose("diagnose_trial",{{"reason",reason}},QJsonArray{"open_interactive"});
-                throw InteractiveRequired{};
+                throw InteractiveRequired{appliedRepairs};
             }
             if (reason.isEmpty()) {
                 if (detectsWindow(window))

@@ -339,6 +339,7 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
         if (status=="interactive-required") {
             terminal=true;
             handoffRequireLogin=payload["require_login"].toBool();
+            handoffRuntimes=payload["runtime_repairs"].toArray();
             useBuiltinRules=true;
             interactiveInstaller=true;
             QMessageBox::information(this,tr("交互安装"),tr("接下来将打开交互安装向导。可以启用自动操作，协议和安装选项由你确认。"));

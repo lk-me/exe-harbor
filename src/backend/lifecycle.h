@@ -28,6 +28,7 @@ struct InstallOptions {
     int timeout = 1800;
     QJsonArray custom;
     QString remoteTrialUrl;
+    QString recoveryTask;
     QJsonObject verifiedWindow;
     std::function<void(const QString &)> reportStage;
     std::function<void(const QJsonObject &)> verifyFormal;

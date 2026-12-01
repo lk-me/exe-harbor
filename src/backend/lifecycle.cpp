@@ -1173,9 +1173,28 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             throw Error(QStringLiteral("正式安装的 Windows 版本与试装不一致。"));
         plan["win_version"]=verifiedVersion;
     }
-    const auto repairs=strings(options.verifiedWindow["runtime_repairs"].toArray());
+    auto repairs=strings(options.verifiedWindow["runtime_repairs"].toArray());
+    if (!options.recoveryTask.isEmpty()) {
+        static const QRegularExpression taskId(QStringLiteral("\\A[0-9a-f]{32}\\z"));
+        if (!options.forceInstaller || !options.dependencies || !options.remoteTrialUrl.isEmpty()
+                || options.reviewed.expectedSha!=hash || !taskId.match(options.recoveryTask).hasMatch())
+            throw Error(QStringLiteral("交互恢复必须指定同一安装包和已确认的离线运行库。"));
+        const auto row=db.one(
+            "SELECT e.detail_json FROM audit e WHERE e.target=? AND e.action='ai.task.result' "
+            "AND json_extract(e.detail_json,'$.payload.status')='interactive-required' "
+            "AND EXISTS (SELECT 1 FROM audit f WHERE f.target=e.target AND f.action='ai.task.evidence' "
+            "AND json_extract(f.detail_json,'$.stage')='fingerprint' "
+            "AND json_extract(f.detail_json,'$.payload.sha256')=?) ORDER BY e.id DESC LIMIT 1",
+            {options.recoveryTask,hash});
+        if (row.isEmpty())
+            throw Error(QStringLiteral("找不到与安装包匹配的交互恢复任务。"));
+        const auto handoff=parseJson(value(row,"detail_json").toUtf8()).toObject()["payload"].toObject();
+        repairs=strings(handoff["runtime_repairs"].toArray());
+        if (repairs.isEmpty() || (handoff["require_login"]==true && !options.requireLogin))
+            throw Error(QStringLiteral("交互安装须沿用原任务的依赖和登录验收要求。"));
+    }
     if (!repairs.isEmpty()) {
-        if (!options.reviewed.modelOperated || !options.dependencies)
+        if ((!options.reviewed.modelOperated && options.recoveryTask.isEmpty()) || !options.dependencies)
             throw Error(QStringLiteral("正式安装需要使用试装验收的运行库。"));
         addRuntimeRepairs(plan,repairs);
     }
@@ -1191,7 +1210,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         sharedLock.emplace(applicationLockPath(paths,owner),false);
     const auto custom = reviewDependencies(options.custom,arch);
     const auto verbs = options.dependencies && (options.reviewed.modelOperated || value(provider(paths),"provider") != "offline")
-        ? runtimeVerbs(plan) : QStringList{};
+        ? runtimeVerbs(plan) : repairs;
     const bool portable = !options.forceInstaller && value(plan,"kind")=="executable"
         && (installer=="none" || installer=="pyinstaller");
     if (!portable && options.runInstaller && args.isEmpty() && !options.interactive)
@@ -1333,6 +1352,10 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         if (options.dependencies) {
             dependencyResult = {{"verbs",jsonArray(verbs)},{"ok",true}};
             db.audit("deps.install",appid,{{"verbs",jsonArray(verbs)}});
+            if (!options.recoveryTask.isEmpty()) {
+                dependencyResult["recovery_task"]=options.recoveryTask;
+                db.audit("deps.recovery",appid,{{"task_id",options.recoveryTask},{"verbs",jsonArray(repairs)}});
+            }
         }
         customResult = applyDependencies(db,paths,prefix,plan,custom,"install",timeout,{},containerId);
         reportStage("formal_installer");

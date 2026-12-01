@@ -130,7 +130,7 @@ void setupParser(QCommandLineParser &parser)
     for (const auto &name : switches)
         parser.addOption(QCommandLineOption(name,name));
     parser.addOption(QCommandLineOption(QStringList{"y","yes"},QStringLiteral("确认执行命令")));
-    const QStringList values{"home","remote-url","expected-sha","reviewed-plan","remote-trial-url",
+    const QStringList values{"home","remote-url","expected-sha","reviewed-plan","remote-trial-url","recovery-task",
        "expected-url","ghidra-dir","ghidra-archive","gui"};
     for (const auto &name : values)
         parser.addOption(QCommandLineOption(name,name,QStringLiteral("值")));
@@ -348,6 +348,7 @@ int dispatch(const QCommandLineParser &parser)
         options.reviewed.expectedSha=parser.value("expected-sha");
         options.reviewed.reviewedPlan=planId(parser);
         options.remoteTrialUrl=parser.value("remote-trial-url");
+        options.recoveryTask=parser.value("recovery-task");
         if ((options.reviewed.reviewedPlan && options.reviewed.expectedSha.isEmpty()) ||
                 (!options.remoteTrialUrl.isEmpty() && (!options.reviewed.reviewedPlan || !parser.isSet("yes"))))
             throw Error(QStringLiteral("安装须指定已确认的计划和 SHA-256。"),2);
