@@ -211,6 +211,19 @@ private slots:
         QCOMPARE(installationRecords(temp.path()),QStringList{digest(QByteArray("sample program"))});
     }
 
+    void msiExitRetainsFullWindowsStatus()
+    {
+        QCOMPARE(nativeMsiProcessExit({194,"exeharbor msiexec exit=3010\r\n",{},false}),3010);
+        QCOMPARE(nativeMsiProcessExit({105,"exeharbor msiexec exit=1641\n",{},false}),1641);
+        QCOMPARE(nativeMsiProcessExit({67,"exeharbor msiexec exit=1603\n",{},false}),1603);
+        QCOMPARE(nativeMsiProcessExit({67,"exeharbor msiexec exit=2147944003\n",{},false}),2147944003LL);
+        QCOMPARE(nativeMsiProcessExit({67,"exeharbor msiexec exit=4294967363\n",{},false}),-1);
+        QCOMPARE(nativeMsiProcessExit({194,"",{},false}),-1);
+        QCOMPARE(nativeMsiProcessExit({67,"exeharbor msiexec exit=3010\n",{},false}),-1);
+        QCOMPARE(nativeMsiProcessExit({194,"exeharbor msiexec exit=3010\n",{},true}),-1);
+        QCOMPARE(nativeMsiProcessExit({194,"exeharbor msiexec exit=3010\ninvalid\n",{},false}),-1);
+    }
+
     void installerDiagnosticsRetainCodesAndRejectGenericMessages()
     {
         QVERIFY(installerCachePath(QStringLiteral("drive_c\\ProgramData\\Package Cache\\app.exe")));

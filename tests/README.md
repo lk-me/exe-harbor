@@ -28,6 +28,14 @@
 
 `--ai-task` 使用模拟 Ollama 策略服务和真实 NSIS、Wine 窗口执行统一任务流。它需要 `--desktop` 的隔离会话工具、`prlimit` 和 `x11-utils`，并检查同一模型对话、Qt 补充输入和正式确认、缓存命中及验证失败。
 
+MSI 重启回归使用 `wixl`、`msibuild` 和 x86_64 MinGW。在一次性构建目录内，先用 `-DLOGIN_FIELDS -mwindows` 将 `fixtures/p0/program.c` 编译为 `RestartLogin.exe`，再用 `wixl -a x64 -o normal.msi restart.wxs` 构建普通对照包。复制为 `Restart Login with spaces.msi`，执行以下命令加入 Windows Installer 的重启动作。
+
+```bash
+msibuild 'Restart Login with spaces.msi' -q "INSERT INTO InstallExecuteSequence (Action, \`Condition\`, Sequence) VALUES ('ScheduleReboot', 'NOT Installed', 6600)"
+```
+
+对两个样本使用独立测试资料，勾选登录验收后分别完成试装和正式安装。普通包应返回 0 并直接验收。重启包应记录原生码 3010，当前 Wine 前缀完成重启后再验证账号和密码控件，两次验收都通过后才登记应用。
+
 ### P1 应用管理和卸载
 
 `--management` 在私有 X11、D-Bus 和 Wine 运行目录内安装两个 NSIS 样例，再操作原生 Qt 管理窗口。需要 Bubblewrap、Openbox、Dolphin、Python GObject 和 AT-SPI 2，以及 `--gui`、`--wine` 所需的工具。如果测试工具从 `/tmp` 下的外部前缀运行，可通过 `EXEHARBOR_TEST_TOOL_ROOT` 将该前缀按原路径只读挂载。

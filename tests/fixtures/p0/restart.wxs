@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="F2856F96-5E37-4C30-8D79-2C4C6C9A2587" Name="RestartLogin" Language="1033"
+           Version="1.0.0" Manufacturer="ExeHarbor test" UpgradeCode="1561E465-1D32-4870-8E58-A14B22772072">
+    <Package InstallerVersion="200" Compressed="yes" InstallScope="perMachine"/>
+    <Media Id="1" Cabinet="login.cab" EmbedCab="yes"/>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLDIR" Name="RestartLogin">
+          <Component Id="App" Guid="7F6C00ED-83E2-4CC2-AEFB-89A42855D383" Win64="yes">
+            <File Id="Entry" Source="RestartLogin.exe" KeyPath="yes"/>
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
+    <Feature Id="MainFeature" Title="RestartLogin" Level="1">
+      <ComponentRef Id="App"/>
+    </Feature>
+  </Product>
+</Wix>

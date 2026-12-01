@@ -297,7 +297,7 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
             args << "--ro-bind" << shared << mount+"/share/wine";
         args << "--setenv" << "EXEHARBOR_TRIAL_WINE" << "1";
     }
-    if (detectsWindow(window)) {
+    if (kind=="msi" || detectsWindow(window)) {
         for (const auto *arch : {"x86","x64"}) {
             const auto probe=windowProbePath(QString::fromLatin1(arch));
             if (probe.isEmpty())
@@ -310,7 +310,8 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
         args << window << compact(jsonArray(verbs));
     if (extension!=TrialExtension::None)
         args << (extension==TrialExtension::Installer ? QStringLiteral("installer") : QStringLiteral("startup"));
-    const auto result=command("prlimit",args,extension!=TrialExtension::None?180000:window.isEmpty()?95000:120000);
+    const int trialTimeout=extension!=TrialExtension::None?180000:window.isEmpty()?95000:120000;
+    const auto result=command("prlimit",args,trialTimeout+(kind=="msi"?30000:0));
     if (result.exitCode!=0) {
         if (!result.detail().isEmpty())
             QTextStream(stderr) << "Isolated trial process: " << result.detail().right(240) << Qt::endl;
@@ -879,6 +880,10 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
     }
     QJsonObject result{{"status",outcome["status"]},{"exit_code",outcome["exit_code"]},{"duration_ms",outcome["duration_ms"]},
                       {"diff",diff},{"risk_flags",risks}};
+    if (outcome.contains("installer_native_exit_code"))
+        result["installer_native_exit_code"]=outcome["installer_native_exit_code"];
+    if (outcome.contains("installer_execution"))
+        result["installer_execution"]=outcome["installer_execution"];
     if (!expectedWindow.isEmpty()) {
         result["window_observed"]=outcome["window_observed"].toBool();
         result["installer_timeout_seconds"]=installerSeconds;
@@ -889,7 +894,7 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
                                "missing_dlls","wine_missing_api","launch_exit_code","launch_log_tail","attempted_entry","entry_attempts",
                                "mode","window","windows","console_probe","entry_managed","font_runtime_hints",
                                "registry_install_records","installer_error_log","failure_stage",
-                               "installer_log_evidence","installer_execution"})
+                               "installer_log_evidence"})
             if (outcome.contains(key))
                 result[key]=outcome[key];
     }

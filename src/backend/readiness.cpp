@@ -258,6 +258,17 @@ QString requiredMsiFramework(const QJsonArray &conditions)
 
 bool startupError(const QByteArray &log) { return !launchFailure(log).isEmpty(); }
 
+qint64 nativeMsiProcessExit(const CommandResult &result)
+{
+    if (result.timedOut || result.exitCode<0)
+        return -1;
+    static const QRegularExpression nativeExit(R"((?:^|\n)exeharbor msiexec exit=(\d{1,10})\s*$)");
+    const auto match=nativeExit.match(QString::fromUtf8(result.output));
+    bool valid=false;
+    const auto code=match.captured(1).toLongLong(&valid);
+    return valid && code<=0xffffffffLL && (code & 0xff)==result.exitCode?code:-1;
+}
+
 QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObject &installerLog,
                                       const QByteArray &diagnostics)
 {

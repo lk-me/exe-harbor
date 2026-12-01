@@ -415,21 +415,73 @@ BOOL CALLBACK installerWindow(HWND window,LPARAM argument)
     return windows.count<2;
 }
 
+std::wstring quoteArgument(const std::wstring &argument)
+{
+    std::wstring quoted=L"\"";
+    size_t slashes=0;
+    for (wchar_t character : argument) {
+        if (character==L'\\') {
+            ++slashes;
+            continue;
+        }
+        quoted.append(character==L'"'?slashes*2+1:slashes,L'\\');
+        quoted+=character;
+        slashes=0;
+    }
+    quoted.append(slashes*2,L'\\');
+    return quoted+L'"';
+}
+
+std::wstring msiExecutable()
+{
+    wchar_t system[MAX_PATH]{};
+    const auto length=GetSystemDirectoryW(system,MAX_PATH);
+    return length && length<MAX_PATH?std::wstring(system)+L"\\msiexec.exe":std::wstring{};
+}
+
+int installerExitCode(HANDLE process,bool msi)
+{
+    DWORD result=1;
+    const bool known=GetExitCodeProcess(process,&result);
+    CloseHandle(process);
+    if (known && msi)
+        std::printf("exeharbor msiexec exit=%lu\n",result);
+    return static_cast<int>(result);
+}
+
+int runMsi(int argc,wchar_t **argv)
+{
+    const auto program=msiExecutable();
+    if (program.empty())
+        return 2;
+    auto arguments=quoteArgument(program)+L" /i";
+    for (int index=2;index<argc;++index)
+        arguments+=L' '+quoteArgument(argv[index]);
+    STARTUPINFOW startup{};
+    startup.cb=sizeof(startup);
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(program.c_str(),arguments.data(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&startup,&process)) {
+        std::fprintf(stderr,"msiexec start error=%lu\n",GetLastError());
+        return 2;
+    }
+    CloseHandle(process.hThread);
+    if (WaitForSingleObject(process.hProcess,INFINITE)!=WAIT_OBJECT_0) {
+        CloseHandle(process.hProcess);
+        return 2;
+    }
+    return installerExitCode(process.hProcess,true);
+}
+
 int driveInstaller(const std::wstring &file,bool msi)
 {
     if (file.empty() || file.find_first_of(L"\"\r\n")!=file.npos)
         return 2;
-    std::wstring program=file;
-    if (msi) {
-        wchar_t system[MAX_PATH]{};
-        const auto length=GetSystemDirectoryW(system,MAX_PATH);
-        if (!length || length>=MAX_PATH)
-            return 2;
-        program=std::wstring(system)+L"\\msiexec.exe";
-    }
+    const auto program=msi?msiExecutable():file;
+    if (program.empty())
+        return 2;
     std::wstring arguments=L'"'+program+L'"';
     if (msi)
-        arguments+=L" /i \""+file+L'"';
+        arguments+=L" /i \""+file+L"\" /norestart";
     const auto separator=file.find_last_of(L"\\/");
     const auto folder=separator==file.npos?std::wstring{}:file.substr(0,separator+1);
     STARTUPINFOW startup{};
@@ -487,10 +539,7 @@ int driveInstaller(const std::wstring &file,bool msi)
         lastPage=page.contents;
         std::fflush(stdout);
     }
-    DWORD result=1;
-    GetExitCodeProcess(process.hProcess,&result);
-    CloseHandle(process.hProcess);
-    return static_cast<int>(result);
+    return installerExitCode(process.hProcess,msi);
 }
 
 int msiSummary(const wchar_t *file)
@@ -551,6 +600,8 @@ int msiLaunchConditions(const wchar_t *file)
 
 int wmain(int argc,wchar_t **argv)
 {
+    if (argc>=3 && std::wcscmp(argv[1],L"--run-msi")==0)
+        return runMsi(argc,argv);
     if (argc==3 && std::wcscmp(argv[1],L"--msi-summary")==0)
         return msiSummary(argv[2]);
     if (argc==3 && std::wcscmp(argv[1],L"--msi-launch-conditions")==0)

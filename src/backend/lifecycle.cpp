@@ -192,38 +192,68 @@ void installVerbs(const Paths &paths, const QString &prefix, const QString &arch
         throw Error(QStringLiteral("winetricks 失败。%1").arg(result.detail()));
 }
 
-CommandResult runInstaller(const Paths &paths, const QString &prefix, const QString &arch,
-                           const QString &file, const QString &installer, const QStringList &args,
-                           int timeout, bool trace = false, bool autoWizard = false,
-                           const QString &diagnosticLog = {})
+struct InstallerRun {
+    CommandResult process;
+    qint64 msiExit=-1;
+
+    bool needsRestart() const { return msiExit==3010 || msiExit==1641; }
+};
+
+InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QString &arch,
+                          const QString &file, const QString &installer, const QStringList &args,
+                          int timeout, bool trace = false, bool autoWizard = false,
+                          const QString &diagnosticLog = {})
 {
     const auto wine = wineTool("wine",prefix);
     const auto environment = wineEnv(prefix,arch,trace);
-    QStringList commandLine = installer == "msi" ? QStringList{"msiexec","/i",file} : QStringList{file};
-    commandLine << args;
-    if (!diagnosticLog.isEmpty()) {
+    const bool msi=installer=="msi";
+    const auto probe=msi || autoWizard
+        ?windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?QStringLiteral("x86"):QStringLiteral("x64"))
+        :QString{};
+    const bool nativeMsi=msi && !probe.isEmpty();
+    QStringList commandLine=msi?QStringList{"msiexec","/i",file}:QStringList{file};
+    if (autoWizard || nativeMsi) {
+        if (probe.isEmpty())
+            throw Error(QStringLiteral("缺少自动操作安装向导所需的 Windows 窗口探针。"));
+        const auto target=checkedCommand(wine,{"winepath.exe","-w",file},10000,environment);
+        if (target.isEmpty())
+            throw Error(QStringLiteral("无法转换安装程序的 Wine 路径。"));
+        if (autoWizard)
+            commandLine={probe,"--drive-wizard",target};
+        else
+            commandLine={probe,"--run-msi",target};
+    }
+    if (autoWizard) {
+        if (msi)
+            commandLine << "--msi";
+    } else {
+        commandLine << args;
+        if (msi && !args.contains("/norestart",Qt::CaseInsensitive))
+            commandLine << "/norestart";
+    }
+    if (!diagnosticLog.isEmpty() && !autoWizard) {
         const auto log=windowsEntry(prefix,diagnosticLog);
         if (installer=="inno")
             commandLine << "/LOG="+log;
         else
             commandLine << (installer=="msi"?QStringLiteral("/L*V"):QStringLiteral("-l")) << log;
     }
-    if (autoWizard) {
-        const auto probe=windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?QStringLiteral("x86"):QStringLiteral("x64"));
-        if (probe.isEmpty())
-            throw Error(QStringLiteral("缺少自动操作安装向导所需的 Windows 窗口探针。"));
-        const auto target=checkedCommand(wine,{"winepath.exe","-w",file},10000,environment);
-        if (target.isEmpty())
-            throw Error(QStringLiteral("无法转换安装程序的 Wine 路径。"));
-        commandLine={probe,"--drive-wizard",target};
-        if (installer=="msi")
-            commandLine << "--msi";
-    }
     appendLog(paths, "container.log", ("wine " + commandLine.join(' ') + '\n').toUtf8());
     auto result=command(wine,commandLine,timeout * 1000,environment);
     appendLog(paths,"container.log",QStringLiteral("wine exit=%1 timeout=%2\n").arg(result.exitCode)
         .arg(result.timedOut ? 1 : 0).toUtf8()+result.output.right(4096)+'\n'+result.error.right(4096)+'\n');
-    return result;
+    const auto msiExit=nativeMsi?nativeMsiProcessExit(result):-1;
+    return {std::move(result),msiExit};
+}
+
+void finishInstallerRestart(const Paths &paths,const QString &prefix,const QString &arch,const InstallerRun &run)
+{
+    const auto env=wineEnv(prefix,arch);
+    appendLog(paths,"container.log",QStringLiteral("Windows Installer exit=%1, completing prefix restart\n")
+        .arg(run.msiExit).toUtf8());
+    if (run.msiExit==3010)
+        checkedCommand(wineTool("wineboot",prefix),{"--restart"},15000,env);
+    checkedCommand(wineTool("wineserver",prefix),{"-w"},15000,env);
 }
 
 void failInstaller(const CommandResult &result)
@@ -679,8 +709,15 @@ QJsonArray applyDependencies(Database &db, const Paths &paths, const QString &pr
                 report.insert("destination", target);
             } else {
                 const auto result = runInstaller(paths,prefix,archFor(plan),cached,kind,strings(dep["args"].toArray()),timeout);
-                report.insert("exit_code",result.exitCode);
-                failInstaller(result);
+                report.insert("exit_code",result.process.exitCode);
+                if (result.msiExit>=0)
+                    report["installer_native_exit_code"]=result.msiExit;
+                if (result.needsRestart()) {
+                    finishInstallerRestart(paths,prefix,archFor(plan),result);
+                    report["installer_restart"]="completed";
+                } else {
+                    failInstaller(result.process);
+                }
                 report.insert("status","installed");
             }
         } catch (const Error &error) {
@@ -805,16 +842,29 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                 diagnostic=installerLog.fileName();
                 installerLog.close();
             }
-            execution=runInstaller(paths,prefix,arch,file,installer,installerArguments(plan),limits.installerSeconds,
-                                   true,false,diagnostic);
+            auto run=runInstaller(paths,prefix,arch,file,installer,installerArguments(plan),limits.installerSeconds,
+                                  true,false,diagnostic);
+            if (run.msiExit>=0)
+                result["installer_native_exit_code"]=run.msiExit;
+            execution=std::move(run.process);
+            result["exit_code"]=execution.exitCode;
             result["installer_execution"]=execution.timedOut?"timeout":execution.exitCode==0?"exited_zero":"error";
+            if (run.needsRestart()) {
+                trialPhase="installer_restart_failed";
+                result["installer_execution"]="restart_pending";
+                finishInstallerRestart(paths,prefix,arch,run);
+                result["installer_execution"]="restart_completed";
+                trialPhase="installer_failed";
+            }
         }
-        if (execution.exitCode == 0 && db && !custom.isEmpty()) {
+        const bool installCompleted=!execution.timedOut
+            && (execution.exitCode==0 || result["installer_execution"]=="restart_completed");
+        if (installCompleted && db && !custom.isEmpty()) {
             const auto entry = findEntry(prefix,plan,&entries);
             if (!entry.isEmpty())
                 applyDependencies(*db,paths,prefix,plan,custom,"trial",limits.runtimeSeconds,entry);
         }
-        if (execution.exitCode==0 && !expectedWindow.isEmpty()) {
+        if (installCompleted && !expectedWindow.isEmpty()) {
             trialPhase="launch_unavailable";
             const auto entries=portable?QStringList{copied}:entryCandidates(prefix,plan,&before);
             if (entries.isEmpty()) {
@@ -876,9 +926,10 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
             installerLog.remove();
         }
         auto installerEvidence=installerLogEvidence(installerLogData,diagnostics);
-        if (detectsWindow(expectedWindow) && installer=="msi" && execution.exitCode!=0 && !execution.timedOut) {
-            // POSIX reports the low byte of Windows Installer's ERROR_INSTALL_PACKAGE_INVALID.
-            const bool invalidSummary=execution.exitCode==(1620 & 0xff);
+        if (detectsWindow(expectedWindow) && installer=="msi" && !installCompleted && !execution.timedOut) {
+            const auto nativeExit=result["installer_native_exit_code"].toInteger(-1);
+            // Older probes can only supply the POSIX low byte.
+            const bool invalidSummary=nativeExit>=0?nativeExit==1620:execution.exitCode==(1620 & 0xff);
             const bool failedConditions=installerEvidence["msi_failed_action"]=="LaunchConditions";
             if (invalidSummary || failedConditions) {
                 const auto wine=wineTool("wine",prefix);
@@ -935,8 +986,11 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                 result["reason"]="interactive_installer_window";
                 result["failure_stage"]="startup";
             }
+            auto observedRecords=installationRecords(prefix)+strings(result["installed_records"].toArray());
+            observedRecords.removeDuplicates();
+            observedRecords.sort();
             QStringList records;
-            for (const auto &item : installationRecords(prefix))
+            for (const auto &item : observedRecords)
                 if (!beforeRecords.contains(item))
                     records.append(item);
             result["registry_install_records"]=jsonArray(records);
@@ -952,9 +1006,9 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         auto names = dlls.values();
         names.sort();
         result["runtime_dlls"] = jsonArray(names);
-        result["exit_code"] = execution.exitCode;
-        result["status"] = execution.timedOut ? "timeout" : execution.exitCode==0 ? "ok" : "failed";
-        if (!expectedWindow.isEmpty() && (execution.exitCode!=0 || result["installer_error_log"]==true)) {
+        result["exit_code"] = installCompleted?0:execution.exitCode;
+        result["status"] = execution.timedOut ? "timeout" : installCompleted ? "ok" : "failed";
+        if (!expectedWindow.isEmpty() && (!installCompleted || result["installer_error_log"]==true)) {
             const auto failure=installerExecutionFailure(execution.timedOut,execution.exitCode,installerEvidence,diagnostics);
             result["failure_stage"]="installer";
             for (auto it=failure.constBegin();it!=failure.constEnd();++it)
@@ -965,7 +1019,8 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         result["log_tail"] = QString::fromUtf8(error.what());
         if (!expectedWindow.isEmpty()) {
             result["reason"]=trialPhase;
-            result["failure_stage"]=trialPhase=="installer_failed"?"installer":trialPhase=="launch_unavailable"?"startup":trialPhase;
+            result["failure_stage"]=trialPhase=="installer_failed"?"installer":
+                trialPhase=="installer_restart_failed"?"restart":trialPhase=="launch_unavailable"?"startup":trialPhase;
         }
     }
     command(wineTool("wineserver",prefix),{"-k"},15000,env);
@@ -1388,6 +1443,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     };
     QJsonArray customResult;
     QJsonObject dependencyResult;
+    QJsonObject installerState;
     QStringList beforeInstallRecords;
     QMap<QString,QString> beforeInstallRegistry;
     std::unique_ptr<QTemporaryDir> rollback;
@@ -1444,8 +1500,18 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         } else if (options.runInstaller) {
             const auto previous = custom.isEmpty() && !shared && !options.forceInstaller?QMap<QString,QString>{}:snapshot(prefix);
             const auto execution=runInstaller(paths,prefix,arch,path,installer,args,timeout,false,options.autoWizard);
-            failInstaller(execution);
-            if ((!readinessMode.isEmpty() || options.forceInstaller) && startupError(execution.output+execution.error))
+            if (execution.msiExit>=0)
+                installerState["installer_native_exit_code"]=execution.msiExit;
+            if (execution.needsRestart()) {
+                installerState["installer_execution"]="restart_pending";
+                reportStage("formal_restart");
+                finishInstallerRestart(paths,prefix,arch,execution);
+                installerState["installer_execution"]="restart_completed";
+            } else {
+                failInstaller(execution.process);
+            }
+            if ((!readinessMode.isEmpty() || options.forceInstaller)
+                    && startupError(execution.process.output+execution.process.error))
                 throw Error(QStringLiteral("安装器退出后仍检测到错误。请检查 container.log。"));
             entry = findEntry(prefix,plan,custom.isEmpty() && !shared && !options.forceInstaller?nullptr:&previous);
         } else {
@@ -1506,6 +1572,8 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                     if (beforeInstallRegistry.value(hive.key())!=hive.value())
                         changed.append(hive.key());
                 evidence["diff"]=QJsonObject{{"registry_changed",changed}};
+                for (auto status=installerState.constBegin();status!=installerState.constEnd();++status)
+                    evidence.insert(status.key(),status.value());
                 for (const auto &expected : options.verifiedWindow["registry_install_records"].toArray())
                     if (!installed.contains(expected.toString()))
                         throw Error(QStringLiteral("正式安装缺少试装时写入的卸载注册项。"));
@@ -1543,7 +1611,8 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                 db.query("UPDATE containers SET status='error' WHERE id=?",{containerId});
         }
         db.audit("app.install",appid,{{"error",QString::fromUtf8(error.what())},{"stage",stage},
-                                    {"container",prefix},{"sha256",hash},{"recovery_task",options.recoveryTask}},"failed");
+                                    {"container",prefix},{"sha256",hash},{"recovery_task",options.recoveryTask},
+                                    {"installer_state",installerState}},"failed");
         throw;
     }
 

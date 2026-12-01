@@ -30,7 +30,8 @@ QString stageName(const QString &stage)
         {"record",QObject::tr("记录验证指纹")},{"install",QObject::tr("正式安装")},
         {"reuse_installed",QObject::tr("检查已安装程序")},
         {"formal_prefix",QObject::tr("准备正式 Wine 前缀")},{"formal_dependencies",QObject::tr("安装正式依赖")},
-        {"formal_installer",QObject::tr("运行安装程序")},{"formal_entry",QObject::tr("核对程序入口")},
+        {"formal_installer",QObject::tr("运行安装程序")},{"formal_restart",QObject::tr("完成 Wine 前缀重启")},
+        {"formal_entry",QObject::tr("核对程序入口")},
         {"formal_window",QObject::tr("启动并验证登录窗口")},{"formal_shortcut",QObject::tr("创建桌面启动项")}}.value(stage,stage);
 }
 
