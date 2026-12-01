@@ -57,13 +57,16 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
         const auto window=item.toObject();
         if (window["error"]==true)
             return {{"reason","application_error_window"},{"windows",windows}};
+        if (window["setup"]==true) {
+            setup=true;
+            continue;
+        }
         if (window["server"]==true || (window["password"]==true
                 && (window["account"]==true || window["editable"].toInt()>=2)))
             loginWindow=window;
         loginHint|=window["login_hint"]==true || window["password"]==true;
         blank|=window["blank"]==true;
-        setup|=window["setup"]==true;
-        if (window["blank"]!=true && window["loading"]!=true && window["setup"]!=true)
+        if (window["blank"]!=true && window["loading"]!=true)
             mainWindow=window;
     }
     if (!loginWindow.isEmpty())

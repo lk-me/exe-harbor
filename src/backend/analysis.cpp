@@ -116,6 +116,15 @@ struct Section {
     quint64 address, size, offset, rawSize;
 };
 
+bool sevenZipInstaller(const Image &image)
+{
+    if (!image.header())
+        return false;
+    const auto stub=image.slice(0,std::min<quint64>(image.size(),256*1024)).toLower();
+    return stub.contains("7-zip.7-zip.7zipinstall")
+        && (stub.contains("7zfm.exe") || stub.contains(QByteArrayLiteral("7\0z\0f\0m\0.\0e\0x\0e\0")));
+}
+
 QString featureStrings(const Image &image)
 {
     const auto raw = image.slice(0, std::min<quint64>(image.size(), 4 * 1024 * 1024));
@@ -302,7 +311,7 @@ void enrich(const Paths &paths, const QString &path, Analysis &result, bool useM
 
 QString silentArguments(const QString &installer)
 {
-    return QHash<QString,QString>{{"nsis","/S"},{"inno","/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-"},
+    return QHash<QString,QString>{{"nsis","/S"},{"7zip","/S"},{"inno","/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-"},
         {"installshield","/s /v\"/qn\""},{"msi","/qn /norestart"},{"wix","/quiet"},{"squirrel","--silent"}}
         .value(installer);
 }
@@ -357,6 +366,11 @@ void addHint(QJsonObject &plan, const QString &name, const QString &reason, cons
     plan.insert("needs_manual", true);
 }
 
+bool isSevenZipInstaller(const QString &path)
+{
+    return sevenZipInstaller(Image(path));
+}
+
 Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool useModel)
 {
     const QString path = absolutePath(source);
@@ -389,7 +403,8 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
     QJsonObject binary;
     bool importsComplete = false;
     const auto blob=pe ? featureStrings(image) : QString{};
-    QString installer = archive.isEmpty() ? installerType(suffix,blob) : archive;
+    QString installer = pe && sevenZipInstaller(image) ? QStringLiteral("7zip")
+                      : archive.isEmpty() ? installerType(suffix,blob) : archive;
     if (pe) {
         const auto option = nt + 24;
         const auto optionSize = image.number<quint16>(nt + 20);

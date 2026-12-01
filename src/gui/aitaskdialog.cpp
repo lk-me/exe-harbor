@@ -340,7 +340,8 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
         else
             stopWithMessage(tr("AI 安装任务已取消。"));
     } else if (type=="error") {
-        stopWithMessage(tr("%1失败\n%2\n任务编号 %3").arg(stageName(stage),payload["message"].toString(),taskId));
+        const auto title=stage=="diagnose_trial"?tr("试装未通过验收"):tr("%1失败").arg(stageName(stage));
+        stopWithMessage(tr("%1\n%2\n任务编号 %3").arg(title,payload["message"].toString(),taskId));
     }
 }
 

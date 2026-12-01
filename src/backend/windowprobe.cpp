@@ -19,6 +19,7 @@ struct Controls {
     bool server = false;
     bool login = false;
     bool accessible = false;
+    bool installButton = false;
     HWND previousLabel = nullptr;
     unsigned edits = 0;
 };
@@ -62,6 +63,8 @@ std::wstring labelText(HWND window)
     return result;
 }
 
+std::wstring buttonLabel(std::wstring label);
+
 BOOL CALLBACK nativeControl(HWND window, LPARAM argument)
 {
     auto &controls=*reinterpret_cast<Controls *>(argument);
@@ -73,7 +76,9 @@ BOOL CALLBACK nativeControl(HWND window, LPARAM argument)
         controls.previousLabel=window;
         controls.login |= loginLabel(labelText(window));
     } else if (!_wcsicmp(name,L"Button")) {
-        controls.login |= loginLabel(labelText(window));
+        const auto label=buttonLabel(labelText(window));
+        controls.login |= loginLabel(label);
+        controls.installButton |= label==L"install" || label==L"安装";
         controls.previousLabel=nullptr;
     } else if (!_wcsicmp(name,L"Edit") || contains(name,{L"richedit"})) {
         const auto style=GetWindowLongPtrW(window,GWL_STYLE);
@@ -270,7 +275,8 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
     const bool error=!_wcsicmp(title.c_str(),L"Error") || contains(title,{L"fatal error",L"application error",L"错误",L"安装失败"});
     const bool blank=!controls.edits && whiteClient(window);
     const bool loading=contains(title,{L"splash",L"loading",L"正在启动",L"加载中"});
-    const bool setup=contains(title,{L"installation wizard",L"setup wizard",L"install wizard",L"安装向导"});
+    const bool setup=contains(title,{L"installation wizard",L"setup wizard",L"install wizard",L"安装向导"})
+        || (controls.installButton && contains(L' '+title,{L" setup",L" installer",L"安装程序"}));
     if (search.windows++)
         std::putchar(',');
     std::printf("{\"title\":");

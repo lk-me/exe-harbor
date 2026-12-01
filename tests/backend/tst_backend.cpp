@@ -181,6 +181,40 @@ private slots:
         QCOMPARE(value(backend.prepare(second),"hit"),QString("key_hash"));
     }
 
+    void sevenZipInstallerReplacesOldPortablePlan()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto paths=Paths::under(temp.filePath("state"));
+        const auto installer=temp.filePath("renamed.exe");
+        const auto portable=temp.filePath("portable.exe");
+        writeFile(installer,minimalPe(1,0x8664)+"7-Zip.7-Zip.7zipInstall\n7zFM.exe");
+        writeFile(portable,minimalPe(2,0x8664)+"7-Zip File Manager\n7zFM.exe");
+        QVERIFY(isSevenZipInstaller(installer));
+        QVERIFY(!isSevenZipInstaller(portable));
+        QCOMPARE(analyze(paths,portable,false).plan["kind"].toString(),QStringLiteral("executable"));
+
+        saveProvider(paths,{{"provider","offline"},{"url",QString{}}});
+        Lifecycle backend(paths);
+        const auto first=backend.prepare(installer);
+        auto old=first["plan"].toObject();
+        QCOMPARE(old["installer"].toString(),QStringLiteral("7zip"));
+        QCOMPARE(installerArguments(old),QStringList{"/S"});
+        old["installer"]="none";
+        old["kind"]="executable";
+        old["silent_args"]=QString{};
+        Database db(paths.database(),":/exeharbor/manager.sql");
+        db.query("UPDATE plans SET plan_json=? WHERE id=?",{compact(old),first["plan_id"].toInteger()});
+
+        PrepareOptions lookup;
+        lookup.cacheOnly=true;
+        QCOMPARE(backend.prepare(installer,lookup)["hit"].toString(),QStringLiteral("miss"));
+        const auto refreshed=backend.prepare(installer);
+        QCOMPARE(refreshed["plan"].toObject()["kind"].toString(),QStringLiteral("installer"));
+        QVERIFY(refreshed["plan_id"]!=first["plan_id"]);
+        QCOMPARE(backend.prepare(installer,lookup)["hit"].toString(),QStringLiteral("sha256"));
+    }
+
     void fingerprintReusesOnlyDependenciesForDifferentBinaries()
     {
         QTemporaryDir temp;

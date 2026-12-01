@@ -242,9 +242,10 @@ QMap<QString, QString> registry(const QString &prefix)
     return result;
 }
 
-QString findEntry(const QString &prefix, const QString &name, const QMap<QString,QString> *previous = nullptr)
+QString findEntry(const QString &prefix, const QJsonObject &plan, const QMap<QString,QString> *previous = nullptr)
 {
-    const auto target = name.toLower();
+    const auto target = value(plan,"name").toLower();
+    const bool sevenZip = plan["installer"] == "7zip";
     const QStringList excluded{"unins","uninstall","setup.exe","install.exe","update.exe",
                                "vc_redist","msiexec","helper.exe"};
     int highest = -1;
@@ -255,6 +256,7 @@ QString findEntry(const QString &prefix, const QString &name, const QMap<QString
         const auto base = QFileInfo(relative).fileName();
         if (relative.startsWith("drive_c/windows/") || relative.count('/') > 7
                 || !base.endsWith(".exe") || base.startsWith("wine") || base == "explorer.exe"
+                || (sevenZip && base != "7zfm.exe")
                 || (previous && previous->value(file.key()) == file.value()))
             continue;
         if (std::any_of(excluded.begin(), excluded.end(), [&](const auto &text) { return base.contains(text); }))
@@ -376,7 +378,7 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
         if (startupError(startup))
             readiness["reason"]="launch_error_log";
         else if (!observed && title==DetectLogin && readiness["mode"]=="main")
-            readiness["reason"]="login_controls_unverified";
+            readiness["reason"]="login_required_main_window";
         if (readiness["window_observed"]!=true)
             readiness["launch_log_tail"]=QString::fromUtf8(startup).trimmed().right(1200);
         return readiness;
@@ -706,13 +708,13 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
             execution=runInstaller(paths,prefix,arch,file,installer,installerArguments(plan),timeout,true);
         }
         if (execution.exitCode == 0 && db && !custom.isEmpty()) {
-            const auto entry = findEntry(prefix,value(plan,"name"),&entries);
+            const auto entry = findEntry(prefix,plan,&entries);
             if (!entry.isEmpty())
                 applyDependencies(*db,paths,prefix,plan,custom,"trial",timeout,entry);
         }
         if (execution.exitCode==0 && !expectedWindow.isEmpty()) {
             trialPhase="launch_unavailable";
-            const auto entry=portable?copied:findEntry(prefix,value(plan,"name"),&before);
+            const auto entry=portable?copied:findEntry(prefix,plan,&before);
             if (entry.isEmpty()) {
                 result["reason"]="no_program_entry";
             } else {
@@ -831,10 +833,18 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
     const auto id = identifier(binary);
     const auto version = windowsVersion(value(binary,"arch"));
     const auto remoteSource = "remote:" + digest(url.toUtf8());
+    std::optional<bool> sevenZip;
+    const auto outdated = [&](const QJsonObject &plan) {
+        if (plan["installer"] != "none" && plan["installer"] != "7z-sfx")
+            return false;
+        if (!sevenZip.has_value())
+            sevenZip=isSevenZipInstaller(path);
+        return *sevenZip;
+    };
     if (options.reviewedPlan > 0) {
         const auto stored = db.one("SELECT * FROM plans WHERE id=? AND binary_id=? AND windows_version=?",
                                   {options.reviewedPlan,id,version});
-        if (stored.isEmpty())
+        if (stored.isEmpty() || outdated(cachedPlan(stored,path)))
             throw Error(QStringLiteral("已确认的安装计划不再可用，请重新打开向导。"));
         return prepared(cachedPlan(stored,path),"sha256",options.reviewedPlan);
     }
@@ -842,7 +852,7 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
         if (!options.modelOperated && mode == "remote" && (options.offerRemote || approved)) {
             const auto stored = db.one("SELECT * FROM plans WHERE binary_id=? AND windows_version=? AND source=? "
                                        "ORDER BY id DESC LIMIT 1",{id,version,remoteSource});
-            if (!stored.isEmpty())
+            if (!stored.isEmpty() && !outdated(cachedPlan(stored,path)))
                 return prepared(cachedPlan(stored,path),"sha256",identifier(stored));
         }
         const auto stored = db.all("SELECT * FROM plans WHERE binary_id=? AND windows_version=? "
@@ -852,6 +862,7 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
             const auto plan = cachedPlan(row,path);
             if (plan["sha256"] == hash && plan["schema_version"].toInt() == 1
                 && (row["source"] != "signature" || plan["dependency_reuse"].isObject())
+                && !outdated(plan)
                 && !(plan["installer"]=="pyinstaller" && plan["kind"]=="archive"))
                 return prepared(plan,"sha256",identifier(row));
         }
@@ -1192,7 +1203,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             failInstaller(execution);
             if ((!readinessMode.isEmpty() || options.forceInstaller) && startupError(execution.output+execution.error))
                 throw Error(QStringLiteral("安装器退出后仍检测到错误。请检查 container.log。"));
-            entry = findEntry(prefix,value(plan,"name"),custom.isEmpty() && !shared && !options.forceInstaller?nullptr:&previous);
+            entry = findEntry(prefix,plan,custom.isEmpty() && !shared && !options.forceInstaller?nullptr:&previous);
         } else {
             return outcome("prepared",plan,plan,prefix,false,notes,trial,dependencyResult);
         }
