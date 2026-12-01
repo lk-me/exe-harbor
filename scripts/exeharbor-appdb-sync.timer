@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodically update the ExeHarbor AppDB catalog
+
+[Timer]
+OnBootSec=2min
+OnCalendar=*:0/20
+Persistent=true
+
+[Install]
+WantedBy=timers.target

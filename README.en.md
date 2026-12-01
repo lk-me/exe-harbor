@@ -106,7 +106,7 @@ For interactive installs, the Qt wizard can click recognized Next, Install, and 
 On Debian 13, install the build tools and compile the application with CMake. Select a file in ExeHarbor or pass its path directly.
 
 ```bash
-sudo apt install build-essential cmake qt6-base-dev libqt6sql6-sqlite zlib1g-dev g++-mingw-w64-i686-posix g++-mingw-w64-x86-64-posix
+sudo apt install build-essential cmake qt6-base-dev libqt6sql6-sqlite zlib1g-dev libxml2-dev g++-mingw-w64-i686-posix g++-mingw-w64-x86-64-posix
 cmake -S . -B build
 cmake --build build
 ./build/exeharbor

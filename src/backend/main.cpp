@@ -1,5 +1,6 @@
 #include "analysis.h"
 #include "appdb.h"
+#include "appdbsync.h"
 #include "aiprofile.h"
 #include "lifecycle.h"
 #include "remote.h"
@@ -123,7 +124,8 @@ void setupParser(QCommandLineParser &parser)
     parser.addVersionOption();
     parser.addPositionalArgument("command", "analyze, prepare, inspect-dependencies, install, list, run, uninstall, processes, terminate, stop, "
         "open, key, mime, gui, audit, export-logs, setup-analysis, doctor, analysis-provider, serve-analysis, "
-        "remote-artifact, publish-fingerprint, ai-profile, wine-runtime, task-stream, export-task, export-data, import-data, import-appdb, repair-shortcuts");
+        "remote-artifact, publish-fingerprint, ai-profile, wine-runtime, task-stream, export-task, export-data, import-data, "
+        "import-appdb, appdb-sync, appdb-status, repair-shortcuts");
     parser.addPositionalArgument("arguments",QStringLiteral("命令的文件、应用 ID 或其他位置参数。"),"[arguments...]");
     const QStringList switches{"json","no-rea","offer-remote","no-deps","local-dependencies-stdin",
         "no-run-installer","interactive","force-installer","auto-wizard","require-login","preinstall","no-launch","status","exact","purge","all",
@@ -137,6 +139,7 @@ void setupParser(QCommandLineParser &parser)
         parser.addOption(QCommandLineOption(name,name,QStringLiteral("值")));
     parser.addOption(QCommandLineOption("port",QStringLiteral("回环服务端口"),"port","8765"));
     parser.addOption(QCommandLineOption("timeout",QStringLiteral("安装超时（秒）"),"seconds","1800"));
+    parser.addOption(QCommandLineOption("max-requests",QStringLiteral("每轮 AppDB 采集请求上限"),"count","30"));
 }
 
 int dispatch(const QCommandLineParser &parser)
@@ -197,6 +200,11 @@ int dispatch(const QCommandLineParser &parser)
     if (operation=="import-appdb") {
         require(1);
         print(importAppDb(paths,absolutePath(target)),true);
+        return 0;
+    }
+    if (operation=="appdb-sync" || operation=="appdb-status") {
+        require(0);
+        print(operation=="appdb-sync"?syncAppDb(paths,number(parser,"max-requests",1,60)):appDbSyncStatus(paths),true);
         return 0;
     }
 

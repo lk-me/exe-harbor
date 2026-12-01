@@ -105,7 +105,7 @@ cmake --build build
 在 Debian 13 上安装构建依赖并用 CMake 构建。启动管理器后可选择安装文件，也可以直接传入路径。
 
 ```bash
-sudo apt install build-essential cmake qt6-base-dev libqt6sql6-sqlite zlib1g-dev g++-mingw-w64-i686-posix g++-mingw-w64-x86-64-posix
+sudo apt install build-essential cmake qt6-base-dev libqt6sql6-sqlite zlib1g-dev libxml2-dev g++-mingw-w64-i686-posix g++-mingw-w64-x86-64-posix
 cmake -S . -B build
 cmake --build build
 ./build/exeharbor

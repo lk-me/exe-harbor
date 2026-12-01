@@ -1,0 +1,10 @@
+[Unit]
+Description=ExeHarbor WineHQ AppDB catalog sync and progress report
+
+[Service]
+Type=oneshot
+ExecSearchPath=%h/.local/bin:/usr/local/bin:/usr/bin
+ExecStart=exe-manager appdb-sync --max-requests 30
+TimeoutStartSec=12min
+UMask=0077
+SyslogIdentifier=exeharbor-appdb-sync

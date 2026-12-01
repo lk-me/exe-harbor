@@ -39,6 +39,31 @@ CREATE TABLE IF NOT EXISTS compatibility_hints (
 );
 CREATE INDEX IF NOT EXISTS idx_compatibility_hints_match ON compatibility_hints(sha256,arch,wine_version);
 
+CREATE TABLE IF NOT EXISTS appdb_sync_queue (
+  kind TEXT NOT NULL CHECK(kind IN ('list','application','version','report')),
+  object_id INTEGER NOT NULL,
+  version_id INTEGER NOT NULL DEFAULT 0,
+  product TEXT NOT NULL DEFAULT '',
+  product_version TEXT NOT NULL DEFAULT '',
+  expected_reports INTEGER NOT NULL DEFAULT -1,
+  observed_reports INTEGER NOT NULL DEFAULT -1,
+  done INTEGER NOT NULL DEFAULT 0,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_at REAL NOT NULL DEFAULT 0,
+  last_error TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY(kind,object_id,version_id)
+);
+CREATE INDEX IF NOT EXISTS idx_appdb_sync_pending ON appdb_sync_queue(done,next_at);
+CREATE TABLE IF NOT EXISTS appdb_sync_state (
+  id INTEGER PRIMARY KEY CHECK(id=1),
+  started_at REAL NOT NULL,
+  completed_at REAL NOT NULL DEFAULT 0,
+  not_before REAL NOT NULL DEFAULT 0,
+  source_pages INTEGER NOT NULL DEFAULT 0,
+  last_run REAL NOT NULL DEFAULT 0,
+  last_run_json TEXT NOT NULL DEFAULT '{}'
+);
+
 CREATE TABLE IF NOT EXISTS analyses (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   binary_id INTEGER NOT NULL REFERENCES binaries(id) ON DELETE CASCADE,

@@ -1,4 +1,5 @@
 qt_add_resources(backend_resources backend.qrc)
+find_package(LibXml2 REQUIRED)
 
 find_program(MINGW_CXX_X86 i686-w64-mingw32-g++)
 find_program(MINGW_CXX_X64 x86_64-w64-mingw32-g++)
@@ -24,6 +25,8 @@ add_library(exeharbor_backend STATIC
     common.h
     appdb.cpp
     appdb.h
+    appdbsync.cpp
+    appdbsync.h
     analysis.cpp
     analysis.h
     network.cpp
@@ -48,7 +51,7 @@ add_dependencies(exeharbor_backend exeharbor_window_probes)
 target_compile_features(exeharbor_backend PUBLIC cxx_std_17)
 target_include_directories(exeharbor_backend PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(exeharbor_backend PUBLIC EXEHARBOR_VERSION="${PROJECT_VERSION}")
-target_link_libraries(exeharbor_backend PUBLIC Qt6::Core Qt6::Network Qt6::Sql PRIVATE ZLIB::ZLIB)
+target_link_libraries(exeharbor_backend PUBLIC Qt6::Core Qt6::Network Qt6::Sql PRIVATE ZLIB::ZLIB LibXml2::LibXml2)
 
 add_executable(exe-manager main.cpp)
 target_link_libraries(exe-manager PRIVATE exeharbor_backend)
@@ -57,3 +60,7 @@ set_target_properties(exe-manager PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT
 install(TARGETS exe-manager RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 # Preserve the existing CLI path used by generated shortcuts and service units.
 install(TARGETS exe-manager RUNTIME DESTINATION "${CMAKE_INSTALL_LIBEXECDIR}/exeharbor/scripts")
+install(FILES
+    "${PROJECT_SOURCE_DIR}/scripts/exeharbor-appdb-sync.service"
+    "${PROJECT_SOURCE_DIR}/scripts/exeharbor-appdb-sync.timer"
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/systemd/user")

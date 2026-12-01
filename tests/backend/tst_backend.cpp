@@ -1,6 +1,7 @@
 #include "analysis.h"
 #include "aiprofile.h"
 #include "appdb.h"
+#include "appdbsync.h"
 #include "lifecycle.h"
 #include "remote.h"
 #include "readiness.h"
@@ -11,6 +12,7 @@
 #include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QUrlQuery>
 #include <QtEndian>
 
 using namespace ExeHarbor;
@@ -100,6 +102,85 @@ private slots:
         garbage["source_url"]=url;
         writeReports({garbage});
         QCOMPARE(importAppDb(paths,file)["total"].toInt(),0);
+    }
+
+    void appDbCatalogResumesAndPreservesInstallerBindings()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto paths=Paths::under(directory.path());
+        const auto source=QStringLiteral("https://appdb.winehq.org/objectManager.php?sClass=version&iId=11&iTestingId=100");
+        const auto file=directory.filePath("bound-report.json");
+        const QString hash(64,'a');
+        writeFile(file,compact(QJsonObject{{"format","exeharbor-winehq-appdb"},{"schema_version",1},
+            {"reports",QJsonArray{QJsonObject{{"source_url",source},{"product","App"},{"rating","gold"},{"sha256",hash},
+             {"arch","x86"},{"wine_version","wine-11.16"},{"win_version","win10"},{"notes","locally reviewed"},
+             {"runtime_verbs",QJsonArray{"d3dcompiler_43"}}}}}}).toUtf8());
+        QCOMPARE(importAppDb(paths,file)["total"].toInt(),1);
+
+        const QByteArray prefix="<html><head><title>WineHQ - test</title></head><body>";
+        const QByteArray suffix="</body></html>";
+        QStringList calls;
+        const AppDbFetcher fetch=[&](const QUrl &url) {
+            const QUrlQuery query(url);
+            const auto app=query.queryItemValue("iId");
+            const auto test=query.queryItemValue("iTestingId");
+            const auto page=query.queryItemValue("iPage");
+            QByteArray content;
+            if (page=="1") {
+                calls.append("list");
+                content=R"(<div class="text-center">Page <b>1</b> of <b>1</b></div>
+                    <table class="whq-table-full"><tr><td><a href="?sClass=application&amp;iId=10">App</a></td></tr></table>)";
+            } else if (app=="10") {
+                calls.append("application");
+                content=R"(<table class="whq-table-full"><thead><tr><td>Version</td><td>Test results</td></tr></thead>
+                    <tr><td><a href="?sClass=version&amp;iId=11">1.0</a></td><td>3</td></tr></table>)";
+            } else {
+                calls.append(test.isEmpty()?"version/"+query.queryItemValue("bShowAll"):"report");
+                content=R"(<div id="collapse-tests"><div><p><b>Workarounds</b></p>
+                    <p>Install d3dcompiler_43 and select Windows 10.</p><p><b>What was not tested</b></p></div></div>
+                    <table class="whq-table"><thead><tr><td></td><td>Operating system</td><td>Test date</td>
+                    <td>Wine version</td><td>Installs?</td><td>Runs?</td><td>Used<br>Workaround?</td><td>Rating</td>
+                    <td>Submitter</td><td></td></tr></thead>
+                    <tr data-donav="?sClass=version&amp;iId=11&amp;iTestingId=100"><td>Current</td><td>Debian</td>
+                    <td>Jul 14 2026</td><td>11.5-staging</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Bronze</td></tr>
+                    <tr data-donav="?sClass=version&amp;iId=11&amp;iTestingId=101"><td>Show</td><td>Debian</td>
+                    <td>Jul 15 2026</td><td>11.5</td><td>No</td><td>No</td><td>No</td><td>Garbage</td></tr>
+                    </table>)";
+            }
+            return HttpReply{200,prefix+content+suffix,{{"content-type","text/html"}}};
+        };
+        const auto first=syncAppDb(paths,2,fetch);
+        QCOMPARE(first["last_round"].toObject()["processed"].toInt(),2);
+        QCOMPARE(first["queue"].toObject()["version"].toObject()["completed"].toInt(),0);
+        const auto second=syncAppDb(paths,4,fetch);
+        QCOMPARE(calls,QStringList({"list","application","version/true","report"}));
+        QVERIFY(second["completed_at"].toDouble()>0);
+        QCOMPARE(second["reports"].toInt(),1);
+        QCOMPARE(second["verified_bindings"].toInt(),1);
+        const auto coverage=second["report_coverage"].toObject();
+        QCOMPARE(coverage["declared"].toInt(),3);
+        QCOMPARE(coverage["read"].toInt(),2);
+        QCOMPARE(coverage["version_gaps"].toInt(),1);
+        QCOMPARE(second["last_round"].toObject()["filtered"].toInt(),1);
+        Database db(paths.database(),":/exeharbor/manager.sql");
+        const auto report=db.one("SELECT * FROM compatibility_hints WHERE source_url=?",{source});
+        QCOMPARE(report["sha256"].toString(),hash);
+        QCOMPARE(report["wine_version"].toString(),QStringLiteral("wine-11.16"));
+        QCOMPARE(report["rating"].toString(),QStringLiteral("bronze"));
+        QCOMPARE(report["notes"].toString(),QStringLiteral("locally reviewed"));
+        const auto facts=parseJson(report["metadata_json"].toString().toUtf8()).toObject();
+        QCOMPARE(facts["windows_candidate"].toString(),QStringLiteral("win10"));
+        QCOMPARE(facts["runtime_candidates"].toArray(),QJsonArray{"d3dcompiler_43"});
+        QCOMPARE(db.one("SELECT count(*) AS total FROM verified_installations")["total"].toInt(),0);
+        QCOMPARE(syncAppDb(paths,2,fetch)["last_round"].toObject()["requests"].toInt(),0);
+
+        const auto restrictedPaths=Paths::under(directory.filePath("restricted"));
+        const AppDbFetcher throttled=[](const QUrl &) { return HttpReply{429,{},{{"retry-after","3600"}}}; };
+        const auto blocked=syncAppDb(restrictedPaths,8,throttled);
+        QCOMPARE(blocked["last_round"].toObject()["requests"].toInt(),1);
+        QVERIFY(blocked["not_before"].toDouble()>now()+3500);
+        QCOMPARE(syncAppDb(restrictedPaths,8,throttled)["last_round"].toObject()["requests"].toInt(),0);
     }
 
     void startupVerificationDetectsErrorsAndRealUninstallRecords()
