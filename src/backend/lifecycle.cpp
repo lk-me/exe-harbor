@@ -458,7 +458,7 @@ QJsonObject observeConsole(const QString &entry,const QProcessEnvironment &env)
     for (const auto &arg : {QStringLiteral("--version"),QStringLiteral("--help")}) {
         const auto result=command(wineTool("wine",prefix),{windowsEntry(prefix,entry),arg},4000,env,
                                   QFileInfo(entry).absolutePath());
-        const auto output=result.output.left(8192)+'\n'+result.error.left(8192);
+        const auto output=result.output.left(32*1024)+'\n'+result.error.left(8192);
         const auto type=consoleProbeOutput(arg,output);
         if (result.exitCode==0 && !type.isEmpty() && !startupError(output))
             return {{"mode","console"},{"console_probe",QJsonObject{{"argument",arg},{"evidence",type},{"exit_code",0}}}};
@@ -884,8 +884,11 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         result["runtime_dlls"] = jsonArray(names);
         result["exit_code"] = execution.exitCode;
         result["status"] = execution.timedOut ? "timeout" : execution.exitCode==0 ? "ok" : "failed";
-        if (!expectedWindow.isEmpty() && execution.exitCode!=0)
-            result["reason"]=execution.timedOut?"installer_timeout":"installer_failed";
+        if (!expectedWindow.isEmpty() && execution.exitCode!=0) {
+            const bool unresolved=result["installer_log_evidence"].toObject()["network_name_unresolved"]==true;
+            result["reason"]=execution.timedOut?"installer_timeout":
+                unresolved?"installer_network_unresolved":"installer_failed";
+        }
         result["log_tail"] = execution.detail();
     } catch (const Error &error) {
         result["log_tail"] = QString::fromUtf8(error.what());

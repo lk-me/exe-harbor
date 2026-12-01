@@ -100,6 +100,8 @@ private slots:
                                                "i399: Apply complete, result: 0x80070057\n"
                                                "i500: Shutting down, exit code: 0x80070057");
         QCOMPARE(bundle, (QJsonObject{{"error_codes",QJsonArray{"0x80070057"}}}));
+        const auto unresolved=installerLogEvidence("e000: Error 0x80072EE7: intentional DNS failure");
+        QCOMPARE(unresolved.value("network_name_unresolved"),QJsonValue(true));
         QStringEncoder encode(QStringConverter::Utf16LE, QStringConverter::Flag::WriteBom);
         const auto msi=installerLogEvidence(encode(QStringLiteral("Action ended. Return value 3.\n"
             "Error 1722. Private installer text\nMainEngineThread is returning 1603")));
@@ -123,6 +125,9 @@ private slots:
         QCOMPARE(consoleProbeOutput("--help","Usage: sample <file>\n"),QStringLiteral("help"));
         QCOMPARE(consoleProbeOutput("--version","sample 3.0.11\n"),QStringLiteral("version"));
         QCOMPARE(consoleProbeOutput("--help","\x1b[32m[1] Check\x1b[0m\n[2] Exit\nChoose >> "),
+            QStringLiteral("menu"));
+        const auto colors=QByteArray("\x1b[38;2;100;150;200m*").repeated(480);
+        QCOMPARE(consoleProbeOutput("--help", colors+"\n[1] List\n[2] Exit\nChoose >> "),
             QStringLiteral("menu"));
         QVERIFY(consoleProbeOutput("--help","[2] Exit\nChoose >> ").isEmpty());
         QVERIFY(consoleProbeOutput("--version","error: provider returned version 3.0\n").isEmpty());

@@ -46,9 +46,10 @@ bool consoleProof(const QJsonObject &proof)
 
 QString consoleProbeOutput(const QString &argument,const QByteArray &output)
 {
-    auto text=QString::fromUtf8(output.left(8192));
+    auto text=QString::fromUtf8(output.left(32*1024));
     static const QRegularExpression escapes(QStringLiteral("\\x1b\\[[0-?]*[ -/]*[@-~]"));
     text.remove(escapes);
+    text.truncate(qMin<qsizetype>(text.size(),8192));
     static const QRegularExpression usage(R"((?:^|\n)\s*(?:usage|options|用法|选项)\s*[:：])",
                                           QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression version(R"((?:^|\n)\s*(?:[^\n:]{1,70}\s+)?v?\d+\.\d+(?:[.\-]\w+)*\s*(?:\r?\n|$))",
@@ -149,6 +150,8 @@ QJsonObject installerLogEvidence(const QByteArray &log)
     }
     if (!codes.isEmpty())
         evidence["error_codes"]=codes;
+    if (codes.contains("0x80072ee7"))
+        evidence["network_name_unresolved"]=true;
     if (text.contains("Return value 3.",Qt::CaseInsensitive))
         evidence["msi_action_failed"]=true;
     return evidence;
