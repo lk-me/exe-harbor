@@ -286,9 +286,7 @@ QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const 
     for (auto file = files.cbegin(); file != files.cend(); ++file) {
         const auto relative = file.key().toLower();
         const auto base = QFileInfo(relative).fileName();
-        if (relative.startsWith("drive_c/windows/") || relative.contains("/appdata/local/temp/")
-                || relative.contains("/appdata/roaming/microsoft/installer/")
-                || relative.startsWith("drive_c/programdata/package cache/")
+        if (relative.startsWith("drive_c/windows/") || installerCachePath(relative)
                 || !base.endsWith(".exe") || base.startsWith("wine") || base == "explorer.exe" || base=="helper.exe"
                 || (sevenZip && base != "7zfm.exe")
                 || (previous && previous->value(file.key()) == file.value()))
@@ -1562,7 +1560,7 @@ QJsonObject Lifecycle::installedProof(const QString &appid,bool requireLogin)
             || (proof["mode"]!="login" && (requireLogin || (proof["mode"]!="main" && !consoleProof(proof)))))
         return {};
     const auto path=value(record,"entry");
-    if (!QFileInfo(path).isFile())
+    if (!QFileInfo(path).isFile() || installerCachePath(QDir(value(record,"path")).relativeFilePath(path)))
         return {};
     const auto hash=sha256(path);
     if (detail.contains("entry_sha256"))
@@ -1582,7 +1580,7 @@ QJsonObject Lifecycle::verifyLaunch(const QString &appid,bool requireLogin)
     const FileLock lock(applicationLockPath(paths,value(container,"appid")),false);
     const auto prefix=validatedPrefix(paths,container);
     const auto entry=drivePath(prefix,value(app,"entry"));
-    if (!QFileInfo(entry).isFile())
+    if (!QFileInfo(entry).isFile() || installerCachePath(QDir(prefix).relativeFilePath(entry)))
         throw Error(QStringLiteral("程序入口已丢失或无效。"));
     const auto previous=db.one("SELECT detail_json FROM audit WHERE action='app.window' AND target=? ORDER BY id DESC LIMIT 1",
                               {appid});

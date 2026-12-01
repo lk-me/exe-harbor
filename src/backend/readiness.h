@@ -12,6 +12,7 @@ QString windowProbePath(const QString &arch);
 QString windowsEntry(const QString &prefix, const QString &entry);
 QJsonObject inspectReadiness(const QString &entry, const QString &arch, const QProcessEnvironment &environment);
 bool informationWindow(const QJsonObject &window);
+bool installerCachePath(const QString &relative);
 bool consoleProof(const QJsonObject &proof);
 QString consoleProbeOutput(const QString &argument,const QByteArray &output);
 QJsonObject installerLogEvidence(const QByteArray &log);

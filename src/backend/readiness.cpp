@@ -35,6 +35,15 @@ bool informationWindow(const QJsonObject &window)
     return window["editable"].toInt()==0 && titles.contains(value(window,"title").trimmed().toCaseFolded());
 }
 
+bool installerCachePath(const QString &relative)
+{
+    auto path=relative.toCaseFolded();
+    path.replace('\\','/');
+    return path.startsWith("drive_c/programdata/package cache/")
+        || path.startsWith("drive_c/windows/installer/")
+        || path.contains("/appdata/local/temp/") || path.contains("/appdata/roaming/microsoft/installer/");
+}
+
 bool consoleProof(const QJsonObject &proof)
 {
     const auto probe=proof["console_probe"].toObject();

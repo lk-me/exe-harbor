@@ -95,6 +95,9 @@ private slots:
 
     void installerDiagnosticsRetainCodesAndRejectGenericMessages()
     {
+        QVERIFY(installerCachePath(QStringLiteral("drive_c\\ProgramData\\Package Cache\\app.exe")));
+        QVERIFY(installerCachePath("drive_c/users/service/AppData/Roaming/Microsoft/Installer/program.exe"));
+        QVERIFY(!installerCachePath("drive_c/users/service/AppData/Local/Tools/overwatch-helper.exe"));
         QVERIFY(informationWindow({{"title"," Information "},{"editable",0}}));
         QVERIFY(!informationWindow({{"title","Information"},{"editable",2}}));
         QVERIFY(!informationWindow({{"title","Document Manager"},{"editable",0}}));

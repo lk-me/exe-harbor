@@ -99,6 +99,8 @@ QString trialFailure(const QJsonObject &report)
 {
     if (!report["risk_flags"].toArray().isEmpty())
         return QStringLiteral("risk_review");
+    if (installerCachePath(value(report,"verified_entry")))
+        return QStringLiteral("installer_cache_entry");
     if (report["installer_error_log"]==true)
         return QStringLiteral("installer_error_log");
     if (report["mode"]=="main" && informationWindow(report["window"].toObject()))
@@ -114,6 +116,7 @@ QString trialFailureMessage(const QString &reason)
 {
     return QHash<QString,QString>{
         {"no_program_entry",QStringLiteral("安装器退出成功，但没有找到可启动的程序。请核对安装包是否包含完整应用。")},
+        {"installer_cache_entry",QStringLiteral("记录中的入口指向安装器缓存，需重新验收实际应用。")},
         {"window_title_mismatch",QStringLiteral("找到了程序窗口，但标题与目标不一致。请核对实际的登录窗口标题。")},
         {"missing_runtime",QStringLiteral("Wine 报告缺少 DLL。请按诊断中列出的名称核对或补充受支持的运行库。")},
         {"wine_unimplemented_api",QStringLiteral("当前 Wine 运行时缺少程序调用的 Windows 接口。")},
