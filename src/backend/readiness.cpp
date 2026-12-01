@@ -49,7 +49,7 @@ bool consoleProof(const QJsonObject &proof)
     const auto probe=proof["console_probe"].toObject();
     const auto argument=value(probe,"argument");
     return proof["mode"]=="console" && probe["exit_code"]==0
-        && ((argument=="--help" && (probe["evidence"]=="help" || probe["evidence"]=="menu"))
+        && (((argument=="--help" || argument=="/?") && (probe["evidence"]=="help" || probe["evidence"]=="menu"))
             || (argument=="--version" && probe["evidence"]=="version"));
 }
 
@@ -58,19 +58,25 @@ QString consoleProbeOutput(const QString &argument,const QByteArray &output)
     auto text=QString::fromUtf8(output.left(32*1024));
     static const QRegularExpression escapes(QStringLiteral("\\x1b\\[[0-?]*[ -/]*[@-~]"));
     text.remove(escapes);
+    text.remove('\r');
     text.truncate(qMin<qsizetype>(text.size(),8192));
     static const QRegularExpression usage(R"((?:^|\n)\s*(?:usage|options|用法|选项)\s*[:：])",
                                           QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression parameters(R"((?:^|\n)[ \t]*(?:required|optional)[ \t]+parameters[ \t]*:)",
+                                               QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression windowsOption(R"((?:^|\n)[ \t]+/[A-Za-z][A-Za-z0-9?-]*(?:[: \t\r\n]|$))");
     static const QRegularExpression version(R"((?:^|\n)\s*(?:[^\n:]{1,70}\s+)?v?\d+\.\d+(?:[.\-]\w+)*\s*(?:\r?\n|$))",
                                             QRegularExpression::CaseInsensitiveOption);
     static const auto menuOptions=QRegularExpression(
         R"((?:^|\n)[ \t]*(?:\[\d{1,3}\]|\d{1,3}[.)])[ \t]+([^\r\n]{1,100}))");
     static const QRegularExpression prompt(R"((?:^|\n)[^\r\n]{0,100}>{1,2}[ \t]*(?:\r?\n|[A-Za-z\p{L}]|$))");
-    if (argument=="--help" && usage.match(text).hasMatch())
+    const bool help=argument=="--help" || argument=="/?";
+    if (help && (usage.match(text).hasMatch()
+            || (argument=="/?" && parameters.match(text).hasMatch() && windowsOption.match(text).hasMatch())))
         return QStringLiteral("help");
     if (argument=="--version" && version.match(text).hasMatch())
         return QStringLiteral("version");
-    if (argument=="--help" && prompt.match(text).hasMatch()) {
+    if (help && prompt.match(text).hasMatch()) {
         QSet<QString> options;
         for (auto matches=menuOptions.globalMatch(text);matches.hasNext() && options.size()<16;)
             options.insert(matches.next().captured(1).trimmed().toCaseFolded());
@@ -158,6 +164,9 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
         R"rea(:err:msi:(?:ITERATE_Actions Execution halted,|execute_script Execution of script [01] halted;) action L"([A-Za-z_][A-Za-z0-9_.]{0,71})" returned (\d{1,5})\b)rea");
     static const QRegularExpression failedMsiService(
         R"rea(:err:msi:ITERATE_StartService failed to start service L"[^"\r\n]{1,128}" \((\d{1,5})\))rea");
+    static const QRegularExpression unimplementedFirewallLookup(
+        R"rea(^[ \t]*ExecFirewallExceptions:[ \t]+Error 0x80004001:[ \t]+failed trying to find existing (?:app|port rule)[ \t\r]*$)rea",
+        QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression msiFrameworkRequirement(
         R"rea(^[ \t]*This setup requires the \.NET Framework version v?(4\.\d{1,2}(?:\.\d{1,2})?)\.[ \t]+Please install the \.NET Framework)rea",
         QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
@@ -176,6 +185,8 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
         evidence["network_name_unresolved"]=true;
     if (text.contains("Return value 3.",Qt::CaseInsensitive))
         evidence["msi_action_failed"]=true;
+    if (unimplementedFirewallLookup.match(text).hasMatch())
+        evidence["wine_missing_api"]="INetFwRules::Item";
     const auto trace=QString::fromUtf8(diagnostics);
     const auto action=failedMsiAction.match(trace);
     if (action.hasMatch()) {
@@ -241,6 +252,9 @@ QString requiredMsiFramework(const QJsonArray &conditions)
     static const QRegularExpression frameworkRelease48(
         R"rea(\A\s*(?:Installed\s+OR\s+)?\s*\(?(?:NETFXRELEASE|DOTNETVERSION48FULL)\s*>=\s*"#528040"\)?(?:\s+OR\s+IGNOREPREREQS)?\s*\z)rea",
         QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression msiAssemblySupport(
+        R"rea(\A\s*(?:(?:SKIPFX20CHECK|Installed)\s+OR\s+)?\(?\s*MsiNetAssemblySupport\s*~?>=\s*"([24])(?:\.0(?:\.50727)?)?"\s*\)?(?:\s+OR\s+Installed)?\s*\z)rea",
+        QRegularExpression::CaseInsensitiveOption);
     for (const auto &value : conditions) {
         const auto condition=value.toString();
         const auto property=frameworkProperty.match(condition);
@@ -252,6 +266,9 @@ QString requiredMsiFramework(const QJsonArray &conditions)
         }
         if (frameworkRelease48.match(condition).hasMatch())
             return QStringLiteral("4.8");
+        const auto assembly=msiAssemblySupport.match(condition);
+        if (assembly.hasMatch())
+            return assembly.captured(1)+QStringLiteral(".0");
     }
     return {};
 }
@@ -277,15 +294,20 @@ QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObje
     const int minimum=installerLog["msi_minimum_installer"].toInt();
     if (installerLog["msi_platform"]=="x64" && minimum>0 && minimum<200)
         return {{"reason","installer_msi_summary_invalid"}};
+    const auto failure=launchFailure(diagnostics);
+    const auto reason=value(failure,"reason");
+    if (reason=="wine_unimplemented_api")
+        return failure;
+    const auto missingApi=value(installerLog,"wine_missing_api");
+    if (!missingApi.isEmpty())
+        return {{"reason","wine_unimplemented_api"},{"wine_missing_api",missingApi}};
     if (installerLog["framework_installer_missing"]==true)
         return {{"reason","installer_framework_missing"}};
     if (installerLog["msi_failed_action"]=="LaunchConditions" && !value(installerLog,"msi_required_framework").isEmpty())
         return {{"reason","installer_msi_framework_required"}};
     if (installerLog["network_name_unresolved"]==true)
         return {{"reason","installer_network_unresolved"}};
-    const auto failure=launchFailure(diagnostics);
-    const auto reason=value(failure,"reason");
-    if (reason=="missing_runtime" || reason=="missing_font_family" || reason=="wine_unimplemented_api")
+    if (reason=="missing_runtime" || reason=="missing_font_family")
         return failure;
     return {{"reason",exitCode==0?"installer_error_log":"installer_failed"}};
 }

@@ -261,6 +261,11 @@ private slots:
         QVERIFY(!missingApplication.contains("framework_installer_missing"));
         QCOMPARE(installerExecutionFailure(false,231,missingApplication,{})["reason"],
                  QJsonValue("installer_network_unresolved"));
+        const auto firewall=installerLogEvidence("ExecFirewallExceptions:  Error 0x80004001: failed trying to find existing app\r\n");
+        const auto failure=installerExecutionFailure(false,67,firewall,{});
+        QCOMPARE(failure["reason"],QJsonValue("wine_unimplemented_api"));
+        QCOMPARE(failure["wine_missing_api"],QJsonValue("INetFwRules::Item"));
+        QVERIFY(!installerLogEvidence("Error 0x80004001: failed trying to find existing app").contains("wine_missing_api"));
     }
 
     void runtimeRepairOnlyAddsAllowedDependencies()
@@ -335,9 +340,18 @@ private slots:
                  QStringLiteral("4.7.2"));
         QCOMPARE(requiredMsiFramework(QJsonArray{"DOTNETVERSION48FULL >= \"#528040\""}),QStringLiteral("4.8"));
         QVERIFY(requiredMsiFramework(QJsonArray{"Installed OR IISCOREWEBENGINEINSTALLED",
-                     "NOT NETFRAMEWORK45","Installed OR NETFRAMEWORK45 OR SKIPCHECK","MsiNetAssemblySupport ~>= \"2\""}).isEmpty());
+                     "NOT NETFRAMEWORK45","Installed OR NETFRAMEWORK45 OR SKIPCHECK"}).isEmpty());
         const QJsonObject evidence{{"msi_failed_action","LaunchConditions"},{"msi_required_framework","4.5"}};
         QCOMPARE(installerExecutionFailure(false,67,evidence,{})["reason"],QJsonValue("installer_msi_framework_required"));
+    }
+
+    void msiAssemblySupportIsRecognizedAsAFrameworkDependency()
+    {
+        QCOMPARE(requiredMsiFramework(QJsonArray{R"(SKIPFX20CHECK Or (MsiNetAssemblySupport ~>= "2") Or Installed)"}),
+                 QStringLiteral("2.0"));
+        QCOMPARE(requiredMsiFramework(QJsonArray{R"(MsiNetAssemblySupport >= "4.0" OR Installed)"}),QStringLiteral("4.0"));
+        QVERIFY(requiredMsiFramework(QJsonArray{R"(MsiNetAssemblySupport >= "2" AND PROPERTY)"}).isEmpty());
+        QVERIFY(requiredMsiFramework(QJsonArray{R"(MsiNetAssemblySupport < "2")"}).isEmpty());
     }
 
     void validatedMonoRecoveryReplacesOnlyTheNativeFramework()
@@ -382,6 +396,10 @@ private slots:
         writeFile(temp.filePath("gui.exe"),minimalPe(42));
         QVERIFY(!isConsoleExecutable(temp.filePath("gui.exe")));
         QCOMPARE(consoleProbeOutput("--help","Usage: sample <file>\n"),QStringLiteral("help"));
+        QCOMPARE(consoleProbeOutput("/?","Tool help\r\nREQUIRED PARAMETERS:\r\n    /List /ListOption:Installed\r\n"),
+                 QStringLiteral("help"));
+        QVERIFY(consoleProbeOutput("/?","REQUIRED PARAMETERS:\nSee documentation.\n").isEmpty());
+        QVERIFY(consoleProof({{"mode","console"},{"console_probe",QJsonObject{{"argument","/?"},{"evidence","help"},{"exit_code",0}}}}));
         QCOMPARE(consoleProbeOutput("--version","sample 3.0.11\n"),QStringLiteral("version"));
         QCOMPARE(consoleProbeOutput("--help","\x1b[32m[1] Check\x1b[0m\n[2] Exit\nChoose >> "),
             QStringLiteral("menu"));

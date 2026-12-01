@@ -507,18 +507,29 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
             {"launch_exit_code",exited?QJsonValue(exitCode):QJsonValue(QJsonValue::Null)}};
 }
 
-QJsonObject observeConsole(const QString &entry,const QProcessEnvironment &env)
+QJsonObject observeConsole(const QString &entry,QProcessEnvironment env,
+                           const QString &verifiedArgument = {},QByteArray *diagnostics = nullptr)
 {
     if (!isConsoleExecutable(entry))
         return {};
     const auto prefix=env.value("WINEPREFIX");
-    for (const auto &arg : {QStringLiteral("--version"),QStringLiteral("--help")}) {
-        const auto result=command(wineTool("wine",prefix),{windowsEntry(prefix,entry),arg},4000,env,
+    env.insert("LC_ALL","C.UTF-8");
+    QStringList arguments{"--version","--help","/?"};
+    if (!verifiedArgument.isEmpty()) {
+        if (!arguments.contains(verifiedArgument))
+            return {};
+        arguments={verifiedArgument};
+    }
+    for (const auto &arg : arguments) {
+        const auto result=command(wineTool("wine",prefix),{windowsEntry(prefix,entry),arg},diagnostics?15000:4000,env,
                                   QFileInfo(entry).absolutePath());
         const auto output=result.output.left(32*1024)+'\n'+result.error.left(8192);
         const auto type=consoleProbeOutput(arg,output);
         if (result.exitCode==0 && !type.isEmpty() && !startupError(output))
             return {{"mode","console"},{"console_probe",QJsonObject{{"argument",arg},{"evidence",type},{"exit_code",0}}}};
+        if (diagnostics)
+            *diagnostics+=QStringLiteral("Console verification %1 exit=%2 timeout=%3\n")
+                .arg(arg).arg(result.exitCode).arg(result.timedOut?1:0).toUtf8()+output.left(1600)+'\n';
     }
     return {};
 }
@@ -1552,9 +1563,14 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                 verifyInstalledWindow(paths,entry,value(options.verifiedWindow,"title"),prefix,arch);
             } else {
                 if (console) {
-                    evidence=observeConsole(entry,wineEnv(prefix,arch));
-                    if (!consoleProof(evidence))
+                    QByteArray diagnostics;
+                    const auto argument=value(options.verifiedWindow["console_probe"].toObject(),"argument");
+                    evidence=observeConsole(entry,wineEnv(prefix,arch),argument,&diagnostics);
+                    if (!consoleProof(evidence)) {
+                        if (!diagnostics.isEmpty())
+                            appendLog(paths,"launch.log",diagnostics);
                         throw Error(QStringLiteral("正式安装的命令行程序未通过启动验证。"));
+                    }
                     evidence["installed_records"]=jsonArray(installationRecords(prefix));
                 } else {
                     evidence=verifyDetectedWindow(paths,entry,prefix,arch,readinessMode,false,expectedTitle);

@@ -417,6 +417,9 @@ BOOL CALLBACK installerWindow(HWND window,LPARAM argument)
 
 std::wstring quoteArgument(const std::wstring &argument)
 {
+    // msiexec interprets quotes around options such as /qn as part of the option.
+    if (!argument.empty() && argument.find_first_of(L" \t\r\n\"")==argument.npos)
+        return argument;
     std::wstring quoted=L"\"";
     size_t slashes=0;
     for (wchar_t character : argument) {

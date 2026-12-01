@@ -28,6 +28,8 @@ namespace {
 
 constexpr qint64 ArtifactLimit = 64*1024*1024;
 constexpr qint64 JsonLimit = 24*1024;
+constexpr int TrialRuntimeSeconds = 50;
+constexpr int TrialMonoSeconds = 110;
 constexpr auto TrialCapability = "trial:approved-installers";
 const QStringList BaseCapabilities{"analyze:features","artifacts:download","fingerprints:install"};
 const QRegularExpression Token(QStringLiteral("\\A[A-Za-z0-9._~+/-]{1,512}={0,2}\\z"));
@@ -311,11 +313,12 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
     if (extension!=TrialExtension::None)
         args << (extension==TrialExtension::Installer ? QStringLiteral("installer") : QStringLiteral("startup"));
     const int trialTimeout=extension!=TrialExtension::None?180000:window.isEmpty()?95000:120000;
-    const auto result=command("prlimit",args,trialTimeout+(kind=="msi"?30000:0));
+    const int monoBudget=verbs.contains("wine-mono")?(TrialMonoSeconds-TrialRuntimeSeconds)*1000:0;
+    const auto result=command("prlimit",args,trialTimeout+(kind=="msi"?30000:0)+monoBudget);
     if (result.exitCode!=0) {
         if (!result.detail().isEmpty())
             QTextStream(stderr) << "Isolated trial process: " << result.detail().right(240) << Qt::endl;
-        throw Error("isolated_trial_failed");
+        throw Error(result.timedOut?"isolated_trial_timeout":"isolated_trial_failed");
     }
     const auto report=parseJson(result.output).toObject();
     if (value(report,"status")!="ok" && !result.error.isEmpty())
@@ -850,7 +853,8 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
         throw Error(QStringLiteral("试装依赖不在支持的运行库范围内。"));
     const int installerSeconds=extension==TrialExtension::Installer?90:50;
     const int startupMilliseconds=extension==TrialExtension::Startup?30000:18000;
-    const auto outcome=performTrial(paths,installer,analysis,verbs,{50,installerSeconds,startupMilliseconds},
+    const int runtimeSeconds=verbs.contains("wine-mono")?TrialMonoSeconds:TrialRuntimeSeconds;
+    const auto outcome=performTrial(paths,installer,analysis,verbs,{runtimeSeconds,installerSeconds,startupMilliseconds},
                                     nullptr,{},expectedWindow);
     if (value(outcome,"status")!="ok" && !value(outcome,"log_tail").isEmpty())
         QTextStream(stderr) << value(outcome,"log_tail").right(400) << Qt::endl;
