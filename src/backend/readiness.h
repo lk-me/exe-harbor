@@ -17,6 +17,8 @@ bool consoleProof(const QJsonObject &proof);
 QString consoleProbeOutput(const QString &argument,const QByteArray &output);
 QJsonObject installerLogEvidence(const QByteArray &log);
 QJsonObject launchFailure(const QByteArray &log);
+QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObject &installerLog,
+                                      const QByteArray &diagnostics);
 bool startupError(const QByteArray &log);
 QStringList installationRecords(const QString &prefix);
 

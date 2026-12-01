@@ -127,6 +127,27 @@ private slots:
         QCOMPARE(runtimeVerbs(plan),repairs);
     }
 
+    void failedInstallerExposesConcreteWineDiagnostics()
+    {
+        const QByteArray missing("00b8:err:module:import_dll Library msvbvm60.dll "
+                                 "(which is needed by L\"C:\\setup.exe\") not found");
+        const auto failure=installerExecutionFailure(false,19,{},missing);
+        QCOMPARE(failure["reason"],QJsonValue("missing_runtime"));
+        QCOMPARE(failure["missing_dlls"],QJsonValue(QJsonArray{"msvbvm60.dll"}));
+        QCOMPARE(installerExecutionFailure(false,0,{},missing),failure);
+        QCOMPARE(installerExecutionFailure(true,-1,{},missing)["reason"],QJsonValue("installer_timeout"));
+        QCOMPARE(installerExecutionFailure(false,19,{{"network_name_unresolved",true}},missing)["reason"],
+                 QJsonValue("installer_network_unresolved"));
+        const auto unsupported=installerExecutionFailure(false,1,{},
+            "wine: Call from 0000 to unimplemented function example.dll.RequiredApi, aborting");
+        QCOMPARE(unsupported["reason"],QJsonValue("wine_unimplemented_api"));
+        QCOMPARE(unsupported["wine_missing_api"],QJsonValue("example.dll.RequiredApi"));
+        QCOMPARE(installerExecutionFailure(false,1,{},"Unhandled exception in thread")["reason"],
+                 QJsonValue("installer_failed"));
+        QCOMPARE(installerExecutionFailure(false,0,{},"Unhandled exception in thread")["reason"],
+                 QJsonValue("installer_error_log"));
+    }
+
     void validatedMonoRecoveryReplacesOnlyTheNativeFramework()
     {
         QJsonObject plan;

@@ -198,6 +198,20 @@ QJsonObject launchFailure(const QByteArray &log)
 
 bool startupError(const QByteArray &log) { return !launchFailure(log).isEmpty(); }
 
+QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObject &installerLog,
+                                      const QByteArray &diagnostics)
+{
+    if (timedOut)
+        return {{"reason","installer_timeout"}};
+    if (installerLog["network_name_unresolved"]==true)
+        return {{"reason","installer_network_unresolved"}};
+    const auto failure=launchFailure(diagnostics);
+    const auto reason=value(failure,"reason");
+    if (reason=="missing_runtime" || reason=="missing_font_family" || reason=="wine_unimplemented_api")
+        return failure;
+    return {{"reason",exitCode==0?"installer_error_log":"installer_failed"}};
+}
+
 QStringList installationRecords(const QString &prefix)
 {
     QStringList records;

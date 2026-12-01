@@ -101,14 +101,14 @@ QString trialFailure(const QJsonObject &report)
         return QStringLiteral("risk_review");
     if (installerCachePath(value(report,"verified_entry")))
         return QStringLiteral("installer_cache_entry");
+    const auto reason=value(report,"reason");
     if (report["installer_error_log"]==true)
-        return QStringLiteral("installer_error_log");
+        return report["failure_stage"]=="installer" && !reason.isEmpty()?reason:QStringLiteral("installer_error_log");
     if (report["mode"]=="main" && informationWindow(report["window"].toObject()))
         return QStringLiteral("information_window_only");
     if (report["status"]=="ok" && (report["window_observed"]==true || consoleProof(report))
             && !value(report,"verified_entry").isEmpty() && isSha(value(report,"entry_sha256")))
         return {};
-    const auto reason=value(report,"reason");
     return reason.isEmpty()?QStringLiteral("unverified"):reason;
 }
 
@@ -584,7 +584,8 @@ private:
             const auto installerCodes=strings(installerLog["error_codes"].toArray());
             if (!installerCodes.isEmpty() && (reason=="installer_failed" || reason=="installer_network_unresolved"))
                 message+=QStringLiteral("安装日志错误码 %1。").arg(installerCodes.join(", "));
-            QJsonObject facts{{"reason",reason},{"architecture",plan["arch"]},{"installer",plan["installer"]},
+            QJsonObject facts{{"reason",reason},{"failure_stage",evidence["failure_stage"]},
+                {"architecture",plan["arch"]},{"installer",plan["installer"]},
                 {"attempt",attempt},{"installer_exit_code",evidence["exit_code"]},{"launch_exit_code",evidence["launch_exit_code"]},
                 {"installer_log_evidence",installerLog},
                 {"windows_target",plan["win_version"]},
@@ -602,7 +603,8 @@ private:
                 publish("diagnosis","diagnose_trial",{{"reason",reason},{"message",message},{"action","model_unavailable"}});
                 throw Error(message+QStringLiteral(" AI 未能给出有效的处理决定。"));
             }
-            publish("diagnosis","diagnose_trial",{{"reason",reason},{"message",message},{"action",action},
+            publish("diagnosis","diagnose_trial",{{"reason",reason},{"failure_stage",evidence["failure_stage"]},
+                {"message",message},{"action",action},
                 {"observed_window_titles",titles},{"missing_dlls",missing},{"wine_missing_api",evidence["wine_missing_api"]},
                 {"installer_log_evidence",installerLog},
                 {"runtime_hints",jsonArray(hints)},{"available_cached_runtimes",jsonArray(offlineRepairs)}});

@@ -880,7 +880,7 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
         for (const auto *key : {"verified_entry","profile_entry","entry_sha256","reason","observed_window_titles",
                                "missing_dlls","wine_missing_api","launch_exit_code","launch_log_tail","attempted_entry","entry_attempts",
                                "mode","window","windows","console_probe","entry_managed","font_runtime_hints",
-                               "registry_install_records","installer_error_log",
+                               "registry_install_records","installer_error_log","failure_stage",
                                "installer_log_evidence"})
             if (outcome.contains(key))
                 result[key]=outcome[key];

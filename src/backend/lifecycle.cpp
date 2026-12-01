@@ -98,7 +98,7 @@ QProcessEnvironment wineEnv(const QString &prefix, const QString &arch, bool tra
 {
     auto env = QProcessEnvironment::systemEnvironment();
     env.insert("WINEPREFIX", prefix);
-    env.insert("WINEDEBUG", trace ? "-all,+loaddll" : env.value("WINEDEBUG", "-all"));
+    env.insert("WINEDEBUG", trace ? "-all,trace+loaddll,err+module" : env.value("WINEDEBUG", "-all"));
     auto overrides=env.value("WINEDLLOVERRIDES");
     if (!overrides.contains("winemenubuilder",Qt::CaseInsensitive)) {
         if (!overrides.isEmpty())
@@ -896,8 +896,6 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                     records.append(item);
             result["registry_install_records"]=jsonArray(records);
             result["installer_error_log"]=startupError(execution.output+execution.error);
-            if (result["installer_error_log"]==true && execution.exitCode==0)
-                result["reason"]="installer_error_log";
         }
         QSet<QString> dlls;
         auto matches = QRegularExpression(R"rea(:loaddll:[^ ]+ Loaded L"([^"]+\.dll)")rea",
@@ -911,10 +909,13 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         result["runtime_dlls"] = jsonArray(names);
         result["exit_code"] = execution.exitCode;
         result["status"] = execution.timedOut ? "timeout" : execution.exitCode==0 ? "ok" : "failed";
-        if (!expectedWindow.isEmpty() && execution.exitCode!=0) {
-            const bool unresolved=result["installer_log_evidence"].toObject()["network_name_unresolved"]==true;
-            result["reason"]=execution.timedOut?"installer_timeout":
-                unresolved?"installer_network_unresolved":"installer_failed";
+        if (!expectedWindow.isEmpty() && (execution.exitCode!=0 || result["installer_error_log"]==true)) {
+            const auto failure=installerExecutionFailure(execution.timedOut,execution.exitCode,
+                                                         result["installer_log_evidence"].toObject(),
+                                                         execution.output+'\n'+execution.error);
+            result["failure_stage"]="installer";
+            for (auto it=failure.constBegin();it!=failure.constEnd();++it)
+                result.insert(it.key(),it.value());
         }
         result["log_tail"] = execution.detail();
     } catch (const Error &error) {
