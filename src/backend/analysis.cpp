@@ -371,6 +371,21 @@ bool isSevenZipInstaller(const QString &path)
     return sevenZipInstaller(Image(path));
 }
 
+bool isConsoleExecutable(const QString &path)
+{
+    try {
+        const Image image(path);
+        const auto header=image.header();
+        const auto magic=image.number<quint16>(header+24);
+        const auto optionalSize=image.number<quint16>(header+20);
+        return header && !(image.number<quint16>(header+22)&0x2000)
+            && (magic==0x10b || magic==0x20b) && optionalSize>=70 && image.has(header+24,optionalSize)
+            && image.number<quint16>(header+24+68)==3;
+    } catch (const Error &) {
+        return false;
+    }
+}
+
 Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool useModel)
 {
     const QString path = absolutePath(source);

@@ -126,7 +126,7 @@ void setupParser(QCommandLineParser &parser)
     parser.addPositionalArgument("arguments",QStringLiteral("命令的文件、应用 ID 或其他位置参数。"),"[arguments...]");
     const QStringList switches{"json","no-rea","offer-remote","no-deps","local-dependencies-stdin",
         "no-run-installer","interactive","force-installer","auto-wizard","require-login","preinstall","no-launch","status","exact","purge","all",
-        "overwrite","for-trial","app","verify-window"};
+        "overwrite","for-trial","app","verify-window","console"};
     for (const auto &name : switches)
         parser.addOption(QCommandLineOption(name,name));
     parser.addOption(QCommandLineOption(QStringList{"y","yes"},QStringLiteral("确认执行命令")));
@@ -403,6 +403,11 @@ int dispatch(const QCommandLineParser &parser)
         require(1);
         print(lifecycle.publishFingerprint(target,planId(parser),parser.value("expected-url")),true);
     } else if (operation=="run" || operation=="open" || operation=="processes") {
+        if (operation=="run" && parser.isSet("console")) {
+            if (args.isEmpty())
+                throw Error(QStringLiteral("缺少命令行程序的完整应用编号。"),2);
+            return lifecycle.runConsole(target,args.mid(1));
+        }
         require(1);
         if (operation=="run" && (parser.isSet("verify-window") || parser.isSet("require-login"))) {
             try {

@@ -23,7 +23,7 @@
 
 namespace ExeHarbor {
 
-QString appShortcut(const Paths &, const QString &, const QString &);
+QString appShortcut(const Paths &, const QString &, const QString &,bool terminal = false);
 
 namespace {
 
@@ -450,6 +450,22 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
             {"launch_exit_code",exited?QJsonValue(exitCode):QJsonValue(QJsonValue::Null)}};
 }
 
+QJsonObject observeConsole(const QString &entry,const QProcessEnvironment &env)
+{
+    if (!isConsoleExecutable(entry))
+        return {};
+    const auto prefix=env.value("WINEPREFIX");
+    for (const auto &arg : {QStringLiteral("--version"),QStringLiteral("--help")}) {
+        const auto result=command(wineTool("wine",prefix),{windowsEntry(prefix,entry),arg},4000,env,
+                                  QFileInfo(entry).absolutePath());
+        const auto output=result.output.left(8192)+'\n'+result.error.left(8192);
+        const auto type=consoleProbeOutput(arg,output);
+        if (result.exitCode==0 && !type.isEmpty() && !startupError(output))
+            return {{"mode","console"},{"console_probe",QJsonObject{{"argument",arg},{"evidence",type},{"exit_code",0}}}};
+    }
+    return {};
+}
+
 void verifyInstalledWindow(const Paths &paths, const QString &entry, const QString &title,
                            const QString &prefix, const QString &arch)
 {
@@ -774,11 +790,13 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                     const auto &entry=entries[index];
                     const auto relative=QDir(prefix).relativeFilePath(entry);
                     const auto entrySha=sha256(entry);
-                    observation=observeTrialWindow(entry,expectedWindow,arch,env,index==0?18000:10000);
+                    observation=expectedWindow==DetectWindow?observeConsole(entry,env):QJsonObject{};
+                    if (observation.isEmpty())
+                        observation=observeTrialWindow(entry,expectedWindow,arch,env,index==0?18000:10000);
                     observation["attempted_entry"]=relative;
                     attempts.append(QJsonObject{{"entry",relative},{"reason",observation["reason"]},
-                                                {"window_observed",observation["window_observed"]}});
-                    if (observation["window_observed"]==true) {
+                        {"window_observed",observation["window_observed"]},{"mode",observation["mode"]}});
+                    if (observation["window_observed"]==true || consoleProof(observation)) {
                         const auto profile="drive_c/users/"+env.value("USER")+'/';
                         observation["verified_entry"]=relative;
                         if (!env.value("USER").isEmpty() && relative.startsWith(profile,Qt::CaseInsensitive))
@@ -838,6 +856,8 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                 return lower.contains("/appdata/local/temp/") && lower.endsWith("/setup.exe");
             })) {
                 result["window_observed"]=false;
+                result.remove("console_probe");
+                result.remove("mode");
                 result.remove("verified_entry");
                 result.remove("entry_sha256");
                 result.remove("profile_entry");
@@ -1247,6 +1267,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     const bool existed = QFileInfo::exists(prefix);
     const bool requiresWindow=options.requireLogin || !options.verifiedWindow.isEmpty() || (options.forceInstaller && options.launch);
     const auto readinessMode=options.requireLogin?QStringLiteral("login"):value(options.verifiedWindow,"mode");
+    const bool console=readinessMode=="console";
     const auto name=value(plan,"name");
     QString entry;
     QString desktop;
@@ -1267,7 +1288,8 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     qint64 containerId = 0;
     try {
         reportStage("formal_prefix");
-        if ((requiresWindow || options.autoWizard) && command("xwininfo",{"-root","-stats"},2000).exitCode!=0)
+        if (((requiresWindow && !console) || options.autoWizard)
+                && command("xwininfo",{"-root","-stats"},2000).exitCode!=0)
             throw Error(QStringLiteral("无法读取正式桌面上的窗口。请在已登录的桌面会话里运行 ExeHarbor。"));
         if (QFileInfo(prefix).isSymLink() || QFileInfo(QFileInfo(prefix).absolutePath()).isSymLink())
             throw Error(QStringLiteral("容器路径包含符号链接。"));
@@ -1350,7 +1372,14 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             if (!options.forceInstaller && readinessMode.isEmpty()) {
                 verifyInstalledWindow(paths,entry,value(options.verifiedWindow,"title"),prefix,arch);
             } else {
-                evidence=verifyDetectedWindow(paths,entry,prefix,arch,readinessMode);
+                if (console) {
+                    evidence=observeConsole(entry,wineEnv(prefix,arch));
+                    if (!consoleProof(evidence))
+                        throw Error(QStringLiteral("正式安装的命令行程序未通过启动验证。"));
+                    evidence["installed_records"]=jsonArray(installationRecords(prefix));
+                } else {
+                    evidence=verifyDetectedWindow(paths,entry,prefix,arch,readinessMode);
+                }
                 reportStage("formal_verification");
                 const auto installed=strings(evidence["installed_records"].toArray());
                 QStringList records;
@@ -1375,7 +1404,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                      {"wine_runtime",wineRuntimeDirectory(prefix)}});
         }
         reportStage("formal_shortcut");
-        desktop=appShortcut(paths,appid,name);
+        desktop=appShortcut(paths,appid,name,console);
     } catch (const Error &error) {
         if (backupReady) {
             command(wineTool("wineserver",prefix),{"-k"},15000,wineEnv(prefix,arch));
@@ -1446,8 +1475,11 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     }
     auto result=outcome("installed",{{"appid",appid},{"name",name},{"entry",entry},{"desktop_file",desktop}},
                         plan,prefix,launched,notes,trial,dependencyResult);
-    if (requiresWindow)
-        result["window_verified"]=true;
+    if (requiresWindow) {
+        result["launch_verified"]=true;
+        result["window_verified"]=!console;
+        result["launch_mode"]=readinessMode;
+    }
     return result;
 }
 
@@ -1463,7 +1495,10 @@ QJsonObject Lifecycle::installedProof(const QString &appid,bool requireLogin)
         return {};
     const auto detail=parseJson(value(previous,"detail_json").toUtf8()).toObject();
     const auto proof=detail["readiness"].toObject();
-    if (detail["entry"]!=record["entry"] || (proof["mode"]!="login" && (requireLogin || proof["mode"]!="main")))
+    if (proof["mode"]=="main" && informationWindow(proof["window"].toObject()))
+        return {};
+    if (detail["entry"]!=record["entry"]
+            || (proof["mode"]!="login" && (requireLogin || (proof["mode"]!="main" && !consoleProof(proof)))))
         return {};
     const auto path=value(record,"entry");
     if (!QFileInfo(path).isFile())
@@ -1493,14 +1528,53 @@ QJsonObject Lifecycle::verifyLaunch(const QString &appid,bool requireLogin)
     const auto detail=previous.isEmpty()?QJsonObject{}:parseJson(value(previous,"detail_json").toUtf8()).toObject();
     const bool login=requireLogin || detail["readiness"].toObject()["mode"]=="login";
     try {
-        auto evidence=verifyDetectedWindow(paths,entry,prefix,value(container,"arch"),
-                                           login?QStringLiteral("login"):QString{},true);
+        QJsonObject evidence;
+        const auto arch=value(container,"arch");
+        if (!login && consoleProof(detail["readiness"].toObject())) {
+            evidence=observeConsole(entry,wineEnv(prefix,arch));
+            if (!consoleProof(evidence))
+                throw Error(QStringLiteral("命令行程序未通过启动验证。"));
+        } else {
+            evidence=verifyDetectedWindow(paths,entry,prefix,arch,login?QStringLiteral("login"):QString{},true);
+        }
         db.audit("app.launch_verify",appid,evidence);
         return evidence;
     } catch (const Error &error) {
         db.audit("app.launch_verify",appid,{{"error",QString::fromUtf8(error.what())}},"failed");
         throw;
     }
+}
+
+int Lifecycle::runConsole(const QString &appid,const QStringList &arguments)
+{
+    const auto app=findApp(db,appid,true);
+    if (app.isEmpty())
+        throw Error(QStringLiteral("找不到此桌面图标对应的已安装程序。"));
+    const auto container=db.one("SELECT * FROM containers WHERE id=?",{field(app,"container_id")});
+    QProcess process;
+    QString entry;
+    {
+        const FileLock lock(applicationLockPath(paths,value(container,"appid")),false);
+        const auto current=findApp(db,appid,true);
+        if (current["id"]!=app["id"] || current["container_id"]!=app["container_id"] || current["entry"]!=app["entry"])
+            throw Error(QStringLiteral("程序记录发生变化，请刷新列表。"));
+        const auto prefix=validatedPrefix(paths,container);
+        entry=drivePath(prefix,value(app,"entry"));
+        if (!isConsoleExecutable(entry))
+            throw Error(QStringLiteral("命令行程序入口已丢失或无效。"));
+        process.setProcessEnvironment(wineEnv(prefix,value(container,"arch")));
+        process.setWorkingDirectory(QFileInfo(entry).absolutePath());
+        process.setInputChannelMode(QProcess::ForwardedInputChannel);
+        process.setProcessChannelMode(QProcess::ForwardedChannels);
+        process.start(wineTool("wine",prefix),QStringList{windowsEntry(prefix,entry)}+arguments);
+        if (!process.waitForStarted(5000))
+            throw Error(QStringLiteral("无法启动命令行程序。%1").arg(process.errorString()));
+        db.audit("app.launch",entry,{{"mode","console"}});
+    }
+    if ((process.state()!=QProcess::NotRunning && !process.waitForFinished(-1))
+            || process.exitStatus()!=QProcess::NormalExit)
+        throw Error(QStringLiteral("命令行程序异常结束。"));
+    return process.exitCode();
 }
 
 int Lifecycle::repairShortcuts()
@@ -1515,7 +1589,7 @@ int Lifecycle::repairShortcuts()
         if (!QFileInfo(drivePath(validatedPrefix(paths,container),value(app,"entry"))).isFile())
             continue;
         db.query("UPDATE apps SET desktop_file=? WHERE id=?",
-                 {appShortcut(paths,id,value(app,"name")),field(app,"id")});
+                 {appShortcut(paths,id,value(app,"name"),consoleProof(installedProof(id,false))),field(app,"id")});
         ++repaired;
     }
     return repaired;

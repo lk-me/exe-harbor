@@ -71,7 +71,7 @@ QString registerMime(const Paths &paths, const QString &gui)
     return entry;
 }
 
-QString appShortcut(const Paths &paths, const QString &id, const QString &name)
+QString appShortcut(const Paths &paths, const QString &id, const QString &name,bool terminal)
 {
     const auto filename = "exe-manager-" + id + ".desktop";
     const auto launcher = qEnvironmentVariable("EXE_MANAGER_CMD");
@@ -82,12 +82,13 @@ QString appShortcut(const Paths &paths, const QString &id, const QString &name)
         throw Error(QStringLiteral("找不到应用快捷方式的启动入口。"));
     if (!qEnvironmentVariableIsEmpty("EXE_MANAGER_HOME"))
         process << "--home" << paths.root;
-    process << "run" << "--exact" << "--verify-window" << "--" << id;
+    process << "run" << "--exact" << (terminal?QStringLiteral("--console"):QStringLiteral("--verify-window")) << "--" << id;
     for (auto &part : process)
         part = argument(part);
     const auto content = QString("[Desktop Entry]\nType=Application\nName=%1\nExec=%2\nTryExec=%4\n"
-                                 "Terminal=false\nIcon=application-x-executable\nCategories=Utility;\n"
-                                 "X-EXE-Manager-AppId=%3\n").arg(entryString(name),process.join(' '),id,entryString(executable));
+                                 "Terminal=%5\nIcon=application-x-executable\nCategories=Utility;\n"
+                                 "X-EXE-Manager-AppId=%3\n").arg(entryString(name),process.join(' '),id,entryString(executable),
+                                                                 terminal?QStringLiteral("true"):QStringLiteral("false"));
     const auto path = paths.applications() + '/' + filename;
     writeFile(path, content.toUtf8(), Executable);
     try {

@@ -35,6 +35,41 @@ bool informationWindow(const QJsonObject &window)
     return window["editable"].toInt()==0 && titles.contains(value(window,"title").trimmed().toCaseFolded());
 }
 
+bool consoleProof(const QJsonObject &proof)
+{
+    const auto probe=proof["console_probe"].toObject();
+    const auto argument=value(probe,"argument");
+    return proof["mode"]=="console" && probe["exit_code"]==0
+        && ((argument=="--help" && (probe["evidence"]=="help" || probe["evidence"]=="menu"))
+            || (argument=="--version" && probe["evidence"]=="version"));
+}
+
+QString consoleProbeOutput(const QString &argument,const QByteArray &output)
+{
+    auto text=QString::fromUtf8(output.left(8192));
+    static const QRegularExpression escapes(QStringLiteral("\\x1b\\[[0-?]*[ -/]*[@-~]"));
+    text.remove(escapes);
+    static const QRegularExpression usage(R"((?:^|\n)\s*(?:usage|options|用法|选项)\s*[:：])",
+                                          QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression version(R"((?:^|\n)\s*(?:[^\n:]{1,70}\s+)?v?\d+\.\d+(?:[.\-]\w+)*\s*(?:\r?\n|$))",
+                                            QRegularExpression::CaseInsensitiveOption);
+    static const auto menuOptions=QRegularExpression(
+        R"((?:^|\n)[ \t]*(?:\[\d{1,3}\]|\d{1,3}[.)])[ \t]+([^\r\n]{1,100}))");
+    static const QRegularExpression prompt(R"((?:^|\n)[^\r\n]{0,100}>{1,2}[ \t]*(?:\r?\n|[A-Za-z\p{L}]|$))");
+    if (argument=="--help" && usage.match(text).hasMatch())
+        return QStringLiteral("help");
+    if (argument=="--version" && version.match(text).hasMatch())
+        return QStringLiteral("version");
+    if (argument=="--help" && prompt.match(text).hasMatch()) {
+        QSet<QString> options;
+        for (auto matches=menuOptions.globalMatch(text);matches.hasNext() && options.size()<16;)
+            options.insert(matches.next().captured(1).trimmed().toCaseFolded());
+        if (options.size()>=2 && (options.contains("exit") || options.contains("quit") || options.contains("退出")))
+            return QStringLiteral("menu");
+    }
+    return {};
+}
+
 QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QProcessEnvironment &environment)
 {
     const auto prefix=environment.value("WINEPREFIX");

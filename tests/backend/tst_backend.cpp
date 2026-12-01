@@ -107,6 +107,34 @@ private slots:
                                     {"msi_result",1603},{"msi_action_failed",true}}));
     }
 
+    void consoleVerificationNeedsAnExecutableAndSuccessfulUsageOutput()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        auto console=minimalPe(42,0x8664);
+        qToLittleEndian<quint16>(3,console.data()+156);
+        writeFile(temp.filePath("console.exe"),console);
+        QVERIFY(isConsoleExecutable(temp.filePath("console.exe")));
+        qToLittleEndian<quint16>(0x2002,console.data()+86);
+        writeFile(temp.filePath("library.dll"),console);
+        QVERIFY(!isConsoleExecutable(temp.filePath("library.dll")));
+        writeFile(temp.filePath("gui.exe"),minimalPe(42));
+        QVERIFY(!isConsoleExecutable(temp.filePath("gui.exe")));
+        QCOMPARE(consoleProbeOutput("--help","Usage: sample <file>\n"),QStringLiteral("help"));
+        QCOMPARE(consoleProbeOutput("--version","sample 3.0.11\n"),QStringLiteral("version"));
+        QCOMPARE(consoleProbeOutput("--help","\x1b[32m[1] Check\x1b[0m\n[2] Exit\nChoose >> "),
+            QStringLiteral("menu"));
+        QVERIFY(consoleProbeOutput("--help","[2] Exit\nChoose >> ").isEmpty());
+        QVERIFY(consoleProbeOutput("--version","error: provider returned version 3.0\n").isEmpty());
+        QVERIFY(consoleProbeOutput("--help","For more information use --help\n").isEmpty());
+        const QJsonObject initial{{"argument","--version"},{"evidence","version"},{"exit_code",0}};
+        QVERIFY(consoleProof({{"mode","console"},{"console_probe",initial}}));
+        auto failure=initial;
+        failure["exit_code"]=1;
+        QVERIFY(!consoleProof({{"mode","console"},{"console_probe",failure}}));
+        QVERIFY(!consoleProof({{"mode","login"},{"console_probe",initial}}));
+    }
+
     void wineRuntimeUsesConfiguredToolsAndKeepsExistingWin32Prefixes()
     {
         QTemporaryDir temp;

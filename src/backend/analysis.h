@@ -13,6 +13,7 @@ struct Analysis {
 
 Analysis analyze(const Paths &paths, const QString &path, bool enriched = true, bool useModel = true);
 bool isSevenZipInstaller(const QString &path);
+bool isConsoleExecutable(const QString &path);
 QString findRea(const Paths &paths);
 QString modelName(const Paths &paths);
 QJsonObject modelSuggestions(const Paths &paths, const QString &model, const QJsonObject &evidence,

@@ -385,10 +385,11 @@ QString CommandResult::detail() const
 }
 
 CommandResult command(const QString &program, const QStringList &args, int timeoutMs,
-                      const QProcessEnvironment &environment)
+                      const QProcessEnvironment &environment,const QString &directory)
 {
     QProcess process;
     process.setProcessEnvironment(environment);
+    process.setWorkingDirectory(directory);
     process.setStandardInputFile(QProcess::nullDevice());
     process.start(program, args);
     if (!process.waitForStarted(5000))

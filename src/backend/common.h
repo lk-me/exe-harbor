@@ -110,7 +110,8 @@ QJsonObject provider(const Paths &paths);
 void saveProvider(const Paths &paths, const QJsonObject &settings, const QJsonObject &previous = {});
 
 CommandResult command(const QString &program, const QStringList &args, int timeoutMs,
-                      const QProcessEnvironment &environment = QProcessEnvironment::systemEnvironment());
+                      const QProcessEnvironment &environment = QProcessEnvironment::systemEnvironment(),
+                      const QString &directory = {});
 QString checkedCommand(const QString &program, const QStringList &args, int timeoutMs,
                        const QProcessEnvironment &environment = QProcessEnvironment::systemEnvironment());
 

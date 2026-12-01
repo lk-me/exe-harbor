@@ -316,6 +316,7 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
     } else if (type=="readiness") {
         conversation->appendPlainText(payload["mode"]=="login"
             ?(payload["server"]==true?tr("已验证登录界面的服务器地址输入框。"):tr("已验证登录界面的账号和密码输入框。"))
+            :payload["mode"]=="console"?tr("已验证命令行程序能正常显示帮助、版本或交互菜单。")
             :tr("已验证程序主窗口。"));
         const auto records=payload["uninstall_registry_records"].toInt();
         conversation->appendPlainText(records>0?tr("检查到 %1 条卸载注册记录。").arg(records)
@@ -340,13 +341,16 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
             interactiveInstaller=true;
             QMessageBox::information(this,tr("交互安装"),tr("接下来将打开交互安装向导。可以启用自动操作，协议和安装选项由你确认。"));
             QDialog::reject();
-        } else if (status=="installed" && payload["window_verified"]==true) {
-            auto message=tr("安装完成，已验证正式启动的目标窗口并创建桌面启动项。\n%1").arg(payload["entry"].toString());
+        } else if (status=="installed" && (payload["launch_verified"]==true || payload["window_verified"]==true)) {
+            const auto summary=payload["launch_mode"]=="console"?
+                tr("安装完成，已验证命令行启动并创建终端启动项。\n%1"):
+                tr("安装完成，已验证正式启动的目标窗口并创建桌面启动项。\n%1");
+            auto message=summary.arg(payload["entry"].toString());
             for (const auto &note : payload["notes"].toArray())
                 message+='\n'+note.toString();
             stopWithMessage(message);
         } else if (status=="installed")
-            stopWithMessage(tr("正式安装尚未验证目标窗口。请查看审计和启动日志。"));
+            stopWithMessage(tr("正式安装尚未通过启动验证。请查看审计和启动日志。"));
         else if (status=="already-installed")
             stopWithMessage(tr("该文件已安装，可从主界面或桌面启动项启动。"));
         else
