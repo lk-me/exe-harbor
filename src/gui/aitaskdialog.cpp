@@ -307,6 +307,8 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
             conversation->appendPlainText(tr("AI 选择改用 Windows 10 兼容配置进行隔离复验。"));
         else if (action=="retry_cached_runtime")
             conversation->appendPlainText(tr("AI 选择使用已缓存的运行库重新试装。"));
+        else if (action=="retry_cached_mono")
+            conversation->appendPlainText(tr("AI 选择用与当前 Wine 匹配的离线 Mono 重新试装。"));
         else if (action=="retry_timeout")
             conversation->appendPlainText(tr("AI 选择重新试装一次，以排除临时超时。"));
         else if (action=="confirm_window_title")

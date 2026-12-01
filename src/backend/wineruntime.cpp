@@ -135,4 +135,22 @@ QString winetricksCache()
     return !path.isEmpty() && path!=QDir::rootPath() && QFileInfo(path).isDir()?path:QString{};
 }
 
+QString cachedWineMono(const QString &wine)
+{
+    // The filename and digest are the add-on pins in Wine 11.16's appwiz.cpl.
+    if (wine!="wine-11.16")
+        return {};
+    const auto standard=QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)+"/wine";
+    const auto cache=qEnvironmentVariable("EXEHARBOR_WINE_ADDON_CACHE",standard);
+    const QFileInfo package(cache+"/wine-mono-11.3.0-x86.msi");
+    if (!package.isFile() || !package.isReadable() || package.isSymLink() || package.size()!=83348992)
+        return {};
+    try {
+        return sha256(package.filePath())=="df2dfc1665c2511882e7cabd56eafd0c0a3d94e5a7e86f969277f6c189d418d3"
+            ?package.canonicalFilePath():QString{};
+    } catch (const Error &) {
+        return {};
+    }
+}
+
 }

@@ -160,6 +160,8 @@ QJsonObject installerLogEvidence(const QByteArray &log)
 QJsonObject launchFailure(const QByteArray &log)
 {
     const auto text=QString::fromUtf8(log);
+    if (text.contains("[GDI+ status: FontFamilyNotFound]",Qt::CaseInsensitive))
+        return {{"reason","missing_font_family"}};
     static const QRegularExpression unimplemented(QStringLiteral(
         R"rea(\bunimplemented function ([A-Za-z0-9_.@+-]{1,160}), aborting)rea"),QRegularExpression::CaseInsensitiveOption);
     const auto api=unimplemented.match(text);

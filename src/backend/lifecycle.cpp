@@ -164,14 +164,29 @@ void installVerbs(const Paths &paths, const QString &prefix, const QString &arch
 {
     if (verbs.isEmpty())
         return;
-    appendLog(paths, "container.log", ("winetricks: " + verbs.join(' ') + '\n').toUtf8());
     auto environment=wineEnv(prefix,arch);
+    auto winetricksVerbs=verbs;
+    if (winetricksVerbs.removeAll("wine-mono")) {
+        const auto tool=wineTool("wine",prefix);
+        const auto version=checkedCommand(tool,{"--version"},15000,environment);
+        const auto package=cachedWineMono(version);
+        if (package.isEmpty())
+            throw Error(QStringLiteral("未找到与当前 Wine 版本匹配且通过校验的离线 Mono 包。"));
+        appendLog(paths,"container.log","Wine Mono: verified local MSI\n");
+        const auto result=command(tool,{"msiexec","/i",package,"/qn","/norestart"},timeout*1000,environment);
+        appendLog(paths,"container.log",result.output.right(4000)+result.error.right(4000));
+        if (result.exitCode!=0)
+            throw Error(QStringLiteral("离线 Wine Mono 安装失败。%1").arg(result.detail()));
+    }
+    if (winetricksVerbs.isEmpty())
+        return;
+    appendLog(paths, "container.log", ("winetricks: " + winetricksVerbs.join(' ') + '\n').toUtf8());
     if (!environment.contains("W_CACHE")) {
         const auto cache=winetricksCache();
         if (!cache.isEmpty())
             environment.insert("W_CACHE",cache);
     }
-    const auto result = command("winetricks", QStringList{"-q"} + verbs, timeout * 1000, environment);
+    const auto result = command("winetricks", QStringList{"-q"} + winetricksVerbs, timeout * 1000, environment);
     appendLog(paths, "container.log", result.output.right(4000) + result.error.right(4000));
     if (result.exitCode != 0)
         throw Error(QStringLiteral("winetricks 失败。%1").arg(result.detail()));
@@ -800,6 +815,8 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                     if (observation.isEmpty())
                         observation=observeTrialWindow(entry,expectedWindow,arch,env,index==0?18000:10000);
                     observation["attempted_entry"]=relative;
+                    if (isManagedExecutable(entry))
+                        observation["entry_managed"]=true;
                     attempts.append(QJsonObject{{"entry",relative},{"reason",observation["reason"]},
                         {"window_observed",observation["window_observed"]},{"mode",observation["mode"]}});
                     if (observation["window_observed"]==true || consoleProof(observation)) {

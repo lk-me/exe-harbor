@@ -13,5 +13,6 @@ QString wineRuntimeLibrary();
 bool wineRuntimeWow64(const QString &prefix = {});
 QString wineTool(const QString &name, const QString &prefix = {});
 QString winetricksCache();
+QString cachedWineMono(const QString &wine);
 
 }

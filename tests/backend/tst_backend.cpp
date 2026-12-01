@@ -70,6 +70,8 @@ private slots:
         QVERIFY(startupError("wine: Unhandled exception in thread 123"));
         QVERIFY(startupError("err:module:import_dll Library named.dll not found"));
         QVERIFY(!startupError("fixme:ntdll:Win32 routine note\nerr:service:sample"));
+        QCOMPARE(value(launchFailure("GDI: [GDI+ status: FontFamilyNotFound]"),"reason"),
+            QStringLiteral("missing_font_family"));
         const auto missing=launchFailure("0164:err:module:fixup_imports_ilonly mscoree.dll not found, IL-only binary cannot be loaded\n"
                                          "err:module:import_dll Library VCRUNTIME140.dll (needed by a.exe) not found");
         QCOMPARE(missing["reason"].toString(),QStringLiteral("missing_runtime"));
@@ -120,6 +122,30 @@ private slots:
         QCOMPARE(plan["dependencies"].toArray().size(),1);
         QVERIFY_EXCEPTION_THROWN(addRuntimeRepairs(plan,QStringList{"../../outside"}),Error);
         QCOMPARE(runtimeVerbs(plan),repairs);
+    }
+
+    void validatedMonoRecoveryReplacesOnlyTheNativeFramework()
+    {
+        QJsonObject plan;
+        addRuntimeRepairs(plan,QStringList{"dotnet48","vb6run"});
+        addRuntimeRepairs(plan,QStringList{"wine-mono"});
+        QCOMPARE(runtimeVerbs(plan),(QStringList{"vb6run","wine-mono"}));
+        QCOMPARE(plan["dependencies"].toArray().last().toObject()["source"].toString(),QStringLiteral("wine-addon"));
+
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        auto binary=minimalPe(42);
+        binary.resize(384);
+        qToLittleEndian<quint16>(224,binary.data()+84);
+        qToLittleEndian<quint32>(16,binary.data()+180);
+        qToLittleEndian<quint32>(4096,binary.data()+296);
+        qToLittleEndian<quint32>(72,binary.data()+300);
+        const auto entry=temp.filePath("application.exe");
+        writeFile(entry,binary);
+        QVERIFY(isManagedExecutable(entry));
+        qToLittleEndian<quint32>(0,binary.data()+296);
+        writeFile(entry,binary);
+        QVERIFY(!isManagedExecutable(entry));
     }
 
     void consoleVerificationNeedsAnExecutableAndSuccessfulUsageOutput()

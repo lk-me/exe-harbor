@@ -323,7 +323,7 @@ QStringList installerArguments(const QJsonObject &plan)
 
 QSet<QString> allowedRuntimes()
 {
-    QSet<QString> runtimes{"dotnet48"};
+    QSet<QString> runtimes{"dotnet48","wine-mono","corefonts"};
     for (const auto &rule : Rules)
         runtimes.insert(rule.verb);
     return runtimes;
@@ -344,9 +344,10 @@ QStringList runtimeVerbs(const QJsonObject &plan)
     const auto allowed = allowedRuntimes();
     for (const auto &item : plan["dependencies"].toArray()) {
         const auto dep = item.toObject();
-        if (value(dep, "source") == "winetricks") {
+        const auto source=value(dep,"source");
+        if (source=="winetricks" || source=="wine-addon") {
             const auto verb = value(dep, "name");
-            if (!allowed.contains(verb))
+            if (!allowed.contains(verb) || (source=="wine-addon")!=(verb=="wine-mono"))
                 throw Error(QStringLiteral("依赖名不在白名单内。"));
             if (!results.contains(verb))
                 results.append(verb);
@@ -362,13 +363,24 @@ void addRuntimeRepairs(QJsonObject &plan, const QStringList &verbs)
     auto present=runtimeVerbs(plan);
     auto dependencies=plan["dependencies"].toArray();
     const auto allowed=allowedRuntimes();
+    if (verbs.contains("wine-mono")) {
+        for (qsizetype index=dependencies.size();index>0;--index) {
+            const auto item=dependencies[index-1].toObject();
+            if (item["source"]=="winetricks" && item["name"]=="dotnet48")
+                dependencies.removeAt(index-1);
+        }
+        present.removeAll("dotnet48");
+    }
     for (const auto &verb : verbs) {
         if (!allowed.contains(verb))
             throw Error(QStringLiteral("修复使用的运行库不在白名单内。"));
         if (present.contains(verb))
             continue;
-        dependencies.append(dependency(verb,"winetricks","winetricks -q "+verb,
-            QStringLiteral("试装运行时依赖修复"),"runtime",true));
+        if (verb=="wine-mono")
+            dependencies.append(dependency(verb,"wine-addon",{},QStringLiteral("匹配 Wine 版本的离线 CLR"),"runtime",true));
+        else
+            dependencies.append(dependency(verb,"winetricks","winetricks -q "+verb,
+                QStringLiteral("试装运行时依赖修复"),"runtime",true));
         present.append(verb);
     }
     plan["dependencies"]=dependencies;
@@ -388,6 +400,26 @@ void addHint(QJsonObject &plan, const QString &name, const QString &reason, cons
 bool isSevenZipInstaller(const QString &path)
 {
     return sevenZipInstaller(Image(path));
+}
+
+bool isManagedExecutable(const QString &path)
+{
+    try {
+        const Image image(path);
+        const auto header=image.header();
+        if (!header || (image.number<quint16>(header+22)&0x2000))
+            return false;
+        const auto optional=header+24;
+        const auto magic=image.number<quint16>(optional);
+        const auto directories=optional+(magic==0x20b?112:96);
+        const auto clr=directories+14*8;
+        const auto size=image.number<quint16>(header+20);
+        return (magic==0x10b || magic==0x20b) && clr+8<=optional+size && image.has(optional,size)
+            && image.number<quint32>(directories-4)>14
+            && image.number<quint32>(clr)!=0 && image.number<quint32>(clr+4)>=72;
+    } catch (const Error &) {
+        return false;
+    }
 }
 
 bool isConsoleExecutable(const QString &path)
