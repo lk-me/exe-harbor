@@ -136,6 +136,7 @@ QString trialFailureMessage(const QString &reason)
         {"installer_failed",QStringLiteral("安装器执行失败。请查看诊断记录中的退出码。")},
         {"installer_network_unresolved",QStringLiteral("安装器访问网络时无法解析服务器名称。请核对离线安装包或其依赖。")},
         {"installer_framework_missing",QStringLiteral("安装器未找到所需的 .NET Framework。")},
+        {"installer_msi_framework_required",QStringLiteral("MSI 前置条件检查失败，安装包声明需要 .NET Framework。")},
         {"installer_msi_summary_invalid",QStringLiteral("x64 MSI 声明的最低 Windows Installer 版本低于格式要求 200。")},
         {"prefix_setup",QStringLiteral("无法初始化试装 Wine 前缀。")},
         {"runtime_setup",QStringLiteral("试装需要的运行库安装失败。")},
@@ -561,7 +562,8 @@ private:
             const bool managedStartup=(reason=="missing_runtime" && missing.contains("mscoree.dll"))
                 || ((reason=="application_exited" || reason=="launch_error_log") && evidence["entry_managed"]==true);
             const bool offlineMono=attempt<MaxAttempts && !current.contains("wine-mono")
-                && (failedFramework || managedStartup || reason=="installer_framework_missing")
+                && (failedFramework || managedStartup || reason=="installer_framework_missing"
+                    || reason=="installer_msi_framework_required")
                 && !cachedWineMono(wine).isEmpty();
             if (offlineMono)
                 actions.append("retry_cached_mono");
@@ -572,8 +574,10 @@ private:
                     actions.append("confirm_window_title");
                 if ((reason=="window_timeout" || reason=="installer_timeout") && !retriedTimeout)
                     actions.append("retry_timeout");
-                if (plan["win_version"]=="win7" && QStringList{"installer_failed","no_program_entry","window_timeout",
-                        "application_error_window","application_exited","launch_error_log","blank_window"}.contains(reason))
+                const bool previousFrameworkRepair=reason=="installer_msi_framework_required" && current.contains("wine-mono");
+                if (plan["win_version"]=="win7" && (previousFrameworkRepair
+                        || QStringList{"installer_failed","no_program_entry","window_timeout","application_error_window",
+                                       "application_exited","launch_error_log","blank_window"}.contains(reason)))
                     actions.append("retry_win10");
             }
             actions.append("stop_trial");

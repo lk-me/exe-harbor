@@ -190,6 +190,18 @@ private slots:
                  QJsonValue("installer_failed"));
     }
 
+    void msiConditionsOfferOnlyExplicitFrameworkRequirements()
+    {
+        QCOMPARE(requiredMsiFramework(QJsonArray{"Installed OR NETFRAMEWORK45"}),QStringLiteral("4.5"));
+        QCOMPARE(requiredMsiFramework(QJsonArray{"Installed OR WIX_IS_NETFRAMEWORK_472_OR_LATER_INSTALLED"}),
+                 QStringLiteral("4.7.2"));
+        QCOMPARE(requiredMsiFramework(QJsonArray{"DOTNETVERSION48FULL >= \"#528040\""}),QStringLiteral("4.8"));
+        QVERIFY(requiredMsiFramework(QJsonArray{"Installed OR IISCOREWEBENGINEINSTALLED",
+                     "NOT NETFRAMEWORK45","Installed OR NETFRAMEWORK45 OR SKIPCHECK","MsiNetAssemblySupport ~>= \"2\""}).isEmpty());
+        const QJsonObject evidence{{"msi_failed_action","LaunchConditions"},{"msi_required_framework","4.5"}};
+        QCOMPARE(installerExecutionFailure(false,67,evidence,{})["reason"],QJsonValue("installer_msi_framework_required"));
+    }
+
     void validatedMonoRecoveryReplacesOnlyTheNativeFramework()
     {
         QJsonObject plan;

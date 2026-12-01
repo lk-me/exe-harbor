@@ -513,12 +513,48 @@ int msiSummary(const wchar_t *file)
     return 0;
 }
 
+int msiLaunchConditions(const wchar_t *file)
+{
+    MSIHANDLE database=0, view=0;
+    if (MsiOpenDatabaseW(file,MSIDBOPEN_READONLY,&database)!=ERROR_SUCCESS)
+        return 2;
+    const bool opened=MsiDatabaseOpenViewW(database,L"SELECT `Condition` FROM `LaunchCondition`",&view)==ERROR_SUCCESS;
+    if (!opened || MsiViewExecute(view,0)!=ERROR_SUCCESS) {
+        if (opened)
+            MsiCloseHandle(view);
+        MsiCloseHandle(database);
+        return 2;
+    }
+    std::printf("{\"conditions\":[");
+    bool first=true;
+    for (unsigned index=0;index<64;++index) {
+        MSIHANDLE record=0;
+        if (MsiViewFetch(view,&record)!=ERROR_SUCCESS)
+            break;
+        wchar_t condition[512]{};
+        DWORD length=512;
+        if (MsiRecordGetStringW(record,1,condition,&length)==ERROR_SUCCESS && length) {
+            if (!first)
+                std::putchar(',');
+            jsonText(condition);
+            first=false;
+        }
+        MsiCloseHandle(record);
+    }
+    std::puts("]}");
+    MsiCloseHandle(view);
+    MsiCloseHandle(database);
+    return 0;
+}
+
 }
 
 int wmain(int argc,wchar_t **argv)
 {
     if (argc==3 && std::wcscmp(argv[1],L"--msi-summary")==0)
         return msiSummary(argv[2]);
+    if (argc==3 && std::wcscmp(argv[1],L"--msi-launch-conditions")==0)
+        return msiLaunchConditions(argv[2]);
     if ((argc==3 || argc==4) && std::wcscmp(argv[1],L"--drive-wizard")==0) {
         if (argc==4 && std::wcscmp(argv[3],L"--msi")!=0)
             return 2;

@@ -846,19 +846,6 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                 result["entry_attempts"]=attempts;
             }
         }
-        QJsonObject msiSummary;
-        // POSIX reports the low byte of Windows Installer's ERROR_INSTALL_PACKAGE_INVALID.
-        if (detectsWindow(expectedWindow) && installer=="msi" && execution.exitCode==(1620 & 0xff)) {
-            const auto wine=wineTool("wine",prefix);
-            const auto probe=windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?QStringLiteral("x86"):QStringLiteral("x64"));
-            const auto path=command(wine,{"winepath.exe","-w",file},5000,env);
-            if (!probe.isEmpty() && path.exitCode==0 && !path.output.trimmed().isEmpty()) {
-                const auto report=command(wine,{probe,"--msi-summary",QString::fromUtf8(path.output).trimmed()},5000,env);
-                if (report.exitCode==0)
-                    msiSummary=QJsonDocument::fromJson(report.output).object();
-            }
-        }
-        command(wineTool("wineserver",prefix),{"-k"},15000,env);
         const auto diagnostics=execution.output+'\n'+execution.error;
         const auto logPath=installerLog.fileName();
         QByteArray installerLogData;
@@ -877,8 +864,32 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
             installerLog.remove();
         }
         auto installerEvidence=installerLogEvidence(installerLogData,diagnostics);
-        for (auto it=msiSummary.constBegin();it!=msiSummary.constEnd();++it)
-            installerEvidence.insert(it.key(),it.value());
+        if (detectsWindow(expectedWindow) && installer=="msi" && execution.exitCode!=0 && !execution.timedOut) {
+            // POSIX reports the low byte of Windows Installer's ERROR_INSTALL_PACKAGE_INVALID.
+            const bool invalidSummary=execution.exitCode==(1620 & 0xff);
+            const bool failedConditions=installerEvidence["msi_failed_action"]=="LaunchConditions";
+            if (invalidSummary || failedConditions) {
+                const auto wine=wineTool("wine",prefix);
+                const auto probe=windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?QStringLiteral("x86"):QStringLiteral("x64"));
+                const auto path=command(wine,{"winepath.exe","-w",file},5000,env);
+                if (!probe.isEmpty() && path.exitCode==0 && !path.output.trimmed().isEmpty()) {
+                    const auto flag=invalidSummary?QStringLiteral("--msi-summary"):QStringLiteral("--msi-launch-conditions");
+                    const auto report=command(wine,{probe,flag,QString::fromUtf8(path.output).trimmed()},5000,env);
+                    if (report.exitCode==0) {
+                        const auto package=QJsonDocument::fromJson(report.output).object();
+                        if (invalidSummary) {
+                            for (auto it=package.constBegin();it!=package.constEnd();++it)
+                                installerEvidence.insert(it.key(),it.value());
+                        } else {
+                            const auto framework=requiredMsiFramework(package["conditions"].toArray());
+                            if (!framework.isEmpty())
+                                installerEvidence["msi_required_framework"]=framework;
+                        }
+                    }
+                }
+            }
+        }
+        command(wineTool("wineserver",prefix),{"-k"},15000,env);
         if (!installerEvidence.isEmpty())
             result["installer_log_evidence"]=installerEvidence;
         const auto after = snapshot(prefix);

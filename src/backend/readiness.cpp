@@ -225,6 +225,29 @@ QJsonObject launchFailure(const QByteArray &log)
     return fatal.match(text).hasMatch()?QJsonObject{{"reason","launch_error_log"}}:QJsonObject{};
 }
 
+QString requiredMsiFramework(const QJsonArray &conditions)
+{
+    static const QRegularExpression frameworkProperty(
+        R"rea(\A\s*(?:Installed\s+OR\s+)?(NETFRAMEWORK45|WIX_IS_NETFRAMEWORK_(4\d{1,2})_OR_LATER_INSTALLED)\s*\z)rea",
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression frameworkRelease48(
+        R"rea(\A\s*(?:Installed\s+OR\s+)?\s*\(?(?:NETFXRELEASE|DOTNETVERSION48FULL)\s*>=\s*"#528040"\)?(?:\s+OR\s+IGNOREPREREQS)?\s*\z)rea",
+        QRegularExpression::CaseInsensitiveOption);
+    for (const auto &value : conditions) {
+        const auto condition=value.toString();
+        const auto property=frameworkProperty.match(condition);
+        if (property.hasMatch()) {
+            const auto version=property.captured(2);
+            if (version.isEmpty())
+                return QStringLiteral("4.5");
+            return version.size()==2?version.left(1)+'.'+version.mid(1):version.left(1)+'.'+version.mid(1,1)+'.'+version.right(1);
+        }
+        if (frameworkRelease48.match(condition).hasMatch())
+            return QStringLiteral("4.8");
+    }
+    return {};
+}
+
 bool startupError(const QByteArray &log) { return !launchFailure(log).isEmpty(); }
 
 QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObject &installerLog,
@@ -237,6 +260,8 @@ QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObje
         return {{"reason","installer_msi_summary_invalid"}};
     if (installerLog["framework_installer_missing"]==true)
         return {{"reason","installer_framework_missing"}};
+    if (installerLog["msi_failed_action"]=="LaunchConditions" && !value(installerLog,"msi_required_framework").isEmpty())
+        return {{"reason","installer_msi_framework_required"}};
     if (installerLog["network_name_unresolved"]==true)
         return {{"reason","installer_network_unresolved"}};
     const auto failure=launchFailure(diagnostics);
