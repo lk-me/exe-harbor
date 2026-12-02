@@ -170,6 +170,20 @@ void installVerbs(const Paths &paths, const QString &prefix, const QString &arch
         return;
     auto environment=wineEnv(prefix,arch);
     auto winetricksVerbs=verbs;
+    if (winetricksVerbs.removeAll(LocalPackagesFolder)) {
+        const auto wine=wineTool("wine",prefix);
+        const auto folder=checkedCommand(wine,{"cmd","/d","/c","echo","%LOCALAPPDATA%"},10000,environment).trimmed();
+        static const QRegularExpression profile(QStringLiteral(R"rx(^C:\\users\\[^\\/:]+\\AppData\\Local$)rx"),
+                                                 QRegularExpression::CaseInsensitiveOption);
+        if (!profile.match(folder).hasMatch()) throw Error(QStringLiteral("无法验证当前用户的 LocalAppData 路径。"));
+        const auto parent=prefix+"/drive_c/"+folder.mid(3).replace('\\','/');
+        const auto target=parent+"/Packages";
+        if (QFileInfo(parent).canonicalFilePath()!=absolutePath(parent) || !containedPath(parent,prefix+"/drive_c")
+                || !QFileInfo(parent).isDir() || QFileInfo(target).isSymLink()
+                || (!QFileInfo(target).isDir() && !QDir(parent).mkdir("Packages")))
+            throw Error(QStringLiteral("无法在当前前缀的 LocalAppData 中创建 Packages 目录。"));
+        appendLog(paths,"container.log","verified LocalAppData Packages directory\n");
+    }
     if (winetricksVerbs.removeAll("wine-mono")) {
         const auto tool=wineTool("wine",prefix);
         const auto version=checkedCommand(tool,{"--version"},15000,environment);
@@ -265,6 +279,8 @@ void installVerbs(const Paths &paths, const QString &prefix, const QString &arch
     }
     if (winetricksVerbs.isEmpty())
         return;
+    if (winetricksVerbs.contains("dotnet40") && !cachedDotnet40())
+        throw Error(QStringLiteral(".NET 4.0 Full 离线安装包未通过 SHA-256 校验。"));
     appendLog(paths, "container.log", ("winetricks: " + winetricksVerbs.join(' ') + '\n').toUtf8());
     if (!environment.contains("W_CACHE")) {
         const auto cache=winetricksCache();
@@ -278,10 +294,22 @@ void installVerbs(const Paths &paths, const QString &prefix, const QString &arch
         throw Error(QStringLiteral("运行库安装超过 %1 秒。%2").arg(timeout).arg(result.detail()));
     if (result.exitCode != 0)
         throw Error(QStringLiteral("winetricks 失败。%1").arg(result.detail()));
-    if (winetricksVerbs.contains("dotnet48")) {
+    if (winetricksVerbs.contains("dotnet40") || winetricksVerbs.contains("dotnet48")) {
         // The native .NET recipe switches Wine to XP and then Windows 7 during setup.
         checkedCommand(wineTool("wine",prefix),{"winecfg","-v",targetWindows},30000,environment);
-        appendLog(paths,"container.log",("restored Windows target after dotnet48: "+targetWindows+'\n').toUtf8());
+        appendLog(paths,"container.log",("restored Windows target after native .NET Framework: "+targetWindows+'\n').toUtf8());
+    }
+    if (winetricksVerbs.contains("dotnet40")) {
+        const auto wine=wineTool("wine",prefix);
+        const auto key=QStringLiteral(R"(HKLM\Software\Microsoft\NET Framework Setup\NDP\v4\Full)");
+        for (const auto view : {"/reg:32","/reg:64"}) {
+            const auto installed=checkedCommand(wine,{"reg","query",key,"/v","Install",view},15000,environment);
+            if (installed.simplified().section(' ',-1)!="0x1") throw Error(QStringLiteral("未核实 .NET 4.0 Full 安装状态。"));
+        }
+        const auto help=checkedCommand(wine,{R"(C:\windows\Microsoft.NET\Framework\v4.0.30319\csc.exe)","/nologo","/?"},15000,environment);
+        if (!help.contains("/moduleassemblyname",Qt::CaseInsensitive))
+            throw Error(QStringLiteral(".NET 4.0 编译器未返回预期命令行帮助。"));
+        appendLog(paths,"container.log","verified .NET 4.0 Full registry views and csc execution\n");
     }
 }
 
@@ -448,7 +476,7 @@ void addMsiFailureEvidence(QJsonObject &installerEvidence,const QString &file,co
     }
 }
 
-void failInstaller(const CommandResult &result)
+void failInstaller(const CommandResult &result,qint64 nativeExit)
 {
     if (result.timedOut && result.output.lastIndexOf("wizard paused=manual_input")>
                            result.output.lastIndexOf("wizard resumed"))
@@ -456,7 +484,7 @@ void failInstaller(const CommandResult &result)
     if (result.timedOut)
         throw Error(QStringLiteral("安装程序执行超时。"));
     if (result.exitCode != 0)
-        throw Error(QStringLiteral("安装程序退出码 %1。\n%2").arg(result.exitCode).arg(result.detail()));
+        throw Error(QStringLiteral("安装程序退出码 %1。\n%2").arg(nativeExit>=0?nativeExit:result.exitCode).arg(result.detail()));
 }
 
 void detached(const Paths &paths, const QString &program, const QStringList &args,
@@ -1122,7 +1150,7 @@ QJsonArray applyDependencies(Database &db, const Paths &paths, const QString &pr
                     finishInstallerRestart(paths,prefix,archFor(plan),result);
                     report["installer_restart"]="completed";
                 } else {
-                    failInstaller(result.process);
+                    failInstaller(result.process,result.nativeExit);
                 }
                 report.insert("status","installed");
             }
@@ -1755,7 +1783,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         }
         repairs.removeDuplicates();
         addRuntimeRepairs(plan,repairs);
-        if (needsWin10 || hasOfflineDotnet(repairs) || repairs.contains(WebView2Runtime))
+        if (needsWin10 || hasOfflineDotnet(repairs) || repairs.contains(WebView2Runtime) || repairs.contains(LocalPackagesFolder))
             plan["win_version"]="win10";
         db.audit("deps.offline.retry",appid,{{"sha256",hash},{"reasons",reasons},
                     {"runtime_verbs",jsonArray(repairs)},{"win_version",plan["win_version"]}});
@@ -1992,7 +2020,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                 installerState["installer_execution"]="restart_completed";
             } else {
                 try {
-                    failInstaller(execution.process);
+                    failInstaller(execution.process,execution.nativeExit);
                 } catch (const Error &error) {
                     const auto output=execution.process.output+'\n'+execution.process.error;
                     auto log=installerLogEvidence(readInstallerLog(logPath,installer),output);

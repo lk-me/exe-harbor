@@ -466,7 +466,7 @@ QStringList installerArguments(const QJsonObject &plan)
 
 QSet<QString> allowedRuntimes()
 {
-    QSet<QString> runtimes{"dotnet48","wine-mono",PowerShellRuntime,"corefonts"};
+    QSet<QString> runtimes{"dotnet40","dotnet48","wine-mono",PowerShellRuntime,LocalPackagesFolder,"corefonts"};
     for (const auto &verb : offlineRuntimeCatalog().keys())
         runtimes.insert(verb);
     for (const auto &rule : Rules)
@@ -522,6 +522,7 @@ QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch
         }
         return found;
     }
+    if (reason=="local_packages_directory_missing") return {LocalPackagesFolder};
     if (reason=="webview2_runtime_candidate" && (arch=="x64" || (arch=="x86" && wineRuntimeWow64()))
             && !cachedOfflineRuntime(WebView2Runtime).isEmpty())
         return {WebView2Runtime};
@@ -540,6 +541,8 @@ QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch
     if (reason=="installer_framework_missing" || reason=="installer_msi_framework_required") {
         const auto log=failure["installer_log_evidence"].toObject();
         const auto required=classicFrameworkVersion(log);
+        if (required=="4.0" && log["msi_failed_action"]=="VSDCA_VsdLaunchConditions" && cachedDotnet40())
+            return {"dotnet40"};
         // The pinned Winetricks dotnet48 recipe also installs the full .NET 4.0 redistributable.
         const bool client40=required=="4.0" && value(log,"framework_payload").startsWith("NetFx40",Qt::CaseInsensitive);
         return ((supportsDotnet48Repair(required) || client40) && cachedDotnet48())

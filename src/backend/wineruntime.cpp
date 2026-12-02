@@ -167,26 +167,26 @@ QString cachedWineMono(const QString &wine)
     }
 }
 
-bool cachedDotnet48()
+static bool cachedFrameworkInstaller(const QString &relative,const QString &checksum)
 {
     const auto cache=winetricksCache();
-    if (cache.isEmpty())
-        return false;
-    // Both verified payloads are needed by the Winetricks dotnet48 recipe.
-    const QList<QPair<QString,QString>> files{
-        {"dotnet40/dotNetFx40_Full_x86_x64.exe","65e064258f2e418816b304f646ff9e87af101e4c9552ab064bb74d281c38659f"},
-        {"dotnet48/ndp48-x86-x64-allos-enu.exe","95889d6de3f2070c07790ad6cf2000d33d9a1bdfc6a381725ab82ab1c314fd53"}};
-    for (const auto &file : files) {
-        const QFileInfo package(cache+'/'+file.first);
-        try {
-            if (!package.isFile() || !package.isReadable() || package.isSymLink()
-                    || !containedPath(package.canonicalFilePath(),cache) || sha256(package.filePath())!=file.second)
-                return false;
-        } catch (const Error &) {
-            return false;
-        }
-    }
-    return true;
+    const QFileInfo package(cache+'/'+relative);
+    if (cache.isEmpty() || !package.isFile() || !package.isReadable() || package.isSymLink()
+            || !containedPath(package.canonicalFilePath(),cache)) return false;
+    try { return sha256(package.filePath())==checksum; }
+    catch (const Error &) { return false; }
+}
+
+bool cachedDotnet40()
+{
+    return cachedFrameworkInstaller("dotnet40/dotNetFx40_Full_x86_x64.exe",
+        "65e064258f2e418816b304f646ff9e87af101e4c9552ab064bb74d281c38659f");
+}
+
+bool cachedDotnet48()
+{
+    return cachedDotnet40() && cachedFrameworkInstaller("dotnet48/ndp48-x86-x64-allos-enu.exe",
+        "95889d6de3f2070c07790ad6cf2000d33d9a1bdfc6a381725ab82ab1c314fd53");
 }
 
 const QJsonObject &offlineRuntimeCatalog()

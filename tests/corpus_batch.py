@@ -85,7 +85,7 @@ def measure(args, row, scratch):
                     record = json.loads(audit["detail"])
                     candidate = record.get("startup_evidence", {}) if audit["action"]=="app.install" else record
                     if audit["action"] in ("app.install","app.launch_verify") and candidate.get("reason") in (
-                            "webview2_runtime_candidate","missing_runtime","missing_font_family","dotnet_host_missing","installer_framework_missing",
+                            "local_packages_directory_missing","webview2_runtime_candidate","missing_runtime","missing_font_family","dotnet_host_missing","installer_framework_missing",
                             "installer_msi_framework_required","installer_msi_windows_required","installer_msi_dependency_required"):
                         failure = {k:candidate[k] for k in ("reason","missing_dlls","font_runtime_hints","dotnet_host",
                                                              "installer_log_evidence") if k in candidate}
@@ -165,7 +165,7 @@ def classify(result, stage, reason, detail):
         cause = evidence.get("reason")
         if cause=="wine_unimplemented_api" and evidence.get("wine_missing_api"):
             return "wine_unimplemented_api"
-        if cause in ("webview2_runtime_candidate","startup_access_violation"):
+        if cause in ("local_packages_directory_missing","webview2_runtime_candidate","startup_access_violation","windows_developer_mode_required"):
             return cause
         if cause in ("missing_runtime","dotnet_host_missing","missing_font_family","installer_framework_missing",
                      "installer_msi_framework_required","installer_msi_dependency_required"):
@@ -176,14 +176,18 @@ def classify(result, stage, reason, detail):
             return cause
         if cause=="installer_msi_summary_invalid":
             return "installer_package_metadata"
-        if cause in ("blank_window","login_controls_unverified","application_error_window"):
-            return "startup_verification"
+        if cause in ("blank_window","login_controls_unverified","application_error_window","launch_error_log"):
+            return cause
         if cause in ("startup_download_dns_failed","application_license_expired","service_not_running","powershell_engine_unavailable"):
             return cause
         if cause=="installer_timeout":
             return "installer_timeout"
+        if cause=="installer_user_input_required":
+            return "manual_input"
         if cause=="window_timeout":
             return "launch_window_timeout"
+        if cause=="installer_failed" and "could not resolve host" in reason.casefold():
+            return "network_name_resolution"
         if cause in ("interactive_installer_window","installer_failed"):
             return cause
         if cause in ("installer_network_unresolved","network_name_unresolved"):
@@ -205,6 +209,32 @@ def classify(result, stage, reason, detail):
     return "needs_diagnosis"
 
 
+def attribution(category):
+    if category=="wine_unimplemented_api":
+        return "wine"
+    if category in ("installer_license_required","application_license_expired"):
+        return "licensing"
+    if category=="installer_package_metadata":
+        return "vendor_package"
+    if category in ("container_windows_version","windows_developer_mode_required","local_packages_directory_missing"):
+        return "container_configuration"
+    if category in ("powershell_engine_unavailable","installer_host_application_required","container_dependency"):
+        return "dependency"
+    if category in ("network_name_resolution","startup_download_dns_failed"):
+        return "network"
+    if category=="manual_input":
+        return "installer_input"
+    return "verified" if category=="verified" else "undetermined"
+
+
+def record_classification(outcome,stage,reason,detail):
+    category=classify(outcome,stage,reason,detail)
+    owner=attribution(category)
+    changed=(detail.get("classification"),detail.get("failure_owner"))!=(category,owner)
+    detail.update(classification=category,failure_owner=owner)
+    return changed
+
+
 def refresh_classifications(db, run):
     # Read and update the same transaction so a concurrent retest keeps its new evidence.
     with db:
@@ -213,9 +243,7 @@ def refresh_classifications(db, run):
         changed=0
         for task,outcome,stage,reason,raw in rows:
             detail=json.loads(raw)
-            category=classify(outcome,stage,reason,detail)
-            if detail.get("classification")!=category:
-                detail["classification"]=category
+            if record_classification(outcome,stage,reason,detail):
                 db.execute("update batch_test_results set detail_json=? where run_id=? and task_id=?",
                            (json.dumps(detail,ensure_ascii=False),run,task))
                 changed+=1
@@ -242,7 +270,7 @@ def retest(db, args, rows):
             for future in as_completed(jobs):
                 row,previous=jobs[future]
                 outcome,stage,reason,detail=future.result()
-                detail["classification"]=classify(outcome,stage,reason,detail)
+                record_classification(outcome,stage,reason,detail)
                 archived=json.loads(previous[4])
                 detail["history"]=archived.pop("history",[])
                 detail["history"].append(dict(task_id=previous[0],outcome=previous[1],stage=previous[2],
@@ -308,7 +336,7 @@ def batch(args):
                 for future in as_completed(jobs):
                     row = jobs[future]
                     outcome, stage, reason, detail = future.result()
-                    detail["classification"] = classify(outcome,stage,reason,detail)
+                    record_classification(outcome,stage,reason,detail)
                     task = uuid.uuid5(uuid.NAMESPACE_URL, args.run+"/"+row["sha"]).hex
                     with db:
                         db.execute("insert into batch_test_results(run_id,path,sha256,task_id,outcome,installer,arch,"

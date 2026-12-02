@@ -275,9 +275,9 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
     const bool widePrefix=wineRuntimeWow64() || (!window.isEmpty() && request["environment"].toObject()["arch"]=="x64");
     const bool dotnet=hasOfflineDotnet(verbs);
     const bool webview=verbs.contains(WebView2Runtime);
-    const bool dotnet48=verbs.contains("dotnet48");
+    const bool classicFramework=verbs.contains("dotnet48") || verbs.contains("dotnet40");
     // Mono and the native .NET runtime can coexist; the standard WoW64 limit leaves too little staging space.
-    const auto workLimit=webview?QStringLiteral("4294967296"):dotnet48?QStringLiteral("3221225472"):dotnet?QStringLiteral("2684354560"):
+    const auto workLimit=webview?QStringLiteral("4294967296"):classicFramework?QStringLiteral("3221225472"):dotnet?QStringLiteral("2684354560"):
         widePrefix?QStringLiteral("2147483648"):QStringLiteral("1610612736");
     // A multiarch Wine prefix needs more descriptors while populating its 32- and 64-bit system DLLs.
     const auto descriptors=widePrefix?QStringLiteral("--nofile=1024"):QStringLiteral("--nofile=256");
@@ -362,7 +362,7 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
     const int monoBudget=verbs.contains("wine-mono")?(TrialRuntimeRecoverySeconds-TrialRuntimeSeconds)*1000:0;
     const auto result=command("prlimit",args,trialTimeout+(kind=="msi"?30000:0)+monoBudget
                               +(dotnet?TrialRuntimeRecoverySeconds*1000+15000:0)
-                              +(dotnet48?TrialFrameworkRecoverySeconds*1000:0));
+                              +((classicFramework || webview)?TrialFrameworkRecoverySeconds*1000:0));
     if (result.exitCode!=0) {
         if (!result.detail().isEmpty())
             QTextStream(stderr) << "Isolated trial process: " << result.detail().right(240) << Qt::endl;
@@ -902,7 +902,7 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
     const int installerSeconds=extension==TrialExtension::Installer?90:50;
     const int startupMilliseconds=extension==TrialExtension::Startup?30000:18000;
     const bool runtimeRecovery=verbs.contains("wine-mono") || hasOfflineDotnet(verbs) || verbs.contains(WebView2Runtime);
-    const int runtimeSeconds=verbs.contains("dotnet48")?TrialFrameworkRecoverySeconds:
+    const int runtimeSeconds=(verbs.contains("dotnet48") || verbs.contains("dotnet40") || verbs.contains(WebView2Runtime))?TrialFrameworkRecoverySeconds:
         runtimeRecovery?TrialRuntimeRecoverySeconds:TrialRuntimeSeconds;
     const auto outcome=performTrial(paths,installer,analysis,verbs,{runtimeSeconds,installerSeconds,startupMilliseconds},
                                     nullptr,{},expectedWindow);

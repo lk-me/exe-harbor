@@ -128,6 +128,7 @@ QString trialFailureMessage(const QString &reason)
         {"coreclr_gc_os_initialization_failed",QStringLiteral("CoreCLR 垃圾回收器无法初始化操作系统接口。请核对容器的 CPU 和 NUMA 拓扑。")},
         {"dotnet_host_missing",QStringLiteral("程序报告缺少新版 .NET 运行库。")},
         {"wine_unimplemented_api",QStringLiteral("当前 Wine 运行时缺少程序调用的 Windows 接口。")},
+        {"local_packages_directory_missing",QStringLiteral("应用枚举当前用户的 LocalAppData 下的 Packages 目录时失败。可在 Win10 前缀中补齐标准空目录后复验。")},
         {"startup_access_violation",QStringLiteral("启动时出现未处理的内存访问异常。检查应用和运行库的崩溃栈以确定归属。")},
         {"application_error_window",QStringLiteral("应用启动时只出现错误对话框。请查看对话导出中的启动日志。")},
         {"installer_error_log",QStringLiteral("安装器虽返回成功，但 Wine 安装日志有明确错误。")},
@@ -633,7 +634,7 @@ private:
             const auto dotnetHost=evidence["dotnet_host"].toObject();
             const bool modernDotnet=hasOfflineDotnet(offlineRepairs);
             const auto framework=classicFrameworkVersion(installerLog);
-            const bool offlineNativeFramework=offlineRepairs.contains("dotnet48");
+            const bool offlineNativeFramework=offlineRepairs.contains("dotnet48") || offlineRepairs.contains("dotnet40");
             QJsonArray actions;
             if (!offlineRepairs.isEmpty())
                 actions.append("retry_cached_runtime");
@@ -652,8 +653,8 @@ private:
                 && (framework=="2.0" || framework=="4.0");
             const auto owner=reason=="installer_msi_summary_invalid"?QStringLiteral("vendor_package"):
                 (reason=="missing_runtime" || reason=="missing_font_family" || reason=="installer_msi_framework_required"
-                    || reason=="installer_msi_dependency_required"
-                    || reason=="installer_framework_missing" || reason=="dotnet_host_missing")
+                    || reason=="installer_msi_dependency_required" || reason=="local_packages_directory_missing"
+                    || reason=="webview2_runtime_candidate" || reason=="installer_framework_missing" || reason=="dotnet_host_missing")
                     ?QStringLiteral("container_dependency"):QStringLiteral("unknown");
             const auto appDb=attempt<MaxAttempts && appliedAppDb.isEmpty()?appDbRepair(*audit,plan,wine,reason):QJsonObject{};
             if (!appDb.isEmpty())
@@ -753,7 +754,7 @@ private:
             } else if (action=="retry_cached_runtime") {
                 addRuntimeRepairs(plan,offlineRepairs);
                 appliedRepairs.append(offlineRepairs);
-                if ((modernDotnet || offlineRepairs.contains(WebView2Runtime)) && plan["win_version"]=="win7")
+                if ((modernDotnet || offlineRepairs.contains(WebView2Runtime) || offlineRepairs.contains(LocalPackagesFolder)) && plan["win_version"]=="win7")
                     plan["win_version"]="win10";
             } else if (action=="retry_cached_mono") {
                 addRuntimeRepairs(plan,QStringList{"wine-mono"});

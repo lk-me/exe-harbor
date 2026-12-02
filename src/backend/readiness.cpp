@@ -8,6 +8,7 @@
 #include <QStringConverter>
 #include <QTemporaryFile>
 #include <QXmlStreamReader>
+#include <QUrl>
 
 namespace ExeHarbor {
 
@@ -386,6 +387,18 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
     if (!observedReleases.isEmpty())
         evidence["msi_framework_releases"]=observedReleases;
     const auto trace=QString::fromUtf8(diagnostics);
+    if (trace.contains("Could not resolve host",Qt::CaseInsensitive)) {
+        evidence["network_name_unresolved"]=true;
+        static const QRegularExpression failedUrl(R"(download of (https://[^\s<>]{1,1024}) failed)",
+                                                   QRegularExpression::CaseInsensitiveOption);
+        const QUrl source(failedUrl.match(trace).captured(1));
+        static const QRegularExpression filename(R"(^[A-Za-z0-9._+\-]{1,160}$)");
+        if (source.isValid() && !source.host().isEmpty() && source.userInfo().isEmpty() && !source.hasQuery()
+                && filename.match(source.fileName()).hasMatch()) {
+            evidence["download_host"]=source.host();
+            evidence["download_file"]=source.fileName();
+        }
+    }
     const auto action=failedMsiAction.match(trace);
     if (action.hasMatch()) {
         evidence["msi_failed_action"]=action.captured(1);
@@ -507,6 +520,11 @@ QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QStri
         return {{"reason","missing_font_family"},{"font_evidence","wpf_unresolved_characters"}};
     if (text.contains("[GDI+ status: FontFamilyNotFound]",Qt::CaseInsensitive))
         return {{"reason","missing_font_family"}};
+    static const QRegularExpression missingPackages(QStringLiteral(
+        R"rx(System\.IO\.DirectoryNotFoundException:\s*Could not find a part of the path 'C:\\users\\[^\\/'\r\n]+\\AppData\\Local\\Packages'[.\r\n])rx"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (missingPackages.match(text).hasMatch())
+        return {{"reason","local_packages_directory_missing"}};
     static const QRegularExpression unimplemented(QStringLiteral(
         R"rea(\bunimplemented function ([A-Za-z0-9_.@+-]{1,160}), aborting)rea"),QRegularExpression::CaseInsensitiveOption);
     const auto api=unimplemented.match(text);
@@ -658,7 +676,9 @@ qint64 nativeInstallerExit(const CommandResult &result)
     const auto match=nativeExit.match(QString::fromUtf8(result.output));
     bool valid=false;
     const auto code=match.captured(1).toLongLong(&valid);
-    return valid && code<=0xffffffffLL && (code & 0xff)==result.exitCode?code:-1;
+    const auto lowByte=code&0xff;
+    const bool matches=lowByte==result.exitCode || (code>0 && lowByte==0 && result.exitCode==1);
+    return valid && code<=0xffffffffLL && matches?code:-1;
 }
 
 QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObject &installerLog,

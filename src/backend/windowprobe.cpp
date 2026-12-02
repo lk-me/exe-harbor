@@ -660,7 +660,9 @@ BOOL CALLBACK wizardControl(HWND window,LPARAM argument)
     }
     if (page.licenseConsent && decline.count(label) && (type==BS_RADIOBUTTON || type==BS_AUTORADIOBUTTON))
         return TRUE;
-    if ((type==BS_CHECKBOX || type==BS_AUTOCHECKBOX) && (label==L"don't create a start menu folder"
+    const bool menuCheckbox=type==BS_CHECKBOX || type==BS_AUTOCHECKBOX || type==BS_3STATE || type==BS_AUTO3STATE
+        || !_wcsicmp(name,L"TNewCheckBox") || !_wcsicmp(name,L"TCheckBox");
+    if (menuCheckbox && (label==L"don't create a start menu folder"
             || label==L"do not create a start menu folder" || label==L"不创建开始菜单文件夹")) {
         page.menuFolderOption=true;
         return TRUE;
@@ -874,6 +876,7 @@ int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent)
                                                   L"许可协议",L"使用条款",L"我同意",L"我接受"});
         const bool terms=contains(page.contents,{L"license",L"licence",L"terms and conditions",L"terms of use",
             L"accept the agreement",L"许可协议",L"使用条款",L"接受协议"});
+        const bool manualControls=page.manual;
         const bool menuFolder=defaultMenuFolder(page);
         const bool installFolder=defaultInstallDirectory(page);
         page.manual|=(license && !page.hasAgreement) || (page.hasAgreement && !terms)
@@ -887,9 +890,11 @@ int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent)
             page.action="accept_license";
         }
         if (page.manual!=paused) {
-            if (page.manual)
+            if (page.manual) {
                 std::printf("wizard paused=manual_input reason=%s\n",license?"license":page.editable?"input":"selection");
-            else
+                std::printf("wizard controls manual=%d menu_path=%d install_path=%d menu_option=%d edit=%d\n",
+                            manualControls,menuFolder,installFolder,page.menuFolderOption,page.editable!=nullptr);
+            } else
                 std::puts("wizard resumed");
         }
         paused=page.manual;

@@ -290,6 +290,13 @@ private slots:
         const auto custom=installerLogEvidence("SFXCA: Failed to load mscoree.dll (Error code 126). This custom action requires the .NET Framework to be installed.");
         QVERIFY(custom["custom_action_clr_missing"].toBool());
         QCOMPARE(installerExecutionFailure(false,67,custom,{})["reason"],QJsonValue("installer_framework_missing"));
+        const auto network=installerLogEvidence({},"error: download of https://example.org/bin/tool.zip failed\nCould not resolve host: example.org");
+        QCOMPARE(network["download_host"],QJsonValue("example.org"));
+        QCOMPARE(network["download_file"],QJsonValue("tool.zip"));
+        QVERIFY(network["network_name_unresolved"].toBool());
+        QCOMPARE(launchFailure(R"(System.IO.DirectoryNotFoundException: Could not find a part of the path 'C:\users\guest\AppData\Local\Packages'.)")["reason"],
+                 QJsonValue("local_packages_directory_missing"));
+        QVERIFY(launchFailure(R"(Could not find a part of the path 'C:\users\guest\AppData\Local\Packages\Vendor'.)")["reason"]!="local_packages_directory_missing");
         QCOMPARE(launchFailure("wine: Unhandled page fault on read access to 00000ABC at address 00001234")["reason"],
                  QJsonValue("startup_access_violation"));
         QVERIFY(launchFailure("trace: handled page fault at address 00001234").isEmpty());
@@ -357,6 +364,8 @@ private slots:
         QCOMPARE(nativeInstallerExit({194,"exeharbor installer exit=3010\n",{},false}),3010);
         QCOMPARE(nativeInstallerExit({194,"exeharbor installer exit=194\n",{},false}),194);
         QCOMPARE(nativeInstallerExit({0,"exeharbor installer exit=256\n",{},false}),256);
+        QCOMPARE(nativeInstallerExit({1,"exeharbor installer exit=16384\n",{},false}),16384);
+        QCOMPARE(nativeInstallerExit({1,"exeharbor installer exit=7\n",{},false}),-1);
         QCOMPARE(nativeInstallerExit({194,"",{},false}),-1);
         QCOMPARE(nativeInstallerExit({67,"exeharbor msiexec exit=3010\n",{},false}),-1);
         QCOMPARE(nativeInstallerExit({194,"exeharbor msiexec exit=3010\n",{},true}),-1);
