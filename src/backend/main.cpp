@@ -138,6 +138,7 @@ void setupParser(QCommandLineParser &parser)
     for (const auto &name : values)
         parser.addOption(QCommandLineOption(name,name,QStringLiteral("值")));
     parser.addOption(QCommandLineOption("port",QStringLiteral("回环服务端口"),"port","8765"));
+    parser.addOption(QCommandLineOption("runtime-timeout",QStringLiteral("前置运行库安装超时（秒）"),"seconds"));
     parser.addOption(QCommandLineOption("timeout",QStringLiteral("安装超时（秒）"),"seconds","1800"));
     parser.addOption(QCommandLineOption("max-requests",QStringLiteral("每轮 AppDB 采集请求上限"),"count","30"));
 }
@@ -398,6 +399,7 @@ int dispatch(const QCommandLineParser &parser)
         options.launch=!parser.isSet("no-launch");
         options.runInstaller=!parser.isSet("no-run-installer");
         options.timeout=number(parser,"timeout",1,86400);
+        if (parser.isSet("runtime-timeout")) options.runtimeTimeout=number(parser,"runtime-timeout",1,86400);
         if (parser.isSet("retry-offline-stdin")) {
             if (!parser.isSet("yes") || !isSha(options.reviewed.expectedSha) || !options.dependencies
                     || !options.runInstaller || parser.isSet("local-dependencies-stdin") || !options.remoteTrialUrl.isEmpty())

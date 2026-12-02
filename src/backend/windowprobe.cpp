@@ -33,6 +33,7 @@ struct Controls {
     bool editorReady = false;
     HWND previousLabel = nullptr;
     unsigned edits = 0;
+    std::vector<HWND> plainEdits;
 };
 
 std::wstring text(HWND window)
@@ -113,11 +114,81 @@ BOOL CALLBACK nativeControl(HWND window, LPARAM argument)
             const auto label=controls.previousLabel && GetParent(controls.previousLabel)==GetParent(window)
                 ?labelText(controls.previousLabel):std::wstring{};
             field(controls,label,(style & ES_PASSWORD)!=0);
+            if (!(style&ES_PASSWORD) && controls.plainEdits.size()<8) controls.plainEdits.push_back(window);
             controls.accessible=true;
         }
         controls.previousLabel=nullptr;
     }
     return TRUE;
+}
+
+// Custom-drawn captions can be separate sibling windows. Never capture an edit control.
+HWND adjacentCaption(HWND edit)
+{
+    RECT field{};
+    if (!GetWindowRect(edit,&field)) return nullptr;
+    HWND nearest=nullptr;
+    LONG best=14;
+    unsigned scanned=0;
+    for (auto label=GetWindow(GetParent(edit),GW_CHILD);label && scanned++<128;label=GetWindow(label,GW_HWNDNEXT)) {
+        RECT r{};
+        if (label==edit || !IsWindowVisible(label) || GetWindow(label,GW_CHILD) || !GetWindowRect(label,&r)) continue;
+        const auto gap=field.left-r.right, width=r.right-r.left, height=r.bottom-r.top;
+        if (gap<0 || gap>=best || width<8 || width>180 || height<8 || height>30
+                || std::abs((r.top+r.bottom)-(field.top+field.bottom))>height/2) continue;
+        wchar_t cls[80]{};
+        GetClassNameW(label,cls,80);
+        if (contains(cls,{L"edit",L"combo",L"button",L"list",L"password"}) || (GetWindowLongPtrW(label,GWL_STYLE)&WS_TABSTOP))
+            continue;
+        const POINT center{(r.left+r.right)/2,(r.top+r.bottom)/2};
+        if (WindowFromPoint(center)!=label) continue;
+        nearest=label;best=gap;
+    }
+    return nearest;
+}
+
+void printCaptionPixels(const Controls &controls)
+{
+    std::printf(",\"caption_strips\":[");
+    bool first=true;
+    for (const auto edit : controls.plainEdits) {
+        const auto label=adjacentCaption(edit);
+        RECT r{};
+        if (!label || !GetClientRect(label,&r) || r.right<8 || r.bottom<8 || r.right>180 || r.bottom>30) continue;
+        HDC dc=GetDC(label);
+        if (!dc) continue;
+        BITMAPINFO info{};
+        info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth=r.right;
+        info.bmiHeader.biHeight=-r.bottom;
+        info.bmiHeader.biPlanes=1;
+        info.bmiHeader.biBitCount=32;
+        void *data=nullptr;
+        HDC memory=CreateCompatibleDC(dc);
+        HBITMAP bitmap=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&data,nullptr,0);
+        if (memory && bitmap) {
+            const auto old=SelectObject(memory,bitmap);
+            if (BitBlt(memory,0,0,r.right,r.bottom,dc,0,0,SRCCOPY)) {
+                GdiFlush();
+                std::printf("%s{\"w\":%ld,\"h\":%ld,\"gray\":\"",first?"":",",r.right,r.bottom);
+                static const char digits[]="0123456789abcdef";
+                const auto *pixels=static_cast<const BYTE *>(data);
+                std::string gray;
+                gray.reserve(r.right*r.bottom*2);
+                for (LONG i=0;i<r.right*r.bottom;++i) {
+                    const auto v=(pixels[4*i]*29+pixels[4*i+1]*150+pixels[4*i+2]*77)>>8;
+                    gray+=digits[v>>4];gray+=digits[v&15];
+                }
+                std::printf("%s\"}",gray.c_str());
+                first=false;
+            }
+            SelectObject(memory,old);
+        }
+        if (bitmap) DeleteObject(bitmap);
+        if (memory) DeleteDC(memory);
+        ReleaseDC(label,dc);
+    }
+    std::putchar(']');
 }
 
 std::wstring controlName(IUIAutomationElement *element)
@@ -529,10 +600,13 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
     std::printf("{\"title\":");
     jsonText(title);
     std::printf(",\"editable\":%u,\"account\":%s,\"password\":%s,\"server\":%s,\"login_hint\":%s,"
-                "\"accessible\":%s,\"error\":%s,\"missing_webview2\":%s,\"blank\":%s,\"loading\":%s,\"setup\":%s}",controls.edits,controls.account?"true":"false",
+                "\"accessible\":%s,\"error\":%s,\"missing_webview2\":%s,\"blank\":%s,\"loading\":%s,\"setup\":%s",controls.edits,controls.account?"true":"false",
                 controls.password?"true":"false",controls.server?"true":"false",controls.login?"true":"false",
                 controls.accessible?"true":"false",error?"true":"false",missingWebView?"true":"false",blank?"true":"false",loading?"true":"false",
                 setup?"true":"false");
+    if (controls.password && controls.edits>=2 && !controls.account && !controls.server && !setup && !error)
+        printCaptionPixels(controls);
+    std::putchar('}');
     return search.windows<8;
 }
 

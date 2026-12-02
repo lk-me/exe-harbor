@@ -531,6 +531,20 @@ private slots:
         QVERIFY(!requiresNewerMsiWindows(QJsonArray{"VersionNT >= 601","VersionNT64","VersionNT >= 603 OR SKIPCHECK"}));
         QCOMPARE(installerExecutionFailure(false,67,{{"msi_failed_action","LaunchConditions"},
                     {"msi_required_windows","win10"}},{})["reason"],QJsonValue("installer_msi_windows_required"));
+        QJsonObject form{{"mode","login"},{"window",QJsonObject{{"editable",4},{"password",true}}}};
+        QVERIFY(!loginProof(form));
+        form["window"]=QJsonObject{{"editable",2},{"password",true},{"account",true}};
+        QVERIFY(loginProof(form));
+        form["window"]=QJsonObject{{"editable",1},{"server",true}};
+        QVERIFY(loginProof(form));
+        QJsonObject vendor{{"argument","--version"},{"evidence","publisher_version"},{"output","quicreach 1.3.0.0"},
+            {"entry_sha256","df18a737009bb417a9efae26d057c9a3eb1eb82f51b41d09a976bf05dde95880"},{"exit_code",1}};
+        QVERIFY(consoleProof({{"mode","console"},{"console_probe",vendor}}));
+        vendor["entry_sha256"]=QString(64,'0');
+        QVERIFY(!consoleProof({{"mode","console"},{"console_probe",vendor}}));
+        const auto fonts=launchFailure(R"(Error: no usable system font found (tried C:\Windows\Fonts\arial.ttf, C:\Windows\Fonts\verdana.ttf))");
+        QCOMPARE(fonts["font_runtime_hints"].toArray(),QJsonArray{"corefonts"});
+        QVERIFY(launchFailure("loaded C:/Windows/Fonts/arial.ttf").isEmpty());
         const auto download=installerLogEvidence({},"exeharbor framework download=NDP462\n");
         QCOMPARE(classicFrameworkVersion(download),QStringLiteral("4.6.2"));
         QCOMPARE(installerExecutionFailure(true,1,download,{})["reason"],QJsonValue("installer_framework_missing"));

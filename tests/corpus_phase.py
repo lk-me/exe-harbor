@@ -47,10 +47,7 @@ def phase(source, expected_hash, login, repair):
     if wizard:
         repair_args.extend(["--interactive","--force-installer","--auto-wizard"])
     timeout = 90 if wizard else 300
-    if any(record.get("reason") in ("installer_framework_missing","installer_msi_framework_required")
-           for record in history):
-        timeout = 600
-    result = cli("install", "--yes", "--expected-sha", expected_hash, "--timeout", str(timeout),
+    result = cli("install", "--yes", "--expected-sha", expected_hash, "--timeout", str(timeout), "--runtime-timeout", "720",
                  "--no-launch", *repair_args, str(source), data=payload)
     if result.get("status")=="installed-component":
         evidence=result.get("readiness",{})
@@ -82,6 +79,10 @@ def phase(source, expected_hash, login, repair):
         (Path("/work")/"failure-context.json").write_text(json.dumps(info))
         raise
     mode = ready.get("mode")
+    if mode=="login":
+        controls=ready.get("window") or {}
+        if not controls.get("editable") or not (controls.get("server") or controls.get("account") and controls.get("password")):
+            raise ValueError("login_controls_unverified")
     if mode not in (("login",) if login else ("main", "login", "console", "background")):
         raise ValueError("unexpected readiness evidence "+str(ready)[:1200])
     return dict(mode=mode, bootstrap_environment=(result.get("deps") or {}).get("bootstrap_environment"), entry=entry.name, entry_sha256=digest, window=ready.get("window"),

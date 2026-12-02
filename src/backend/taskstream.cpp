@@ -20,7 +20,7 @@ namespace ExeHarbor {
 namespace {
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 18;
+constexpr int RulesVersion = 19;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -100,6 +100,8 @@ QString trialFailure(const QJsonObject &report)
 {
     if (!report["risk_flags"].toArray().isEmpty())
         return QStringLiteral("risk_review");
+    if (report["mode"]=="login" && !loginProof(report))
+        return QStringLiteral("login_controls_unverified");
     if (installerCachePath(value(report,"verified_entry")))
         return QStringLiteral("installer_cache_entry");
     const auto reason=value(report,"reason");
@@ -417,7 +419,7 @@ private:
     void verifyReadiness(const QString &phase,const QJsonObject &report)
     {
         const auto facts=verificationFacts(report);
-        if (report["mode"]!="login" && report["mode"]!="main" && !consoleProof(report) && !backgroundProof(report) && !componentProof(report))
+        if (!loginProof(report) && report["mode"]!="main" && !consoleProof(report) && !backgroundProof(report) && !componentProof(report))
             throw Error(QStringLiteral("启动证据不足。"));
         const auto action=report["mode"]=="login"?QStringLiteral("verify_login"):
             consoleProof(report)?QStringLiteral("verify_console"):

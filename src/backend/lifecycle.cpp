@@ -982,7 +982,7 @@ QJsonObject observeConsole(const QString &entry,QProcessEnvironment env,
         arguments={verifiedArgument};
     }
     for (const auto &arg : arguments) {
-        const auto result=command(wineTool("wine",prefix),{windowsEntry(prefix,entry),arg},diagnostics?15000:4000,env,
+        const auto result=command(wineTool("wine",prefix),{windowsEntry(prefix,entry),arg},15000,env,
                                   QFileInfo(entry).absolutePath());
         const auto output=result.output.left(32*1024)+'\n'+result.error.left(8192);
         if (arg=="--list-runtimes" && result.exitCode==0 && !result.timedOut) {
@@ -1012,6 +1012,18 @@ QJsonObject observeConsole(const QString &entry,QProcessEnvironment env,
         const auto type=consoleProbeOutput(arg,output);
         if (result.exitCode==0 && !type.isEmpty() && !startupError(output))
             return {{"mode","console"},{"console_probe",QJsonObject{{"argument",arg},{"evidence",type},{"exit_code",0}}}};
+        // Some publishers deliberately use a nonzero status for an exact version query.
+        if (arg=="--version" && !result.timedOut && result.exitCode>0 && result.error.trimmed().isEmpty() && type=="version") {
+            const auto &contracts=consoleContracts();
+            for (auto it=contracts.begin();it!=contracts.end();++it) {
+                const auto contract=it.value().toObject();
+                if (value(contract,"entry").compare(executable.fileName(),Qt::CaseInsensitive)!=0
+                        || contract["output"]!=QString::fromUtf8(result.output).trimmed() || contract["exit_code"]!=result.exitCode
+                        || contract["argument"]!=arg || sha256(entry)!=it.key()) continue;
+                return {{"mode","console"},{"console_probe",QJsonObject{{"argument",arg},{"evidence","publisher_version"},
+                    {"entry_sha256",it.key()},{"output",contract["output"]},{"exit_code",result.exitCode}}}};
+            }
+        }
         if (diagnostics)
             *diagnostics+=QStringLiteral("Console verification %1 exit=%2 timeout=%3\n")
                 .arg(arg).arg(result.exitCode).arg(result.timedOut?1:0).toUtf8()+output.left(1600)+'\n';
@@ -1896,6 +1908,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         plan.insert("local_dependencies",custom);
     const auto hashPlan = digest(plan);
     const auto timeout = options.timeout;
+    const auto runtimeTimeout=options.runtimeTimeout>0?options.runtimeTimeout:timeout;
     QJsonObject trial;
     QJsonArray notes;
     if (!options.remoteTrialUrl.isEmpty()) {
@@ -1960,7 +1973,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             const int trialTimeout=qMin(timeout,900);
             QSet<QString> attemptedFrameworks(verbs.cbegin(),verbs.cend());
             for (;;) {
-                trial = performTrial(paths,path,plan,verbs,{trialTimeout,trialTimeout},&db,custom,{},options.acceptInstallerLicense);
+                trial = performTrial(paths,path,plan,verbs,{qMin(runtimeTimeout,900),trialTimeout},&db,custom,{},options.acceptInstallerLicense);
                 if (value(trial,"status")=="ok" || !options.dependencies)
                     break;
                 const auto evidence=trial["installer_log_evidence"].toObject();
@@ -2068,7 +2081,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                                        {owner,version,prefixArch}));
         db.audit("container.ensure",appid,{{"container_id",double(containerId)},{"path",prefix},{"created",!existed}});
         reportStage("formal_dependencies");
-        installVerbs(paths,prefix,arch,verbs,timeout,version);
+        installVerbs(paths,prefix,arch,verbs,runtimeTimeout,version);
         if (options.dependencies) {
             dependencyResult = {{"verbs",jsonArray(verbs)},{"ok",true}};
             db.audit("deps.install",appid,{{"verbs",jsonArray(verbs)}});
@@ -2323,6 +2336,7 @@ QJsonObject Lifecycle::installedProof(const QString &appid,bool requireLogin)
         return {};
     const auto detail=parseJson(value(previous,"detail_json").toUtf8()).toObject();
     const auto proof=detail["readiness"].toObject();
+    if (proof["mode"]=="login" && !loginProof(proof)) return {};
     if (proof["mode"]=="main" && (informationWindow(proof["window"].toObject()) || installerWindow(proof["window"].toObject())))
         return {};
     if (detail["entry"]!=record["entry"]

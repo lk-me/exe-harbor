@@ -1,5 +1,6 @@
 <RCC>
   <qresource prefix="/exeharbor">
+    <file>console-contracts.json</file>
     <file>installer-profiles.json</file>
     <file>offline-dotnet.json</file>
     <file>offline-components.json</file>

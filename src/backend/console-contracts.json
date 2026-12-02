@@ -1,0 +1,9 @@
+{
+  "df18a737009bb417a9efae26d057c9a3eb1eb82f51b41d09a976bf05dde95880": {
+    "entry": "quicreach.exe",
+    "argument": "--version",
+    "output": "quicreach 1.3.0.0",
+    "exit_code": 1,
+    "source": "https://github.com/microsoft/quicreach/blob/v1.3.0/src/quicreach.cpp"
+  }
+}

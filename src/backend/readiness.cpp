@@ -4,6 +4,8 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QStandardPaths>
+#include <algorithm>
 #include <QRegularExpression>
 #include <QStringConverter>
 #include <QTemporaryFile>
@@ -209,10 +211,21 @@ QJsonObject inspectBackground(const QString &entry,const QString &arch,const QPr
     return report;
 }
 
+const QJsonObject &consoleContracts()
+{
+    static const auto contracts=parseJson(readFile(":/exeharbor/console-contracts.json")).toObject();
+    return contracts;
+}
+
 bool consoleProof(const QJsonObject &proof)
 {
     const auto probe=proof["console_probe"].toObject();
     const auto argument=value(probe,"argument");
+    if (proof["mode"]=="console" && probe["evidence"]=="publisher_version") {
+        const auto contract=consoleContracts().value(value(probe,"entry_sha256")).toObject();
+        return !contract.isEmpty() && probe["argument"]==contract["argument"] && probe["output"]==contract["output"]
+            && probe["exit_code"]==contract["exit_code"];
+    }
     return proof["mode"]=="console" && probe["exit_code"]==0
         && (((argument=="--help" || argument=="/?") && (probe["evidence"]=="help" || probe["evidence"]=="menu"))
             || (argument=="--version" && probe["evidence"]=="version")
@@ -275,6 +288,63 @@ QString consoleProbeOutput(const QString &argument,const QByteArray &output)
     return {};
 }
 
+bool loginProof(const QJsonObject &proof)
+{
+    const auto w=proof["window"].toObject();
+    return proof["mode"]=="login" && w["editable"].toInt()>0 && w["error"]!=true && w["setup"]!=true
+        && w["blank"]!=true && (w["server"]==true || (w["account"]==true && w["password"]==true));
+}
+
+// Only short label images next to non-password controls reach the local OCR process.
+static QJsonObject readCaptionLabels(const QJsonArray &strips)
+{
+    if (strips.isEmpty() || strips.size()>8) return {};
+    const int width=190, rowHeight=36, scale=3, pitch=width*scale;
+    const int height=rowHeight*strips.size()*scale;
+    QByteArray pixels(pitch*height,char(255));
+    for (int i=0;i<strips.size();++i) {
+        const auto strip=strips.at(i).toObject();
+        const int w=strip["w"].toInt(),h=strip["h"].toInt();
+        const auto encoded=value(strip,"gray").toLatin1();
+        if (w<8 || w>180 || h<8 || h>30 || encoded.size()!=w*h*2) return {};
+        const auto gray=QByteArray::fromHex(encoded);
+        if (gray.size()!=w*h) return {};
+        const bool dark=static_cast<uchar>(gray.front())<100;
+        for (int y=0;y<h;++y) {
+            const int start=((i*rowHeight+3+y)*scale)*pitch+4*scale;
+            for (int x=0;x<w;++x) {
+                const auto v=static_cast<uchar>(gray[y*w+x]);
+                for (int dy=0;dy<scale;++dy)
+                    std::fill_n(pixels.data()+start+dy*pitch+x*scale,scale,char(dark?255-v:v));
+            }
+        }
+    }
+    const auto key=digest(pixels);
+    static thread_local QHash<QString,QJsonObject> cache;
+    if (cache.contains(key)) return cache.value(key);
+    static const auto ocr=QStandardPaths::findExecutable("tesseract");
+    if (ocr.isEmpty()) return {};
+    QTemporaryFile image;
+    if (!image.open()) return {};
+    const QByteArray pgm="P5\n"+QByteArray::number(pitch)+' '+QByteArray::number(height)+"\n255\n"+pixels;
+    if (image.write(pgm)!=pgm.size() || !image.flush()) return {};
+    const auto result=command(ocr,{image.fileName(),"stdout","--psm","6","-l","eng"},2500);
+    QJsonObject fields;
+    if (result.exitCode==0) {
+        for (auto line:QString::fromUtf8(result.output.left(2048)).split('\n')) {
+            line=line.simplified().toLower();
+            if (line.endsWith(':')) line.chop(1);
+            if (QStringList{"server","server address","ip address","host name","hostname"}.contains(line.trimmed()))
+                fields["server"]=true;
+            if (QStringList{"user","user name","username","account","email","e-mail"}.contains(line.trimmed()))
+                fields["account"]=true;
+        }
+        if (cache.size()>=64) cache.clear();
+        cache.insert(key,fields);
+    }
+    return fields;
+}
+
 QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QProcessEnvironment &environment)
 {
     const auto prefix=environment.value("WINEPREFIX");
@@ -291,7 +361,17 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
     }
     if (result.exitCode!=0 || !report["windows"].isArray())
         return {{"reason","window_probe_unavailable"}};
-    const auto windows=report["windows"].toArray();
+    QJsonArray windows;
+    for (const auto &item:report["windows"].toArray()) {
+        auto window=item.toObject();
+        const auto strips=window.take("caption_strips").toArray();
+        if (!strips.isEmpty()) {
+            const auto fields=readCaptionLabels(strips);
+            for (auto it=fields.begin();it!=fields.end();++it) window[it.key()]=it.value();
+            if (!fields.isEmpty()) window["label_source"]="adjacent_caption_ocr";
+        }
+        windows.append(window);
+    }
     QJsonArray records;
     for (const auto &record : report["registrations"].toArray())
         records.append(digest(record.toString().trimmed().toCaseFolded().toUtf8()));
@@ -312,8 +392,7 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
             setup=true;
             continue;
         }
-        if (window["server"]==true || (window["password"]==true
-                && (window["account"]==true || window["editable"].toInt()>=2)))
+        if (loginProof({{"mode","login"},{"window",window}}))
             loginWindow=window;
         loginHint|=window["login_hint"]==true || window["password"]==true;
         blank|=window["blank"]==true;
@@ -529,6 +608,12 @@ QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QStri
     if (text.contains("MS.Internal.Invariant.FailFast(")
             && text.contains("MS.Internal.Shaping.TypefaceMap.MapUnresolvedCharacters("))
         return {{"reason","missing_font_family"},{"font_evidence","wpf_unresolved_characters"}};
+    static const QRegularExpression missingSystemFont(QStringLiteral(
+        R"rx(no usable system font found \(tried [^\r\n)]{0,440}C:\\Windows\\Fonts\\(?:arial|verdana)\.ttf(?:,|\)))rx"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (missingSystemFont.match(text).hasMatch())
+        return {{"reason","missing_font_family"},{"font_evidence","missing_system_font_file"},
+                {"font_runtime_hints",QJsonArray{"corefonts"}}};
     if (text.contains("[GDI+ status: FontFamilyNotFound]",Qt::CaseInsensitive))
         return {{"reason","missing_font_family"}};
     static const QRegularExpression missingPackages(QStringLiteral(

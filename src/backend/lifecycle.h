@@ -27,6 +27,7 @@ struct InstallOptions {
     bool launch = true;
     bool runInstaller = true;
     int timeout = 1800;
+    int runtimeTimeout = 0;
     QJsonArray custom;
     QString remoteTrialUrl;
     QString recoveryTask;
