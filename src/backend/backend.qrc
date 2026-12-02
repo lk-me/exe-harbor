@@ -2,7 +2,7 @@
   <qresource prefix="/exeharbor">
     <file>installer-profiles.json</file>
     <file>offline-dotnet.json</file>
-    <file>offline-msi.json</file>
+    <file>offline-components.json</file>
     <file>manager.sql</file>
     <file>server.sql</file>
     <file>appdb-snapshot.sql</file>

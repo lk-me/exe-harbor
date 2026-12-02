@@ -162,8 +162,16 @@ bool embeddedSfxWrapper(const Image &image,quint64 sectionEnd)
         const auto origin=quint64(offset)+startHeaderSize;
         if (!nextSize || !image.has(origin,nextOffset) || !image.has(origin+nextOffset,nextSize))
             continue;
-        if (quint64(offset)>=sectionEnd)
-            return false;
+        if (quint64(offset)>=sectionEnd) {
+            // A configured 7-Zip SFX may launch a vendor bootstrapper after extraction.
+            constexpr auto begin=";!@Install@!UTF-8!";
+            constexpr auto end=";!@InstallEnd@!";
+            const auto length=quint64(offset)-sectionEnd;
+            if (!length || length>65536) return false;
+            const auto config=image.slice(sectionEnd,length).trimmed();
+            return config.startsWith(begin) && config.endsWith(end)
+                && (config.contains("\nRunProgram=\"") || config.contains("\nExecuteFile=\""));
+        }
         if (origin+nextOffset<=sectionEnd && nextSize<=sectionEnd-(origin+nextOffset))
             embedded=true;
     }
@@ -514,6 +522,9 @@ QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch
         }
         return found;
     }
+    if (reason=="webview2_runtime_candidate" && (arch=="x64" || (arch=="x86" && wineRuntimeWow64()))
+            && !cachedOfflineRuntime(WebView2Runtime).isEmpty())
+        return {WebView2Runtime};
     if (reason=="installer_msi_dependency_required") {
         QStringList repairs;
         const auto components=strings(failure["installer_log_evidence"].toObject()["msi_required_components"].toArray());

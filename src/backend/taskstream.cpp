@@ -123,10 +123,12 @@ QString trialFailureMessage(const QString &reason)
         {"no_program_entry",QStringLiteral("安装器退出成功，但没有找到可启动的程序。请核对安装包是否包含完整应用。")},
         {"installer_cache_entry",QStringLiteral("记录中的入口指向安装器缓存，需重新验收实际应用。")},
         {"window_title_mismatch",QStringLiteral("找到了程序窗口，但标题与目标不一致。请核对实际的登录窗口标题。")},
+        {"webview2_runtime_candidate",QStringLiteral("Tauri 安装器中止且未检测到 WebView2，可在新前缀中使用已校验的离线运行库复验。")},
         {"missing_runtime",QStringLiteral("Wine 报告缺少 DLL。请按诊断中列出的名称核对或补充受支持的运行库。")},
         {"coreclr_gc_os_initialization_failed",QStringLiteral("CoreCLR 垃圾回收器无法初始化操作系统接口。请核对容器的 CPU 和 NUMA 拓扑。")},
         {"dotnet_host_missing",QStringLiteral("程序报告缺少新版 .NET 运行库。")},
         {"wine_unimplemented_api",QStringLiteral("当前 Wine 运行时缺少程序调用的 Windows 接口。")},
+        {"startup_access_violation",QStringLiteral("启动时出现未处理的内存访问异常。检查应用和运行库的崩溃栈以确定归属。")},
         {"application_error_window",QStringLiteral("应用启动时只出现错误对话框。请查看对话导出中的启动日志。")},
         {"installer_error_log",QStringLiteral("安装器虽返回成功，但 Wine 安装日志有明确错误。")},
         {"windows_developer_mode_required",QStringLiteral("应用报告需要 Windows 开发者模式，当前环境未通过启动验收。")},
@@ -751,7 +753,7 @@ private:
             } else if (action=="retry_cached_runtime") {
                 addRuntimeRepairs(plan,offlineRepairs);
                 appliedRepairs.append(offlineRepairs);
-                if (modernDotnet && plan["win_version"]=="win7")
+                if ((modernDotnet || offlineRepairs.contains(WebView2Runtime)) && plan["win_version"]=="win7")
                     plan["win_version"]="win10";
             } else if (action=="retry_cached_mono") {
                 addRuntimeRepairs(plan,QStringList{"wine-mono"});

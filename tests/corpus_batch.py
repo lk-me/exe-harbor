@@ -85,7 +85,7 @@ def measure(args, row, scratch):
                     record = json.loads(audit["detail"])
                     candidate = record.get("startup_evidence", {}) if audit["action"]=="app.install" else record
                     if audit["action"] in ("app.install","app.launch_verify") and candidate.get("reason") in (
-                            "missing_runtime","missing_font_family","dotnet_host_missing","installer_framework_missing",
+                            "webview2_runtime_candidate","missing_runtime","missing_font_family","dotnet_host_missing","installer_framework_missing",
                             "installer_msi_framework_required","installer_msi_windows_required","installer_msi_dependency_required"):
                         failure = {k:candidate[k] for k in ("reason","missing_dlls","font_runtime_hints","dotnet_host",
                                                              "installer_log_evidence") if k in candidate}
@@ -165,6 +165,8 @@ def classify(result, stage, reason, detail):
         cause = evidence.get("reason")
         if cause=="wine_unimplemented_api" and evidence.get("wine_missing_api"):
             return "wine_unimplemented_api"
+        if cause in ("webview2_runtime_candidate","startup_access_violation"):
+            return cause
         if cause in ("missing_runtime","dotnet_host_missing","missing_font_family","installer_framework_missing",
                      "installer_msi_framework_required","installer_msi_dependency_required"):
             return "container_dependency"

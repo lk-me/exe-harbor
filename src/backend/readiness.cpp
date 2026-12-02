@@ -512,6 +512,12 @@ QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QStri
     const auto api=unimplemented.match(text);
     if (api.hasMatch())
         return {{"reason","wine_unimplemented_api"},{"wine_missing_api",api.captured(1)}};
+    static const QRegularExpression pageFault(QStringLiteral(
+        R"rea((?:^|[\r\n])wine: Unhandled page fault on (read|write|execute) access to (?:0x)?[0-9a-f]+ at address (?:0x)?[0-9a-f]+)rea"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto fault=pageFault.match(text);
+    if (fault.hasMatch())
+        return {{"reason","startup_access_violation"},{"access",fault.captured(1).toLower()}};
     static const QRegularExpression expired(QStringLiteral(
         R"rea((?:^|[\r\n])[ \t]*(?:error:[ \t]*)?(?:the |your )?licen[cs]e (?:has expired|is expired)[.!]?[ \t]*(?:[\r\n]|$))rea"),
         QRegularExpression::CaseInsensitiveOption);
@@ -684,6 +690,8 @@ QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObje
         return {{"reason","installer_license_required"}};
     if (installerLog["required_host_application"]=="Outlook")
         return {{"reason","installer_host_application_required"}};
+    if (installerLog["tauri_webview2_bootstrap"]==true)
+        return {{"reason","webview2_runtime_candidate"}};
     if (installerLog["framework_installer_missing"]==true)
         return {{"reason","installer_framework_missing"}};
     if ((installerLog["msi_failed_action"]=="LaunchConditions" || installerLog["framework_bundle_required"]==true)

@@ -274,13 +274,14 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
     const QString processLimit=window.isEmpty()?QStringLiteral("--nproc=384"):QStringLiteral("--nproc=1024");
     const bool widePrefix=wineRuntimeWow64() || (!window.isEmpty() && request["environment"].toObject()["arch"]=="x64");
     const bool dotnet=hasOfflineDotnet(verbs);
+    const bool webview=verbs.contains(WebView2Runtime);
     const bool dotnet48=verbs.contains("dotnet48");
     // Mono and the native .NET runtime can coexist; the standard WoW64 limit leaves too little staging space.
-    const auto workLimit=dotnet48?QStringLiteral("3221225472"):dotnet?QStringLiteral("2684354560"):
+    const auto workLimit=webview?QStringLiteral("4294967296"):dotnet48?QStringLiteral("3221225472"):dotnet?QStringLiteral("2684354560"):
         widePrefix?QStringLiteral("2147483648"):QStringLiteral("1610612736");
     // A multiarch Wine prefix needs more descriptors while populating its 32- and 64-bit system DLLs.
     const auto descriptors=widePrefix?QStringLiteral("--nofile=1024"):QStringLiteral("--nofile=256");
-    QStringList args{"--cpu=60","--fsize=268435456",descriptors,processLimit,"--",
+    QStringList args{"--cpu=60",webview?"--fsize=536870912":"--fsize=268435456",descriptors,processLimit,"--",
         "bwrap","--unshare-user","--unshare-pid","--unshare-net","--unshare-ipc","--unshare-uts",
         "--disable-userns","--die-with-parent","--new-session","--clearenv",
         "--ro-bind","/usr","/usr","--symlink","usr/bin","/bin","--symlink","usr/lib","/lib",
@@ -316,7 +317,7 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
             continue;
         const auto package=cachedOfflineRuntime(verb);
         if (package.isEmpty())
-            throw Error(QStringLiteral(".NET 8 x64 离线缓存校验失败。"));
+            throw Error(QStringLiteral("离线运行库 %1 缓存校验失败。").arg(verb));
         const auto directory=QStringLiteral("/opt/harbor-offline-installers");
         args << "--ro-bind" << package << directory+'/'+QFileInfo(package).fileName()
              << "--setenv" << "EXEHARBOR_OFFLINE_INSTALLERS" << directory;
@@ -900,7 +901,7 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
         throw Error(QStringLiteral("试装依赖不在支持的运行库范围内。"));
     const int installerSeconds=extension==TrialExtension::Installer?90:50;
     const int startupMilliseconds=extension==TrialExtension::Startup?30000:18000;
-    const bool runtimeRecovery=verbs.contains("wine-mono") || hasOfflineDotnet(verbs);
+    const bool runtimeRecovery=verbs.contains("wine-mono") || hasOfflineDotnet(verbs) || verbs.contains(WebView2Runtime);
     const int runtimeSeconds=verbs.contains("dotnet48")?TrialFrameworkRecoverySeconds:
         runtimeRecovery?TrialRuntimeRecoverySeconds:TrialRuntimeSeconds;
     const auto outcome=performTrial(paths,installer,analysis,verbs,{runtimeSeconds,installerSeconds,startupMilliseconds},

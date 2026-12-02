@@ -63,25 +63,26 @@ def phase(source, expected_hash, login, repair):
                     installer_path="exeharbor",win_version=result["plan"]["win_version"])
     if result.get("status") != "installed":
         raise ValueError("fresh install returned "+str(result.get("status")))
+    entry = Path(result["entry"])
+    with entry.open("rb") as f:
+        digest = hashlib.file_digest(f, "sha256").hexdigest()
+    matched_input = digest == expected_hash and info.get("plan", {}).get("installer") == "none"
     flags = ["--require-login"] if login else []
     try:
         ready = cli("run", "--exact", "--verify-window", *flags, result["appid"])
     except ValueError:
         # Discover delegated GUI processes without accepting unrelated windows in the prefix.
         _, tree, _ = execute(["xwininfo", "-root", "-tree"], 5)
-        info=dict(entry=Path(result["entry"]).name,
+        info=dict(entry=entry.name,entry_sha256=digest,installed_payload=digest!=expected_hash,
                   windows=[line.strip()[:250] for line in tree.splitlines() if '"' in line][:24])
         (Path("/work")/"failure-context.json").write_text(json.dumps(info))
         raise
     mode = ready.get("mode")
     if mode not in (("login",) if login else ("main", "login", "console", "background")):
         raise ValueError("unexpected readiness evidence "+str(ready)[:1200])
-    entry = Path(result["entry"])
-    with entry.open("rb") as f:
-        digest = hashlib.file_digest(f, "sha256").hexdigest()
     # The corpus inventory consists of installers. A copied input running from the
     # portable directory only proves that the bootstrapper itself can be launched.
-    if digest == expected_hash and info.get("plan", {}).get("installer") == "none":
+    if matched_input:
         raise ValueError("installer_payload_unverified")
     return dict(mode=mode, entry=entry.name, entry_sha256=digest, window=ready.get("window"),
                 registered_process=ready.get("registered_process"), registration=ready.get("registration"), service=ready.get("service"), registrations=ready.get("installed_records", []), installer=info.get("plan", {}).get("installer"),

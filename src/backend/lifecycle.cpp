@@ -190,15 +190,24 @@ void installVerbs(const Paths &paths, const QString &prefix, const QString &arch
             throw Error(QStringLiteral("缺少通过校验的离线运行库 %1。").arg(verb));
         const auto tool=wineTool("wine",prefix);
         const auto profile=offlineRuntimeCatalog().value(verb).toObject();
-        if (profile["kind"]=="msi") {
-            checkedCommand(tool,{"msiexec","/i",package,"/qn","/norestart"},timeout*1000,environment);
+        if (profile["kind"]=="msi" || profile["kind"]=="webview2") {
+            if (profile["kind"]=="webview2") {
+                checkedCommand(tool,{package,"/silent","/install"},timeout*1000,environment);
+                const auto receipt=checkedCommand(tool,{"reg","query",
+                    R"(HKLM\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5})",
+                    "/reg:32","/v","pv"},10000,environment);
+                if (receipt.simplified().section(' ',-1)!=value(profile,"version"))
+                    throw Error(QStringLiteral("未核实 WebView2 的 EdgeUpdate 注册版本。"));
+            } else {
+                checkedCommand(tool,{"msiexec","/i",package,"/qn","/norestart"},timeout*1000,environment);
+            }
             const auto expected=profile["installed_files"].toObject();
             for (auto file=expected.begin();file!=expected.end();++file) {
                 const auto target=prefix+"/drive_c/"+file.key();
                 if (!containedPath(target,prefix+"/drive_c") || !QFileInfo(target).isFile() || sha256(target)!=file.value().toString())
                     throw Error(QStringLiteral("运行库 %1 安装后的文件摘要不符：%2").arg(verb,file.key()));
             }
-            appendLog(paths,"container.log",(verb+": verified MSI dependency payloads\n").toUtf8());
+            appendLog(paths,"container.log",(verb+": verified dependency payloads\n").toUtf8());
             continue;
         }
         QStringList args{package,"/install","/quiet","/norestart"};
@@ -382,6 +391,21 @@ QByteArray readInstallerLog(const QString &logPath,const QString &installer)
         }
     }
     return installerLogData;
+}
+
+void addWebViewInstallerEvidence(QJsonObject &evidence,const QString &path,const QString &installer,
+                                 const QString &prefix,int exitCode)
+{
+    // NSIS exit 2 covers many script aborts. Inspect only the named Tauri bootstrap plugins.
+    if (exitCode!=2 || QFileInfo(path).suffix().compare("exe",Qt::CaseInsensitive)!=0
+            || (installer!="nsis" && installer!="manifest-exe")) return;
+    const QDir runtime(prefix+"/drive_c/Program Files (x86)/Microsoft/EdgeWebView/Application");
+    for (const auto &version : runtime.entryList(QDir::Dirs|QDir::NoDotAndDotDot))
+        if (QFileInfo(runtime.filePath(version+"/msedgewebview2.exe")).isFile()) return;
+    const auto listing=command("7z",{"l","-ba","--",path,"$PLUGINSDIR/nsis_tauri_utils.dll","$PLUGINSDIR/NSISdl.dll"},6000);
+    if (listing.exitCode==0 && listing.output.contains("$PLUGINSDIR/nsis_tauri_utils.dll")
+            && listing.output.contains("$PLUGINSDIR/NSISdl.dll"))
+        evidence["tauri_webview2_bootstrap"]=true;
 }
 
 void addMsiFailureEvidence(QJsonObject &installerEvidence,const QString &file,const QString &prefix,
@@ -1330,6 +1354,8 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         const auto installerLogData=readInstallerLog(logPath,installer);
         installerLog.remove();
         auto installerEvidence=installerLogEvidence(installerLogData,diagnostics);
+        if (!installCompleted && !execution.timedOut)
+            addWebViewInstallerEvidence(installerEvidence,file,installer,prefix,execution.exitCode);
         if (installer=="msi" && !installCompleted && !execution.timedOut)
             addMsiFailureEvidence(installerEvidence,file,prefix,arch,value(plan,"win_version"),
                                   result["installer_native_exit_code"].toInteger(-1),execution.exitCode);
@@ -1729,7 +1755,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         }
         repairs.removeDuplicates();
         addRuntimeRepairs(plan,repairs);
-        if (needsWin10 || hasOfflineDotnet(repairs))
+        if (needsWin10 || hasOfflineDotnet(repairs) || repairs.contains(WebView2Runtime))
             plan["win_version"]="win10";
         db.audit("deps.offline.retry",appid,{{"sha256",hash},{"reasons",reasons},
                     {"runtime_verbs",jsonArray(repairs)},{"win_version",plan["win_version"]}});
@@ -1970,6 +1996,8 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                 } catch (const Error &error) {
                     const auto output=execution.process.output+'\n'+execution.process.error;
                     auto log=installerLogEvidence(readInstallerLog(logPath,installer),output);
+                    if (!execution.process.timedOut)
+                        addWebViewInstallerEvidence(log,path,installer,prefix,execution.process.exitCode);
                     if (installer=="msi" && !execution.process.timedOut)
                         addMsiFailureEvidence(log,path,prefix,arch,version,execution.nativeExit,execution.process.exitCode);
                     auto failure=installerExecutionFailure(execution.process.timedOut,execution.process.exitCode,log,output);

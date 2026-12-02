@@ -193,8 +193,8 @@ const QJsonObject &offlineRuntimeCatalog()
 {
     static const auto catalog=[] {
         auto entries=parseJson(readFile(":/exeharbor/offline-dotnet.json")).toObject();
-        const auto msi=parseJson(readFile(":/exeharbor/offline-msi.json")).toObject();
-        for (auto profile=msi.begin();profile!=msi.end();++profile)
+        const auto components=parseJson(readFile(":/exeharbor/offline-components.json")).toObject();
+        for (auto profile=components.begin();profile!=components.end();++profile)
             entries.insert(profile.key(),profile.value());
         return entries;
     }();
@@ -217,7 +217,9 @@ QString cachedOfflineRuntime(const QString &verb)
     const auto standard=QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)
         +"/exe-manager/offline-installers";
     const QFileInfo package(qEnvironmentVariable("EXEHARBOR_OFFLINE_INSTALLERS",standard)+'/'+value(profile,"filename"));
-    if (!package.isFile() || !package.isReadable() || package.isSymLink() || package.size()>256*1024*1024)
+    const auto bytes=profile["bytes"].toInteger();
+    if (!package.isFile() || !package.isReadable() || package.isSymLink()
+            || (bytes>0 ? package.size()!=bytes || bytes>512*1024*1024 : package.size()>256*1024*1024))
         return {};
     QFile file(package.canonicalFilePath());
     QCryptographicHash hash(QCryptographicHash::Sha512);

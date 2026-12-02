@@ -290,6 +290,11 @@ private slots:
         const auto custom=installerLogEvidence("SFXCA: Failed to load mscoree.dll (Error code 126). This custom action requires the .NET Framework to be installed.");
         QVERIFY(custom["custom_action_clr_missing"].toBool());
         QCOMPARE(installerExecutionFailure(false,67,custom,{})["reason"],QJsonValue("installer_framework_missing"));
+        QCOMPARE(launchFailure("wine: Unhandled page fault on read access to 00000ABC at address 00001234")["reason"],
+                 QJsonValue("startup_access_violation"));
+        QVERIFY(launchFailure("trace: handled page fault at address 00001234").isEmpty());
+        QCOMPARE(installerExecutionFailure(false,2,{{"tauri_webview2_bootstrap",true}}, {})["reason"],
+                 QJsonValue("webview2_runtime_candidate"));
         QJsonObject log{{"msi_failed_action","SNAC_IAcceptSQLNCLILicenseTerms"},{"msi_action_result",1603}};
         QCOMPARE(installerExecutionFailure(true,-1,{},"wizard paused=manual_input reason=license\n")["reason"],
                  QJsonValue("installer_license_required"));
@@ -541,6 +546,9 @@ private slots:
         qToLittleEndian<quint32>(128,binary.data()+184+16);
         writeFile(file,binary);
         QCOMPARE(analyze(paths,file,false,false).plan["kind"],QJsonValue("archive"));
+        binary.insert(384,";!@Install@!UTF-8!\r\nRunProgram=\"bootstrap.exe\"\r\n;!@InstallEnd@!\r\n");
+        writeFile(file,binary);
+        QCOMPARE(analyze(paths,file,false,false).plan["installer"],QJsonValue("sfx-wrapper"));
     }
 
     void modernDotnetHostAbsenceReportsArchitectureAndVersion()

@@ -125,5 +125,103 @@
     "version": "3.6.1",
     "architecture": "x64",
     "silent": "-s"
+  },
+  "b51a7ac53c13f27fe3296477c9ef7319fed3fddf56825ea5cddd0668c82198d9": {
+    "package": "yummyzzzz.CoreInstaller",
+    "version": "2.2",
+    "architecture": "x64",
+    "silent": "--silent",
+    "source": "https://github.com/microsoft/winget-pkgs/blob/master/manifests/y/yummyzzzz/CoreInstaller/2.2/yummyzzzz.CoreInstaller.installer.yaml"
+  },
+  "6ff2bbb9adc73bc175d8cecdaf00816f852e29b4bff5189c755865c010689c94": {
+    "package": "Aweswomedude1234.SteadyCues",
+    "version": "1.1.1",
+    "architecture": "neutral",
+    "silent": "--install",
+    "source": "https://github.com/microsoft/winget-pkgs/blob/master/manifests/a/Aweswomedude1234/SteadyCues/1.1.1/Aweswomedude1234.SteadyCues.installer.yaml"
+  },
+  "749432b8857034d8f9084e5818f70a3d94fc9563368e7acc5e6329c9cced4cb4": {
+    "package": "HHDSoftware.DupeCare",
+    "version": "1.19.00.0248",
+    "architecture": "x64",
+    "silent": "-silent",
+    "source": "https://github.com/microsoft/winget-pkgs/blob/master/manifests/h/HHDSoftware/DupeCare/1.19.00.0248/HHDSoftware.DupeCare.installer.yaml"
+  },
+  "dafa7ff85b6d6bd6b119a94ddad4809af2e748e59b88227ba8dc7bb85bc72af2": {
+    "package": "FastCopy.IPMsg",
+    "version": "5.7.3",
+    "architecture": "x86",
+    "silent": "/SILENT",
+    "source": "https://github.com/microsoft/winget-pkgs/blob/master/manifests/f/FastCopy/IPMsg/5.7.3/FastCopy.IPMsg.installer.yaml"
+  },
+  "448d74a7af6471d8214d263b024c0471736f7ac812b20141efd9efadf23ea42f": {
+    "package": "Microsoft.VisualStudio.2019.Enterprise",
+    "version": "16.11.63",
+    "architecture": "x64",
+    "silent": "--quiet",
+    "source": "https://github.com/microsoft/winget-pkgs/blob/master/manifests/m/Microsoft/VisualStudio/2019/Enterprise/16.11.63/Microsoft.VisualStudio.2019.Enterprise.installer.yaml"
+  },
+  "94dc84b671b72a5c40fc18a5b211adc6b51554aa185dc09ace0d4adf2b3cd4e4": {
+    "package": "Microsoft.VisualStudio.2019.BuildTools",
+    "version": "16.11.63",
+    "architecture": "x64",
+    "silent": "--quiet",
+    "source": "https://github.com/microsoft/winget-pkgs/blob/master/manifests/m/Microsoft/VisualStudio/2019/BuildTools/16.11.63/Microsoft.VisualStudio.2019.BuildTools.installer.yaml"
+  },
+  "6641bea4b1488a6e565c8bf7bd11f720b4b257a56da7af5ea24699a335a4833f": {
+    "package": "Microsoft.VisualStudio.2019.Professional",
+    "version": "16.11.63",
+    "architecture": "x64",
+    "silent": "--quiet",
+    "source": "https://github.com/microsoft/winget-pkgs/blob/master/manifests/m/Microsoft/VisualStudio/2019/Professional/16.11.63/Microsoft.VisualStudio.2019.Professional.installer.yaml"
+  },
+  "9b146e67460de146bda02fc31b2a558f22faf2764a4ca80b82476aa49c72148e": {
+    "package": "Novostrim.CreateInstall",
+    "version": "8.11.2",
+    "architecture": "x86",
+    "silent": "-silent",
+    "source": "https://github.com/microsoft/winget-pkgs/blob/master/manifests/n/Novostrim/CreateInstall/8.11.2/Novostrim.CreateInstall.installer.yaml"
+  },
+  "fc0b4fcfbf8fb9edb59d71958100441f5428ebb061d32c2f23db4099907d18d6": {
+    "package": "Git.SDK",
+    "version": "1.0.8",
+    "architecture": "x64",
+    "silent": "-y",
+    "source": "https://github.com/microsoft/winget-pkgs/blob/master/manifests/g/Git/SDK/1.0.8/Git.SDK.installer.yaml"
+  },
+  "7f677eb1185b70479e1d3fbc1ebeafd623336cb278160e0cde4b4f48e2689b77": {
+    "package": "SteveTheKiller.Killendar",
+    "version": "1.5.0",
+    "architecture": "x64",
+    "silent": "/silent",
+    "source": "https://github.com/microsoft/winget-pkgs/blob/master/manifests/s/SteveTheKiller/Killendar/1.5.0/SteveTheKiller.Killendar.installer.yaml"
+  },
+  "f4bbbcb82e6258641b887c74bc81c4c5f66e4aa811808dfc304347687b7605f6": {
+    "package": "Nefarius.HidHide",
+    "version": "1.5.230",
+    "architecture": "x64",
+    "silent": "/exenoui /qn /norestart",
+    "source": "https://github.com/microsoft/winget-pkgs/blob/master/manifests/n/Nefarius/HidHide/1.5.230/Nefarius.HidHide.installer.yaml"
+  },
+  "ab577063d4d157cacf126d38db237886493e5888a3e1e259dfb72e95b297376b": {
+    "package": "Tonec.InternetDownloadManager",
+    "version": "6.43.19",
+    "architecture": "x86",
+    "silent": "/skipdlgs",
+    "source": "https://github.com/microsoft/winget-pkgs/blob/master/manifests/t/Tonec/InternetDownloadManager/6.43.19/Tonec.InternetDownloadManager.installer.yaml"
+  },
+  "1e236876c03f7e3fd3ea1975057d7acfad54de8e933445e4e81e5a29a7fbbec3": {
+    "package": "Autodesk.Fusion",
+    "version": "2706.1.17",
+    "architecture": "x64",
+    "silent": "--globalinstall --quiet",
+    "source": "https://github.com/microsoft/winget-pkgs/blob/master/manifests/a/Autodesk/Fusion/2706.1.17/Autodesk.Fusion.installer.yaml"
+  },
+  "f48d3f3e4eddcaf39c4665e7953e177589006e8ed86772ce782f2b1c4ffb4c0f": {
+    "package": "Rye.Rye",
+    "version": "0.44.0",
+    "architecture": "x64",
+    "silent": "self install --yes",
+    "source": "https://github.com/microsoft/winget-pkgs/blob/master/manifests/r/Rye/Rye/0.44.0/Rye.Rye.installer.yaml"
   }
 }

@@ -558,21 +558,44 @@ struct WizardPage {
     HWND agreement = nullptr;
     bool licenseConsent = false;
     bool hasAgreement = false;
+    bool menuFolderOption = false;
+    HWND confirmDestination = nullptr;
 };
 
 bool defaultInstallDirectory(const WizardPage &page)
 {
     if (!page.editable || !contains(page.contents,{L"destination folder",L"destination location",L"install location",
-            L"installation folder",L"installation directory",L"安装目录",L"安装位置",L"目标文件夹"}))
+            L"installation folder",L"installation directory",L"where do you want to install",L"安装目录",L"安装位置",L"目标文件夹"}))
         return false;
     DWORD_PTR length=0;
     if (!SendMessageTimeoutW(page.editable,WM_GETTEXTLENGTH,0,0,SMTO_ABORTIFHUNG,100,&length) || !length || length>=160)
         return false;
     const auto path=labelText(page.editable);
     const std::wstring root=L"C:\\Program Files\\", x86=L"C:\\Program Files (x86)\\";
-    return path.size()==length && !path.empty() && path.back()!=L'\\' && path.find(L"..")==path.npos
-        && path.find_first_of(L":/%",2)==path.npos
-        && (!_wcsnicmp(path.c_str(),root.c_str(),root.size()) || !_wcsnicmp(path.c_str(),x86.c_str(),x86.size()));
+    if (path.size()!=length || path.size()<4 || _wcsnicmp(path.c_str(),L"C:\\",3) || path.back()==L'\\'
+            || path.find(L"..")!=path.npos || path.find_first_of(L":/%*?\"<>|",2)!=path.npos) return false;
+    if (!_wcsnicmp(path.c_str(),root.c_str(),root.size()) || !_wcsnicmp(path.c_str(),x86.c_str(),x86.size()))
+        return true;
+    // Some SDKs propose one new directory directly below C:. Never approve an existing root directory.
+    const auto leaf=path.substr(3);
+    if (leaf.size()>72 || !std::iswalnum(leaf.front()) || !std::iswalnum(leaf.back())
+            || !std::all_of(leaf.begin(),leaf.end(),[](wchar_t ch){return std::iswalnum(ch) || ch==L'-' || ch==L'_' || ch==L' ';}))
+        return false;
+    const auto attr=GetFileAttributesW(path.c_str());
+    return attr==INVALID_FILE_ATTRIBUTES && GetLastError()==ERROR_FILE_NOT_FOUND;
+}
+
+bool defaultMenuFolder(const WizardPage &page)
+{
+    if (!page.editable || !contains(page.contents,{L"select start menu folder",L"选择开始菜单文件夹"})) return false;
+    DWORD_PTR length=0;
+    if (!SendMessageTimeoutW(page.editable,WM_GETTEXTLENGTH,0,0,SMTO_ABORTIFHUNG,100,&length) || !length || length>=160)
+        return false;
+    const auto folder=labelText(page.editable);
+    if (folder.size()!=length || folder.front()==L'\\' || folder.back()==L'\\'
+            || folder.find_first_of(L":/%*?\"<>|")!=folder.npos || folder.find(L"..")!=folder.npos)
+        return false;
+    return std::none_of(folder.begin(),folder.end(),[](wchar_t c){return c<32;});
 }
 
 BOOL CALLBACK wizardControl(HWND window,LPARAM argument)
@@ -588,7 +611,7 @@ BOOL CALLBACK wizardControl(HWND window,LPARAM argument)
     GetClassNameW(window,name,64);
     const auto style=GetWindowLongPtrW(window,GWL_STYLE);
     const bool enabled=IsWindowEnabled(window);
-    if (enabled && (!_wcsicmp(name,L"Edit") || !_wcsicmp(name,L"TEdit")) && !(style&ES_READONLY)) {
+    if (enabled && (!_wcsicmp(name,L"Edit") || !_wcsicmp(name,L"TEdit") || !_wcsicmp(name,L"TNewEdit")) && !(style&ES_READONLY)) {
         if (page.editable || (style&ES_PASSWORD))
             page.manual=true;
         else
@@ -637,11 +660,18 @@ BOOL CALLBACK wizardControl(HWND window,LPARAM argument)
     }
     if (page.licenseConsent && decline.count(label) && (type==BS_RADIOBUTTON || type==BS_AUTORADIOBUTTON))
         return TRUE;
+    if ((type==BS_CHECKBOX || type==BS_AUTOCHECKBOX) && (label==L"don't create a start menu folder"
+            || label==L"do not create a start menu folder" || label==L"不创建开始菜单文件夹")) {
+        page.menuFolderOption=true;
+        return TRUE;
+    }
     if (type==BS_CHECKBOX || type==BS_AUTOCHECKBOX || type==BS_RADIOBUTTON || type==BS_AUTORADIOBUTTON
             || type==BS_3STATE || type==BS_AUTO3STATE) {
         page.manual=true;
         return TRUE;
     }
+    if ((type==BS_PUSHBUTTON || type==BS_DEFPUSHBUTTON) && (label==L"ok" || label==L"确定"))
+        page.confirmDestination=window;
     const char *action=label==L"next" || label==L"下一步" ? "next"
         : label==L"install" || label==L"安装" ? "install"
         : label==L"finish" || label==L"完成" ? "finish" : nullptr;
@@ -844,8 +874,14 @@ int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent)
                                                   L"许可协议",L"使用条款",L"我同意",L"我接受"});
         const bool terms=contains(page.contents,{L"license",L"licence",L"terms and conditions",L"terms of use",
             L"accept the agreement",L"许可协议",L"使用条款",L"接受协议"});
+        const bool menuFolder=defaultMenuFolder(page);
+        const bool installFolder=defaultInstallDirectory(page);
         page.manual|=(license && !page.hasAgreement) || (page.hasAgreement && !terms)
-            || (page.editable && !defaultInstallDirectory(page));
+            || (page.menuFolderOption && !menuFolder) || (page.editable && !menuFolder && !installFolder);
+        if (installFolder && !page.button && page.confirmDestination) {
+            page.button=page.confirmDestination;
+            page.action="confirm_destination";
+        }
         if (page.agreement && terms) {
             page.button=page.agreement;
             page.action="accept_license";
