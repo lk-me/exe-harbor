@@ -371,7 +371,8 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
     wchar_t windowClass[64]{};
     GetClassNameW(window,windowClass,64);
     const bool runtimeDialog=controls.missingRuntime && !_wcsicmp(windowClass,L"#32770");
-    const bool error=runtimeDialog || !_wcsicmp(title.c_str(),L"Error") || contains(title,{L"fatal error",L"application error",L"错误",L"安装失败"});
+    const bool namedError=title.size()>6 && !_wcsicmp(title.c_str()+title.size()-6,L" Error");
+    const bool error=runtimeDialog || namedError || !_wcsicmp(title.c_str(),L"Error") || contains(title,{L"fatal error",L"application error",L"错误",L"安装失败"});
     const bool blank=!controls.edits && !controls.editorReady && whiteClient(window);
     const bool loading=contains(title,{L"splash",L"loading",L"正在启动",L"加载中"});
     const bool setup=contains(title,{L"installation wizard",L"setup wizard",L"install wizard",L"安装向导"})

@@ -201,6 +201,10 @@ QString installerType(const QString &suffix, const QString &blob)
         return "msi";
     if (blob.contains("<description>sse sfx</description>") && blob.contains("ssesetup.com"))
         return "sse-setup";
+    if (blob.contains("wextract.exe") && blob.contains("win32 cabinet self-extractor"))
+        return "iexpress";
+    if (blob.contains("idc_eulacheck") && blob.contains("/extract:") && blob.contains("/quiet"))
+        return "cabinet-setup";
     const QList<QPair<QStringList, QString>> types = {
         {{"inno setup","innosetup"},"inno"}, {{"nullsoft","nsis"},"nsis"},
         {{"installshield"},"installshield"}, {{"wixbundle","wix toolset"},"wix"},
@@ -440,7 +444,7 @@ QString silentArguments(const QString &installer, const QString &sha256)
         static const auto profiles=parseJson(readFile(":/exeharbor/installer-profiles.json")).toObject();
         return value(profiles.value(sha256).toObject(),"silent");
     }
-    return QHash<QString,QString>{{"nsis","/S"},{"sse-setup","/SILENT"},{"7zip","/S"},{"inno","/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-"},
+    return QHash<QString,QString>{{"nsis","/S"},{"iexpress","/Q"},{"cabinet-setup","/quiet"},{"sse-setup","/SILENT"},{"7zip","/S"},{"inno","/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-"},
         {"installshield","/s /v\"/qn\""},{"msi","/qn /norestart"},{"wix","/quiet"},{"squirrel","--silent"}}
         .value(installer);
 }

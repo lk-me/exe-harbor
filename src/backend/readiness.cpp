@@ -34,7 +34,7 @@ QString windowsEntry(const QString &prefix,const QString &entry)
 bool installerWindow(const QJsonObject &window)
 {
     static const QRegularExpression caption(QStringLiteral(
-        R"(^(?:setup\s+\S|installing\s+\S)|(?:^|\s)(?:installation|setup wizard|installation wizard)$)"),
+        R"(^(?:setup\s+\S|installing\s+\S)|(?:^|\s)(?:installation|setup|setup wizard|installation wizard)$)"),
         QRegularExpression::CaseInsensitiveOption);
     return window["setup"]==true || caption.match(value(window,"title").trimmed()).hasMatch();
 }
@@ -62,23 +62,29 @@ bool componentProof(const QJsonObject &proof)
         && !value(proof,"product_name").isEmpty() && !proof["installed_files"].toArray().isEmpty();
 }
 
+static bool readCabinet(const QStringList &arguments,QTemporaryFile &output,qint64 limit)
+{
+    if (!output.open())
+        return false;
+    QProcess unpack;
+    unpack.setStandardOutputFile(output.fileName());
+    unpack.setStandardErrorFile(QProcess::nullDevice());
+    unpack.setStandardInputFile(QProcess::nullDevice());
+    QStringList options{"--fsize="+QString::number(limit),"--cpu=5","--","cabextract"};
+    unpack.start("prlimit",options+arguments);
+    if (!unpack.waitForFinished(7000)) {
+        unpack.kill();
+        unpack.waitForFinished(2000);
+        return false;
+    }
+    return unpack.exitStatus()==QProcess::NormalExit && unpack.exitCode()==0 && output.size()>0 && output.size()<=limit;
+}
+
 // Burn stores its chain manifest as file 0 in its first cabinet. Never execute the bundle to read it.
 static QJsonObject bundleChain(const QString &source)
 {
     QTemporaryFile manifest;
-    if (!manifest.open())
-        return {};
-    QProcess unpack;
-    unpack.setStandardOutputFile(manifest.fileName());
-    unpack.setStandardErrorFile(QProcess::nullDevice());
-    unpack.setStandardInputFile(QProcess::nullDevice());
-    unpack.start("prlimit",{"--fsize=2097152","--cpu=5","--","cabextract","-q","-p","-F","0",source});
-    if (!unpack.waitForFinished(7000)) {
-        unpack.kill();
-        unpack.waitForFinished(2000);
-        return {};
-    }
-    if (unpack.exitStatus()!=QProcess::NormalExit || unpack.exitCode()!=0 || manifest.size()>2*1024*1024)
+    if (!readCabinet({"-q","-p","-F","0",source},manifest,2*1024*1024))
         return {};
     QXmlStreamReader xml(&manifest);
     QString code,name;
@@ -136,6 +142,32 @@ QJsonObject inspectInstallerComponent(const QString &source,const QString &insta
             return {};
         return inspect("--installed-msi-component",QString::fromUtf8(path.output).trimmed());
     }
+    if (installer=="iexpress" || installer=="cabinet-setup") {
+        QTemporaryFile listing;
+        if (!readCabinet({"-l",source},listing,64*1024))
+            return {};
+        QString package;
+        static const QRegularExpression member(QStringLiteral(R"(^[a-zA-Z0-9_. -]{1,120}\.(msi|cab|cat)$)"),
+                                                QRegularExpression::CaseInsensitiveOption);
+        for (const auto &line : listing.readAll().split('\n')) {
+            const auto columns=line.split('|');
+            if (columns.size()!=3 || columns[0].trimmed().isEmpty() || !std::isdigit(static_cast<unsigned char>(columns[0].trimmed()[0])))
+                continue;
+            const auto file=QString::fromLatin1(columns[2]).trimmed();
+            const auto match=member.match(file);
+            if (!match.hasMatch())
+                return {};
+            if (match.captured(1).compare("msi",Qt::CaseInsensitive)==0) {
+                if (!package.isEmpty())
+                    return {};
+                package=file;
+            }
+        }
+        QTemporaryFile metadata(prefix+"/drive_c/windows/temp/exeharbor-msi-XXXXXX.msi");
+        if (package.isEmpty() || !readCabinet({"-q","-p","-F",package,source},metadata,32*1024*1024))
+            return {};
+        return inspect("--installed-msi-component",windowsEntry(prefix,metadata.fileName()));
+    }
     if (installer!="wix")
         return {};
     auto proof=bundleChain(source);
@@ -177,7 +209,8 @@ bool consoleProof(const QJsonObject &proof)
     const auto argument=value(probe,"argument");
     return proof["mode"]=="console" && probe["exit_code"]==0
         && (((argument=="--help" || argument=="/?") && (probe["evidence"]=="help" || probe["evidence"]=="menu"))
-            || (argument=="--version" && probe["evidence"]=="version"));
+            || (argument=="--version" && probe["evidence"]=="version")
+            || (argument=="--list-runtimes" && probe["evidence"]=="runtime_inventory" && !probe["frameworks"].toArray().isEmpty()));
 }
 
 // Wine can interleave UTF-8 diagnostics with BOM-less UTF-16LE console messages.
@@ -464,6 +497,9 @@ QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QStri
     if (text.contains("Developer mode is not enabled.",Qt::CaseInsensitive)
             && text.contains("Failed to initialize:",Qt::CaseInsensitive))
         return {{"reason","windows_developer_mode_required"}};
+    if (text.contains("MS.Internal.Invariant.FailFast(")
+            && text.contains("MS.Internal.Shaping.TypefaceMap.MapUnresolvedCharacters("))
+        return {{"reason","missing_font_family"},{"font_evidence","wpf_unresolved_characters"}};
     if (text.contains("[GDI+ status: FontFamilyNotFound]",Qt::CaseInsensitive))
         return {{"reason","missing_font_family"}};
     static const QRegularExpression unimplemented(QStringLiteral(

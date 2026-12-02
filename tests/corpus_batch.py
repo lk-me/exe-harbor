@@ -45,9 +45,9 @@ def sandbox(args, row, login, folder, repair=None):
     cmd.extend(["xvfb-run", "-a", "python3", "/stage/corpus_phase.py", "/input/"+src.name,
                 row["sha"], str(int(login)), json.dumps(repair or {})])
     try:
-        p = subprocess.run(cmd, capture_output=True, timeout=820)
+        p = subprocess.run(cmd, capture_output=True, timeout=1300)
     except subprocess.TimeoutExpired:
-        return dict(ok=False, reason="phase deadline 820 seconds")
+        return dict(ok=False, reason="phase deadline 1300 seconds")
     if p.returncode:
         raise RuntimeError(f"sandbox exit {p.returncode}: {p.stderr.decode(errors='replace')[-1200:]}")
     result = json.loads(p.stdout)
@@ -71,31 +71,41 @@ def measure(args, row, scratch):
         with tempfile.TemporaryDirectory(prefix=stage+"-", dir=scratch) as folder:
             result = sandbox(args, row, login, folder, repair)
         if stage=="trial" and not result["ok"]:
-            for audit in result.get("audit",[]):
-                failure = json.loads(audit["detail"])
-                if audit["action"]=="app.install":
-                    failure = failure.get("startup_evidence",{})
-                elif audit["action"]!="app.launch_verify":
-                    continue
-                if failure.get("reason") in ("missing_runtime","missing_font_family","dotnet_host_missing",
-                                              "installer_framework_missing","installer_msi_framework_required",
-                                              "installer_msi_windows_required","installer_msi_dependency_required"):
-                    repair = {k:failure[k] for k in ("reason","missing_dlls","font_runtime_hints","dotnet_host","installer_log_evidence") if k in failure}
-                    detail["initial_trial"] = result
-                    detail["repair_evidence"] = repair
-                    with tempfile.TemporaryDirectory(prefix="repair-", dir=scratch) as folder:
-                        result = sandbox(args,row,login,folder,repair)
-                    if not result["ok"] and "未找到与本次启动错误匹配" in result.get("reason",""):
-                        detail["unavailable_repair"] = result
-                        result = detail["initial_trial"]
+            history = []
+            for round_number in range(2):
+                failure = {}
+                for audit in result.get("audit", []):
+                    record = json.loads(audit["detail"])
+                    candidate = record.get("startup_evidence", {}) if audit["action"]=="app.install" else record
+                    if audit["action"] in ("app.install","app.launch_verify") and candidate.get("reason") in (
+                            "missing_runtime","missing_font_family","dotnet_host_missing","installer_framework_missing",
+                            "installer_msi_framework_required","installer_msi_windows_required","installer_msi_dependency_required"):
+                        failure = {k:candidate[k] for k in ("reason","missing_dlls","font_runtime_hints","dotnet_host",
+                                                             "installer_log_evidence") if k in candidate}
+                        break
+                if not failure or failure in history:
                     break
+                previous_failure = result
+                history.append(failure)
+                repair = {"repair_history": list(history)}
+                detail.setdefault("initial_trial", result)
+                detail["repair_evidence"] = repair
+                with tempfile.TemporaryDirectory(prefix="repair-",dir=scratch) as folder:
+                    result = sandbox(args,row,login,folder,repair)
+                if not result["ok"] and "未找到与本次启动错误匹配" in result.get("reason",""):
+                    detail["unavailable_repair"] = result
+                    result = previous_failure
+                    break
+                if result["ok"]:
+                    break
+                detail.setdefault("repair_failures", []).append(result)
         if stage=="trial" and not result["ok"]:
             reasons = {result["reason"]}
             for item in result.get("audit",[]):
                 record=json.loads(item["detail"])
                 reasons.add(record.get("reason",""))
                 reasons.add(record.get("startup_evidence",{}).get("reason",""))
-            if reasons.intersection({"interactive_installer_window","installer_timeout","安装程序执行超时。",
+            if reasons.intersection({"interactive_installer_window","installer_timeout","installer_payload_unverified","安装程序执行超时。",
                                      "无已知的静默安装参数，请使用交互安装。"}):
                 detail["before_wizard"]=result
                 repair["wizard"]=True
@@ -113,7 +123,7 @@ def measure(args, row, scratch):
             login = login or evidence["mode"]=="login"
             previous = evidence
         else:
-            for key in ("mode", "entry_sha256", "product_code", "product_name", "installed_files", "win_version"):
+            for key in ("mode", "entry_sha256", "console", "product_code", "product_name", "installed_files", "win_version"):
                 if previous.get(key) != evidence.get(key):
                     return "failed", stage, f"trial/formal {key} mismatch", detail
     return "passed", "formal", "", detail

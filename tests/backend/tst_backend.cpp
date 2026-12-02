@@ -312,6 +312,9 @@ private slots:
         QVERIFY(startupError("wine: Unhandled exception in thread 123"));
         QVERIFY(startupError("err:module:import_dll Library named.dll not found"));
         QVERIFY(!startupError("fixme:ntdll:Win32 routine note\nerr:service:sample"));
+        QCOMPARE(launchFailure("at MS.Internal.Invariant.FailFast(s)\nat MS.Internal.Shaping.TypefaceMap.MapUnresolvedCharacters(c)")["reason"],
+                 QJsonValue("missing_font_family"));
+        QVERIFY(launchFailure("at MS.Internal.Invariant.FailFast(s)").isEmpty());
         QCOMPARE(value(launchFailure("GDI: [GDI+ status: FontFamilyNotFound]"),"reason"),
             QStringLiteral("missing_font_family"));
         const auto missing=launchFailure("0164:err:module:fixup_imports_ilonly mscoree.dll not found, IL-only binary cannot be loaded\n"
@@ -362,6 +365,7 @@ private slots:
         QVERIFY(!componentProof({{"mode","component_registry"},{"product_name","Dependency"}}));
         QVERIFY(componentProof({{"mode","component_registry"},{"product_code","{11111111-2222-3333-4444-555555555555}"},
             {"product_name","Dependency"},{"installed_files",QJsonArray{"C:/Product/extension.dll"}}}));
+        QVERIFY(installerWindow({{"title","Cygwin Setup"}}));
         QVERIFY(installerWindow({{"title","Setup Notepad2"}}));
         QVERIFY(installerWindow({{"title","Free Window Registry Repair Installation"}}));
         QVERIFY(!installerWindow({{"title","Notepad2 - Untitled"}}));
@@ -634,6 +638,10 @@ private slots:
         QVERIFY(consoleProbeOutput("--help","[2] Exit\nChoose >> ").isEmpty());
         QVERIFY(consoleProbeOutput("--version","error: provider returned version 3.0\n").isEmpty());
         QVERIFY(consoleProbeOutput("--help","For more information use --help\n").isEmpty());
+        QJsonObject inventory{{"argument","--list-runtimes"},{"evidence","runtime_inventory"},{"exit_code",0}};
+        QVERIFY(!consoleProof({{"mode","console"},{"console_probe",inventory}}));
+        inventory["frameworks"]=QJsonArray{"Microsoft.NETCore.App 6.0.36"};
+        QVERIFY(consoleProof({{"mode","console"},{"console_probe",inventory}}));
         const QJsonObject initial{{"argument","--version"},{"evidence","version"},{"exit_code",0}};
         QVERIFY(consoleProof({{"mode","console"},{"console_probe",initial}}));
         auto failure=initial;

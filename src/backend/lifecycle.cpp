@@ -656,6 +656,17 @@ bool visibleApplicationWindow(const QString &entry, const QString &title, const 
     return false;
 }
 
+QByteArray startupLogSample(QFile &file)
+{
+    constexpr qint64 limit=16*1024;
+    file.seek(0);
+    if (file.size()<=limit)
+        return file.read(limit);
+    auto text=file.read(limit/2);
+    file.seek(file.size()-limit/2);
+    return text+"\n[...]\n"+file.read(limit/2);
+}
+
 QJsonObject observeTrialWindow(const QString &entry,const QString &title,const QString &arch,const QProcessEnvironment &env,
                                int deadline=18000)
 {
@@ -669,8 +680,7 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
     const auto launchLog=[&] {
         QByteArray log;
         for (auto *stream : {&errors,&output}) {
-            stream->seek(qMax<qint64>(0,stream->size()-8192));
-            log+=stream->read(8192)+'\n';
+            log+=startupLogSample(*stream)+'\n';
         }
         return log;
     };
@@ -774,6 +784,10 @@ QJsonObject observeConsole(const QString &entry,QProcessEnvironment env,
     const auto prefix=env.value("WINEPREFIX");
     env.insert("LC_ALL","C.UTF-8");
     QStringList arguments{"--version","--help","/?"};
+    const QFileInfo executable(entry);
+    const auto relative=QDir(prefix+"/drive_c").relativeFilePath(entry).toCaseFolded();
+    if (relative=="program files/dotnet/dotnet.exe" || relative=="program files (x86)/dotnet/dotnet.exe")
+        arguments.prepend("--list-runtimes");
     if (!verifiedArgument.isEmpty()) {
         if (!arguments.contains(verifiedArgument))
             return {};
@@ -783,6 +797,30 @@ QJsonObject observeConsole(const QString &entry,QProcessEnvironment env,
         const auto result=command(wineTool("wine",prefix),{windowsEntry(prefix,entry),arg},diagnostics?15000:4000,env,
                                   QFileInfo(entry).absolutePath());
         const auto output=result.output.left(32*1024)+'\n'+result.error.left(8192);
+        if (arg=="--list-runtimes" && result.exitCode==0 && !result.timedOut) {
+            const QRegularExpression line(QStringLiteral(
+                R"(^((?:Microsoft\.NETCore|Microsoft\.WindowsDesktop|Microsoft\.AspNetCore)\.App) ([0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?) \[([^\]]+)\]$)"));
+            QStringList frameworks;
+            for (const auto &raw : result.output.left(32768).split('\n')) {
+                const auto match=line.match(QString::fromUtf8(raw).trimmed());
+                if (!match.hasMatch())
+                    continue;
+                const auto name=match.captured(1), version=match.captured(2);
+                const auto folder=executable.absolutePath()+"/shared/"+name;
+                if (windowsEntry(prefix,folder).compare(match.captured(3),Qt::CaseInsensitive)!=0)
+                    continue;
+                const QFileInfo deps(folder+'/'+version+'/'+name+".deps.json");
+                if (deps.isFile() && deps.size()>0 && deps.canonicalFilePath().startsWith(executable.canonicalPath()+'/'))
+                    frameworks.append(name+' '+version);
+            }
+            if (!frameworks.isEmpty()) {
+                frameworks.removeDuplicates();
+                frameworks.sort();
+                return {{"mode","console"},{"console_probe",QJsonObject{{"argument",arg},{"evidence","runtime_inventory"},
+                      {"frameworks",jsonArray(frameworks)},{"exit_code",0}}}};
+            }
+            continue;
+        }
         const auto type=consoleProbeOutput(arg,output);
         if (result.exitCode==0 && !type.isEmpty() && !startupError(output))
             return {{"mode","console"},{"console_probe",QJsonObject{{"argument",arg},{"evidence",type},{"exit_code",0}}}};
@@ -833,8 +871,7 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
         evidence=inspectReadiness(entry,arch,env);
         alwaysWindowless &= evidence["reason"]=="window_timeout" && evidence["windows"].isArray()
             && evidence["windows"].toArray().isEmpty();
-        log.seek(qMax<qint64>(0,log.size()-16384));
-        const auto output=log.read(16384);
+        const auto output=startupLogSample(log);
         auto failure=launchFailure(output,entry,prefix);
         if (!failure.isEmpty() || evidence["reason"]=="application_error_window") {
             if (failure.isEmpty())
@@ -858,8 +895,7 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
         }
         QThread::msleep(350);
     }
-    log.seek(qMax<qint64>(0,log.size()-16384));
-    appendLog(paths,"launch.log",log.read(16384));
+    appendLog(paths,"launch.log",startupLogSample(log));
     if (alwaysWindowless && expectedTitle.isEmpty() && (mode.isEmpty() || mode=="background")) {
         const auto background=inspectBackground(entry,arch,env);
         if (backgroundProof(background))
@@ -1188,7 +1224,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         }
         if (installCompleted && !expectedWindow.isEmpty()) {
             trialPhase="launch_unavailable";
-            const auto component=(installer=="msi" || installer=="wix") && expectedWindow==DetectWindow
+            const auto component=expectedWindow==DetectWindow
                 ?inspectInstallerComponent(file,installer,arch,env):QJsonObject{};
             const auto entries=componentProof(component)?QStringList{}:portable?QStringList{copied}
                 :waitForInstalledEntries(prefix,plan,&before);
@@ -1621,15 +1657,24 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         addRuntimeRepairs(plan,repairs);
     }
     if (!options.offlineRetry.isEmpty()) {
-        repairs=offlineStartupRepairs(options.offlineRetry,arch);
-        const bool needsWin10=plan["win_version"]=="win7" && options.offlineRetry["reason"]=="installer_msi_windows_required"
-            && options.offlineRetry["installer_log_evidence"].toObject()["msi_required_windows"]=="win10";
-        if (repairs.isEmpty() && !needsWin10)
-            throw Error(QStringLiteral("未找到与本次启动错误匹配的离线运行库。"));
+        bool needsWin10=false;
+        QJsonArray reasons;
+        for (const auto &item : options.offlineRetry) {
+            const auto failure=item.toObject();
+            const auto proposed=offlineStartupRepairs(failure,arch);
+            const bool windows=failure["reason"]=="installer_msi_windows_required"
+                && failure["installer_log_evidence"].toObject()["msi_required_windows"]=="win10";
+            if (proposed.isEmpty() && !windows)
+                throw Error(QStringLiteral("未找到与本次启动错误匹配的离线运行库。"));
+            repairs.append(proposed);
+            needsWin10|=windows;
+            reasons.append(failure["reason"]);
+        }
+        repairs.removeDuplicates();
         addRuntimeRepairs(plan,repairs);
         if (needsWin10 || hasOfflineDotnet(repairs))
             plan["win_version"]="win10";
-        db.audit("deps.offline.retry",appid,{{"sha256",hash},{"reason",options.offlineRetry["reason"]},
+        db.audit("deps.offline.retry",appid,{{"sha256",hash},{"reasons",reasons},
                     {"runtime_verbs",jsonArray(repairs)},{"win_version",plan["win_version"]}});
     }
     const auto version = value(plan,"win_version");
@@ -1878,7 +1923,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             if ((!readinessMode.isEmpty() || options.forceInstaller)
                     && startupError(execution.process.output+execution.process.error))
                 throw Error(QStringLiteral("安装器退出后仍检测到错误。请检查 container.log。"));
-            if ((installer=="msi" || installer=="wix") && !options.requireLogin && handoff.isEmpty() && custom.isEmpty()
+            if (!options.requireLogin && handoff.isEmpty() && custom.isEmpty()
                     && (options.verifiedWindow.isEmpty() || readinessMode=="component_registry")) {
                 auto component=inspectInstallerComponent(path,installer,arch,wineEnv(prefix,arch));
                 if (readinessMode=="component_registry" && (!componentProof(component)
@@ -1942,7 +1987,10 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                     QByteArray diagnostics;
                     const auto argument=value(options.verifiedWindow["console_probe"].toObject(),"argument");
                     evidence=observeConsole(entry,wineEnv(prefix,arch),argument,&diagnostics);
-                    if (!consoleProof(evidence)) {
+                    const auto expected=options.verifiedWindow["console_probe"].toObject()["frameworks"].toArray();
+                    const auto actual=evidence["console_probe"].toObject()["frameworks"].toArray();
+                    if (!consoleProof(evidence) || !std::all_of(expected.begin(),expected.end(),
+                            [&](const QJsonValue &framework) { return actual.contains(framework); })) {
                         if (!diagnostics.isEmpty())
                             appendLog(paths,"launch.log",diagnostics);
                         throw Error(QStringLiteral("正式安装的命令行程序未通过启动验证。"));

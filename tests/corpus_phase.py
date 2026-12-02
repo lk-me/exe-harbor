@@ -15,7 +15,7 @@ def execute(args, timeout, data=None):
 
 def cli(*args, data=None):
     status, output, error = execute(["/stage/scripts/exe-manager", "--home", "/work/state",
-                                    "--json", *args], 600, data=data)
+                                    "--json", *args], 1200 if args[0]=="install" else 600, data=data)
     if status:
         raise ValueError(error.strip()[-2200:] or output.strip()[-2200:] or f"backend exit {status}")
     return json.loads(output)
@@ -32,12 +32,17 @@ def phase(source, expected_hash, login, repair):
     if selected.get("version") != "wine-11.16" or not selected.get("wow64"):
         raise RuntimeError("unexpected Wine runtime: "+str(selected))
     info = cli("prepare", str(source))
-    repair_args = ["--retry-offline-stdin"] if repair.get("reason") else []
-    payload = json.dumps({"sha256": expected_hash, "startup_evidence": repair}).encode() if repair_args else None
+    history = repair.get("repair_history") or ([repair] if repair.get("reason") else [])
+    repair_args = ["--retry-offline-stdin"] if history else []
+    payload = json.dumps({"sha256":expected_hash, "repair_history":history}).encode() if history else None
     wizard = bool(repair.get("wizard"))
     if wizard:
         repair_args.extend(["--interactive","--force-installer","--auto-wizard"])
-    result = cli("install", "--yes", "--expected-sha", expected_hash, "--timeout", "90" if wizard else "300",
+    timeout = 90 if wizard else 300
+    if any(record.get("reason") in ("installer_framework_missing","installer_msi_framework_required")
+           for record in history):
+        timeout = 600
+    result = cli("install", "--yes", "--expected-sha", expected_hash, "--timeout", str(timeout),
                  "--no-launch", *repair_args, str(source), data=payload)
     if result.get("status")=="installed-component":
         evidence=result.get("readiness",{})
@@ -66,6 +71,10 @@ def phase(source, expected_hash, login, repair):
     entry = Path(result["entry"])
     with entry.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
+    # The corpus inventory consists of installers. A copied input running from the
+    # portable directory only proves that the bootstrapper itself can be launched.
+    if digest == expected_hash and info.get("plan", {}).get("installer") == "none":
+        raise ValueError("installer_payload_unverified")
     return dict(mode=mode, entry=entry.name, entry_sha256=digest, window=ready.get("window"),
                 registered_process=ready.get("registered_process"), registrations=ready.get("installed_records", []), installer=info.get("plan", {}).get("installer"),
                 console=ready.get("console_probe"), installer_exit=0, win_version=result["plan"].get("win_version"))

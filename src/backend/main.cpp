@@ -400,7 +400,11 @@ int dispatch(const QCommandLineParser &parser)
                     || !options.runInstaller || parser.isSet("local-dependencies-stdin") || !options.remoteTrialUrl.isEmpty())
                 throw Error(QStringLiteral("离线修复须确认原包 SHA-256 并启用本机依赖安装。"),2);
             const auto envelope=parseJson(input(8192)).toObject();
-            options.offlineRetry=envelope["startup_evidence"].toObject();
+            options.offlineRetry=envelope["repair_history"].toArray();
+            if (options.offlineRetry.isEmpty() && envelope["startup_evidence"].isObject())
+                options.offlineRetry.append(envelope["startup_evidence"]);
+            if (options.offlineRetry.size()>2)
+                throw Error(QStringLiteral("离线修复最多接受两次已观察到的故障。"),2);
             if (envelope["sha256"]!=options.reviewed.expectedSha || options.offlineRetry.isEmpty())
                 throw Error(QStringLiteral("修复证据与原包不匹配。"),2);
         }
