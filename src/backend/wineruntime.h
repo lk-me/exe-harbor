@@ -22,6 +22,7 @@ bool hasOfflineDotnet(const QStringList &verbs);
 inline constexpr auto LocalPackagesFolder = "windows-local-packages";
 inline constexpr auto WebView2Runtime = "webview2-evergreen-x64";
 inline constexpr auto PowerShellRuntime = "powershell";
+QString bootstrapCacheFor(const QString &installerSha);
 QString cachedOfflineRuntime(const QString &verb);
 
 }

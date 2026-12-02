@@ -468,7 +468,8 @@ QSet<QString> allowedRuntimes()
 {
     QSet<QString> runtimes{"dotnet40","dotnet48","wine-mono",PowerShellRuntime,LocalPackagesFolder,"corefonts"};
     for (const auto &verb : offlineRuntimeCatalog().keys())
-        runtimes.insert(verb);
+        if (offlineRuntimeCatalog().value(verb).toObject()["kind"]!="user-bootstrap-cache")
+            runtimes.insert(verb);
     for (const auto &rule : Rules)
         runtimes.insert(rule.verb);
     for (const auto &rule : FontRules)
@@ -523,7 +524,7 @@ QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch
         return found;
     }
     if (reason=="local_packages_directory_missing") return {LocalPackagesFolder};
-    if (reason=="webview2_runtime_candidate" && (arch=="x64" || (arch=="x86" && wineRuntimeWow64()))
+    if ((reason=="webview2_runtime_candidate" || reason=="webview2_runtime_missing") && (arch=="x64" || (arch=="x86" && wineRuntimeWow64()))
             && !cachedOfflineRuntime(WebView2Runtime).isEmpty())
         return {WebView2Runtime};
     if (reason=="installer_msi_dependency_required") {

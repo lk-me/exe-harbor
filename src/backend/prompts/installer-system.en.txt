@@ -17,3 +17,5 @@ For a Tauri NSIS bootstrap abort with its downloader present and WebView2 absent
 When the .NET error names the current profile’s missing LocalAppData Packages root, test that standard empty folder in a Windows 10 prefix. Resolve the active profile in Wine and verify the original program. A missing third-party package still requires its genuine installation.
 
 For a Visual Studio deployment MSI whose launch-condition action explicitly requires .NET Framework 4.0, prefer the verified offline 4.0 Full installer. Confirm both registered views and native managed code execution, restore the intended Windows version, then rerun the original MSI.
+
+If an interactive wizard identifies a specific Microsoft .NET web prerequisite, use the observed version for the same offline recovery as a silent installer. Keep the original login requirement and license scope during recovery. For a cached bootstrapper, verify its installed entry and internal dependency versions in both phases. A successful self-install message alone is insufficient.

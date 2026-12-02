@@ -313,9 +313,65 @@ void installVerbs(const Paths &paths, const QString &prefix, const QString &arch
     }
 }
 
+QString bootstrapRoot(const QString &prefix,const QProcessEnvironment &env,const QJsonObject &profile)
+{
+    const auto home=checkedCommand(wineTool("wine",prefix),{"cmd","/d","/c","echo","%USERPROFILE%"},10000,env).trimmed();
+    static const QRegularExpression localUser(QStringLiteral(R"rx(^C:\\users\\([^\\/:\r\n]+)$)rx"),QRegularExpression::CaseInsensitiveOption);
+    const auto user=localUser.match(home);
+    if (!user.hasMatch() || !safeComponent(user.captured(1)))
+        throw Error(QStringLiteral("无法识别当前前缀的用户目录。"));
+    return drivePath(prefix,prefix+"/drive_c/users/"+user.captured(1)+'/'+value(profile,"cache_root"));
+}
+
+void prepareBootstrapCache(const QString &prefix,const QString &package,const QString &work,
+                           const QString &root,QProcessEnvironment &env)
+{
+    checkedCommand("tar",{"--no-same-owner","--no-same-permissions","-xf",package,"-C",work},60000);
+    const auto cache=work+"/cache";
+    if (!QFileInfo(cache).isDir() || !QFileInfo(work+"/wheels").isDir())
+        throw Error(QStringLiteral("离线引导缓存缺少目录。"));
+    QDirIterator files(cache,QDir::Files|QDir::Hidden|QDir::NoDotAndDotDot,QDirIterator::Subdirectories);
+    while (files.hasNext()) {
+        const auto source=files.next();
+        const auto target=drivePath(prefix,root+'/'+QDir(cache).relativeFilePath(source));
+        if (files.fileInfo().isSymLink() || !files.fileInfo().isFile())
+            throw Error(QStringLiteral("离线引导缓存的文件类型无效。"));
+        if (QFileInfo::exists(target)) {
+            if (!QFileInfo(target).isFile() || sha256(target)!=sha256(source))
+                throw Error(QStringLiteral("当前用户缓存与已校验的离线依赖不一致。"));
+            continue;
+        }
+        makeDirectory(QFileInfo(target).absolutePath());
+        if (!QFile::rename(source,target))
+            throw Error(QStringLiteral("无法写入当前容器的离线引导依赖。"));
+    }
+    const auto wheelPath=windowsEntry(prefix,work+"/wheels");
+    // These settings reach the current bootstrapper and its children only.
+    const auto config=work+"/uv.toml";
+    writeFile(config,"no-index = true\nfind-links = ['"+wheelPath.toUtf8()+"']\n");
+    env.insert("UV_CONFIG_FILE",windowsEntry(prefix,config));
+    env.insert("UV_NO_INDEX","true");
+    env.insert("UV_FIND_LINKS",wheelPath);
+}
+
+void verifyBootstrap(const QString &prefix,const QString &root,const QJsonObject &profile,const QProcessEnvironment &env)
+{
+    const auto entry=drivePath(prefix,root+'/'+value(profile,"entry"));
+    const auto interpreter=drivePath(prefix,root+'/'+value(profile,"python"));
+    if (!QFileInfo(entry).isFile() || !QFileInfo(interpreter).isFile())
+        throw Error(QStringLiteral("安装器退出，但未生成产品入口或内部运行环境。"));
+    // Check the product's own interpreter. A bootstrapper can return zero despite a failed child installer.
+    const auto script=QStringLiteral("import importlib.metadata as m,json,sys; expected=json.loads(sys.argv[1]); "
+                                     "sys.exit(0 if all(m.version(k)==v for k,v in expected.items()) else 1)");
+    const auto packages=profile["requirements"].toObject();
+    if (packages.isEmpty() || command(wineTool("wine",prefix),{windowsEntry(prefix,interpreter),"-I","-c",script,compact(packages)},30000,env).exitCode!=0)
+        throw Error(QStringLiteral("安装器退出，但产品内部依赖未通过版本校验。"));
+}
+
 struct InstallerRun {
     CommandResult process;
     qint64 nativeExit=-1;
+    QJsonObject bootstrapEvidence;
 
     bool needsRestart() const { return nativeExit==3010 || nativeExit==1641; }
 };
@@ -323,7 +379,7 @@ struct InstallerRun {
 InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QString &arch,
                           const QString &file, const QString &installer, const QStringList &args,
                           int timeout, bool trace = false, bool autoWizard = false,
-                          const QString &diagnosticLog = {}, bool acceptLicense = false)
+                          const QString &diagnosticLog = {}, bool acceptLicense = false, const QString &installerSha = {})
 {
     const auto wine = wineTool("wine",prefix);
     auto environment = wineEnv(prefix,arch,trace);
@@ -364,6 +420,20 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
         else
             commandLine << (installer=="msi"?QStringLiteral("/L*V"):QStringLiteral("-l")) << log;
     }
+    const auto bootstrap=bootstrapCacheFor(installerSha);
+    const auto profile=offlineRuntimeCatalog().value(bootstrap).toObject();
+    QString cacheRoot;
+    std::unique_ptr<QTemporaryDir> cacheWork;
+    if (!profile.isEmpty()) {
+        cacheRoot=bootstrapRoot(prefix,environment,profile);
+        const auto package=cachedOfflineRuntime(bootstrap);
+        if (!package.isEmpty()) {
+            cacheWork=std::make_unique<QTemporaryDir>(drivePath(prefix,prefix+"/drive_c/.exeharbor-cache-XXXXXX"));
+            if (!cacheWork->isValid()) throw Error(QStringLiteral("无法创建离线引导临时目录。"));
+            prepareBootstrapCache(prefix,package,cacheWork->path(),cacheRoot,environment);
+            appendLog(paths,"container.log",(bootstrap+": verified offline bootstrap cache\n").toUtf8());
+        }
+    }
     appendLog(paths, "container.log", ("wine " + commandLine.join(' ') + '\n').toUtf8());
     auto result=command(wine,commandLine,timeout * 1000,environment);
     appendLog(paths,"container.log",QStringLiteral("wine exit=%1 timeout=%2\n").arg(result.exitCode)
@@ -372,7 +442,14 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
     // A Windows failure such as 0x80070000 can otherwise look like POSIX success.
     if (nativeExit>0 && result.exitCode==0)
         result.exitCode=-1;
-    return {std::move(result),nativeExit};
+    QJsonObject bootstrapEvidence;
+    if (!profile.isEmpty() && !result.timedOut && result.exitCode==0) {
+        verifyBootstrap(prefix,cacheRoot,profile,environment);
+        bootstrapEvidence={{"profile",bootstrap},{"product_entry",profile["entry"]},
+            {"verified_requirements",profile["requirements"]},{"offline_cache_used",bool(cacheWork)}};
+        appendLog(paths,"container.log",(bootstrap+": verified installed environment\n").toUtf8());
+    }
+    return {std::move(result),nativeExit,bootstrapEvidence};
 }
 
 void finishInstallerRestart(const Paths &paths,const QString &prefix,const QString &arch,const InstallerRun &run)
@@ -597,6 +674,13 @@ QSet<QString> changedShortcutTargets(const QString &prefix,const QJsonObject &pl
 
 QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const QMap<QString,QString> *previous)
 {
+    const auto bootstrap=bootstrapCacheFor(value(plan,"sha256"));
+    if (!bootstrap.isEmpty()) {
+        const auto profile=offlineRuntimeCatalog().value(bootstrap).toObject();
+        const auto root=bootstrapRoot(prefix,wineEnv(prefix,archFor(plan)),profile);
+        const auto product=drivePath(prefix,root+'/'+value(profile,"entry"));
+        return QFileInfo(product).isFile()?QStringList{product}:QStringList{};
+    }
     const auto target = value(plan,"name").toLower();
     static const QRegularExpression separator("[^\\p{L}\\p{N}]+");
     auto normalizedTarget=target;
@@ -818,7 +902,7 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
             observation.observe(readiness,wait.elapsed());
             observed=(readiness["mode"]=="login" && wait.elapsed()>=1000)
                 || (title!=DetectLogin && readiness["mode"]=="main" && wait.elapsed()>=5500);
-            if (readiness["reason"]=="application_error_window")
+            if (readiness["reason"]=="application_error_window" || readiness["reason"]=="webview2_runtime_missing")
                 break;
         } else {
             observed=visibleApplicationWindow(entry,title,env,false,&titles);
@@ -976,9 +1060,9 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
         observation.observe(evidence,wait.elapsed());
         const auto output=startupLogSample(log);
         auto failure=launchFailure(output,entry,prefix);
-        if (!failure.isEmpty() || evidence["reason"]=="application_error_window") {
+        if (!failure.isEmpty() || evidence["reason"]=="application_error_window" || evidence["reason"]=="webview2_runtime_missing") {
             if (failure.isEmpty())
-                failure.insert("reason","application_error_window");
+                failure.insert("reason",evidence["reason"]);
             appendLog(paths,"launch.log",output);
             QString message=QStringLiteral("正式启动失败（%1）。请检查 launch.log。").arg(value(failure,"reason"));
             if (failure["reason"]=="windows_developer_mode_required")
@@ -1240,7 +1324,7 @@ QString requirementSignature(const QJsonObject &plan)
 
 QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObject &plan,
                          const QStringList &verbs, const TrialTimeouts &limits, Database *db,
-                         const QJsonArray &custom, const QString &expectedWindow)
+                         const QJsonArray &custom, const QString &expectedWindow, bool acceptInstallerLicense)
 {
     makeDirectory(paths.cache + "/preinstall");
     QTemporaryDir workspace(paths.cache + "/preinstall/trial-XXXXXX");
@@ -1306,7 +1390,8 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                 installerLog.close();
             }
             auto run=runInstaller(paths,prefix,arch,file,installer,installerArguments(plan),limits.installerSeconds,
-                                  true,false,diagnostic);
+                                  true,false,diagnostic,acceptInstallerLicense,value(plan,"sha256"));
+            if (!run.bootstrapEvidence.isEmpty()) result["bootstrap_environment"]=run.bootstrapEvidence;
             if (run.nativeExit>=0)
                 result["installer_native_exit_code"]=run.nativeExit;
             execution=std::move(run.process);
@@ -1859,6 +1944,8 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             }
             environment["local_dependencies"]=list;
         }
+        if (options.acceptInstallerLicense)
+            environment["installer_license_authorized"]=true;
         const auto cacheKey = digest(environment);
         const auto binary = db.one("SELECT id FROM binaries WHERE sha256=?",{hash});
         const auto previous = db.one("SELECT * FROM preinstalls WHERE binary_id=? ORDER BY id DESC LIMIT 1",
@@ -1873,7 +1960,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             const int trialTimeout=qMin(timeout,900);
             QSet<QString> attemptedFrameworks(verbs.cbegin(),verbs.cend());
             for (;;) {
-                trial = performTrial(paths,path,plan,verbs,{trialTimeout,trialTimeout},&db,custom);
+                trial = performTrial(paths,path,plan,verbs,{trialTimeout,trialTimeout},&db,custom,{},options.acceptInstallerLicense);
                 if (value(trial,"status")=="ok" || !options.dependencies)
                     break;
                 const auto evidence=trial["installer_log_evidence"].toObject();
@@ -2010,7 +2097,8 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                 if (diagnostic->isValid())
                     logPath=diagnostic->filePath("setup.log");
             }
-            const auto execution=runInstaller(paths,prefix,arch,path,installer,args,timeout,false,options.autoWizard,logPath,options.acceptInstallerLicense);
+            const auto execution=runInstaller(paths,prefix,arch,path,installer,args,timeout,false,options.autoWizard,logPath,options.acceptInstallerLicense,hash);
+            if (!execution.bootstrapEvidence.isEmpty()) dependencyResult["bootstrap_environment"]=execution.bootstrapEvidence;
             if (execution.nativeExit>=0)
                 installerState["installer_native_exit_code"]=execution.nativeExit;
             if (execution.needsRestart()) {

@@ -23,6 +23,7 @@ namespace {
 
 struct Controls {
     bool missingRuntime=false;
+    bool missingWebView=false;
     bool account = false;
     bool password = false;
     bool server = false;
@@ -82,6 +83,10 @@ BOOL CALLBACK nativeControl(HWND window, LPARAM argument)
         return TRUE;
     wchar_t name[64]{};
     GetClassNameW(window,name,64);
+    if (!_wcsicmp(name,L"Static") || !_wcsicmp(name,L"SysLink")) {
+        const auto label=labelText(window);
+        controls.missingWebView |= contains(label,{L"could not find the webview2 runtime",L"找不到 webview2 运行时"});
+    }
     if (!_wcsicmp(name,L"Static")) {
         controls.previousLabel=window;
         const auto label=labelText(window);
@@ -512,8 +517,9 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
     wchar_t windowClass[64]{};
     GetClassNameW(window,windowClass,64);
     const bool runtimeDialog=controls.missingRuntime && !_wcsicmp(windowClass,L"#32770");
+    const bool missingWebView=controls.missingWebView && !_wcsicmp(windowClass,L"#32770");
     const bool namedError=title.size()>6 && !_wcsicmp(title.c_str()+title.size()-6,L" Error");
-    const bool error=runtimeDialog || namedError || !_wcsicmp(title.c_str(),L"Error") || contains(title,{L"fatal error",L"application error",L"错误",L"安装失败"});
+    const bool error=runtimeDialog || missingWebView || namedError || !_wcsicmp(title.c_str(),L"Error") || contains(title,{L"fatal error",L"application error",L"错误",L"安装失败"});
     const bool blank=!controls.edits && !controls.editorReady && whiteClient(window);
     const bool loading=contains(title,{L"splash",L"loading",L"正在启动",L"加载中"});
     const bool setup=contains(title,{L"installation wizard",L"setup wizard",L"install wizard",L"安装向导"})
@@ -523,9 +529,9 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
     std::printf("{\"title\":");
     jsonText(title);
     std::printf(",\"editable\":%u,\"account\":%s,\"password\":%s,\"server\":%s,\"login_hint\":%s,"
-                "\"accessible\":%s,\"error\":%s,\"blank\":%s,\"loading\":%s,\"setup\":%s}",controls.edits,controls.account?"true":"false",
+                "\"accessible\":%s,\"error\":%s,\"missing_webview2\":%s,\"blank\":%s,\"loading\":%s,\"setup\":%s}",controls.edits,controls.account?"true":"false",
                 controls.password?"true":"false",controls.server?"true":"false",controls.login?"true":"false",
-                controls.accessible?"true":"false",error?"true":"false",blank?"true":"false",loading?"true":"false",
+                controls.accessible?"true":"false",error?"true":"false",missingWebView?"true":"false",blank?"true":"false",loading?"true":"false",
                 setup?"true":"false");
     return search.windows<8;
 }
@@ -690,6 +696,7 @@ struct InstallerWindows {
     HWND window = nullptr;
     DWORD owner = 0;
     unsigned count = 0;
+    std::wstring frameworkDownload;
 };
 
 std::set<DWORD> installerProcesses(DWORD root)
@@ -725,8 +732,17 @@ BOOL CALLBACK installerWindow(HWND window,LPARAM argument)
         windows.window=window;
         windows.owner=pid;
         ++windows.count;
+        if (!_wcsicmp(text(window).c_str(),L"File Download")) {
+            WizardPage page;
+            EnumChildWindows(window,wizardControl,reinterpret_cast<LPARAM>(&page));
+            static const std::wregex payload(LR"((?:^|\n)ndp(4[5-8][0-9]?)-kb[0-9]{6,8}-web\.exe(?: |\n|$))",
+                                              std::regex_constants::icase);
+            std::wsmatch match;
+            if (contains(page.contents,{L"download.microsoft.com"}) && std::regex_search(page.contents,match,payload))
+                windows.frameworkDownload=match[1].str();
+        }
     }
-    return windows.count<2;
+    return TRUE;
 }
 
 std::wstring quoteArgument(const std::wstring &argument)
@@ -850,10 +866,15 @@ int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent)
     std::wstring lastPage, clickedPage;
     unsigned actions=0;
     bool paused=false;
+    std::wstring reportedDownload;
     while (WaitForSingleObject(process.hProcess,300)==WAIT_TIMEOUT) {
         const auto processes=installerProcesses(process.dwProcessId);
         InstallerWindows windows{processes};
         EnumWindows(installerWindow,reinterpret_cast<LPARAM>(&windows));
+        if (!windows.frameworkDownload.empty() && windows.frameworkDownload!=reportedDownload) {
+            reportedDownload=windows.frameworkDownload;
+            std::printf("exeharbor framework download=NDP%ls\n",reportedDownload.c_str());
+        }
         if (windows.count!=1 || !IsWindowEnabled(windows.window)) {
             previous=nullptr;
             continue;
@@ -1003,7 +1024,7 @@ int shortcutPriority(std::wstring directory,const InstallerDirectories &parents)
 }
 
 // Desktop shortcuts may name an installed file or advertise a feature's component.
-void printDesktopFile(MSIHANDLE view,MSIHANDLE params,bool &first,int priority)
+void printDesktopFile(MSIHANDLE view,MSIHANDLE params,bool &first,int priority,const std::wstring &expectedName)
 {
     if (!view || MsiViewExecute(view,params)!=ERROR_SUCCESS)
         return;
@@ -1016,7 +1037,8 @@ void printDesktopFile(MSIHANDLE view,MSIHANDLE params,bool &first,int priority)
             const auto separator=std::wcschr(names,L'|');
             const auto name=separator?separator+1:names;
             const auto suffix=std::wcsrchr(name,L'.');
-            if (suffix && !_wcsicmp(suffix,L".exe")) {
+            const bool namedProduct=expectedName.empty() || (suffix && !_wcsicmp(expectedName.c_str(),std::wstring(name,suffix-name).c_str()));
+            if (suffix && !_wcsicmp(suffix,L".exe") && namedProduct) {
                 std::printf("%s{\"name\":",first?"":",");
                 jsonText(name);
                 std::printf(",\"size\":%d,\"priority\":%d}",size,priority);
@@ -1030,7 +1052,7 @@ void printDesktopFile(MSIHANDLE view,MSIHANDLE params,bool &first,int priority)
 
 // A ServiceInstall row names the component whose key file the SCM must launch.
 void printComponentExecutable(MSIHANDLE components,MSIHANDLE files,const std::wstring &component,
-                              bool &first,int priority)
+                              bool &first,int priority,const std::wstring &expectedName = {})
 {
     PMSIHANDLE params=MsiCreateRecord(1);
     if (!components || component.empty() || MsiRecordSetStringW(params,1,component.c_str())!=ERROR_SUCCESS
@@ -1038,7 +1060,7 @@ void printComponentExecutable(MSIHANDLE components,MSIHANDLE files,const std::ws
         return;
     MSIHANDLE key=0;
     if (MsiViewFetch(components,&key)==ERROR_SUCCESS) {
-        printDesktopFile(files,key,first,priority);
+        printDesktopFile(files,key,first,priority,expectedName);
         MsiCloseHandle(key);
     }
     MsiViewClose(components);
@@ -1054,7 +1076,7 @@ int msiDesktopEntries(const wchar_t *path)
     MsiDatabaseOpenViewW(db,L"SELECT `FileName`, `FileSize` FROM `File` WHERE `File` = ?",&files);
     MsiDatabaseOpenViewW(db,L"SELECT `KeyPath` FROM `Component` WHERE `Component` = ?",&components);
     const auto directories=installerDirectories(db);
-    if (MsiDatabaseOpenViewW(db,L"SELECT `Target`, `Arguments`, `Component_`, `Directory_` FROM `Shortcut`",&shortcuts)==ERROR_SUCCESS
+    if (MsiDatabaseOpenViewW(db,L"SELECT `Target`, `Arguments`, `Component_`, `Directory_`, `Name` FROM `Shortcut`",&shortcuts)==ERROR_SUCCESS
             && MsiViewExecute(shortcuts,0)==ERROR_SUCCESS) {
         for (unsigned n=0;n<256;++n) {
             MSIHANDLE row=0;
@@ -1062,17 +1084,25 @@ int msiDesktopEntries(const wchar_t *path)
                 break;
             wchar_t target[160]{};
             DWORD length=std::size(target);
-            const int priority=shortcutPriority(recordText(row,4),directories);
-            if (priority>0 && MsiRecordDataSize(row,2)==0 && MsiRecordGetStringW(row,1,target,&length)==ERROR_SUCCESS && length) {
+            int priority=shortcutPriority(recordText(row,4),directories);
+            std::wstring expectedName;
+            if (priority>0 && MsiRecordDataSize(row,2)>0) {
+                // Try the product executable without inherited parameters only for a same-name shortcut.
+                expectedName=recordText(row,5);
+                const auto separator=expectedName.find(L'|');
+                if (separator!=expectedName.npos) expectedName.erase(0,separator+1);
+                priority=expectedName.empty()?0:2;
+            }
+            if (priority>0 && MsiRecordGetStringW(row,1,target,&length)==ERROR_SUCCESS && length) {
                 const bool direct=length>3 && target[0]==L'[' && target[1]==L'#' && target[length-1]==L']';
                 if (direct)
                     target[length-1]=0;
                 if (direct) {
                     PMSIHANDLE params=MsiCreateRecord(1);
                     if (MsiRecordSetStringW(params,1,target+2)==ERROR_SUCCESS)
-                        printDesktopFile(files,params,first,priority);
+                        printDesktopFile(files,params,first,priority,expectedName);
                 } else if (target[0]!=L'[') {
-                    printComponentExecutable(components,files,recordText(row,3),first,priority);
+                    printComponentExecutable(components,files,recordText(row,3),first,priority,expectedName);
                 }
             }
             MsiCloseHandle(row);

@@ -20,3 +20,14 @@
 | `verify.sh` | 产物检查：`file`、sha256、载荷清单 |
 
 早期构建方案见 [构建与打包流程](../docs/04-构建与打包流程.md)。
+
+### 构建引导程序的离线缓存
+
+Rye 0.44.0 x64 的离线清单固定了上游 uv 0.6.3、CPython 3.12.9 Windows 发行包和 37 个 wheel 的 SHA-256。在源目录将两个原始归档命名为 `rye-uv.zip`、`rye-python.tar.zst`，将清单中的 wheel 按原文件名放在 `rye-wheels/`。从仓库根目录运行以下命令。构建器逐文件核验摘要，输出路径须尚未存在。 [上游 uv 归档](https://github.com/astral-sh/uv/releases/tag/0.6.3) · [上游 CPython 归档](https://github.com/astral-sh/python-build-standalone/releases/tag/20250212) · [锁定文件](offline/rye-0.44.0.sha256)
+
+```sh
+mkdir -p "$HOME/.cache/exe-manager/offline-installers"
+scripts/offline/build-rye-cache "$source_directory" "$HOME/.cache/exe-manager/offline-installers/rye-cache-0.44.0.tar"
+```
+
+后端按原安装器 SHA-256 选择引导缓存，核对整包 SHA-512，再交给原安装器使用。安装结束由产品实际使用的解释器核对 17 个内部依赖版本，随后验收已安装的命令行入口。

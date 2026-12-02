@@ -123,6 +123,7 @@ QString trialFailureMessage(const QString &reason)
         {"no_program_entry",QStringLiteral("安装器退出成功，但没有找到可启动的程序。请核对安装包是否包含完整应用。")},
         {"installer_cache_entry",QStringLiteral("记录中的入口指向安装器缓存，需重新验收实际应用。")},
         {"window_title_mismatch",QStringLiteral("找到了程序窗口，但标题与目标不一致。请核对实际的登录窗口标题。")},
+        {"webview2_runtime_missing",QStringLiteral("应用错误对话框明确报告找不到 WebView2 Runtime。")},
         {"webview2_runtime_candidate",QStringLiteral("Tauri 安装器中止且未检测到 WebView2，可在新前缀中使用已校验的离线运行库复验。")},
         {"missing_runtime",QStringLiteral("Wine 报告缺少 DLL。请按诊断中列出的名称核对或补充受支持的运行库。")},
         {"coreclr_gc_os_initialization_failed",QStringLiteral("CoreCLR 垃圾回收器无法初始化操作系统接口。请核对容器的 CPU 和 NUMA 拓扑。")},
@@ -654,7 +655,7 @@ private:
             const auto owner=reason=="installer_msi_summary_invalid"?QStringLiteral("vendor_package"):
                 (reason=="missing_runtime" || reason=="missing_font_family" || reason=="installer_msi_framework_required"
                     || reason=="installer_msi_dependency_required" || reason=="local_packages_directory_missing"
-                    || reason=="webview2_runtime_candidate" || reason=="installer_framework_missing" || reason=="dotnet_host_missing")
+                    || reason=="webview2_runtime_candidate" || reason=="webview2_runtime_missing" || reason=="installer_framework_missing" || reason=="dotnet_host_missing")
                     ?QStringLiteral("container_dependency"):QStringLiteral("unknown");
             const auto appDb=attempt<MaxAttempts && appliedAppDb.isEmpty()?appDbRepair(*audit,plan,wine,reason):QJsonObject{};
             if (!appDb.isEmpty())

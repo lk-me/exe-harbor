@@ -68,7 +68,7 @@ struct TrialTimeouts {
 
 QJsonObject performTrial(const Paths &paths, const QString &source, const QJsonObject &plan,
                          const QStringList &verbs, const TrialTimeouts &limits, Database *db = nullptr,
-                         const QJsonArray &custom = {}, const QString &expectedWindow = {});
+                         const QJsonArray &custom = {}, const QString &expectedWindow = {}, bool acceptInstallerLicense = false);
 QString registerMime(const Paths &paths, const QString &gui);
 QJsonArray readAudit(const Paths &paths, int limit);
 void exportLogs(const Paths &paths, const QString &destination, bool overwrite);

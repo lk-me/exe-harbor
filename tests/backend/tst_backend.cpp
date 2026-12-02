@@ -269,6 +269,11 @@ private slots:
         const QString hash="5ebe8ffa3e2a78b521ec3502e8f07df344c48fb04f00ce492e9319aef16c84f6";
         QCOMPARE(silentArguments("manifest-exe",hash),QStringLiteral("/S"));
         QVERIFY(silentArguments("manifest-exe",QString(64,'0')).isEmpty());
+        const auto cache=bootstrapCacheFor("f48d3f3e4eddcaf39c4665e7953e177589006e8ed86772ce782f2b1c4ffb4c0f");
+        QVERIFY(!cache.isEmpty());
+        QVERIFY(!allowedRuntimes().contains(cache));
+        QVERIFY(bootstrapCacheFor(hash).isEmpty());
+        QCOMPARE(offlineRuntimeCatalog().value(cache).toObject()["requirements"].toObject().size(),17);
         QCOMPARE(installerArguments({{"installer","manifest-exe"},{"sha256","d750b1a8df45e61cbdad96a6b346781c90dc3dbaa24ec2df521f66648ced5e91"}}),
                  QStringList({"-s1","-sp/s /v/quiet /w"}));
         QJsonObject signaturePlan{{"imports",QJsonArray{"kernel32.dll"}},{"delay_imports",QJsonArray{}},{"installer","nsis"}};
@@ -526,6 +531,9 @@ private slots:
         QVERIFY(!requiresNewerMsiWindows(QJsonArray{"VersionNT >= 601","VersionNT64","VersionNT >= 603 OR SKIPCHECK"}));
         QCOMPARE(installerExecutionFailure(false,67,{{"msi_failed_action","LaunchConditions"},
                     {"msi_required_windows","win10"}},{})["reason"],QJsonValue("installer_msi_windows_required"));
+        const auto download=installerLogEvidence({},"exeharbor framework download=NDP462\n");
+        QCOMPARE(classicFrameworkVersion(download),QStringLiteral("4.6.2"));
+        QCOMPARE(installerExecutionFailure(true,1,download,{})["reason"],QJsonValue("installer_framework_missing"));
         QCOMPARE(classicFrameworkVersion({{"framework_payload","NetFx48Web"}}),QStringLiteral("4.8"));
         QVERIFY(supportsDotnet48Repair("4.7.2"));
         QVERIFY(supportsDotnet48Repair("4.8"));

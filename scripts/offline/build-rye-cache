@@ -1,0 +1,20 @@
+#!/bin/sh
+# Usage: build-rye-cache SOURCE_DIRECTORY OUTPUT_TAR. All inputs must already be downloaded.
+set -eu
+lock=$(realpath "$(dirname "$0")/rye-0.44.0.sha256")
+src=$(realpath "$1")
+output=$(realpath -m "$2")
+test ! -e "$output"
+cd "$src"
+sha256sum --check "$lock" >&2
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/cache/uv/0.6.3" "$work/cache/py/cpython@3.12.9" "$work/wheels"
+unzip -p rye-uv.zip uv.exe > "$work/cache/uv/0.6.3/uv.exe"
+tar --zstd -xf rye-python.tar.zst --strip-components=1 -C "$work/cache/py/cpython@3.12.9" python/install
+while read -r digest name; do
+    case "$name" in rye-wheels/*.whl) cp -- "$name" "$work/wheels/" ;; esac
+done < "$lock"
+test -z "$(find "$work" ! -type f ! -type d -print -quit)"
+# Fixed order, timestamps, owner and permissions keep the archive independently reproducible.
+tar --format=gnu --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode='u=rwX,go=rX,a-x,a+X' -C "$work" -cf "$output" cache wheels

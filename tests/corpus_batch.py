@@ -63,6 +63,38 @@ def sandbox(args, row, login, folder, repair=None):
     return result
 
 
+def repair_dependencies(args, row, login, scratch, result, repair, detail):
+    history = list(repair.get("repair_history", []))
+    for _ in range(2-len(history)):
+        failure = {}
+        for audit in result.get("audit", []):
+            record = json.loads(audit["detail"])
+            candidate = record.get("startup_evidence", {}) if audit["action"]=="app.install" else record
+            if audit["action"] in ("app.install","app.launch_verify") and candidate.get("reason") in (
+                    "local_packages_directory_missing","webview2_runtime_candidate","webview2_runtime_missing","missing_runtime","missing_font_family","dotnet_host_missing","installer_framework_missing",
+                    "installer_msi_framework_required","installer_msi_windows_required","installer_msi_dependency_required"):
+                failure = {k:candidate[k] for k in ("reason","missing_dlls","font_runtime_hints","dotnet_host",
+                                                     "installer_log_evidence") if k in candidate}
+                break
+        if not failure or failure in history:
+            break
+        previous_failure = result
+        history.append(failure)
+        repair["repair_history"] = list(history)
+        detail.setdefault("initial_trial", result)
+        detail["repair_evidence"] = dict(repair)
+        with tempfile.TemporaryDirectory(prefix="repair-",dir=scratch) as folder:
+            result = sandbox(args,row,login,folder,repair)
+        if not result["ok"] and "未找到与本次启动错误匹配" in result.get("reason",""):
+            detail["unavailable_repair"] = result
+            result = previous_failure
+            break
+        if result["ok"]:
+            break
+        detail.setdefault("repair_failures", []).append(result)
+    return result
+
+
 def measure(args, row, scratch):
     name = row["name"]
     if Path(name).name != name:
@@ -78,34 +110,7 @@ def measure(args, row, scratch):
         with tempfile.TemporaryDirectory(prefix=stage+"-", dir=scratch) as folder:
             result = sandbox(args, row, login, folder, repair)
         if stage=="trial" and not result["ok"]:
-            history = []
-            for round_number in range(2):
-                failure = {}
-                for audit in result.get("audit", []):
-                    record = json.loads(audit["detail"])
-                    candidate = record.get("startup_evidence", {}) if audit["action"]=="app.install" else record
-                    if audit["action"] in ("app.install","app.launch_verify") and candidate.get("reason") in (
-                            "local_packages_directory_missing","webview2_runtime_candidate","missing_runtime","missing_font_family","dotnet_host_missing","installer_framework_missing",
-                            "installer_msi_framework_required","installer_msi_windows_required","installer_msi_dependency_required"):
-                        failure = {k:candidate[k] for k in ("reason","missing_dlls","font_runtime_hints","dotnet_host",
-                                                             "installer_log_evidence") if k in candidate}
-                        break
-                if not failure or failure in history:
-                    break
-                previous_failure = result
-                history.append(failure)
-                repair = {"repair_history": list(history)}
-                detail.setdefault("initial_trial", result)
-                detail["repair_evidence"] = repair
-                with tempfile.TemporaryDirectory(prefix="repair-",dir=scratch) as folder:
-                    result = sandbox(args,row,login,folder,repair)
-                if not result["ok"] and "未找到与本次启动错误匹配" in result.get("reason",""):
-                    detail["unavailable_repair"] = result
-                    result = previous_failure
-                    break
-                if result["ok"]:
-                    break
-                detail.setdefault("repair_failures", []).append(result)
+            result=repair_dependencies(args,row,login,scratch,result,repair,detail)
         if stage=="trial" and not result["ok"]:
             reasons = {result["reason"]}
             for item in result.get("audit",[]):
@@ -118,6 +123,8 @@ def measure(args, row, scratch):
                 repair["wizard"]=True
                 with tempfile.TemporaryDirectory(prefix="wizard-",dir=scratch) as folder:
                     result=sandbox(args,row,login,folder,repair)
+                if not result["ok"]:
+                    result=repair_dependencies(args,row,login,scratch,result,repair,detail)
                 log=result.get("logs",{}).get("container.log","")
                 pause=log.rfind("wizard paused=manual_input")
                 if pause>=0 and pause>log.rfind("wizard resumed"):
@@ -140,7 +147,7 @@ def measure(args, row, scratch):
             login = login or evidence["mode"]=="login"
             previous = evidence
         else:
-            for key in ("mode", "entry_sha256", "console", "registration", "service", "product_code", "product_name", "installed_files", "win_version"):
+            for key in ("mode", "bootstrap_environment", "entry_sha256", "console", "registration", "service", "product_code", "product_name", "installed_files", "win_version"):
                 if previous.get(key) != evidence.get(key):
                     return "failed", stage, f"trial/formal {key} mismatch", detail
     return "passed", "formal", "", detail
@@ -167,7 +174,7 @@ def classify(result, stage, reason, detail):
             return "wine_unimplemented_api"
         if cause in ("local_packages_directory_missing","webview2_runtime_candidate","startup_access_violation","windows_developer_mode_required"):
             return cause
-        if cause in ("missing_runtime","dotnet_host_missing","missing_font_family","installer_framework_missing",
+        if cause in ("webview2_runtime_missing","missing_runtime","dotnet_host_missing","missing_font_family","installer_framework_missing",
                      "installer_msi_framework_required","installer_msi_dependency_required"):
             return "container_dependency"
         if cause=="installer_msi_windows_required":

@@ -297,6 +297,9 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
         records.append(digest(record.toString().trimmed().toCaseFolded().toUtf8()));
     QJsonObject mainWindow;
     QJsonObject loginWindow;
+    for (const auto &item : windows)
+        if (item.toObject()["missing_webview2"]==true)
+            return {{"reason","webview2_runtime_missing"},{"windows",windows}};
     bool loginHint=false;
     bool blank=false;
     bool setup=false;
@@ -387,6 +390,14 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
     if (!observedReleases.isEmpty())
         evidence["msi_framework_releases"]=observedReleases;
     const auto trace=QString::fromUtf8(diagnostics);
+    static const QRegularExpression wizardDownload(QStringLiteral(R"((?:^|\n)exeharbor framework download=NDP4([5-8])([0-9]?)[\r]*(?:\n|$))"));
+    const auto prerequisite=wizardDownload.match(trace);
+    if (prerequisite.hasMatch()) {
+        evidence["framework_installer_missing"]=true;
+        evidence["framework_download_dialog"]=true;
+        evidence["framework_version"]="4."+prerequisite.captured(1)
+            +(prerequisite.captured(2).isEmpty()?QString{}:"."+prerequisite.captured(2));
+    }
     if (trace.contains("Could not resolve host",Qt::CaseInsensitive)) {
         evidence["network_name_unresolved"]=true;
         static const QRegularExpression failedUrl(R"(download of (https://[^\s<>]{1,1024}) failed)",
@@ -692,6 +703,8 @@ QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObje
         if (kind=="input" || kind=="selection")
             return {{"reason","installer_user_input_required"},{"input_type",QString::fromLatin1(kind)}};
     }
+    if (timedOut && installerLog["framework_download_dialog"]==true)
+        return {{"reason","installer_framework_missing"}};
     if (timedOut)
         return {{"reason","installer_timeout"}};
     const int minimum=installerLog["msi_minimum_installer"].toInt();

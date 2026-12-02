@@ -190,6 +190,8 @@ The 66 original installation failures were reviewed on Debian 13 with Wine 11.16
 
 The Wine 11.16 WoW64 regression run has 545 distinct installer hashes. Each sample gets a fresh trial prefix and, after passing, a second fresh prefix for the local installation. Applications requiring login must expose login controls twice. Desktop applications must launch their installed entry. MSI components without an application entry require product registration and a matching installed payload. The ledger lists measured outcomes and task IDs. [Two-stage regression results](docs/08-回归测试样本清单.md#917-debian-13-全部有效包的-wine-1116-wow64-双阶段复测)
 
+The backend can retry a wizard with a verified offline prerequisite. For the SHA-256-matched Rye bootstrapper it also verifies the installed internal dependencies before accepting the CLI. [Offline cache build](scripts/README.md#构建引导程序的离线缓存)
+
 ## Project documentation
 
 The detailed design documents are in Chinese.

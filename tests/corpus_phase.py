@@ -67,6 +67,10 @@ def phase(source, expected_hash, login, repair):
     with entry.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
     matched_input = digest == expected_hash and info.get("plan", {}).get("installer") == "none"
+    # The corpus inventory consists of installers. A copied input running from the
+    # portable directory only proves that the bootstrapper itself can be launched.
+    if matched_input:
+        raise ValueError("installer_payload_unverified")
     flags = ["--require-login"] if login else []
     try:
         ready = cli("run", "--exact", "--verify-window", *flags, result["appid"])
@@ -80,11 +84,7 @@ def phase(source, expected_hash, login, repair):
     mode = ready.get("mode")
     if mode not in (("login",) if login else ("main", "login", "console", "background")):
         raise ValueError("unexpected readiness evidence "+str(ready)[:1200])
-    # The corpus inventory consists of installers. A copied input running from the
-    # portable directory only proves that the bootstrapper itself can be launched.
-    if matched_input:
-        raise ValueError("installer_payload_unverified")
-    return dict(mode=mode, entry=entry.name, entry_sha256=digest, window=ready.get("window"),
+    return dict(mode=mode, bootstrap_environment=(result.get("deps") or {}).get("bootstrap_environment"), entry=entry.name, entry_sha256=digest, window=ready.get("window"),
                 registered_process=ready.get("registered_process"), registration=ready.get("registration"), service=ready.get("service"), registrations=ready.get("installed_records", []), installer=info.get("plan", {}).get("installer"),
                 console=ready.get("console_probe"), installer_exit=0, win_version=result["plan"].get("win_version"))
 
@@ -99,7 +99,7 @@ if __name__ == "__main__":
         if db.is_file():
             try:
                 with sqlite3.connect(db.as_uri()+"?mode=ro", uri=True) as conn:
-                    result["audit"] = [dict(action=a, detail=d[:4000]) for a,d in conn.execute(
+                    result["audit"] = [dict(action=a, detail=d) for a,d in conn.execute(
                         "select action,detail_json from audit where result='failed' order by id desc limit 5")]
             except sqlite3.Error:
                 pass

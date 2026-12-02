@@ -27,5 +27,35 @@
     "installed_files": {
       "Program Files (x86)/Microsoft/EdgeWebView/Application/158.0.4370.33/msedgewebview2.exe": "b9845539affbb9c8346bf56fcc28f57fcc5a9e8f7ddc67b20fad6ebcc663418e"
     }
+  },
+  "rye-0.44.0-cache": {
+    "kind": "user-bootstrap-cache",
+    "filename": "rye-cache-0.44.0.tar",
+    "bytes": 236892160,
+    "sha512": "dd3b27fc781c7725acba7093b575b2ac3d3471e4b6e2a4312b1fd9c6769e85837e2d76fa382e73358ccce422cdb7b590744c5372661e1d75aa9dda36ecbc2086",
+    "installer_sha256": "f48d3f3e4eddcaf39c4665e7953e177589006e8ed86772ce782f2b1c4ffb4c0f",
+    "cache_root": ".rye",
+    "entry": "shims/rye.exe",
+    "python": "self/Scripts/python.exe",
+    "requirements": {
+      "build": "1.2.1",
+      "certifi": "2024.2.2",
+      "charset-normalizer": "3.3.2",
+      "click": "8.1.7",
+      "distlib": "0.3.8",
+      "filelock": "3.12.2",
+      "idna": "3.4",
+      "packaging": "23.1",
+      "platformdirs": "4.0.0",
+      "pyproject_hooks": "1.0.0",
+      "requests": "2.31.0",
+      "tomli": "2.0.1",
+      "twine": "5.1.1",
+      "unearth": "0.14.0",
+      "urllib3": "2.0.7",
+      "virtualenv": "20.25.0",
+      "ruff": "0.9.6"
+    },
+    "source": "https://github.com/astral-sh/rye/tree/0.44.0/rye/src"
   }
 }

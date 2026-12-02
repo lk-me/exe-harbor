@@ -209,6 +209,18 @@ bool hasOfflineDotnet(const QStringList &verbs)
     return false;
 }
 
+QString bootstrapCacheFor(const QString &installerSha)
+{
+    if (installerSha.isEmpty()) return {};
+    const auto &catalog=offlineRuntimeCatalog();
+    for (auto it=catalog.begin();it!=catalog.end();++it) {
+        const auto entry=it.value().toObject();
+        if (entry["kind"]=="user-bootstrap-cache" && entry["installer_sha256"]==installerSha)
+            return it.key();
+    }
+    return {};
+}
+
 QString cachedOfflineRuntime(const QString &verb)
 {
     const auto profile=offlineRuntimeCatalog().value(verb).toObject();
