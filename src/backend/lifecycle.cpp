@@ -286,7 +286,7 @@ struct InstallerRun {
 InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QString &arch,
                           const QString &file, const QString &installer, const QStringList &args,
                           int timeout, bool trace = false, bool autoWizard = false,
-                          const QString &diagnosticLog = {})
+                          const QString &diagnosticLog = {}, bool acceptLicense = false)
 {
     const auto wine = wineTool("wine",prefix);
     auto environment = wineEnv(prefix,arch,trace);
@@ -306,9 +306,9 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
         if (target.isEmpty())
             throw Error(QStringLiteral("无法转换安装程序的 Wine 路径。"));
         if (autoWizard)
-            commandLine={probe,"--drive-wizard",target};
+            commandLine={probe,acceptLicense?"--drive-wizard-with-license":"--drive-wizard",target};
         else
-            commandLine={probe,msi?"--run-msi":"--run-exe",target};
+            commandLine={probe,msi?(acceptLicense?"--run-msi-with-license":"--run-msi"):"--run-exe",target};
     }
     if (autoWizard) {
         if (msi)
@@ -416,7 +416,7 @@ void addMsiFailureEvidence(QJsonObject &installerEvidence,const QString &file,co
                     const auto components=requiredMsiComponents(conditions);
                     if (!components.isEmpty())
                         installerEvidence["msi_required_components"]=jsonArray(components);
-                    if (version=="win7" && requiresNewerMsiWindows(conditions))
+                    if (version=="win7" && (package["win10_candidate"]==true || requiresNewerMsiWindows(conditions)))
                         installerEvidence["msi_required_windows"]="win10";
                 }
             }
@@ -552,10 +552,11 @@ QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const 
     const bool sevenZip = plan["installer"] == "7zip";
     const QStringList excluded{"unins","uninstall","setup.exe","install.exe","update.exe",
                                "vc_redist","vcredist_","msiexec","crashpad_handler","crashreporter"};
-    QList<QPair<int,QString>> ranked,desktopRanked;
+    QList<QPair<int,QString>> ranked,desktopRanked,serviceRanked;
     const auto desktopEntries=msiDesktopEntries(prefix,plan);
     const auto files = snapshot(prefix);
-    const auto targets=desktopEntries.isEmpty()?changedShortcutTargets(prefix,plan,files,previous):QSet<QString>{};
+    const bool hasGuiShortcut=std::any_of(desktopEntries.cbegin(),desktopEntries.cend(),[](int priority){return priority>1;});
+    const auto targets=hasGuiShortcut?QSet<QString>{}:changedShortcutTargets(prefix,plan,files,previous);
     for (auto file = files.cbegin(); file != files.cend(); ++file) {
         const auto relative = file.key().toLower();
         const auto base = QFileInfo(relative).fileName();
@@ -578,19 +579,22 @@ QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const 
         if (productStem.endsWith("launcher") && productStem.size()>=12)
             productStem.chop(8);
         const auto folder=QFileInfo(QFileInfo(relative).path()).fileName().remove(separator);
-        const int priority=desktopEntries.value(qMakePair(base,file.value().section(':',0,0).toLongLong()));
-        const bool desktop=targets.contains(relative) || priority>0;
+        const int priority=qMax(targets.contains(relative)?20:0,desktopEntries.value(qMakePair(base,file.value().section(':',0,0).toLongLong())));
         const int score = 32*priority + (stem == target ? 8 : stem.contains(target) ? 5 : 0)
             + (productStem.size()>=4 && normalizedTarget.contains(productStem)?4:0)
             + (productStem.size()>=4 && folder==productStem?2:0)
             + (folder.size()>=4 && normalizedTarget.contains(folder)?3:0)
             + (relative.contains("program files") || relative.contains("/appdata/local/")?2:0);
-        auto &candidates=desktop?desktopRanked:ranked;
-        candidates.append({score,prefix+'/'+file.key()});
+        const auto candidate=qMakePair(score,prefix+'/'+file.key());
+        if (priority>1) desktopRanked.append(candidate);
+        else if (priority==1) serviceRanked.append(candidate);
+        else ranked.append(candidate);
     }
     // A helper's window is not proof that the package's desktop application starts.
     if (!desktopRanked.isEmpty())
         ranked=std::move(desktopRanked);
+    else if (!serviceRanked.isEmpty())
+        ranked=std::move(serviceRanked);
     std::stable_sort(ranked.begin(),ranked.end(),[](const auto &a,const auto &b) { return a.first>b.first; });
     QStringList entries;
     for (const auto &item : ranked) {
@@ -673,6 +677,38 @@ bool visibleApplicationWindow(const QString &entry, const QString &title, const 
     return false;
 }
 
+struct WindowObservation {
+    bool disqualifying=false;
+    qint64 emptySince=-1;
+    QJsonObject counts;
+
+    void observe(const QJsonObject &report,qint64 elapsed)
+    {
+        const auto state=value(report,"reason").isEmpty()?value(report,"mode"):value(report,"reason");
+        counts[state]=counts[state].toInt()+1;
+        const auto windows=report["windows"].toArray();
+        // A timed-out UI Automation call provides no observation. Require a fresh continuous
+        // sequence of successful empty snapshots after it. A real blank or login window still vetoes.
+        for (const auto &item : windows) {
+            const auto w=item.toObject();
+            // A healthy settings window can briefly appear before the application minimizes to its tray icon.
+            if ((w["loading"]!=true && report["mode"]!="main") || w["error"]==true || w["blank"]==true || w["login_hint"]==true
+                    || w["password"]==true || w["server"]==true || installerWindow(w))
+                disqualifying=true;
+        }
+        if (report["reason"]=="window_timeout" && report["windows"].isArray() && windows.isEmpty()) {
+            if (emptySince<0) emptySince=elapsed;
+        } else {
+            emptySince=-1;
+        }
+    }
+
+    bool permitsBackground(qint64 elapsed) const
+    {
+        return !disqualifying && emptySince>=0 && elapsed-emptySince>=5000;
+    }
+};
+
 QByteArray startupLogSample(QFile &file)
 {
     constexpr qint64 limit=16*1024;
@@ -717,7 +753,7 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
     bool observed = false;
     QStringList titles;
     QJsonObject readiness;
-    bool alwaysWindowless=true;
+    WindowObservation observation;
     QByteArray startup;
     QJsonObject failure;
     while (wait.elapsed()<deadline && !observed) {
@@ -727,8 +763,7 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
             if (!failure.isEmpty())
                 break;
             readiness=inspectReadiness(entry,arch,env);
-            alwaysWindowless &= readiness["reason"]=="window_timeout" && readiness["windows"].isArray()
-                && readiness["windows"].toArray().isEmpty();
+            observation.observe(readiness,wait.elapsed());
             observed=(readiness["mode"]=="login" && wait.elapsed()>=1000)
                 || (title!=DetectLogin && readiness["mode"]=="main" && wait.elapsed()>=5500);
             if (readiness["reason"]=="application_error_window")
@@ -745,7 +780,7 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
         startup=launchLog();
         failure=launchFailure(startup,entry,prefix);
     }
-    if (title==DetectWindow && alwaysWindowless && failure.isEmpty()) {
+    if (title==DetectWindow && observation.permitsBackground(wait.elapsed()) && failure.isEmpty()) {
         const auto background=inspectBackground(entry,arch,env);
         if (backgroundProof(background) || background["reason"]=="service_not_running")
             readiness=background;
@@ -883,11 +918,10 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
     QElapsedTimer wait;
     wait.start();
     QJsonObject evidence;
-    bool alwaysWindowless=true;
+    WindowObservation observation;
     while (wait.elapsed()<45000) {
         evidence=inspectReadiness(entry,arch,env);
-        alwaysWindowless &= evidence["reason"]=="window_timeout" && evidence["windows"].isArray()
-            && evidence["windows"].toArray().isEmpty();
+        observation.observe(evidence,wait.elapsed());
         const auto output=startupLogSample(log);
         auto failure=launchFailure(output,entry,prefix);
         if (!failure.isEmpty() || evidence["reason"]=="application_error_window") {
@@ -913,7 +947,7 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
         QThread::msleep(350);
     }
     appendLog(paths,"launch.log",startupLogSample(log));
-    if (alwaysWindowless && expectedTitle.isEmpty() && (mode.isEmpty() || mode=="background")) {
+    if (observation.permitsBackground(wait.elapsed()) && expectedTitle.isEmpty() && (mode.isEmpty() || mode=="background")) {
         const auto background=inspectBackground(entry,arch,env);
         if (backgroundProof(background))
             return background;
@@ -928,7 +962,7 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
     if (reason.isEmpty())
         reason=mode=="login"?QStringLiteral("login_controls_unverified"):QStringLiteral("window_timeout");
     throw Error(mode=="login"?QStringLiteral("正式启动未验证登录所需的输入控件。"):
-                              QStringLiteral("正式启动未验证应用主窗口。"),1,{{"reason",reason}});
+                              QStringLiteral("正式启动未验证应用主窗口。"),1,{{"reason",reason},{"window_observations",observation.counts}});
 }
 
 QJsonArray reviewDependencies(const QJsonArray &items, const QString &arch)
@@ -1612,6 +1646,10 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     const auto info = prepare(source,options.reviewed);
     const auto hash = value(info,"sha256");
     const auto appid = value(info,"appid");
+    if (options.acceptInstallerLicense) {
+        if (options.reviewed.expectedSha!=hash) throw Error(QStringLiteral("安装许可授权与原包不匹配。"));
+        db.audit("installer.license_consent",appid,{{"sha256",hash},{"scope","this_installation"}});
+    }
     const FileLock fileLock(paths.root + "/locks/" + hash,false);
     QJsonObject handoff;
     auto repairs=strings(options.verifiedWindow["runtime_repairs"].toArray());
@@ -1918,7 +1956,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                 if (diagnostic->isValid())
                     logPath=diagnostic->filePath("setup.log");
             }
-            const auto execution=runInstaller(paths,prefix,arch,path,installer,args,timeout,false,options.autoWizard,logPath);
+            const auto execution=runInstaller(paths,prefix,arch,path,installer,args,timeout,false,options.autoWizard,logPath,options.acceptInstallerLicense);
             if (execution.nativeExit>=0)
                 installerState["installer_native_exit_code"]=execution.nativeExit;
             if (execution.needsRestart()) {

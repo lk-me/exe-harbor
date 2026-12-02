@@ -118,8 +118,10 @@ def measure(args, row, scratch):
                 repair["wizard"]=True
                 with tempfile.TemporaryDirectory(prefix="wizard-",dir=scratch) as folder:
                     result=sandbox(args,row,login,folder,repair)
-                if "wizard paused=manual_input" in result.get("logs",{}).get("container.log",""):
-                    result["reason"]="安装向导需要人工确认或输入"
+                log=result.get("logs",{}).get("container.log","")
+                pause=log.rfind("wizard paused=manual_input")
+                if pause>=0 and pause>log.rfind("wizard resumed"):
+                    result["reason"]="安装向导等待许可确认" if log[pause:].startswith("wizard paused=manual_input reason=license") else "安装向导需要人工确认或输入"
         if stage=="trial" and not result["ok"]:
             records=[json.loads(audit["detail"]) for audit in result.get("audit",[])]
             if any((r.get("startup_evidence") or r).get("reason")=="service_not_running" for r in records):
@@ -149,6 +151,8 @@ def classify(result, stage, reason, detail):
         return "verified"
     if detail.get("disposition")=="license_blocked_user_confirmed":
         return "application_license_expired"
+    if reason=="安装向导等待许可确认":
+        return "installer_license_required"
     if reason=="安装向导需要人工确认或输入":
         return "manual_input"
     attempt = detail["attempts"][stage]
@@ -166,6 +170,8 @@ def classify(result, stage, reason, detail):
             return "container_dependency"
         if cause=="installer_msi_windows_required":
             return "container_windows_version"
+        if cause in ("installer_license_required","installer_host_application_required"):
+            return cause
         if cause=="installer_msi_summary_invalid":
             return "installer_package_metadata"
         if cause in ("blank_window","login_controls_unverified","application_error_window"):
@@ -215,31 +221,42 @@ def refresh_classifications(db, run):
 
 
 def retest(db, args, rows):
+    targets = {}
     for key in args.retest:
         matches = [r for r in rows if key in (r["sha"],r["name"],r["name"].split("_",1)[0])]
         if len(matches)!=1:
             raise ValueError("ambiguous sample: "+key)
-        row = matches[0]
-        previous = db.execute("select task_id,outcome,stage,reason,detail_json,created_at from batch_test_results "
-                              "where run_id=? and path=?", (args.run,row["name"])).fetchone()
+        row=matches[0]
+        previous=db.execute("select task_id,outcome,stage,reason,detail_json,created_at from batch_test_results "
+                            "where run_id=? and path=?",(args.run,row["name"])).fetchone()
         if not previous or (previous[1]!="failed" and not args.recheck):
             continue
-        with tempfile.TemporaryDirectory(prefix="exeharbor-retest-",dir=CACHE) as scratch:
-            outcome, stage, reason, detail = measure(args,row,scratch)
-        detail["classification"] = classify(outcome,stage,reason,detail)
-        history = json.loads(previous[4])
-        detail["history"] = history.pop("history",[])
-        detail["history"].append(dict(task_id=previous[0],outcome=previous[1],stage=previous[2],
-                                      reason=previous[3],detail=history,created_at=previous[5]))
-        task = uuid.uuid4().hex
-        with db:
-            cursor=db.execute("update batch_test_results set task_id=?, outcome=?,stage=?,reason=?,detail_json=?,created_at=? "
-                              "where run_id=? and path=? and task_id=?",
-                              (task,outcome,stage,reason,json.dumps(detail,ensure_ascii=False),time.time(),
-                               args.run,row["name"],previous[0]))
-            if cursor.rowcount!=1:
-                raise RuntimeError("concurrent retest for "+row["name"])
-        print(row["name"],task,outcome,stage,reason[:120],flush=True)
+        if json.loads(previous[4]).get("disposition")=="license_blocked_user_confirmed" and not args.recheck:
+            continue
+        targets[row["name"]]=(row,previous)
+    with tempfile.TemporaryDirectory(prefix="exeharbor-retest-",dir=CACHE) as scratch, ThreadPoolExecutor(args.jobs) as pool:
+        jobs={pool.submit(measure,args,row,scratch):(row,previous) for row,previous in targets.values()}
+        try:
+            for future in as_completed(jobs):
+                row,previous=jobs[future]
+                outcome,stage,reason,detail=future.result()
+                detail["classification"]=classify(outcome,stage,reason,detail)
+                archived=json.loads(previous[4])
+                detail["history"]=archived.pop("history",[])
+                detail["history"].append(dict(task_id=previous[0],outcome=previous[1],stage=previous[2],
+                                              reason=previous[3],detail=archived,created_at=previous[5]))
+                task=uuid.uuid4().hex
+                with db:
+                    cursor=db.execute("update batch_test_results set task_id=?,outcome=?,stage=?,reason=?,detail_json=?,created_at=? "
+                                      "where run_id=? and path=? and task_id=?",
+                                      (task,outcome,stage,reason,json.dumps(detail,ensure_ascii=False),time.time(),
+                                       args.run,row["name"],previous[0]))
+                    if cursor.rowcount!=1:
+                        raise RuntimeError("concurrent retest for "+row["name"])
+                print(row["name"],task,outcome,stage,reason[:120],flush=True)
+        finally:
+            for job in jobs:
+                job.cancel()
 
 
 def batch(args):

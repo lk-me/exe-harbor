@@ -658,6 +658,14 @@ qint64 nativeInstallerExit(const CommandResult &result)
 QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObject &installerLog,
                                       const QByteArray &diagnostics)
 {
+    const auto paused=diagnostics.lastIndexOf("wizard paused=manual_input reason=");
+    if (timedOut && paused>=0 && paused>diagnostics.lastIndexOf("wizard resumed")) {
+        const auto kind=diagnostics.mid(paused+sizeof("wizard paused=manual_input reason=")-1).split('\n').value(0).trimmed();
+        if (kind=="license")
+            return {{"reason","installer_license_required"}};
+        if (kind=="input" || kind=="selection")
+            return {{"reason","installer_user_input_required"},{"input_type",QString::fromLatin1(kind)}};
+    }
     if (timedOut)
         return {{"reason","installer_timeout"}};
     const int minimum=installerLog["msi_minimum_installer"].toInt();

@@ -128,7 +128,7 @@ void setupParser(QCommandLineParser &parser)
         "import-appdb, export-appdb, appdb-match, appdb-bind, appdb-sync, appdb-status, repair-shortcuts");
     parser.addPositionalArgument("arguments",QStringLiteral("命令的文件、应用 ID 或其他位置参数。"),"[arguments...]");
     const QStringList switches{"json","no-rea","offer-remote","no-deps","local-dependencies-stdin","retry-offline-stdin",
-        "no-run-installer","interactive","force-installer","auto-wizard","require-login","preinstall","no-launch","status","exact","purge","all",
+        "no-run-installer","interactive","force-installer","auto-wizard","accept-installer-license","require-login","preinstall","no-launch","status","exact","purge","all",
         "overwrite","for-trial","app","verify-window","console"};
     for (const auto &name : switches)
         parser.addOption(QCommandLineOption(name,name));
@@ -391,6 +391,9 @@ int dispatch(const QCommandLineParser &parser)
         options.interactive=parser.isSet("interactive");
         options.forceInstaller=options.interactive && parser.isSet("force-installer");
         options.autoWizard=parser.isSet("auto-wizard");
+        options.acceptInstallerLicense=parser.isSet("accept-installer-license");
+        if (options.acceptInstallerLicense && (!parser.isSet("yes") || !isSha(options.reviewed.expectedSha)))
+            throw Error(QStringLiteral("确认安装许可须指定原包 SHA-256 并使用 --yes。"),2);
         options.requireLogin=parser.isSet("require-login");
         options.launch=!parser.isSet("no-launch");
         options.runInstaller=!parser.isSet("no-run-installer");

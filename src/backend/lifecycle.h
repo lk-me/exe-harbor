@@ -22,6 +22,7 @@ struct InstallOptions {
     bool interactive = false;
     bool forceInstaller = false;
     bool autoWizard = false;
+    bool acceptInstallerLicense = false;
     bool requireLogin = false;
     bool launch = true;
     bool runInstaller = true;

@@ -291,6 +291,10 @@ private slots:
         QVERIFY(custom["custom_action_clr_missing"].toBool());
         QCOMPARE(installerExecutionFailure(false,67,custom,{})["reason"],QJsonValue("installer_framework_missing"));
         QJsonObject log{{"msi_failed_action","SNAC_IAcceptSQLNCLILicenseTerms"},{"msi_action_result",1603}};
+        QCOMPARE(installerExecutionFailure(true,-1,{},"wizard paused=manual_input reason=license\n")["reason"],
+                 QJsonValue("installer_license_required"));
+        QCOMPARE(installerExecutionFailure(true,-1,{},"wizard paused=manual_input reason=license\nwizard resumed\n")["reason"],
+                 QJsonValue("installer_timeout"));
         QCOMPARE(installerExecutionFailure(false,67,log,{})["reason"],QJsonValue("installer_license_required"));
         log["msi_failed_action"]="StartServices";
         QCOMPARE(installerExecutionFailure(false,67,log,{})["reason"],QJsonValue("installer_failed"));

@@ -21,6 +21,12 @@ def cli(*args, data=None):
     return json.loads(output)
 
 
+def license_authorized(expected_hash):
+    # This read-only file belongs to the run coordinator; installers cannot add an approval.
+    approval=Path("/stage/installer-license-consent.json")
+    return approval.is_file() and expected_hash in json.loads(approval.read_text())["approved_sha256"]
+
+
 def phase(source, expected_hash, login, repair):
     os.makedirs("/work/home", exist_ok=True)
     os.makedirs("/work/run", mode=0o700, exist_ok=True)
@@ -35,6 +41,8 @@ def phase(source, expected_hash, login, repair):
     history = repair.get("repair_history") or ([repair] if repair.get("reason") else [])
     repair_args = ["--retry-offline-stdin"] if history else []
     payload = json.dumps({"sha256":expected_hash, "repair_history":history}).encode() if history else None
+    if license_authorized(expected_hash):
+        repair_args.append("--accept-installer-license")
     wizard = bool(repair.get("wizard"))
     if wizard:
         repair_args.extend(["--interactive","--force-installer","--auto-wizard"])
@@ -110,4 +118,5 @@ if __name__ == "__main__":
                     logs[name] = (head + f.read(2200)).decode(errors="replace")
         if logs:
             result["logs"] = logs
+    result["installer_license_authorized"]=license_authorized(sys.argv[2])
     print(json.dumps(result, ensure_ascii=True))

@@ -1,5 +1,6 @@
 #include <windows.h>
 #include <msiquery.h>
+#include <shellapi.h>
 #include <propidl.h>
 #include <shobjidl.h>
 #include <tlhelp32.h>
@@ -14,6 +15,7 @@
 #include <iterator>
 #include <map>
 #include <set>
+#include <regex>
 #include <string>
 #include <vector>
 
@@ -180,15 +182,18 @@ void inspectAccessible(IUIAutomation *automation, HWND window, Controls &control
 
 void jsonText(const std::wstring &value)
 {
-    char data[640]{};
-    WideCharToMultiByte(CP_UTF8,0,value.c_str(),-1,data,sizeof(data),nullptr,nullptr);
+    const int needed=WideCharToMultiByte(CP_UTF8,0,value.c_str(),-1,nullptr,0,nullptr,nullptr);
+    std::string data(needed>0?needed:0,'\0');
+    const int count=needed>0?WideCharToMultiByte(CP_UTF8,0,value.c_str(),-1,data.data(),needed,nullptr,nullptr):0;
     std::putchar('"');
-    for (const unsigned char *p=reinterpret_cast<const unsigned char *>(data);*p;++p) {
-        if (*p<32)
-            continue;
-        if (*p=='"' || *p=='\\')
-            std::putchar('\\');
-        std::putchar(*p);
+    for (int i=0;i+1<count;++i) {
+        const auto byte=static_cast<unsigned char>(data[i]);
+        if (byte<32) {
+            std::printf("\\u%04x",unsigned(byte));
+        } else {
+            if (byte=='"' || byte=='\\') std::putchar('\\');
+            std::putchar(byte);
+        }
     }
     std::putchar('"');
 }
@@ -329,6 +334,49 @@ bool stableEntryProcess(const wchar_t *entry,DWORD pid)
     }
     CloseHandle(process);
     return verified;
+}
+
+struct TraySearch {
+    const wchar_t *entry;
+    unsigned candidates=0;
+    int icon=-1;
+};
+
+BOOL CALLBACK findRegisteredIcon(HWND window,LPARAM param)
+{
+    auto &search=*reinterpret_cast<TraySearch *>(param);
+    DWORD pid=0;
+    GetWindowThreadProcessId(window,&pid);
+    if (!pid || !stableEntryProcess(search.entry,pid))
+        return TRUE;
+    if (++search.candidates>48)
+        return FALSE;
+    NOTIFYICONDATAW data{};
+    data.cbSize=sizeof(data);
+    data.hWnd=window;
+    // No flags: leave all icon fields intact. Wine's shell acknowledges this request only
+    // for an existing (owner HWND, icon ID) registration. Never create a test icon.
+    for (UINT id=0;id<16;++id) {
+        data.uID=id;
+        if (Shell_NotifyIconW(NIM_MODIFY,&data)) {
+            search.icon=static_cast<int>(id);
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+int registeredTrayIcon(const wchar_t *entry)
+{
+    TraySearch search{entry};
+    EnumWindows(findRegisteredIcon,reinterpret_cast<LPARAM>(&search));
+    HWND window=nullptr;
+    for (unsigned n=0;search.icon<0 && search.candidates<48 && n<256;++n) {
+        window=FindWindowExW(HWND_MESSAGE,window,nullptr,nullptr);
+        if (!window || !findRegisteredIcon(window,reinterpret_cast<LPARAM>(&search)))
+            break;
+    }
+    return search.icon;
 }
 
 struct ServiceAttempt {
@@ -506,7 +554,26 @@ struct WizardPage {
     unsigned controls = 0;
     bool navigation = false;
     bool manual = false;
+    HWND editable = nullptr;
+    HWND agreement = nullptr;
+    bool licenseConsent = false;
+    bool hasAgreement = false;
 };
+
+bool defaultInstallDirectory(const WizardPage &page)
+{
+    if (!page.editable || !contains(page.contents,{L"destination folder",L"destination location",L"install location",
+            L"installation folder",L"installation directory",L"安装目录",L"安装位置",L"目标文件夹"}))
+        return false;
+    DWORD_PTR length=0;
+    if (!SendMessageTimeoutW(page.editable,WM_GETTEXTLENGTH,0,0,SMTO_ABORTIFHUNG,100,&length) || !length || length>=160)
+        return false;
+    const auto path=labelText(page.editable);
+    const std::wstring root=L"C:\\Program Files\\", x86=L"C:\\Program Files (x86)\\";
+    return path.size()==length && !path.empty() && path.back()!=L'\\' && path.find(L"..")==path.npos
+        && path.find_first_of(L":/%",2)==path.npos
+        && (!_wcsnicmp(path.c_str(),root.c_str(),root.size()) || !_wcsnicmp(path.c_str(),x86.c_str(),x86.size()));
+}
 
 BOOL CALLBACK wizardControl(HWND window,LPARAM argument)
 {
@@ -521,22 +588,29 @@ BOOL CALLBACK wizardControl(HWND window,LPARAM argument)
     GetClassNameW(window,name,64);
     const auto style=GetWindowLongPtrW(window,GWL_STYLE);
     const bool enabled=IsWindowEnabled(window);
-    if (enabled && ((!_wcsicmp(name,L"Edit") && !(style&ES_READONLY))
-                 || !_wcsicmp(name,L"ComboBox") || !_wcsicmp(name,L"ListBox")
+    if (enabled && (!_wcsicmp(name,L"Edit") || !_wcsicmp(name,L"TEdit")) && !(style&ES_READONLY)) {
+        if (page.editable || (style&ES_PASSWORD))
+            page.manual=true;
+        else
+            page.editable=window;
+    }
+    if (enabled && (!_wcsicmp(name,L"ComboBox") || !_wcsicmp(name,L"ListBox")
                  || !_wcsicmp(name,L"SysTreeView32") || !_wcsicmp(name,L"ThunderRT6TextBox")
                  || !_wcsicmp(name,L"ThunderRT6ComboBox") || !_wcsicmp(name,L"ThunderRT6ListBox")))
         page.manual=true;
     if (!_wcsicmp(name,L"Static") || !_wcsicmp(name,L"TNewStaticText") || !_wcsicmp(name,L"ThunderRT6Label")) {
         const auto label=labelText(window);
         page.contents+=L'\n'+label;
-        page.manual|=contains(label,{L"license agreement",L"terms and conditions",L"accept the terms",
+        page.manual|=!page.licenseConsent && contains(label,{L"license agreement",L"terms and conditions",L"accept the terms",
                                      L"许可协议",L"许可证协议",L"使用条款",L"同意协议"});
     }
     if (!_wcsicmp(name,L"ThunderRT6CheckBox") || !_wcsicmp(name,L"ThunderRT6OptionButton")) {
         page.manual|=enabled;
         return TRUE;
     }
-    if (_wcsicmp(name,L"Button") && _wcsicmp(name,L"TNewButton") && _wcsicmp(name,L"ThunderRT6CommandButton"))
+    if (_wcsicmp(name,L"Button") && _wcsicmp(name,L"TNewButton") && _wcsicmp(name,L"TButton")
+            && _wcsicmp(name,L"TNewRadioButton") && _wcsicmp(name,L"TRadioButton")
+            && _wcsicmp(name,L"TNewCheckBox") && _wcsicmp(name,L"TCheckBox") && _wcsicmp(name,L"ThunderRT6CommandButton"))
         return TRUE;
     const auto label=buttonLabel(labelText(window));
     page.contents+=L'\n'+label;
@@ -544,6 +618,25 @@ BOOL CALLBACK wizardControl(HWND window,LPARAM argument)
     if (!enabled)
         return TRUE;
     const auto type=style&BS_TYPEMASK;
+    static const std::set<std::wstring> accept{L"i agree",L"i accept",L"i accept the agreement",
+        L"i accept the terms in the license agreement",L"i accept the terms of the license agreement",
+        L"我同意",L"我接受",L"我接受协议",L"我接受许可协议中的条款"};
+    static const std::set<std::wstring> decline{L"i do not accept",L"i do not accept the agreement",
+        L"i do not accept the terms in the license agreement",L"i do not accept the terms of the license agreement",
+        L"我不接受",L"我不接受协议"};
+    if (page.licenseConsent && accept.count(label)) {
+        page.manual|=page.hasAgreement;
+        page.hasAgreement=true;
+        const bool check=type==BS_CHECKBOX || type==BS_AUTOCHECKBOX || type==BS_RADIOBUTTON || type==BS_AUTORADIOBUTTON;
+        DWORD_PTR state=0;
+        if (check && !SendMessageTimeoutW(window,BM_GETCHECK,0,0,SMTO_ABORTIFHUNG,100,&state))
+            page.manual=true;
+        else if (!check || state!=BST_CHECKED)
+            page.agreement=window;
+        return TRUE;
+    }
+    if (page.licenseConsent && decline.count(label) && (type==BS_RADIOBUTTON || type==BS_AUTORADIOBUTTON))
+        return TRUE;
     if (type==BS_CHECKBOX || type==BS_AUTOCHECKBOX || type==BS_RADIOBUTTON || type==BS_AUTORADIOBUTTON
             || type==BS_3STATE || type==BS_AUTO3STATE) {
         page.manual=true;
@@ -641,7 +734,33 @@ int installerExitCode(HANDLE process,bool msi)
     return static_cast<int>(result);
 }
 
-int runSetup(int argc,wchar_t **argv,bool msi)
+std::wstring recordText(MSIHANDLE record,unsigned field);
+
+std::wstring declaredLicenseArgument(const wchar_t *file)
+{
+    MSIHANDLE raw=0,rawView=0;
+    if (MsiOpenDatabaseW(file,MSIDBOPEN_READONLY,&raw)!=ERROR_SUCCESS) return {};
+    PMSIHANDLE db=raw;
+    if (MsiDatabaseOpenViewW(db,L"SELECT `Action`, `Condition` FROM `InstallExecuteSequence`",&rawView)!=ERROR_SUCCESS) return {};
+    PMSIHANDLE view=rawView;
+    if (MsiViewExecute(view,0)!=ERROR_SUCCESS) return {};
+    static const std::wregex guard(LR"msi(AND\s*\(\s*NOT\s*\(\s*(IACCEPT[A-Z0-9_]{1,48}LICENSETERMS)\s*~?=\s*"YES"\s*\)\s*\)\s*$)msi");
+    std::set<std::wstring> properties;
+    for (unsigned n=0;n<4096;++n) {
+        MSIHANDLE row=0;
+        const auto status=MsiViewFetch(view,&row);
+        if (status==ERROR_NO_MORE_ITEMS) break;
+        if (status!=ERROR_SUCCESS || n==4095) return {};
+        PMSIHANDLE item=row;
+        if (!contains(recordText(item,1),{L"accept"}) || !contains(recordText(item,1),{L"licenseterms"})) continue;
+        const auto condition=recordText(item,2);
+        std::wsmatch match;
+        if (std::regex_search(condition,match,guard)) properties.insert(match[1].str());
+    }
+    return properties.size()==1?*properties.begin()+L"=YES":std::wstring{};
+}
+
+int runSetup(int argc,wchar_t **argv,bool msi,bool licenseConsent=false)
 {
     const auto program=msi?msiExecutable():std::wstring(argv[2]);
     if (program.empty())
@@ -651,6 +770,13 @@ int runSetup(int argc,wchar_t **argv,bool msi)
         arguments+=L" /i";
     for (int index=msi?2:3;index<argc;++index)
         arguments+=L' '+quoteArgument(argv[index]);
+    if (msi && licenseConsent) {
+        const auto property=declaredLicenseArgument(argv[2]);
+        if (!property.empty()) {
+            arguments+=L' '+quoteArgument(property);
+            std::puts("exeharbor installer license accepted by declared MSI property");
+        }
+    }
     STARTUPINFOW startup{};
     startup.cb=sizeof(startup);
     PROCESS_INFORMATION process{};
@@ -666,7 +792,7 @@ int runSetup(int argc,wchar_t **argv,bool msi)
     return installerExitCode(process.hProcess,msi);
 }
 
-int driveInstaller(const std::wstring &file,bool msi)
+int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent)
 {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     if (file.empty() || file.find_first_of(L"\"\r\n")!=file.npos)
@@ -711,10 +837,25 @@ int driveInstaller(const std::wstring &file,bool msi)
         }
         WizardPage page;
         page.contents=title;
-        page.manual=contains(page.contents,{L"license agreement",L"许可协议"});
+        page.licenseConsent=licenseConsent;
+        page.manual=!licenseConsent && contains(page.contents,{L"license agreement",L"许可协议"});
         EnumChildWindows(windows.window,wizardControl,reinterpret_cast<LPARAM>(&page));
-        if (page.manual!=paused)
-            std::puts(page.manual?"wizard paused=manual_input":"wizard resumed");
+        const bool license=contains(page.contents,{L"license agreement",L"terms and conditions",L"i agree",L"i accept",
+                                                  L"许可协议",L"使用条款",L"我同意",L"我接受"});
+        const bool terms=contains(page.contents,{L"license",L"licence",L"terms and conditions",L"terms of use",
+            L"accept the agreement",L"许可协议",L"使用条款",L"接受协议"});
+        page.manual|=(license && !page.hasAgreement) || (page.hasAgreement && !terms)
+            || (page.editable && !defaultInstallDirectory(page));
+        if (page.agreement && terms) {
+            page.button=page.agreement;
+            page.action="accept_license";
+        }
+        if (page.manual!=paused) {
+            if (page.manual)
+                std::printf("wizard paused=manual_input reason=%s\n",license?"license":page.editable?"input":"selection");
+            else
+                std::puts("wizard resumed");
+        }
         paused=page.manual;
         if (!page.manual && page.navigation && page.button && actions<24
                 && page.button==previous && page.contents==lastPage
@@ -786,8 +927,6 @@ int desktopLinks(int argc,wchar_t **argv)
     return 0;
 }
 
-std::wstring recordText(MSIHANDLE record,unsigned field);
-
 using InstallerDirectories=std::map<std::wstring,std::wstring>;
 
 InstallerDirectories installerDirectories(MSIHANDLE db)
@@ -848,6 +987,22 @@ void printDesktopFile(MSIHANDLE view,MSIHANDLE params,bool &first,int priority)
     MsiViewClose(view);
 }
 
+// A ServiceInstall row names the component whose key file the SCM must launch.
+void printComponentExecutable(MSIHANDLE components,MSIHANDLE files,const std::wstring &component,
+                              bool &first,int priority)
+{
+    PMSIHANDLE params=MsiCreateRecord(1);
+    if (!components || component.empty() || MsiRecordSetStringW(params,1,component.c_str())!=ERROR_SUCCESS
+            || MsiViewExecute(components,params)!=ERROR_SUCCESS)
+        return;
+    MSIHANDLE key=0;
+    if (MsiViewFetch(components,&key)==ERROR_SUCCESS) {
+        printDesktopFile(files,key,first,priority);
+        MsiCloseHandle(key);
+    }
+    MsiViewClose(components);
+}
+
 int msiDesktopEntries(const wchar_t *path)
 {
     MSIHANDLE db=0,shortcuts=0,files=0,components=0;
@@ -871,27 +1026,28 @@ int msiDesktopEntries(const wchar_t *path)
                 const bool direct=length>3 && target[0]==L'[' && target[1]==L'#' && target[length-1]==L']';
                 if (direct)
                     target[length-1]=0;
-                MSIHANDLE params=MsiCreateRecord(1);
-                if (MsiRecordSetStringW(params,1,direct?target+2:target)==ERROR_SUCCESS) {
-                    if (direct) {
+                if (direct) {
+                    PMSIHANDLE params=MsiCreateRecord(1);
+                    if (MsiRecordSetStringW(params,1,target+2)==ERROR_SUCCESS)
                         printDesktopFile(files,params,first,priority);
-                    } else {
-                        wchar_t component[160]{};
-                        length=std::size(component);
-                        if (components && target[0]!=L'[' && MsiRecordGetStringW(row,3,component,&length)==ERROR_SUCCESS
-                                && MsiRecordSetStringW(params,1,component)==ERROR_SUCCESS && MsiViewExecute(components,params)==ERROR_SUCCESS) {
-                            MSIHANDLE key=0;
-                            if (MsiViewFetch(components,&key)==ERROR_SUCCESS) {
-                                printDesktopFile(files,key,first,priority);
-                                MsiCloseHandle(key);
-                            }
-                            MsiViewClose(components);
-                        }
-                    }
+                } else if (target[0]!=L'[') {
+                    printComponentExecutable(components,files,recordText(row,3),first,priority);
                 }
-                MsiCloseHandle(params);
             }
             MsiCloseHandle(row);
+        }
+    }
+    MSIHANDLE rawServices=0;
+    if (MsiDatabaseOpenViewW(db,L"SELECT `ServiceType`, `Component_` FROM `ServiceInstall`",&rawServices)==ERROR_SUCCESS) {
+        PMSIHANDLE services=rawServices;
+        if (MsiViewExecute(services,0)==ERROR_SUCCESS) {
+            for (unsigned n=0;n<256;++n) {
+                MSIHANDLE item=0;
+                if (MsiViewFetch(services,&item)!=ERROR_SUCCESS) break;
+                PMSIHANDLE row=item;
+                if ((MsiRecordGetInteger(row,1)&0xff)==SERVICE_WIN32_OWN_PROCESS)
+                    printComponentExecutable(components,files,recordText(row,2),first,1);
+            }
         }
     }
     if (components) MsiCloseHandle(components);
@@ -900,6 +1056,51 @@ int msiDesktopEntries(const wchar_t *path)
     MsiCloseHandle(db);
     std::puts("]}");
     return 0;
+}
+
+// Evaluate only platform predicates. Properties live in a separate inspection session.
+bool platformCondition(const std::wstring &expression)
+{
+    static const std::set<std::wstring> allowed{L"Version9X",L"VersionNT",L"VersionNT64",L"WindowsBuild",
+        L"MsiNTProductType",L"AND",L"OR",L"NOT"};
+    bool version=false;
+    for (size_t i=0;i<expression.size();) {
+        const auto ch=expression[i];
+        if (std::iswalpha(ch)) {
+            const auto start=i++;
+            while (i<expression.size() && std::iswalnum(expression[i])) ++i;
+            const auto token=expression.substr(start,i-start);
+            if (!allowed.count(token)) return false;
+            version|=token==L"VersionNT" || token==L"VersionNT64";
+        } else {
+            if (!std::iswspace(ch) && !std::iswdigit(ch) && !std::wcschr(L"()=<>",ch)) return false;
+            ++i;
+        }
+    }
+    return version;
+}
+
+bool windows10Candidate(const wchar_t *source,const std::vector<std::wstring> &conditions)
+{
+    if (conditions.empty()) return false;
+    MSIHANDLE raw=0;
+    if (MsiOpenPackageExW(source,MSIOPENPACKAGEFLAGS_IGNOREMACHINESTATE,&raw)!=ERROR_SUCCESS) return false;
+    PMSIHANDLE session=raw;
+    const auto evaluate=[&](const wchar_t *version,const wchar_t *build) {
+        if (MsiSetPropertyW(session,L"VersionNT",version)!=ERROR_SUCCESS
+                || MsiSetPropertyW(session,L"VersionNT64",version)!=ERROR_SUCCESS
+                || MsiSetPropertyW(session,L"WindowsBuild",build)!=ERROR_SUCCESS
+                || MsiSetPropertyW(session,L"MsiNTProductType",L"1")!=ERROR_SUCCESS
+                || MsiSetPropertyW(session,L"Version9X",nullptr)!=ERROR_SUCCESS) return MSICONDITION_ERROR;
+        bool rejected=false;
+        for (const auto &condition : conditions) {
+            const auto result=MsiEvaluateConditionW(session,condition.c_str());
+            if (result!=MSICONDITION_TRUE && result!=MSICONDITION_FALSE) return MSICONDITION_ERROR;
+            rejected|=result==MSICONDITION_FALSE;
+        }
+        return rejected?MSICONDITION_FALSE:MSICONDITION_TRUE;
+    };
+    return evaluate(L"601",L"7601")==MSICONDITION_FALSE && evaluate(L"1000",L"19045")==MSICONDITION_TRUE;
 }
 
 int msiLaunchConditions(const wchar_t *file)
@@ -916,21 +1117,21 @@ int msiLaunchConditions(const wchar_t *file)
     }
     std::printf("{\"conditions\":[");
     bool first=true;
+    std::vector<std::wstring> platform;
     for (unsigned index=0;index<64;++index) {
         MSIHANDLE record=0;
         if (MsiViewFetch(view,&record)!=ERROR_SUCCESS)
             break;
-        wchar_t condition[512]{};
-        DWORD length=512;
-        if (MsiRecordGetStringW(record,1,condition,&length)==ERROR_SUCCESS && length) {
-            if (!first)
-                std::putchar(',');
-            jsonText(condition);
+        const auto condition=recordText(record,1);
+        if (!condition.empty()) {
+            if (!first) std::putchar(',');
+            jsonText(condition.c_str());
             first=false;
+            if (platformCondition(condition)) platform.push_back(condition);
         }
         MsiCloseHandle(record);
     }
-    std::puts("]}");
+    std::printf("],\"win10_candidate\":%s}\n",windows10Candidate(file,platform)?"true":"false");
     MsiCloseHandle(view);
     MsiCloseHandle(database);
     return 0;
@@ -1048,6 +1249,7 @@ int installedMsiComponent(const wchar_t *source)
 
 int wmain(int argc,wchar_t **argv)
 {
+    if (argc>=3 && !std::wcscmp(argv[1],L"--run-msi-with-license")) return runSetup(argc,argv,true,true);
     if (argc==3 && std::wcscmp(argv[1],L"--installed-msi-product")==0) {
         wchar_t package[4096]{};
         DWORD length=std::size(package);
@@ -1069,17 +1271,20 @@ int wmain(int argc,wchar_t **argv)
         return msiSummary(argv[2]);
     if (argc==3 && std::wcscmp(argv[1],L"--msi-launch-conditions")==0)
         return msiLaunchConditions(argv[2]);
-    if ((argc==3 || argc==4) && std::wcscmp(argv[1],L"--drive-wizard")==0) {
+    if ((argc==3 || argc==4) && (std::wcscmp(argv[1],L"--drive-wizard")==0 || std::wcscmp(argv[1],L"--drive-wizard-with-license")==0)) {
         if (argc==4 && std::wcscmp(argv[3],L"--msi")!=0)
             return 2;
-        return driveInstaller(argv[2],argc==4);
+        return driveInstaller(argv[2],argc==4,std::wcscmp(argv[1],L"--drive-wizard-with-license")==0);
     }
     if (argc==3 && (!std::wcscmp(argv[2],L"--background") || !std::wcscmp(argv[2],L"--launch-background"))) {
         const bool run=activeBackgroundEntry(argv[1]);
+        const int tray=run?-1:registeredTrayIcon(argv[1]);
         ServiceAttempt attempt;
-        const auto service=run?std::wstring{}:runningOwnService(argv[1],!std::wcscmp(argv[2],L"--launch-background"),attempt);
-        std::printf("{\"registered_process\":%s,\"registration\":",run || !service.empty()?"true":"false");
-        jsonText(run?L"run":service.empty()?L"":L"service");
+        const auto service=(run || tray>=0)?std::wstring{}:runningOwnService(argv[1],!std::wcscmp(argv[2],L"--launch-background"),attempt);
+        std::printf("{\"registered_process\":%s,\"registration\":",run || tray>=0 || !service.empty()?"true":"false");
+        jsonText(run?L"run":tray>=0?L"tray":service.empty()?L"":L"service");
+        if (tray>=0)
+            std::printf(",\"icon_id\":%d",tray);
         std::printf(",\"service\":");
         jsonText(service.empty()?attempt.name:service);
         if (!run && service.empty() && !attempt.name.empty())

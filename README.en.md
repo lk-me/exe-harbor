@@ -105,7 +105,10 @@ Replace the sample path with your installer. The `analyze` command inspects the 
 
 If the installer has no known silent arguments, use `--interactive` in place of `--preinstall` to open its installation window.
 
-For interactive installs, the Qt wizard can click recognized Next, Install, and Finish buttons. Review agreements and installation options yourself. The interactive fallback also preserves the AI task’s login verification requirement.
+For interactive installs, the Qt wizard can click recognized Next, Install, and Finish buttons. The wizard pauses for agreements and installation choices by default. The interactive fallback also preserves the AI task’s login verification requirement.
+
+For a test with prior license consent, pass `--yes --expected-sha <SHA-256> --accept-installer-license` to `exe-manager install`. This authorizes recognized agreement controls and declared MSI license properties for that installer invocation. Products that require activation still need a valid license.
+
 
 ### Use the GUI
 
