@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-面向 Debian 的 Windows 程序安装与管理工具。ExeHarbor 分析 `.exe` 和 `.msi`，生成依赖计划，并通过每个应用独立的 Wine 前缀安装和启动程序。
+面向 Debian 的 Windows 程序安装与管理工具。ExeHarbor 分析 `.exe` 和 `.msi`，生成依赖计划，通过 Wine 试装、启动验收并管理已安装应用。
 
 当前版本为 **v0.1.0（开发原型）**，已提供命令行和原生 C++ Qt Widgets 界面。当前优先验证从双击 `.exe` 到安装可启动的流程，实际兼容性取决于目标程序、Wine 和运行库。
 
@@ -10,10 +10,11 @@
 
 - 用本地规则识别 PE、MSI 和常见压缩包，推断安装器类型和运行库依赖。检测到 [REA](https://github.com/morluto/rea) 时尝试调用它，失败时回退到本地规则。
 - 用 SQLite 保存分析结果和安装计划。同一文件按 SHA-256 复用已有计划。不同 PE 可以按导入库签名复用依赖清单，并分别验收启动。
-- 按 `(appid, Windows 版本, 架构)` 创建或复用 Wine 前缀，支持通过 Winetricks 安装检测到的依赖。
+- 新建 Wine 前缀统一使用 `win64`，安装包架构仍用于分析、依赖选择和匹配。WoW64 本地正式安装按目标 Windows 版本共用前缀。
 - 从命令行或图形界面安装、启动、打开应用目录和卸载。定位到主程序后生成桌面入口。
 - 图形向导会为有静默参数的安装器默认启用预安装，记录文件变更、发生变化的注册表文件和实际加载的 DLL。
 - 交互安装可自动点击可识别的「下一步」「安装」「完成」。协议和安装选项由用户确认。AI 安装要求验证登录输入框时，交互向导沿用该要求。
+- WineHQ AppDB 将 Bronze 及以上报告保存到独立表并断点续跑。精确核实的报告可提供试装建议，正式安装并启动验收后才登记为可复用成功。
 
 压缩包需要先手动解压，再选择内部安装器。部署脚本可准备 REA 与 Ghidra，本机模型通过 Ollama 提供。单租户远程分析与受控试装可自托管，deb 打包仍在路线图中。
 
@@ -25,16 +26,19 @@
 flowchart LR
     File["双击 .exe / .msi"] --> MIME["用户级 MIME 关联"]
     MIME --> Qt["C++ Qt Widgets 安装向导"]
-    Qt --> Service["安装服务（C++ / Qt CLI / JSON）"]
+    Qt -->|QProcess / JSON Lines| Service["exe-manager（C++ / Qt）"]
     CLI["exe-manager CLI"] --> Service
     Service --> Analysis["PE 分析与依赖计划"]
-    Analysis -.-> REA["可选 REA / Ghidra / Ollama"]
-    Service --> DB[("Qt SQL / SQLite<br/>分析、计划、指纹、应用")]
+    Analysis -.-> REA["本机 REA / Ghidra"]
+    Service -.-> Model["AI 对话模板 / Ollama 或 DeepSeek"]
+    Service --> DB[("SQLite<br/>指纹、计划、验收、应用、审计")]
     Service -.-> Remote["Qt Network /v1 自托管服务"]
-    Service --> Trial["临时 Wine 前缀试装"]
-    Service --> Prefix["应用专用 Wine 前缀"]
-    Prefix --> Wine["Wine 启动 Windows 程序"]
-    Service --> Shortcut["应用菜单和桌面快捷方式"]
+    Timer["systemd 用户定时器"] --> AppDB["WineHQ AppDB 同步"]
+    AppDB --> DB
+    Service --> Trial["独立 Wine 前缀试装"]
+    Trial -->|用户确认| Prefix["正式安装到受管 Wine 前缀"]
+    Prefix --> Wine["本机启动验收"]
+    Wine --> Shortcut["应用菜单和桌面快捷方式"]
     Shortcut --> Service
 ```
 
@@ -42,10 +46,11 @@ flowchart LR
 | --- | --- |
 | 桌面入口与 CLI | 用户级 MIME 关联将文件交给 Qt Widgets 向导。向导通过 QProcess 调用同一套 C++/Qt 后端的 JSON 接口。 |
 | 安装服务与分析 | 依次查询已装记录、SHA-256 计划和导入库依赖清单，缓存未命中时运行完整分析。用户确认后才执行安装。 |
-| Wine 执行与证据 | 静默试装使用临时前缀，正式安装使用应用专用前缀。试装记录与安装环境关联。 |
+| Wine 执行与证据 | 试装使用独立临时 `win64` 前缀。WoW64 本地正式安装优先使用对应 Windows 版本的共用前缀，其他模式按应用管理。 |
+| AppDB 同步 | 使用独立 SQLite 表保存 Bronze 及以上公开报告和采集断点。原包摘要、架构与 Wine 版本均匹配时才提供试装建议。 |
 | SQLite 与快捷方式 | 保存分析和安装状态，已安装程序可从同一安装文件或快捷方式再次启动。 |
 
-Wine 前缀为每个应用保存独立的 Windows 文件和配置，进程仍以当前用户权限运行。
+安装包架构、Wine 前缀位宽和 Windows 版本分别记录。Wine 进程以当前用户权限运行。
 
 自托管后端通过 `/v1` 提供特征分析、受控试装、指纹查询和依赖制品分发。计划中的 deb 打包将使用所选应用的前缀快照。 [架构文档](docs/00-框架架构.md) · [远程服务端设计](docs/06-远程服务端设计.md)
 
@@ -65,7 +70,7 @@ Wine 前缀为每个应用保存独立的 Windows 文件和配置，进程仍以
 
 ### 选择 Wine 运行时
 
-打开「设置 → Wine 运行时…」，输入完整 Wine 安装目录或其中的 `bin/wine`，保存时会检查版本。留空后保存可切回系统 Wine。对于 WoW64 构建，32 位和 64 位 Windows 程序都使用支持两种位数的 Wine 前缀。先前创建的纯 32 位前缀继续由系统 Wine 管理。
+打开「设置 → Wine 运行时…」，输入完整 Wine 安装目录或其中的 `bin/wine`，保存时会检查版本。留空后保存可切回系统 Wine。新前缀统一使用 `win64`，运行 32 位程序时需要所选 Wine 提供 32 位支持。
 
 ```bash
 exe-manager wine-runtime set /opt/wine/bin/wine
@@ -105,7 +110,7 @@ cmake --build build
 在 Debian 13 上安装构建依赖并用 CMake 构建。启动管理器后可选择安装文件，也可以直接传入路径。
 
 ```bash
-sudo apt install build-essential cmake qt6-base-dev libqt6sql6-sqlite zlib1g-dev libxml2-dev g++-mingw-w64-i686-posix g++-mingw-w64-x86-64-posix
+sudo apt install build-essential cmake qt6-base-dev libqt6sql6-sqlite zlib1g-dev libxml2-dev g++-mingw-w64-i686-posix g++-mingw-w64-x86-64-posix msitools
 cmake -S . -B build
 cmake --build build
 ./build/exeharbor
@@ -165,14 +170,16 @@ server_home="${XDG_DATA_HOME:-$HOME/.local/share}/exe-manager/server"
 
 在向导中选择「从服务下载依赖…」可按摘要下载制品，下载后仍需确认安装。选择「使用服务端试装并申请放行」可验证已登记的安装器，适用于同一 Wine 环境且无额外安装依赖的静默计划。成功安装后可共享指纹供其他客户端查询。「离线分析」使用内置规则，关闭 ExeHarbor 的远程请求、模型调用和自动 Winetricks 安装。 [自托管说明](docs/06-远程服务端设计.md#31-本机自托管)
 
-## 路线图
+## 开发进度
 
-| 阶段 | 范围 |
+| 阶段 | 进度 |
 | --- | --- |
-| P0 | 打通双击安装、REA 与本地 AI、首次试装、指纹复用和启动 |
-| P1 | 应用管理、卸载、用户自定义依赖、API Key 更换、审计与日志导出 |
-| P2 | 单租户自托管，覆盖特征分析、共享指纹、隔离静默试装与放行、制品下发和 Qt 离线切换 |
-| P3 | 增加 deb 打包、快照裁剪与诊断 |
+| P0 | 双击、REA/Ghidra、Ollama、隔离试装和正式启动已通过核心样例。不同安装器的兼容性仍在回归。 |
+| P1 | 应用管理、卸载、本地依赖、API Key 更换、审计和日志导出已实现并通过定向验收。 |
+| P2 | 单租户自托管已验证特征分析、共享指纹、隔离试装与单次放行、制品续传、Qt 断线回退和离线切换。 |
+| P3 | deb 打包、前缀快照裁剪、升级与回滚仍在设计阶段。 |
+
+2026-12-02 的系统 Wine 10.0 批测中，302 个样本完成，236 个通过安装阶段，66 个失败。该批关闭了启动检查，单独的启动验收见测试清单。AppDB 实时进度可用 `exe-manager appdb-status` 查询。 [回归记录](docs/08-回归测试样本清单.md) · [测试与验收](docs/05-测试与验收清单.md)
 
 ## 项目文档
 
@@ -180,10 +187,11 @@ server_home="${XDG_DATA_HOME:-$HOME/.local/share}/exe-manager/server"
 | --- | --- |
 | [框架架构](docs/00-框架架构.md) | 当前总纲、需求、组件、安装流程和容器策略 |
 | [本机 AI 安装任务](docs/07-本机AI安装任务设计.md) | 模型工具、隔离窗口验证和统一消息流 |
-| [远程服务端设计](docs/06-远程服务端设计.md) | 后续服务端和 `/v1` 接口设计 |
+| [远程服务端设计](docs/06-远程服务端设计.md) | 单租户服务端、`/v1` 接口和部署约束 |
 | [测试与验收清单](docs/05-测试与验收清单.md) | 环境矩阵、安装与管理回归、P0 验收门槛 |
 | [回归测试样本清单](docs/08-回归测试样本清单.md) | winget 语料 545 个安装包的来源、命名对应与覆盖分布 |
 | [变更记录](docs/变更记录.md) | 设计和实施记录 |
+| [AppDB 快照](tests/data/winehq-appdb.sqlite3) · [回归 SQLite](tests/data/regression.sqlite3) · [AI 安装模板](src/backend/prompts/installer-system.en.txt) | 可复用的数据库快照和后端运行时使用的对话规则 |
 
 早期 v1 参考设计包括[总体架构](docs/01-需求与总体架构.md)、[自安装 exe](docs/02-exe安装器设计.md)、[Wine 前缀规范](docs/03-Wine前缀容器规范.md)和[构建打包](docs/04-构建与打包流程.md)。
 

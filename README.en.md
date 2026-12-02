@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-ExeHarbor helps you install and manage Windows programs on Debian. It analyzes `.exe` and `.msi` files, builds a dependency plan, and uses a dedicated Wine prefix for each application.
+ExeHarbor helps you install and manage Windows programs on Debian. It analyzes `.exe` and `.msi` files, builds a dependency plan, and uses Wine to test installers, verify startup, and manage installed applications.
 
 **v0.1.0 is a development prototype** with a command-line interface and a native C++ Qt Widgets desktop application. The current milestone is to install and launch a Windows program from a double-click. Compatibility depends on the target program, Wine, and its runtime libraries.
 
@@ -10,9 +10,11 @@ ExeHarbor helps you install and manage Windows programs on Debian. It analyzes `
 
 - Classifies PE files, MSI packages, and common archives. Local rules infer installer types and runtime dependencies. ExeHarbor can call [REA](https://github.com/morluto/rea) when available and falls back to local rules if it fails.
 - Stores analysis and installation plans in SQLite. SHA-256 matches reuse cached plans. Different PE files can share a dependency list when their import fingerprints match, with launch checks for each file.
-- Creates or reuses a Wine prefix keyed by application ID, Windows version, and architecture. Winetricks can install recognized dependencies.
+- Creates new Wine prefixes in `win64` mode and retains the installer architecture for analysis, dependency selection, and matching. Local installations with WoW64 share a prefix for each target Windows version.
 - Installs and launches programs, opens application directories, and removes installed programs from the GUI or CLI. It creates desktop entries when it locates the installed executable.
 - Enables trial installation by default in the GUI for installers with known silent arguments. It records file changes, changed registry files, and DLLs loaded during the trial.
+- Guides recognized installer steps and asks the user to confirm licenses and installation options. The interactive wizard preserves any login-field requirement from the AI task.
+- Synchronizes WineHQ AppDB reports rated Bronze or higher into a separate SQLite table and resumes from saved progress. Exact matches can inform trials. Reuse requires verified startup after final installation.
 
 Extract archives before opening the enclosed installer. The deployment script can set up REA and Ghidra, and a local Ollama instance can provide model suggestions. Single-tenant analysis and controlled trials can be self-hosted. deb packaging remains on the roadmap.
 
@@ -24,16 +26,19 @@ On Debian 13 with Dolphin, Qt 6.8, and Wine 10.0, double-clicking a 32-bit NSIS 
 flowchart LR
     File["Double-click .exe / .msi"] --> MIME["User-level MIME association"]
     MIME --> Qt["C++ Qt Widgets installation wizard"]
-    Qt --> Service["Installation service (C++ / Qt CLI / JSON)"]
+    Qt -->|QProcess / JSON Lines| Service["exe-manager (C++ / Qt)"]
     CLI["exe-manager CLI"] --> Service
     Service --> Analysis["PE analysis and dependency plan"]
-    Analysis -.-> REA["Optional REA / Ghidra / Ollama"]
-    Service --> DB[("Qt SQL / SQLite<br/>Analysis, plans, fingerprints, apps")]
+    Analysis -.-> REA["Local REA / Ghidra"]
+    Service -.-> Model["AI dialogue template / Ollama or DeepSeek"]
+    Service --> DB[("SQLite<br/>Fingerprints, plans, verification, apps, audit")]
     Service -.-> Remote["Qt Network /v1 self-hosted service"]
-    Service --> Trial["Trial in a temporary Wine prefix"]
-    Service --> Prefix["Dedicated application Wine prefix"]
-    Prefix --> Wine["Wine launches the Windows program"]
-    Service --> Shortcut["Application menu and desktop entries"]
+    Timer["systemd user timer"] --> AppDB["WineHQ AppDB synchronization"]
+    AppDB --> DB
+    Service --> Trial["Trial in an isolated Wine prefix"]
+    Trial -->|User approval| Prefix["Final install in a managed Wine prefix"]
+    Prefix --> Wine["Local startup verification"]
+    Wine --> Shortcut["Application menu and desktop entries"]
     Shortcut --> Service
 ```
 
@@ -41,10 +46,11 @@ flowchart LR
 | --- | --- |
 | Desktop entry and CLI | The MIME handler passes the file to the Qt Widgets wizard. The wizard uses QProcess and JSON to call the C++/Qt backend. |
 | Installation service and analysis | Checks installed records, SHA-256 plans, and import dependency lists before running full analysis on a cache miss. Execution starts after confirmation. |
-| Wine execution and trial evidence | Silent trials run in a temporary prefix. The final installation uses a dedicated prefix. Trial evidence is tied to the installation environment. |
+| Wine execution and trial evidence | Trials run in separate temporary `win64` prefixes. Local WoW64 installations share a prefix per target Windows version. Other modes manage prefixes per application. |
+| AppDB synchronization | Stores public reports rated Bronze or higher and synchronization progress in separate SQLite tables. A trial recommendation requires a matching installer digest, architecture, and Wine version. |
 | SQLite and shortcuts | Store analysis and installation state. The original installer or a shortcut can launch an installed app again. |
 
-A Wine prefix keeps each application's Windows files and configuration separate. Programs run with the current user's permissions.
+ExeHarbor records installer architecture, Wine prefix bitness, and target Windows version separately. Wine processes run with the current user's permissions.
 
 The self-hosted backend provides feature analysis, controlled trials, fingerprint lookup, and dependency delivery through `/v1`. The planned deb packaging will use a snapshot of the selected application's prefix. [Architecture design](docs/00-框架架构.md) · [Remote backend design](docs/06-远程服务端设计.md)
 
@@ -64,7 +70,7 @@ Open ExeHarbor from the app menu or double-click an EXE or MSI in your file mana
 
 ### Select a Wine runtime
 
-Open **Settings → Wine Runtime**, enter a complete Wine installation directory or its `bin/wine`, and save to validate the version. Save an empty field to switch back to system Wine. With a WoW64 build, both 32-bit and 64-bit Windows applications use prefixes that support both architectures. Existing native 32-bit prefixes continue to use system Wine.
+Open **Settings → Wine Runtime**, enter a complete Wine installation directory or its `bin/wine`, and save to validate the version. Save an empty field to switch back to system Wine. New prefixes use `win64`. The selected Wine runtime needs 32-bit support to run 32-bit Windows programs.
 
 ```bash
 exe-manager wine-runtime set /opt/wine/bin/wine
@@ -106,7 +112,7 @@ For interactive installs, the Qt wizard can click recognized Next, Install, and 
 On Debian 13, install the build tools and compile the application with CMake. Select a file in ExeHarbor or pass its path directly.
 
 ```bash
-sudo apt install build-essential cmake qt6-base-dev libqt6sql6-sqlite zlib1g-dev libxml2-dev g++-mingw-w64-i686-posix g++-mingw-w64-x86-64-posix
+sudo apt install build-essential cmake qt6-base-dev libqt6sql6-sqlite zlib1g-dev libxml2-dev g++-mingw-w64-i686-posix g++-mingw-w64-x86-64-posix msitools
 cmake -S . -B build
 cmake --build build
 ./build/exeharbor
@@ -166,14 +172,16 @@ Administrators can publish DLL, EXE, or MSI files they are authorized to distrib
 
 Use **Download dependency from server** in the wizard to fetch an artifact by hash and review it before installation. **Run server trial and request approval** is available for registered silent installers with a matching Wine environment and no additional dependencies to install. After a successful install, you can share its fingerprint with other clients. **Offline analysis** uses built-in rules and disables ExeHarbor’s remote requests, model calls, and automatic Winetricks installation. [Self-hosting details](docs/06-远程服务端设计.md#31-本机自托管)
 
-## Roadmap
+## Development status
 
-| Milestone | Scope |
+| Milestone | Status |
 | --- | --- |
-| P0 | Double-click installation, REA and local AI analysis, trial installation, fingerprint reuse, and app launch |
-| P1 | Application management, uninstall, custom dependencies, API key rotation, audit, and log export |
-| P2 | Single-tenant self-hosting with feature analysis, shared fingerprints, isolated silent trials and approval, artifact delivery, and Qt offline mode |
-| P3 | deb packaging, snapshot trimming, and diagnostics |
+| P0 | Core fixtures passed double-click handling, REA/Ghidra and Ollama analysis, isolated trials, and final launch. Installer compatibility testing continues. |
+| P1 | Targeted tests passed for application management, uninstall, local dependencies, API key rotation, audit, and log export. |
+| P2 | Single-tenant tests passed for feature analysis, shared fingerprints, isolated trials and one-time approval, resumable artifact delivery, connection-loss fallback, and Qt offline mode. |
+| P3 | deb packaging, prefix snapshot trimming, upgrades, and rollback are in design. |
+
+On 2026-12-02, a system Wine 10.0 batch completed 302 samples. The installation stage passed for 236 and failed for 66. That batch ran with launch checks disabled. Separate startup acceptance results are documented in the test plan. Use `exe-manager appdb-status` for live AppDB progress. [Regression records](docs/08-回归测试样本清单.md) · [Testing and acceptance](docs/05-测试与验收清单.md)
 
 ## Project documentation
 
@@ -181,10 +189,13 @@ The detailed design documents are in Chinese.
 
 | Document | Contents |
 | --- | --- |
-| [Architecture](docs/00-框架架构.md) | v2.8 design, requirements, components, and installation flow |
-| [Remote backend](docs/06-远程服务端设计.md) | Proposed backend and `/v1` interfaces |
+| [Architecture](docs/00-框架架构.md) | Current design, requirements, components, and installation flow |
+| [Local AI installation](docs/07-本机AI安装任务设计.md) | Unified task stream, startup verification, and AppDB matching |
+| [Remote backend](docs/06-远程服务端设计.md) | Single-tenant service, `/v1` interfaces, and deployment constraints |
 | [Testing and acceptance](docs/05-测试与验收清单.md) | Environment matrix, regression cases, and P0 acceptance criteria |
+| [Regression samples](docs/08-回归测试样本清单.md) | Inventory, test coverage, and batch results |
 | [Change log](docs/变更记录.md) | Design and implementation history |
+| [AppDB snapshot](tests/data/winehq-appdb.sqlite3) · [Regression SQLite](tests/data/regression.sqlite3) · [AI installer template](src/backend/prompts/installer-system.en.txt) | Portable data snapshots and the prompt loaded by the backend |
 
 The v1 reference designs cover [requirements](docs/01-需求与总体架构.md), the [self-installing EXE](docs/02-exe安装器设计.md), [Wine prefixes](docs/03-Wine前缀容器规范.md), and [build and packaging](docs/04-构建与打包流程.md).
 
