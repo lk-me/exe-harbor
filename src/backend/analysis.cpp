@@ -14,6 +14,7 @@
 #include <array>
 #include <cmath>
 #include <sys/stat.h>
+#include <zlib.h>
 
 namespace ExeHarbor {
 namespace {
@@ -136,6 +137,34 @@ bool sevenZipInstaller(const Image &image)
     const auto stub=image.slice(0,std::min<quint64>(image.size(),256*1024)).toLower();
     return stub.contains("7-zip.7-zip.7zipinstall")
         && (stub.contains("7zfm.exe") || stub.contains(QByteArrayLiteral("7\0z\0f\0m\0.\0e\0x\0e\0")));
+}
+
+bool embeddedSfxWrapper(const Image &image,quint64 sectionEnd)
+{
+    if (!sectionEnd || sectionEnd>image.size())
+        return false;
+    const auto magic=QByteArray::fromHex("377abcaf271c");
+    const auto prefix=image.slice(0,std::min<quint64>(image.size(),4*1024*1024));
+    bool embedded=false;
+    for (qsizetype offset=prefix.indexOf(magic);offset>=0;offset=prefix.indexOf(magic,offset+1)) {
+        constexpr quint64 startHeaderSize=32;
+        if (!image.has(offset,startHeaderSize))
+            continue;
+        const auto header=image.slice(offset+12,20);
+        const auto crc=crc32(0,reinterpret_cast<const Bytef *>(header.constData()),20);
+        if (crc!=image.number<quint32>(offset+8))
+            continue;
+        const auto nextOffset=image.number<quint64>(offset+12);
+        const auto nextSize=image.number<quint64>(offset+20);
+        const auto origin=quint64(offset)+startHeaderSize;
+        if (!nextSize || !image.has(origin,nextOffset) || !image.has(origin+nextOffset,nextSize))
+            continue;
+        if (quint64(offset)>=sectionEnd)
+            return false;
+        if (origin+nextOffset<=sectionEnd && nextSize<=sectionEnd-(origin+nextOffset))
+            embedded=true;
+    }
+    return embedded;
 }
 
 QString featureStrings(const Image &image)
@@ -629,6 +658,10 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
                 {"vsize",double(section.size)},{"raw_size",double(section.rawSize)},{"raw_ptr",double(section.offset)},
                 {"characteristics",double(image.number<quint32>(offset+36))},
                 {"entropy",image.entropy(section.offset,section.rawSize)}});
+        }
+        if (installer=="7z-sfx" && embeddedSfxWrapper(image,sectionEnd)) {
+            installer="sfx-wrapper";
+            notes.append(QStringLiteral("7z 载荷位于 PE 节内。需要确认外层安装器的参数或进入交互向导。"));
         }
         const auto locate = [&](quint64 rva) -> quint64 {
             for (const auto &section : sections)

@@ -14,6 +14,7 @@ bool wineRuntimeWow64(const QString &prefix = {});
 QString wineTool(const QString &name, const QString &prefix = {});
 QString winetricksCache();
 QString cachedWineMono(const QString &wine);
+bool cachedDotnet48();
 inline constexpr auto Dotnet8X64Runtime = "dotnet8-x64";
 inline constexpr auto Dotnet8X64Filename = "dotnet-runtime-8.0.34-win-x64.exe";
 // Wine 自带 PowerShell 存根，需在前缀注册 Windows PowerShell 的 ShellIds 路径才能满足 MSI 前置检查。

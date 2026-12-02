@@ -30,6 +30,7 @@ constexpr qint64 ArtifactLimit = 64*1024*1024;
 constexpr qint64 JsonLimit = 24*1024;
 constexpr int TrialRuntimeSeconds = 50;
 constexpr int TrialRuntimeRecoverySeconds = 110;
+constexpr int TrialFrameworkRecoverySeconds = 360;
 constexpr auto TrialCapability = "trial:approved-installers";
 const QStringList BaseCapabilities{"analyze:features","artifacts:download","fingerprints:install"};
 const QRegularExpression Token(QStringLiteral("\\A[A-Za-z0-9._~+/-]{1,512}={0,2}\\z"));
@@ -256,8 +257,9 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
     const QString processLimit=window.isEmpty()?QStringLiteral("--nproc=384"):QStringLiteral("--nproc=1024");
     const bool widePrefix=wineRuntimeWow64() || (!window.isEmpty() && request["environment"].toObject()["arch"]=="x64");
     const bool dotnet8=verbs.contains(Dotnet8X64Runtime);
+    const bool dotnet48=verbs.contains("dotnet48");
     // Mono and the native .NET runtime can coexist; the standard WoW64 limit leaves too little staging space.
-    const auto workLimit=dotnet8?QStringLiteral("2684354560"):
+    const auto workLimit=dotnet48?QStringLiteral("3221225472"):dotnet8?QStringLiteral("2684354560"):
         widePrefix?QStringLiteral("2147483648"):QStringLiteral("1610612736");
     // A multiarch Wine prefix needs more descriptors while populating its 32- and 64-bit system DLLs.
     const auto descriptors=widePrefix?QStringLiteral("--nofile=1024"):QStringLiteral("--nofile=256");
@@ -326,7 +328,8 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
     const int trialTimeout=extension!=TrialExtension::None?180000:window.isEmpty()?95000:120000;
     const int monoBudget=verbs.contains("wine-mono")?(TrialRuntimeRecoverySeconds-TrialRuntimeSeconds)*1000:0;
     const auto result=command("prlimit",args,trialTimeout+(kind=="msi"?30000:0)+monoBudget
-                              +(dotnet8?TrialRuntimeRecoverySeconds*1000+15000:0));
+                              +(dotnet8?TrialRuntimeRecoverySeconds*1000+15000:0)
+                              +(dotnet48?TrialFrameworkRecoverySeconds*1000:0));
     if (result.exitCode!=0) {
         if (!result.detail().isEmpty())
             QTextStream(stderr) << "Isolated trial process: " << result.detail().right(240) << Qt::endl;
@@ -866,7 +869,8 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
     const int installerSeconds=extension==TrialExtension::Installer?90:50;
     const int startupMilliseconds=extension==TrialExtension::Startup?30000:18000;
     const bool runtimeRecovery=verbs.contains("wine-mono") || verbs.contains(Dotnet8X64Runtime);
-    const int runtimeSeconds=runtimeRecovery?TrialRuntimeRecoverySeconds:TrialRuntimeSeconds;
+    const int runtimeSeconds=verbs.contains("dotnet48")?TrialFrameworkRecoverySeconds:
+        runtimeRecovery?TrialRuntimeRecoverySeconds:TrialRuntimeSeconds;
     const auto outcome=performTrial(paths,installer,analysis,verbs,{runtimeSeconds,installerSeconds,startupMilliseconds},
                                     nullptr,{},expectedWindow);
     if (value(outcome,"status")!="ok" && !value(outcome,"log_tail").isEmpty())

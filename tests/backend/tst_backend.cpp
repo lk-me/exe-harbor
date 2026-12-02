@@ -14,6 +14,7 @@
 #include <QTest>
 #include <QUrlQuery>
 #include <QtEndian>
+#include <zlib.h>
 
 using namespace ExeHarbor;
 
@@ -358,6 +359,12 @@ private slots:
         const auto failure=installerExecutionFailure(false,67,firewall,{});
         QCOMPARE(failure["reason"],QJsonValue("wine_unimplemented_api"));
         QCOMPARE(failure["wine_missing_api"],QJsonValue("INetFwRules::Item"));
+        const auto namedFirewall=installerLogEvidence(
+            "ExecFirewallExceptions:  Error 0x80004001: failed trying to find existing firewall exception 'usbipd'\r\n");
+        QCOMPARE(installerExecutionFailure(false,1603,namedFirewall,{})["reason"],QJsonValue("wine_unimplemented_api"));
+        QCOMPARE(namedFirewall["wine_missing_api"],QJsonValue("INetFwRules::Item"));
+        QVERIFY(!installerLogEvidence("ExecFirewallExceptions: Error 0x80070005: failed trying to find existing firewall exception 'usbipd'")
+            .contains("wine_missing_api"));
         QVERIFY(!installerLogEvidence("Error 0x80004001: failed trying to find existing app").contains("wine_missing_api"));
     }
 
@@ -432,10 +439,48 @@ private slots:
         QCOMPARE(requiredMsiFramework(QJsonArray{"Installed OR WIX_IS_NETFRAMEWORK_472_OR_LATER_INSTALLED"}),
                  QStringLiteral("4.7.2"));
         QCOMPARE(requiredMsiFramework(QJsonArray{"DOTNETVERSION48FULL >= \"#528040\""}),QStringLiteral("4.8"));
+        QCOMPARE(requiredMsiFramework(QJsonArray{"NETFRAMEWORK480 >= \"#528040\""}),QStringLiteral("4.8"));
+        QCOMPARE(requiredMsiFramework(QJsonArray{"Installed OR NETFRAMEWORK40CLIENT"}),QStringLiteral("4.0"));
+        QCOMPARE(requiredMsiFramework(QJsonArray{"DOTNETVERSION40CLIENT >= \"#1\""}),QStringLiteral("4.0"));
+        QCOMPARE(requiredMsiFramework(QJsonArray{"DOTNETVERSION40FULL >= \"#1\""}),QStringLiteral("4.5"));
         QVERIFY(requiredMsiFramework(QJsonArray{"Installed OR IISCOREWEBENGINEINSTALLED",
                      "NOT NETFRAMEWORK45","Installed OR NETFRAMEWORK45 OR SKIPCHECK"}).isEmpty());
         const QJsonObject evidence{{"msi_failed_action","LaunchConditions"},{"msi_required_framework","4.5"}};
         QCOMPARE(installerExecutionFailure(false,67,evidence,{})["reason"],QJsonValue("installer_msi_framework_required"));
+        QVERIFY(requiresNewerMsiWindows(QJsonArray{"Installed OR (VersionNT >= 603 AND NOT CURRENTBUILD=\"9600\")"}));
+        QVERIFY(requiresNewerMsiWindows(QJsonArray{"Installed OR (VersionNT >= 603)"}));
+        QVERIFY(!requiresNewerMsiWindows(QJsonArray{"VersionNT >= 601","VersionNT64","VersionNT >= 603 OR SKIPCHECK"}));
+        QCOMPARE(installerExecutionFailure(false,67,{{"msi_failed_action","LaunchConditions"},
+                    {"msi_required_windows","win10"}},{})["reason"],QJsonValue("installer_msi_windows_required"));
+        QCOMPARE(classicFrameworkVersion({{"framework_payload","NetFx48Web"}}),QStringLiteral("4.8"));
+        QVERIFY(supportsDotnet48Repair("4.7.2"));
+        QVERIFY(supportsDotnet48Repair("4.8"));
+        QVERIFY(!supportsDotnet48Repair("4.8.1"));
+        QVERIFY(!supportsDotnet48Repair("4.0"));
+    }
+
+    void embeddedArchiveUsesTheExecutableWrapper()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto file=directory.filePath("wrapper.exe");
+        const auto paths=Paths::under(directory.filePath("state"));
+        auto binary=minimalPe(42);
+        binary.append(QByteArray(128,'\0'));
+        qToLittleEndian<quint16>(1,binary.data()+70);
+        binary.replace(184,6,".rdata");
+        qToLittleEndian<quint32>(256,binary.data()+184+16);
+        qToLittleEndian<quint32>(256,binary.data()+184+20);
+        binary.replace(280,9,"7-Zip SFX");
+        binary.replace(384,6,QByteArray::fromHex("377abcaf271c"));
+        qToLittleEndian<quint64>(1,binary.data()+384+20);
+        qToLittleEndian<quint32>(crc32(0,reinterpret_cast<const Bytef *>(binary.constData()+396),20),
+                                binary.data()+392);
+        writeFile(file,binary);
+        QCOMPARE(analyze(paths,file,false,false).plan["installer"],QJsonValue("sfx-wrapper"));
+        qToLittleEndian<quint32>(128,binary.data()+184+16);
+        writeFile(file,binary);
+        QCOMPARE(analyze(paths,file,false,false).plan["kind"],QJsonValue("archive"));
     }
 
     void modernDotnetHostAbsenceReportsArchitectureAndVersion()

@@ -235,7 +235,10 @@ void installVerbs(const Paths &paths, const QString &prefix, const QString &arch
             environment.insert("W_CACHE",cache);
     }
     const auto result = command("winetricks", QStringList{"-q"} + winetricksVerbs, timeout * 1000, environment);
-    appendLog(paths, "container.log", result.output.right(4000) + result.error.right(4000));
+    appendLog(paths, "container.log", QStringLiteral("winetricks exit=%1 timeout=%2\n")
+        .arg(result.exitCode).arg(result.timedOut?1:0).toUtf8()+result.output.right(4000)+result.error.right(4000));
+    if (result.timedOut)
+        throw Error(QStringLiteral("运行库安装超过 %1 秒。%2").arg(timeout).arg(result.detail()));
     if (result.exitCode != 0)
         throw Error(QStringLiteral("winetricks 失败。%1").arg(result.detail()));
 }
@@ -922,8 +925,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
             result["installer_execution"]="not_applicable";
         } else {
             QString diagnostic;
-            if ((detectsWindow(expectedWindow) || installer=="wix") && (installer=="msi" || installer=="wix" || installer=="inno")
-                    && installerLog.open()) {
+            if ((installer=="msi" || installer=="wix" || installer=="inno") && installerLog.open()) {
                 diagnostic=installerLog.fileName();
                 installerLog.close();
             }
@@ -1050,9 +1052,16 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                             const auto framework=requiredMsiFramework(conditions);
                             if (!framework.isEmpty())
                                 installerEvidence["msi_required_framework"]=framework;
+                            else if (conditions.contains("AI_DETECTED_DOTNET_VERSION >= AI_REQUIRED_DOTNET_VERSION")) {
+                                const auto declared=value(installerEvidence,"advanced_framework_version");
+                                if (!declared.isEmpty())
+                                    installerEvidence["msi_required_framework"]=declared;
+                            }
                             const auto components=requiredMsiComponents(conditions);
                             if (!components.isEmpty())
                                 installerEvidence["msi_required_components"]=jsonArray(components);
+                            if (value(plan,"win_version")=="win7" && requiresNewerMsiWindows(conditions))
+                                installerEvidence["msi_required_windows"]="win10";
                         }
                     }
                 }
@@ -1114,7 +1123,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         result["runtime_dlls"] = jsonArray(names);
         result["exit_code"] = installCompleted?0:execution.exitCode;
         result["status"] = execution.timedOut ? "timeout" : installCompleted ? "ok" : "failed";
-        if (!expectedWindow.isEmpty() && (!installCompleted || result["installer_error_log"]==true)) {
+        if (!installCompleted || result["installer_error_log"]==true) {
             const auto failure=installerExecutionFailure(execution.timedOut,execution.exitCode,installerEvidence,diagnostics);
             result["failure_stage"]="installer";
             for (auto it=failure.constBegin();it!=failure.constEnd();++it)
@@ -1123,11 +1132,9 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         result["log_tail"] = execution.detail();
     } catch (const Error &error) {
         result["log_tail"] = QString::fromUtf8(error.what());
-        if (!expectedWindow.isEmpty()) {
-            result["reason"]=trialPhase;
-            result["failure_stage"]=trialPhase=="installer_failed"?"installer":
-                trialPhase=="installer_restart_failed"?"restart":trialPhase=="launch_unavailable"?"startup":trialPhase;
-        }
+        result["reason"]=trialPhase;
+        result["failure_stage"]=trialPhase=="installer_failed"?"installer":
+            trialPhase=="installer_restart_failed"?"restart":trialPhase=="launch_unavailable"?"startup":trialPhase;
     }
     command(wineTool("wineserver",prefix),{"-k"},15000,env);
     result["duration_ms"] = double(timer.elapsed());
@@ -1193,7 +1200,7 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
             return false;
         if (!sevenZip.has_value())
             sevenZip=isSevenZipInstaller(path);
-        return *sevenZip;
+        return *sevenZip || (plan["installer"]=="7z-sfx" && localRules().plan["installer"]=="sfx-wrapper");
     };
     const auto usable = [&](const QJsonObject &row,const QJsonObject &plan) {
         if (outdated(plan))
@@ -1516,9 +1523,10 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             db.audit("preinstall.cache",appid);
         } else {
             const int trialTimeout=qMin(timeout,900);
+            QSet<QString> attemptedFrameworks(verbs.cbegin(),verbs.cend());
             for (;;) {
                 trial = performTrial(paths,path,plan,verbs,{trialTimeout,trialTimeout},&db,custom);
-                if (value(trial,"status")=="ok" || verbs.contains("wine-mono"))
+                if (value(trial,"status")=="ok" || !options.dependencies)
                     break;
                 const auto evidence=trial["installer_log_evidence"].toObject();
                 QStringList missing;
@@ -1538,10 +1546,19 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                     notes.append(QStringLiteral("试装缺少容器运行库（%1），已补齐后重新试装。").arg(missing.join(", ")));
                     continue;
                 }
-                if (value(evidence,"msi_required_framework").isEmpty() || cachedWineMono(wine).isEmpty())
+                const auto framework=classicFrameworkVersion(evidence);
+                if (framework.isEmpty())
                     break;
-                verbs.append("wine-mono");
-                notes.append(QStringLiteral("试装缺少 .NET Framework，已改用离线 Wine Mono 重新试装。"));
+                const bool native=supportsDotnet48Repair(framework) && cachedDotnet48();
+                const QString repair=native?QStringLiteral("dotnet48"):QStringLiteral("wine-mono");
+                if (attemptedFrameworks.contains(repair) || (!native
+                        && (framework.startsWith("4.8") || cachedWineMono(wine).isEmpty())))
+                    break;
+                verbs.removeAll(repair=="dotnet48"?QStringLiteral("wine-mono"):QStringLiteral("dotnet48"));
+                verbs.append(repair);
+                attemptedFrameworks.insert(repair);
+                notes.append(QStringLiteral("试装记录了 .NET Framework %1 前置条件，已加入离线运行库 %2 重新试装。")
+                    .arg(framework,repair));
             }
             difference = trial["diff"].toObject();
             difference.insert("environment",cacheKey);
@@ -1854,11 +1871,12 @@ QJsonObject Lifecycle::verifyLaunch(const QString &appid,bool requireLogin)
     try {
         QJsonObject evidence;
         const auto arch=value(container,"arch");
-        if (!login && consoleProof(detail["readiness"].toObject())) {
+        if (!login) {
             evidence=observeConsole(entry,wineEnv(prefix,arch));
-            if (!consoleProof(evidence))
+            if (consoleProof(detail["readiness"].toObject()) && !consoleProof(evidence))
                 throw Error(QStringLiteral("命令行程序未通过启动验证。"));
-        } else {
+        }
+        if (evidence.isEmpty()) {
             evidence=verifyDetectedWindow(paths,entry,prefix,arch,login?QStringLiteral("login"):QString{},true);
         }
         db.audit("app.launch_verify",appid,evidence);

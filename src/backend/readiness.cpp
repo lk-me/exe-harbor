@@ -165,7 +165,7 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
     static const QRegularExpression failedMsiService(
         R"rea(:err:msi:ITERATE_StartService failed to start service L"[^"\r\n]{1,128}" \((\d{1,5})\))rea");
     static const QRegularExpression unimplementedFirewallLookup(
-        R"rea(^[ \t]*ExecFirewallExceptions:[ \t]+Error 0x80004001:[ \t]+failed trying to find existing (?:app|port rule)[ \t\r]*$)rea",
+        R"rea(^[ \t]*ExecFirewallExceptions:[ \t]+Error 0x80004001:[ \t]+failed trying to find existing (?:app|port rule|firewall exception '[^'\r\n]{1,128}')[ \t\r]*$)rea",
         QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression msiFrameworkRequirement(
         R"rea(^[ \t]*This setup requires the \.NET Framework version v?(4\.\d{1,2}(?:\.\d{1,2})?)\.[ \t]+Please install the \.NET Framework)rea",
@@ -202,6 +202,14 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
         if (action.captured(1)=="VSDCA_VsdLaunchConditions" && requirement.hasMatch()) {
             evidence["framework_installer_missing"]=true;
             evidence["framework_version"]=requirement.captured(1);
+        }
+        if (action.captured(1)=="LaunchConditions") {
+            static const QRegularExpression requiredAdvancedFramework(
+                R"rea(^Property\(S\): AI_REQUIRED_DOTNET_VERSION = (4\.\d{1,2}(?:\.\d{1,2})?)\s*$)rea",
+                QRegularExpression::MultilineOption);
+            const auto advanced=requiredAdvancedFramework.match(text);
+            if (advanced.hasMatch())
+                evidence["advanced_framework_version"]=advanced.captured(1);
         }
     }
     if (missingFrameworkInstaller.match(text).hasMatch())
@@ -286,7 +294,13 @@ QString requiredMsiFramework(const QJsonArray &conditions)
         R"rea(\A\s*(?:Installed\s+OR\s+)?(NETFRAMEWORK45|WIX_IS_NETFRAMEWORK_(4\d{1,2})_OR_LATER_INSTALLED)\s*\z)rea",
         QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression frameworkRelease48(
-        R"rea(\A\s*(?:Installed\s+OR\s+)?\s*\(?(?:NETFXRELEASE|DOTNETVERSION48FULL)\s*>=\s*"#528040"\)?(?:\s+OR\s+IGNOREPREREQS)?\s*\z)rea",
+        R"rea(\A\s*(?:Installed\s+OR\s+)?\s*\(?(?:NETFXRELEASE|DOTNETVERSION48FULL|NETFRAMEWORK480)\s*>=\s*"#528040"\)?(?:\s+OR\s+IGNOREPREREQS)?\s*\z)rea",
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression frameworkVersion48(
+        R"rea(\A\s*\(?\s*AI_DOTNET48_SEARCH\s*>=\s*"4\.8"\s*\)?\s*\z)rea",
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression frameworkRegistration(
+        R"rea(\A\s*(?:Installed\s+OR\s+)?(?:NETFRAMEWORK40CLIENT|DOTNETVERSION40(CLIENT|FULL)\s*>=\s*"#1")\s*\z)rea",
         QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression msiAssemblySupport(
         R"rea(\A\s*(?:(?:SKIPFX20CHECK|Installed)\s+OR\s+)?\(?\s*MsiNetAssemblySupport\s*~?>=\s*"([24])(?:\.0(?:\.50727)?)?"\s*\)?(?:\s+OR\s+Installed)?\s*\z)rea",
@@ -300,8 +314,12 @@ QString requiredMsiFramework(const QJsonArray &conditions)
                 return QStringLiteral("4.5");
             return version.size()==2?version.left(1)+'.'+version.mid(1):version.left(1)+'.'+version.mid(1,1)+'.'+version.right(1);
         }
-        if (frameworkRelease48.match(condition).hasMatch())
+        if (frameworkRelease48.match(condition).hasMatch() || frameworkVersion48.match(condition).hasMatch())
             return QStringLiteral("4.8");
+        const auto registration=frameworkRegistration.match(condition);
+        if (registration.hasMatch())
+            return registration.captured(1).compare("FULL",Qt::CaseInsensitive)==0
+                ?QStringLiteral("4.5"):QStringLiteral("4.0");
         const auto assembly=msiAssemblySupport.match(condition);
         if (assembly.hasMatch())
             return assembly.captured(1)+QStringLiteral(".0");
@@ -322,6 +340,37 @@ QStringList requiredMsiComponents(const QJsonArray &conditions)
             components.append("vcruntime");
     }
     return components;
+}
+
+bool requiresNewerMsiWindows(const QJsonArray &conditions)
+{
+    static const QRegularExpression mandatoryVersion(
+        R"rea(\A\s*(?:Installed\s+OR\s+)?\(?\s*VersionNT\s*>=\s*(60[23]|1000)(?:\s+AND\s+NOT\s+CurrentBuild\s*=\s*"9600")?\s*\)?\s*\z)rea",
+        QRegularExpression::CaseInsensitiveOption);
+    for (const auto &condition : conditions)
+        if (mandatoryVersion.match(condition.toString()).hasMatch())
+            return true;
+    return false;
+}
+
+QString classicFrameworkVersion(const QJsonObject &installerLog)
+{
+    const auto observed=value(installerLog,"framework_version");
+    if (!observed.isEmpty())
+        return observed;
+    const auto declared=value(installerLog,"msi_required_framework");
+    if (!declared.isEmpty())
+        return declared;
+    if (value(installerLog,"framework_payload").startsWith("NetFx48",Qt::CaseInsensitive))
+        return QStringLiteral("4.8");
+    return {};
+}
+
+bool supportsDotnet48Repair(const QString &version)
+{
+    static const QRegularExpression supported(
+        QStringLiteral("\\A4\\.(?:[5-7](?:\\.[0-9]{1,2})?|8(?:\\.0)?)\\z"));
+    return supported.match(version).hasMatch();
 }
 
 bool startupError(const QByteArray &log) { return !launchFailure(log).isEmpty(); }qint64 nativeMsiProcessExit(const CommandResult &result)
@@ -357,6 +406,8 @@ QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObje
         return {{"reason","installer_msi_framework_required"}};
     if (!installerLog["msi_required_components"].toArray().isEmpty())
         return {{"reason","installer_msi_dependency_required"}};
+    if (installerLog["msi_failed_action"]=="LaunchConditions" && installerLog["msi_required_windows"]=="win10")
+        return {{"reason","installer_msi_windows_required"}};
     if (installerLog["network_name_unresolved"]==true)
         return {{"reason","installer_network_unresolved"}};
     if (reason=="missing_runtime" || reason=="missing_font_family")

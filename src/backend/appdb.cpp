@@ -290,7 +290,7 @@ QJsonObject storeAppDbReports(Database &db,const QJsonArray &reports,AppDbReport
 QJsonObject appDbRepair(Database &db,const QJsonObject &plan,const QString &wine,const QString &reason)
 {
     if (!QStringList{"installer_failed","missing_runtime","missing_font_family","installer_framework_missing",
-                    "installer_msi_framework_required","no_program_entry","window_timeout","application_exited",
+                    "installer_msi_framework_required","installer_msi_windows_required","no_program_entry","window_timeout","application_exited",
                     "application_error_window","launch_error_log","blank_window"}.contains(reason))
         return {};
     const auto current=value(plan,"win_version");

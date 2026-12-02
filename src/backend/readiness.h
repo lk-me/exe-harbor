@@ -19,6 +19,9 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
 qint64 nativeMsiProcessExit(const CommandResult &result);
 QString requiredMsiFramework(const QJsonArray &conditions);
 QStringList requiredMsiComponents(const QJsonArray &conditions);
+bool requiresNewerMsiWindows(const QJsonArray &conditions);
+QString classicFrameworkVersion(const QJsonObject &installerLog);
+bool supportsDotnet48Repair(const QString &version);
 QJsonObject launchFailure(const QByteArray &log);
 QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObject &installerLog,
                                       const QByteArray &diagnostics);

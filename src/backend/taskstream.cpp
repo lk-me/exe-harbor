@@ -21,7 +21,7 @@ namespace ExeHarbor {
 namespace {
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 14;
+constexpr int RulesVersion = 15;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -143,6 +143,7 @@ QString trialFailureMessage(const QString &reason)
         {"installer_framework_missing",QStringLiteral("安装器未找到所需的 .NET Framework。")},
         {"installer_msi_framework_required",QStringLiteral("MSI 前置条件检查失败，安装包声明需要 .NET Framework。")},
         {"installer_msi_dependency_required",QStringLiteral("MSI 前置条件检查失败，安装包声明需要 Windows PowerShell 或 Visual C++ 运行库。")},
+        {"installer_msi_windows_required",QStringLiteral("MSI 声明需要比 Windows 7 更新的系统版本，可在 Windows 10 前缀复验。")},
         {"installer_msi_summary_invalid",QStringLiteral("x64 MSI 声明的最低 Windows Installer 版本低于格式要求 200。")},
         {"prefix_setup",QStringLiteral("无法初始化试装 Wine 前缀。")},
         {"runtime_setup",QStringLiteral("试装需要的运行库安装失败。")},
@@ -619,6 +620,13 @@ private:
                     }
                 }
             }
+            const auto framework=classicFrameworkVersion(installerLog);
+            const bool offlineNativeFramework=attempt<MaxAttempts && supportsDotnet48Repair(framework)
+                    && !current.contains("dotnet48")
+                    && (reason=="installer_msi_framework_required" || reason=="installer_framework_missing")
+                    && cachedDotnet48();
+            if (offlineNativeFramework)
+                offlineRepairs.append("dotnet48");
             QJsonArray actions;
             if (!offlineRepairs.isEmpty())
                 actions.append("retry_cached_runtime");
@@ -626,13 +634,13 @@ private:
                 && detail.contains("dotnet",Qt::CaseInsensitive);
             const bool managedStartup=(reason=="missing_runtime" && missing.contains("mscoree.dll"))
                 || ((reason=="application_exited" || reason=="launch_error_log") && evidence["entry_managed"]==true);
-            const bool offlineMono=attempt<MaxAttempts && !current.contains("wine-mono")
+            const bool offlineMono=attempt<MaxAttempts && !offlineNativeFramework && !framework.startsWith("4.8")
+                && !current.contains("wine-mono")
                 && (failedFramework || managedStartup || reason=="installer_framework_missing"
                     || reason=="installer_msi_framework_required")
                 && !cachedWineMono(wine).isEmpty();
             if (offlineMono)
                 actions.append("retry_cached_mono");
-            const auto framework=value(installerLog,"msi_required_framework");
             const bool canSatisfyAssemblySupport=offlineMono && reason=="installer_msi_framework_required"
                 && (framework=="2.0" || framework=="4.0");
             const auto owner=reason=="installer_msi_summary_invalid"?QStringLiteral("vendor_package"):
@@ -660,7 +668,7 @@ private:
                     actions.append("confirm_window_title");
                 const bool previousFrameworkRepair=reason=="installer_msi_framework_required" && current.contains("wine-mono");
                 if (plan["win_version"]=="win7" && (previousFrameworkRepair
-                        || QStringList{"installer_failed","no_program_entry","window_timeout","application_error_window",
+                        || QStringList{"installer_failed","installer_msi_windows_required","no_program_entry","window_timeout","application_error_window",
                                        "application_exited","launch_error_log","blank_window"}.contains(reason)))
                     actions.append("retry_win10");
             }

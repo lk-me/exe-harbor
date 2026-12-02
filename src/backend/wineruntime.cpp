@@ -167,6 +167,28 @@ QString cachedWineMono(const QString &wine)
     }
 }
 
+bool cachedDotnet48()
+{
+    const auto cache=winetricksCache();
+    if (cache.isEmpty())
+        return false;
+    // Both verified payloads are needed by the Winetricks dotnet48 recipe.
+    const QList<QPair<QString,QString>> files{
+        {"dotnet40/dotNetFx40_Full_x86_x64.exe","65e064258f2e418816b304f646ff9e87af101e4c9552ab064bb74d281c38659f"},
+        {"dotnet48/ndp48-x86-x64-allos-enu.exe","95889d6de3f2070c07790ad6cf2000d33d9a1bdfc6a381725ab82ab1c314fd53"}};
+    for (const auto &file : files) {
+        const QFileInfo package(cache+'/'+file.first);
+        try {
+            if (!package.isFile() || !package.isReadable() || package.isSymLink()
+                    || !containedPath(package.canonicalFilePath(),cache) || sha256(package.filePath())!=file.second)
+                return false;
+        } catch (const Error &) {
+            return false;
+        }
+    }
+    return true;
+}
+
 QString cachedDotnet8X64()
 {
     const auto standard=QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)
