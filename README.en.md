@@ -8,6 +8,7 @@ ExeHarbor helps you install and manage Windows programs on Debian. It analyzes `
 
 ## Current features
 
+- The trial and final installation verify the product independently. GUI applications must sustain a usable window. Login checks require account and password fields or an editable server address. Command-line tools, services and windowless MSI components use command output, process registration, or product registration and files. Bundled utilities and activation pages cannot satisfy a main-window check. The [regression ledger](docs/08-回归测试样本清单.md) lists each package, phase, outcome and task ID.
 - Classifies PE files, MSI packages, and common archives. Local rules infer installer types and runtime dependencies. ExeHarbor can call [REA](https://github.com/morluto/rea) when available and falls back to local rules if it fails.
 - Stores analysis and installation plans in SQLite. SHA-256 matches reuse cached plans. Different PE files can share a dependency list when their import fingerprints match, with launch checks for each file.
 - Creates new Wine prefixes in `win64` mode and retains the installer architecture for analysis, dependency selection, and matching. Local installations with WoW64 share a prefix for each target Windows version.

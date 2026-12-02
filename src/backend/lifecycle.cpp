@@ -1113,10 +1113,11 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
         const auto output=startupLogSample(log);
         auto failure=launchFailure(output,entry,prefix);
         if (!failure.isEmpty() || evidence["reason"]=="application_error_window" || evidence["reason"]=="managed_entry_framework_required" || evidence["reason"]=="webview2_runtime_missing") {
-            if (failure.isEmpty() && evidence.contains("installer_log_evidence"))
-                failure.insert("installer_log_evidence",evidence["installer_log_evidence"]);
-            if (failure.isEmpty())
+            if (failure.isEmpty()) {
                 failure.insert("reason",evidence["reason"]);
+                if (evidence.contains("installer_log_evidence"))
+                    failure.insert("installer_log_evidence",evidence["installer_log_evidence"]);
+            }
             appendLog(paths,"launch.log",output);
             QString message=QStringLiteral("正式启动失败（%1）。请检查 launch.log。").arg(value(failure,"reason"));
             if (failure["reason"]=="windows_developer_mode_required")
