@@ -2373,7 +2373,10 @@ QJsonObject Lifecycle::verifyLaunch(const QString &appid,bool requireLogin)
         QJsonObject evidence;
         const auto arch=value(container,"arch");
         if (!login) {
-            evidence=observeConsole(entry,wineEnv(prefix,arch));
+            QByteArray diagnostics;
+            evidence=observeConsole(entry,wineEnv(prefix,arch),{},&diagnostics);
+            if (evidence.isEmpty() && !diagnostics.isEmpty())
+                appendLog(paths,"launch.log",diagnostics);
             if (consoleProof(detail["readiness"].toObject()) && !consoleProof(evidence))
                 throw Error(QStringLiteral("命令行程序未通过启动验证。"));
         }
