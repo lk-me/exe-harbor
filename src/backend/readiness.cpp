@@ -197,10 +197,15 @@ QJsonObject inspectBackground(const QString &entry,const QString &arch,const QPr
     const auto probe=windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?"x86":"x64");
     if (probe.isEmpty())
         return {};
-    const auto result=command(wineTool("wine",prefix),{probe,windowsEntry(prefix,entry),"--background"},4000,environment);
-    if (result.exitCode!=0 || QJsonDocument::fromJson(result.output).object()["registered_process"]!=true)
+    const auto result=command(wineTool("wine",prefix),{probe,windowsEntry(prefix,entry),"--launch-background"},15000,environment);
+    auto report=QJsonDocument::fromJson(result.output).object();
+    if (result.exitCode==0 && report["reason"]=="service_not_running")
+        return report;
+    if (result.exitCode!=0 || report["registered_process"]!=true)
         return {};
-    return {{"mode","background"},{"registered_process",true},{"installed_records",jsonArray(installationRecords(prefix))}};
+    report["mode"]="background";
+    report["installed_records"]=jsonArray(installationRecords(prefix));
+    return report;
 }
 
 bool consoleProof(const QJsonObject &proof)

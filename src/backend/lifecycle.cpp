@@ -182,13 +182,25 @@ void installVerbs(const Paths &paths, const QString &prefix, const QString &arch
         if (result.exitCode!=0)
             throw Error(QStringLiteral("离线 Wine Mono 安装失败。%1").arg(result.detail()));
     }
-    for (const auto &verb : dotnetRuntimeCatalog().keys()) {
+    for (const auto &verb : offlineRuntimeCatalog().keys()) {
         if (!winetricksVerbs.removeAll(verb))
             continue;
-        const auto package=cachedDotnetRuntime(verb);
+        const auto package=cachedOfflineRuntime(verb);
         if (package.isEmpty())
             throw Error(QStringLiteral("缺少通过校验的离线运行库 %1。").arg(verb));
         const auto tool=wineTool("wine",prefix);
+        const auto profile=offlineRuntimeCatalog().value(verb).toObject();
+        if (profile["kind"]=="msi") {
+            checkedCommand(tool,{"msiexec","/i",package,"/qn","/norestart"},timeout*1000,environment);
+            const auto expected=profile["installed_files"].toObject();
+            for (auto file=expected.begin();file!=expected.end();++file) {
+                const auto target=prefix+"/drive_c/"+file.key();
+                if (!containedPath(target,prefix+"/drive_c") || !QFileInfo(target).isFile() || sha256(target)!=file.value().toString())
+                    throw Error(QStringLiteral("运行库 %1 安装后的文件摘要不符：%2").arg(verb,file.key()));
+            }
+            appendLog(paths,"container.log",(verb+": verified MSI dependency payloads\n").toUtf8());
+            continue;
+        }
         QStringList args{package,"/install","/quiet","/norestart"};
         QTemporaryFile diagnostic(prefix+"/drive_c/windows/temp/exeharbor-runtime-XXXXXX.log");
         if (diagnostic.open()) {
@@ -206,7 +218,6 @@ void installVerbs(const Paths &paths, const QString &prefix, const QString &arch
             throw Error(QStringLiteral("离线 .NET 运行库安装失败，退出码 %1。%2 %3")
                 .arg(result.exitCode).arg(codes,result.detail()));
         }
-        const auto profile=dotnetRuntimeCatalog().value(verb).toObject();
         const QString dotnet=profile["arch"]=="x86" && (wineRuntimeWow64(prefix) || arch!="x86")
             ?QStringLiteral(R"(C:\Program Files (x86)\dotnet\dotnet.exe)")
             :QStringLiteral(R"(C:\Program Files\dotnet\dotnet.exe)");
@@ -463,7 +474,9 @@ QMap<QString, QString> registry(const QString &prefix)
     return result;
 }
 
-QMultiMap<QString,qint64> msiDesktopEntries(const QString &prefix,const QJsonObject &plan)
+using DeclaredShortcuts=QMap<QPair<QString,qint64>,int>;
+
+DeclaredShortcuts msiDesktopEntries(const QString &prefix,const QJsonObject &plan)
 {
     if (plan["installer"]!="msi")
         return {};
@@ -477,12 +490,13 @@ QMultiMap<QString,qint64> msiDesktopEntries(const QString &prefix,const QJsonObj
     if (source.exitCode!=0 || source.output.trimmed().isEmpty())
         return {};
     const auto data=command(wine,{probe,"--msi-desktop-entries",QString::fromUtf8(source.output).trimmed()},5000,env);
-    QMultiMap<QString,qint64> desktopEntries;
+    DeclaredShortcuts desktopEntries;
     if (data.exitCode==0) {
         const auto entries=QJsonDocument::fromJson(data.output).object()["entries"].toArray();
         for (const auto &item : entries) {
             const auto entry=item.toObject();
-            desktopEntries.insert(value(entry,"name").toLower(),entry["size"].toInteger());
+            const auto key=qMakePair(value(entry,"name").toLower(),entry["size"].toInteger());
+            desktopEntries[key]=qMax(desktopEntries.value(key),entry["priority"].toInt(40));
         }
     }
     return desktopEntries;
@@ -561,9 +575,12 @@ QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const 
         static const QRegularExpression archSuffix(QStringLiteral("(?:x86|x64|32|64)$"));
         auto productStem=normalizedStem;
         productStem.remove(archSuffix);
+        if (productStem.endsWith("launcher") && productStem.size()>=12)
+            productStem.chop(8);
         const auto folder=QFileInfo(QFileInfo(relative).path()).fileName().remove(separator);
-        const bool desktop=targets.contains(relative) || desktopEntries.contains(base,file.value().section(':',0,0).toLongLong());
-        const int score = (stem == target ? 8 : stem.contains(target) ? 5 : 0)
+        const int priority=desktopEntries.value(qMakePair(base,file.value().section(':',0,0).toLongLong()));
+        const bool desktop=targets.contains(relative) || priority>0;
+        const int score = 32*priority + (stem == target ? 8 : stem.contains(target) ? 5 : 0)
             + (productStem.size()>=4 && normalizedTarget.contains(productStem)?4:0)
             + (productStem.size()>=4 && folder==productStem?2:0)
             + (folder.size()>=4 && normalizedTarget.contains(folder)?3:0)
@@ -730,7 +747,7 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
     }
     if (title==DetectWindow && alwaysWindowless && failure.isEmpty()) {
         const auto background=inspectBackground(entry,arch,env);
-        if (backgroundProof(background))
+        if (backgroundProof(background) || background["reason"]=="service_not_running")
             readiness=background;
     }
     command(wineTool("wineserver",prefix),{"-k"},15000,env);
@@ -900,6 +917,8 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
         const auto background=inspectBackground(entry,arch,env);
         if (backgroundProof(background))
             return background;
+        if (background["reason"]=="service_not_running")
+            throw Error(QStringLiteral("服务 %1 已注册，但未持续运行。").arg(value(background,"service")),1,background);
     }
     if (evidence["reason"]=="blank_window")
         throw Error(QStringLiteral("正式启动后应用持续白屏，安装未通过验收。"),1,{{"reason","blank_window"}});
@@ -1998,6 +2017,10 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                     evidence["installed_records"]=jsonArray(installationRecords(prefix));
                 } else {
                     evidence=verifyDetectedWindow(paths,entry,prefix,arch,readinessMode,false,expectedTitle);
+                    if (!value(options.verifiedWindow,"registration").isEmpty()
+                            && (evidence["registration"]!=options.verifiedWindow["registration"]
+                                || evidence["service"]!=options.verifiedWindow["service"]))
+                        throw Error(QStringLiteral("正式安装的后台注册类型或服务名与试装不一致。"));
                 }
                 reportStage("formal_verification");
                 const auto installed=strings(evidence["installed_records"].toArray());
@@ -2309,8 +2332,20 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
             const auto program = drivePath(prefix,entry);
             if (!QFileInfo(program).isFile())
                 throw Error(QStringLiteral("程序入口已丢失或无效。"));
-            try { detached(paths,wineTool("wine",prefix),{program},"launch.log",wineEnv(prefix,arch),QFileInfo(program).absolutePath()); }
-            catch (const Error &error) {
+            const auto previous=db.one("SELECT detail_json FROM audit WHERE target=? AND result='ok' "
+                                       "AND action IN ('app.window','app.launch_verify') ORDER BY id DESC LIMIT 1",{appId});
+            auto proof=QJsonDocument::fromJson(value(previous,"detail_json").toUtf8()).object();
+            if (proof["readiness"].isObject())
+                proof=proof["readiness"].toObject();
+            try {
+                if (backgroundProof(proof) && proof["registration"]=="service") {
+                    const auto current=inspectBackground(program,arch,wineEnv(prefix,arch));
+                    if (!backgroundProof(current) || current["registration"]!="service" || current["service"]!=proof["service"])
+                        throw Error(QStringLiteral("已安装的 Windows 服务未通过启动验证。"));
+                } else {
+                    detached(paths,wineTool("wine",prefix),{program},"launch.log",wineEnv(prefix,arch),QFileInfo(program).absolutePath());
+                }
+            } catch (const Error &error) {
                 db.audit("app.launch",program,{{"error",QString::fromUtf8(error.what())}},"failed");
                 throw;
             }

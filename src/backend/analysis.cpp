@@ -459,7 +459,7 @@ QStringList installerArguments(const QJsonObject &plan)
 QSet<QString> allowedRuntimes()
 {
     QSet<QString> runtimes{"dotnet48","wine-mono",PowerShellRuntime,"corefonts"};
-    for (const auto &verb : dotnetRuntimeCatalog().keys())
+    for (const auto &verb : offlineRuntimeCatalog().keys())
         runtimes.insert(verb);
     for (const auto &rule : Rules)
         runtimes.insert(rule.verb);
@@ -482,16 +482,28 @@ QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch
     const auto reason=value(failure,"reason");
     if (reason=="missing_runtime" || reason=="missing_font_family") {
         const auto cache=winetricksCache();
+        const auto missing=strings(failure["missing_dlls"].toArray());
+        QStringList found;
+        if (reason=="missing_runtime") {
+            const auto &catalog=offlineRuntimeCatalog();
+            for (auto it=catalog.begin();it!=catalog.end();++it) {
+                const auto profile=it.value().toObject();
+                const auto provides=strings(profile["provides_dlls"].toArray());
+                if (profile["kind"]=="msi" && (profile["arch"]==arch || (profile["arch"]=="x64" && arch=="x86" && wineRuntimeWow64()))
+                        && std::any_of(provides.begin(),provides.end(),[&](const QString &dll) { return missing.contains(dll); })
+                        && !cachedOfflineRuntime(it.key()).isEmpty())
+                    found.append(it.key());
+            }
+        }
         if (cache.isEmpty())
-            return {};
-        auto hints=runtimeHints(strings(failure["missing_dlls"].toArray()));
+            return found;
+        auto hints=runtimeHints(missing);
         if (reason=="missing_font_family") {
             hints=strings(failure["font_runtime_hints"].toArray());
             if (hints.isEmpty())
                 hints.append("corefonts");
         }
         const auto allowed=allowedRuntimes();
-        QStringList found;
         for (const auto &verb : hints) {
             if (!allowed.contains(verb))
                 continue;
@@ -529,10 +541,12 @@ QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch
     if (hostArch=="x64" && arch=="x86" && !wineRuntimeWow64())
         return {};
     const auto frameworks=host["frameworks"].toArray();
-    const auto &catalog=dotnetRuntimeCatalog();
+    const auto &catalog=offlineRuntimeCatalog();
+    QString selected;
+    qsizetype selectedSize=0;
     for (auto item=catalog.begin();item!=catalog.end();++item) {
         const auto profile=item.value().toObject();
-        if (profile["arch"]!=hostArch)
+        if (profile["kind"]=="msi" || profile["arch"]!=hostArch)
             continue;
         const auto available=QVersionNumber::fromString(value(profile,"version"));
         const auto compatible=[&](const QString &version) {
@@ -548,10 +562,12 @@ QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch
         }
         if (frameworks.isEmpty())
             matches=provides==QStringList{"Microsoft.NETCore.App"} && compatible(value(host,"version"));
-        if (matches && !cachedDotnetRuntime(item.key()).isEmpty())
-            return {item.key()};
+        if (matches && (selected.isEmpty() || provides.size()<selectedSize) && !cachedOfflineRuntime(item.key()).isEmpty()) {
+            selected=item.key();
+            selectedSize=provides.size();
+        }
     }
-    return {};
+    return selected.isEmpty()?QStringList{}:QStringList{selected};
 }
 
 QStringList fontRuntimeHints(const QString &path)
@@ -588,7 +604,7 @@ QStringList runtimeVerbs(const QJsonObject &plan)
         const auto source=value(dep,"source");
         if (source=="winetricks" || source=="wine-addon" || source=="offline-runtime" || source=="prefix-config") {
             const auto verb = value(dep, "name");
-            const auto expected=verb=="wine-mono"?"wine-addon":dotnetRuntimeCatalog().contains(verb)?"offline-runtime"
+            const auto expected=verb=="wine-mono"?"wine-addon":offlineRuntimeCatalog().contains(verb)?"offline-runtime"
                 :verb==PowerShellRuntime?"prefix-config":"winetricks";
             if (!allowed.contains(verb) || source!=expected)
                 throw Error(QStringLiteral("依赖名不在白名单内。"));
@@ -621,7 +637,7 @@ void addRuntimeRepairs(QJsonObject &plan, const QStringList &verbs)
             continue;
         if (verb=="wine-mono")
             dependencies.append(dependency(verb,"wine-addon",{},QStringLiteral("匹配 Wine 版本的离线 CLR"),"runtime",true));
-        else if (dotnetRuntimeCatalog().contains(verb))
+        else if (offlineRuntimeCatalog().contains(verb))
             dependencies.append(dependency(verb,"offline-runtime",{},QStringLiteral("经官方摘要验证的 %1").arg(verb),"runtime",true));
         else if (verb==PowerShellRuntime)
             dependencies.append(dependency(verb,"prefix-config",{},

@@ -12,6 +12,7 @@
 #include <cwctype>
 #include <initializer_list>
 #include <iterator>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -307,6 +308,114 @@ bool registeredBackgroundEntry(const wchar_t *entry)
     return false;
 }
 
+bool stableEntryProcess(const wchar_t *entry,DWORD pid)
+{
+    HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+    if (!process)
+        return false;
+    wchar_t image[32768]{};
+    DWORD size=std::size(image);
+    FILETIME created{},end{},kernel{},user{},now{};
+    GetSystemTimeAsFileTime(&now);
+    bool verified=false;
+    if (QueryFullProcessImageNameW(process,0,image,&size) && !_wcsicmp(entry,image)
+            && GetProcessTimes(process,&created,&end,&kernel,&user)) {
+        ULARGE_INTEGER since{},current{};
+        since.LowPart=created.dwLowDateTime;
+        since.HighPart=created.dwHighDateTime;
+        current.LowPart=now.dwLowDateTime;
+        current.HighPart=now.dwHighDateTime;
+        verified=current.QuadPart>=since.QuadPart && current.QuadPart-since.QuadPart>=50000000ULL;
+    }
+    CloseHandle(process);
+    return verified;
+}
+
+struct ServiceAttempt {
+    std::wstring name;
+    DWORD state=0;
+    DWORD exitCode=0;
+};
+
+bool awaitInstalledService(SC_HANDLE manager,const wchar_t *name,const wchar_t *entry,DWORD initialState,ServiceAttempt &attempt)
+{
+    SC_HANDLE service=OpenServiceW(manager,name,SERVICE_QUERY_CONFIG|SERVICE_START|SERVICE_QUERY_STATUS);
+    if (!service)
+        return false;
+    std::vector<BYTE> buffer(8192);
+    DWORD needed=0;
+    const auto config=reinterpret_cast<QUERY_SERVICE_CONFIGW *>(buffer.data());
+    bool matches=false;
+    if (QueryServiceConfigW(service,config,static_cast<DWORD>(buffer.size()),&needed)
+            && config->lpBinaryPathName && config->dwStartType!=SERVICE_DISABLED) {
+        wchar_t expanded[32768]{};
+        const auto length=ExpandEnvironmentStringsW(config->lpBinaryPathName,expanded,std::size(expanded));
+        if (length && length<std::size(expanded)) {
+            const bool quoted=*expanded==L'"';
+            const wchar_t *start=expanded+(quoted?1:0);
+            const auto size=std::wcslen(entry);
+            if (!_wcsnicmp(start,entry,size)) {
+                const wchar_t *end=start+size;
+                matches=quoted?*end==L'"' && (!end[1] || std::iswspace(end[1])):(!*end || std::iswspace(*end));
+            }
+        }
+    }
+    bool ready=false;
+    if (matches) {
+        attempt.name=name;
+        attempt.state=initialState;
+    }
+    if (matches && (initialState!=SERVICE_STOPPED || StartServiceW(service,0,nullptr) || GetLastError()==ERROR_SERVICE_ALREADY_RUNNING)) {
+        const auto start=GetTickCount64();
+        SERVICE_STATUS_PROCESS state{};
+        while (GetTickCount64()-start<9000 && QueryServiceStatusEx(service,SC_STATUS_PROCESS_INFO,
+                reinterpret_cast<BYTE *>(&state),sizeof(state),&needed)) {
+            attempt.state=state.dwCurrentState;
+            attempt.exitCode=state.dwWin32ExitCode;
+            if (state.dwCurrentState==SERVICE_RUNNING && stableEntryProcess(entry,state.dwProcessId)) {
+                ready=true;
+                break;
+            }
+            if (state.dwCurrentState==SERVICE_STOPPED) break;
+            Sleep(250);
+        }
+    }
+    CloseServiceHandle(service);
+    return ready;
+}
+
+std::wstring runningOwnService(const wchar_t *entry,bool startStopped,ServiceAttempt &attempt)
+{
+    SC_HANDLE manager=OpenSCManagerW(nullptr,nullptr,SC_MANAGER_ENUMERATE_SERVICE|SC_MANAGER_CONNECT);
+    if (!manager)
+        return {};
+    // Only accept a service that owns its process and whose PID really executes this entry.
+    std::vector<BYTE> buffer(256*1024);
+    DWORD needed=0,count=0,resume=0;
+    std::wstring service;
+    do {
+        const bool complete=EnumServicesStatusExW(manager,SC_ENUM_PROCESS_INFO,SERVICE_WIN32_OWN_PROCESS,
+             startStopped?SERVICE_STATE_ALL:SERVICE_ACTIVE,buffer.data(),static_cast<DWORD>(buffer.size()),&needed,&count,&resume,nullptr);
+        if (!complete && GetLastError()!=ERROR_MORE_DATA)
+            break;
+        const auto rows=reinterpret_cast<ENUM_SERVICE_STATUS_PROCESSW *>(buffer.data());
+        for (DWORD i=0;i<count;++i) {
+            const auto &status=rows[i].ServiceStatusProcess;
+            if ((status.dwCurrentState==SERVICE_RUNNING && status.dwProcessId && stableEntryProcess(entry,status.dwProcessId))
+                    || (startStopped && (status.dwCurrentState==SERVICE_STOPPED || status.dwCurrentState==SERVICE_START_PENDING
+                                         || status.dwCurrentState==SERVICE_RUNNING)
+                        && awaitInstalledService(manager,rows[i].lpServiceName,entry,status.dwCurrentState,attempt))) {
+                service=rows[i].lpServiceName;
+                break;
+            }
+        }
+        if (complete || !count || !service.empty())
+            break;
+    } while (resume);
+    CloseServiceHandle(manager);
+    return service;
+}
+
 bool activeBackgroundEntry(const wchar_t *entry)
 {
     if (!registeredBackgroundEntry(entry))
@@ -322,23 +431,7 @@ bool activeBackgroundEntry(const wchar_t *entry)
     for (BOOL more=Process32FirstW(snapshot,&item);more && !verified;more=Process32NextW(snapshot,&item)) {
         if (_wcsicmp(name,item.szExeFile)!=0)
             continue;
-        HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,item.th32ProcessID);
-        if (!process)
-            continue;
-        wchar_t image[32768]{};
-        DWORD size=std::size(image);
-        FILETIME created{},end{},kernel{},user{},now{};
-        GetSystemTimeAsFileTime(&now);
-        if (QueryFullProcessImageNameW(process,0,image,&size) && !_wcsicmp(entry,image)
-                && GetProcessTimes(process,&created,&end,&kernel,&user)) {
-            ULARGE_INTEGER since{},current{};
-            since.LowPart=created.dwLowDateTime;
-            since.HighPart=created.dwHighDateTime;
-            current.LowPart=now.dwLowDateTime;
-            current.HighPart=now.dwHighDateTime;
-            verified=current.QuadPart>=since.QuadPart && current.QuadPart-since.QuadPart>=50000000ULL;
-        }
-        CloseHandle(process);
+        verified=stableEntryProcess(entry,item.th32ProcessID);
     }
     CloseHandle(snapshot);
     return verified;
@@ -693,8 +786,44 @@ int desktopLinks(int argc,wchar_t **argv)
     return 0;
 }
 
+std::wstring recordText(MSIHANDLE record,unsigned field);
+
+using InstallerDirectories=std::map<std::wstring,std::wstring>;
+
+InstallerDirectories installerDirectories(MSIHANDLE db)
+{
+    InstallerDirectories parents;
+    MSIHANDLE raw=0;
+    if (MsiDatabaseOpenViewW(db,L"SELECT `Directory`,`Directory_Parent` FROM `Directory`",&raw)!=ERROR_SUCCESS)
+        return parents;
+    PMSIHANDLE view=raw;
+    if (MsiViewExecute(view,0)!=ERROR_SUCCESS)
+        return parents;
+    for (unsigned i=0;i<8192;++i) {
+        MSIHANDLE item=0;
+        if (MsiViewFetch(view,&item)!=ERROR_SUCCESS)
+            break;
+        PMSIHANDLE row=item;
+        parents.emplace(recordText(row,1),recordText(row,2));
+    }
+    return parents;
+}
+
+int shortcutPriority(std::wstring directory,const InstallerDirectories &parents)
+{
+    for (int depth=0;depth<16;++depth) {
+        if (directory==L"DesktopFolder") return 40-depth;
+        if (directory==L"ProgramMenuFolder" || directory==L"StartMenuFolder") return 20-depth;
+        if (directory==L"StartupFolder") break;
+        const auto found=parents.find(directory);
+        if (found==parents.end() || found->second==directory) break;
+        directory=found->second;
+    }
+    return 0;
+}
+
 // Desktop shortcuts may name an installed file or advertise a feature's component.
-void printDesktopFile(MSIHANDLE view,MSIHANDLE params,bool &first)
+void printDesktopFile(MSIHANDLE view,MSIHANDLE params,bool &first,int priority)
 {
     if (!view || MsiViewExecute(view,params)!=ERROR_SUCCESS)
         return;
@@ -710,7 +839,7 @@ void printDesktopFile(MSIHANDLE view,MSIHANDLE params,bool &first)
             if (suffix && !_wcsicmp(suffix,L".exe")) {
                 std::printf("%s{\"name\":",first?"":",");
                 jsonText(name);
-                std::printf(",\"size\":%d}",size);
+                std::printf(",\"size\":%d,\"priority\":%d}",size,priority);
                 first=false;
             }
         }
@@ -728,22 +857,24 @@ int msiDesktopEntries(const wchar_t *path)
     bool first=true;
     MsiDatabaseOpenViewW(db,L"SELECT `FileName`, `FileSize` FROM `File` WHERE `File` = ?",&files);
     MsiDatabaseOpenViewW(db,L"SELECT `KeyPath` FROM `Component` WHERE `Component` = ?",&components);
-    if (MsiDatabaseOpenViewW(db,L"SELECT `Target`, `Arguments`, `Component_` FROM `Shortcut` WHERE `Directory_` = 'DesktopFolder'",&shortcuts)==ERROR_SUCCESS
+    const auto directories=installerDirectories(db);
+    if (MsiDatabaseOpenViewW(db,L"SELECT `Target`, `Arguments`, `Component_`, `Directory_` FROM `Shortcut`",&shortcuts)==ERROR_SUCCESS
             && MsiViewExecute(shortcuts,0)==ERROR_SUCCESS) {
-        for (unsigned n=0;n<32;++n) {
+        for (unsigned n=0;n<256;++n) {
             MSIHANDLE row=0;
             if (MsiViewFetch(shortcuts,&row)!=ERROR_SUCCESS)
                 break;
             wchar_t target[160]{};
             DWORD length=std::size(target);
-            if (MsiRecordDataSize(row,2)==0 && MsiRecordGetStringW(row,1,target,&length)==ERROR_SUCCESS && length) {
+            const int priority=shortcutPriority(recordText(row,4),directories);
+            if (priority>0 && MsiRecordDataSize(row,2)==0 && MsiRecordGetStringW(row,1,target,&length)==ERROR_SUCCESS && length) {
                 const bool direct=length>3 && target[0]==L'[' && target[1]==L'#' && target[length-1]==L']';
                 if (direct)
                     target[length-1]=0;
                 MSIHANDLE params=MsiCreateRecord(1);
                 if (MsiRecordSetStringW(params,1,direct?target+2:target)==ERROR_SUCCESS) {
                     if (direct) {
-                        printDesktopFile(files,params,first);
+                        printDesktopFile(files,params,first,priority);
                     } else {
                         wchar_t component[160]{};
                         length=std::size(component);
@@ -751,7 +882,7 @@ int msiDesktopEntries(const wchar_t *path)
                                 && MsiRecordSetStringW(params,1,component)==ERROR_SUCCESS && MsiViewExecute(components,params)==ERROR_SUCCESS) {
                             MSIHANDLE key=0;
                             if (MsiViewFetch(components,&key)==ERROR_SUCCESS) {
-                                printDesktopFile(files,key,first);
+                                printDesktopFile(files,key,first,priority);
                                 MsiCloseHandle(key);
                             }
                             MsiViewClose(components);
@@ -943,8 +1074,17 @@ int wmain(int argc,wchar_t **argv)
             return 2;
         return driveInstaller(argv[2],argc==4);
     }
-    if (argc==3 && std::wcscmp(argv[2],L"--background")==0) {
-        std::printf("{\"registered_process\":%s}\n",activeBackgroundEntry(argv[1])?"true":"false");
+    if (argc==3 && (!std::wcscmp(argv[2],L"--background") || !std::wcscmp(argv[2],L"--launch-background"))) {
+        const bool run=activeBackgroundEntry(argv[1]);
+        ServiceAttempt attempt;
+        const auto service=run?std::wstring{}:runningOwnService(argv[1],!std::wcscmp(argv[2],L"--launch-background"),attempt);
+        std::printf("{\"registered_process\":%s,\"registration\":",run || !service.empty()?"true":"false");
+        jsonText(run?L"run":service.empty()?L"":L"service");
+        std::printf(",\"service\":");
+        jsonText(service.empty()?attempt.name:service);
+        if (!run && service.empty() && !attempt.name.empty())
+            std::printf(",\"reason\":\"service_not_running\",\"service_state\":%lu,\"service_exit\":%lu",attempt.state,attempt.exitCode);
+        std::puts("}");
         return 0;
     }
     if (argc!=2 && (argc!=3 || std::wcscmp(argv[2],L"--native")!=0))

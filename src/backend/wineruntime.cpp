@@ -189,23 +189,29 @@ bool cachedDotnet48()
     return true;
 }
 
-const QJsonObject &dotnetRuntimeCatalog()
+const QJsonObject &offlineRuntimeCatalog()
 {
-    static const auto catalog=parseJson(readFile(":/exeharbor/offline-dotnet.json")).toObject();
+    static const auto catalog=[] {
+        auto entries=parseJson(readFile(":/exeharbor/offline-dotnet.json")).toObject();
+        const auto msi=parseJson(readFile(":/exeharbor/offline-msi.json")).toObject();
+        for (auto profile=msi.begin();profile!=msi.end();++profile)
+            entries.insert(profile.key(),profile.value());
+        return entries;
+    }();
     return catalog;
 }
 
 bool hasOfflineDotnet(const QStringList &verbs)
 {
     for (const auto &verb : verbs)
-        if (dotnetRuntimeCatalog().contains(verb))
+        if (!offlineRuntimeCatalog().value(verb).toObject()["frameworks"].toArray().isEmpty())
             return true;
     return false;
 }
 
-QString cachedDotnetRuntime(const QString &verb)
+QString cachedOfflineRuntime(const QString &verb)
 {
-    const auto profile=dotnetRuntimeCatalog().value(verb).toObject();
+    const auto profile=offlineRuntimeCatalog().value(verb).toObject();
     if (profile.isEmpty())
         return {};
     const auto standard=QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)

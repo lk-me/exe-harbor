@@ -30,5 +30,69 @@
     ],
     "sha512": "9a6d83c00aa9e292085ca234c0074cff67070ae48832f64e9184b2f062b0af05052626bee633bd87e5df0837958435a5098d84e2e969a18cb43f3f65f73e0f74",
     "source": "https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json"
+  },
+  "dotnet6-desktop-x64": {
+    "filename": "windowsdesktop-runtime-6.0.36-win-x64.exe",
+    "arch": "x64",
+    "version": "6.0.36",
+    "frameworks": [
+      "Microsoft.NETCore.App",
+      "Microsoft.WindowsDesktop.App"
+    ],
+    "sha512": "86fa63997e7e0dc6f3bf609e00880388dcf8d985c8f6417d07ebbbb1ecc957bf90214c8ff93f559a0e762b5626ba8c56c581f4d506aa4de7555f9792c2da254d",
+    "source": "https://builds.dotnet.microsoft.com/dotnet/release-metadata/6.0/releases.json"
+  },
+  "dotnet6-desktop-x86": {
+    "filename": "windowsdesktop-runtime-6.0.36-win-x86.exe",
+    "arch": "x86",
+    "version": "6.0.36",
+    "frameworks": [
+      "Microsoft.NETCore.App",
+      "Microsoft.WindowsDesktop.App"
+    ],
+    "sha512": "a18351aabfe1590e58af79e57ac2414254ba80cb7a1fef19545a6b8418575c735fc1dc164c3c7fed426c4698f099991487fa4f443bab93afd41d1563845fbcf4",
+    "source": "https://builds.dotnet.microsoft.com/dotnet/release-metadata/6.0/releases.json"
+  },
+  "dotnet8-desktop-x64": {
+    "filename": "windowsdesktop-runtime-8.0.34-win-x64.exe",
+    "arch": "x64",
+    "version": "8.0.34",
+    "frameworks": [
+      "Microsoft.NETCore.App",
+      "Microsoft.WindowsDesktop.App"
+    ],
+    "sha512": "e5d9049668425fdf88029005b33b563cd4793d5afc6841c9b9e1622119a06466536a60cb09708e0b6d58457c1c0c49ac415decba47ec7a06ebdf828aff903f62",
+    "source": "https://builds.dotnet.microsoft.com/dotnet/release-metadata/8.0/releases.json"
+  },
+  "dotnet9-desktop-x64": {
+    "filename": "windowsdesktop-runtime-9.0.23-win-x64.exe",
+    "arch": "x64",
+    "version": "9.0.23",
+    "frameworks": [
+      "Microsoft.NETCore.App",
+      "Microsoft.WindowsDesktop.App"
+    ],
+    "sha512": "a68fe700452b90fb419d6fd7980453387a60d7dba53850a19d26d1c8b0999c031b918a7406689c91cec41ad797c7d2902d40c0f33aedfd52d40769d355b0a272",
+    "source": "https://builds.dotnet.microsoft.com/dotnet/release-metadata/9.0/releases.json"
+  },
+  "dotnet9-x64": {
+    "filename": "dotnet-runtime-9.0.23-win-x64.exe",
+    "arch": "x64",
+    "version": "9.0.23",
+    "frameworks": [
+      "Microsoft.NETCore.App"
+    ],
+    "sha512": "55ad102673177f6cc562e23c2dbc08aec6c83168bd0cef2f153c0fa5854e91248609568e3a2cd45c00902e286503094004c59e25938c5d7276e162ab7233de38",
+    "source": "https://builds.dotnet.microsoft.com/dotnet/release-metadata/9.0/releases.json"
+  },
+  "dotnet6-x64": {
+    "filename": "dotnet-runtime-6.0.36-win-x64.exe",
+    "arch": "x64",
+    "version": "6.0.36",
+    "frameworks": [
+      "Microsoft.NETCore.App"
+    ],
+    "sha512": "a8e493587d741dfc5ab3aeb548e8abae1bc180dfa28cc0aa4ddaf159bdd990644a97d5e987a17e25def1a41947938b0fabcfe35cf9d81df29b2619b54ec3a86c",
+    "source": "https://builds.dotnet.microsoft.com/dotnet/release-metadata/6.0/releases.json"
   }
 }

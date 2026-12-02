@@ -245,6 +245,22 @@ QJsonObject approvalRoute(Database &db, const QJsonObject &request, bool consume
     return {{"decision","allow"},{"approval_token",token},{"expires_at",expires}};
 }
 
+// Only this new network namespace admits low ports. The Windows process inherits no capabilities.
+QStringList isolatedLoopback()
+{
+    static const QStringList wrapper=[] {
+        QStringList args{"--user","--map-current-user","--keep-caps","--net","/bin/sh","-ec",
+            "ip link set lo up; echo 0 > /proc/sys/net/ipv4/ip_unprivileged_port_start; "
+            "exec setpriv --bounding-set=-all --inh-caps=-all --ambient-caps=-all -- \"$@\"","exeharbor-loopback"};
+        // Some installations prohibit unprivileged network namespaces. Keep their existing bwrap isolation.
+        if (command("unshare",args+QStringList{"/bin/true"},4000).exitCode!=0)
+            return QStringList{};
+        args.prepend("unshare");
+        return args;
+    }();
+    return wrapper;
+}
+
 QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject &request, const QString &xvfb,
                     const QString &window = {}, const QStringList &verbs = {},
                     TrialExtension extension = TrialExtension::None)
@@ -295,10 +311,10 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
         args << "--ro-bind" << addon << directory+'/'+QFileInfo(addon).fileName()
              << "--setenv" << "EXEHARBOR_WINE_ADDON_CACHE" << directory;
     }
-    for (const auto &verb : dotnetRuntimeCatalog().keys()) {
+    for (const auto &verb : offlineRuntimeCatalog().keys()) {
         if (!verbs.contains(verb))
             continue;
-        const auto package=cachedDotnetRuntime(verb);
+        const auto package=cachedOfflineRuntime(verb);
         if (package.isEmpty())
             throw Error(QStringLiteral(".NET 8 x64 离线缓存校验失败。"));
         const auto directory=QStringLiteral("/opt/harbor-offline-installers");
@@ -326,6 +342,15 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
                 throw Error(QStringLiteral("安装缺少 Windows 窗口探针。"));
             args << "--ro-bind" << probe << "/opt/probes/"+QFileInfo(probe).fileName();
         }
+    }
+    const auto loopback=isolatedLoopback();
+    if (!loopback.isEmpty()) {
+        args.removeOne("--unshare-net");
+        const int launcher=args.indexOf("bwrap");
+        for (int i=0;i<loopback.size();++i)
+            args.insert(launcher+i,loopback[i]);
+        args.insert(launcher+loopback.size()+1,"--cap-drop");
+        args.insert(launcher+loopback.size()+2,"ALL");
     }
     args << "/opt/exe-manager" << "_trial-worker" << "--" << target << compact(request) << "/opt/harbor-xvfb";
     if (!window.isEmpty())
@@ -920,7 +945,7 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
             result["detail"]=value(outcome,"log_tail").right(1200);
         for (const auto *key : {"verified_entry","profile_entry","entry_sha256","reason","observed_window_titles",
                                "missing_dlls","wine_missing_api","dotnet_host","launch_exit_code","launch_log_tail","attempted_entry","entry_attempts",
-                               "mode","window","windows","registered_process","product_code","product_name","installed_files","console_probe","entry_managed","font_runtime_hints",
+                               "mode","window","windows","registered_process","registration","service","product_code","product_name","installed_files","console_probe","entry_managed","font_runtime_hints",
                                "registry_install_records","installer_error_log","failure_stage",
                                "installer_log_evidence"})
             if (outcome.contains(key))

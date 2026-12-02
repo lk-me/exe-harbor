@@ -305,6 +305,10 @@ public:
                     installation.verifiedWindow["product_code"]=evidence["product_code"];
                     installation.verifiedWindow["installed_files"]=evidence["installed_files"];
                 }
+                if (backgroundProof(evidence)) {
+                    installation.verifiedWindow["registration"]=evidence["registration"];
+                    installation.verifiedWindow["service"]=evidence["service"];
+                }
                 installation.verifiedWindow["registry_install_records"]=evidence["registry_install_records"];
                 installation.verifiedWindow["console_probe"]=evidence["console_probe"];
                 installation.verifyFormal=[this](const QJsonObject &proof) {

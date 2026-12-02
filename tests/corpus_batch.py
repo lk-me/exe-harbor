@@ -44,6 +44,13 @@ def sandbox(args, row, login, folder, repair=None):
         cmd.extend(["--setenv", key, value])
     cmd.extend(["xvfb-run", "-a", "python3", "/stage/corpus_phase.py", "/input/"+src.name,
                 row["sha"], str(int(login)), json.dumps(repair or {})])
+    if repair and repair.get("isolated_low_ports"):
+        cmd.remove("--unshare-net")
+        cmd[1:1] = ["--cap-drop","ALL"]
+        setup = ("ip link set lo up; echo 0 > /proc/sys/net/ipv4/ip_unprivileged_port_start; "
+                 'exec setpriv --bounding-set=-all --inh-caps=-all --ambient-caps=-all -- "$@"')
+        cmd = ["unshare","--user","--map-current-user","--keep-caps","--net","/bin/sh","-ec",
+               setup,"exeharbor-loopback",*cmd]
     try:
         p = subprocess.run(cmd, capture_output=True, timeout=1300)
     except subprocess.TimeoutExpired:
@@ -113,6 +120,14 @@ def measure(args, row, scratch):
                     result=sandbox(args,row,login,folder,repair)
                 if "wizard paused=manual_input" in result.get("logs",{}).get("container.log",""):
                     result["reason"]="安装向导需要人工确认或输入"
+        if stage=="trial" and not result["ok"]:
+            records=[json.loads(audit["detail"]) for audit in result.get("audit",[])]
+            if any((r.get("startup_evidence") or r).get("reason")=="service_not_running" for r in records):
+                detail["before_network_repair"]=result
+                repair["isolated_low_ports"]=True
+                with tempfile.TemporaryDirectory(prefix="service-network-",dir=scratch) as folder:
+                    result=sandbox(args,row,login,folder,repair)
+                detail["network_profile"]="isolated_loopback_low_ports"
         if result.get("ok") and result["evidence"].get("mode")=="background" and result["evidence"].get("registered_process") is not True:
             raise RuntimeError("background verification omitted its registry and process evidence")
         detail["attempts"][stage] = result
@@ -123,7 +138,7 @@ def measure(args, row, scratch):
             login = login or evidence["mode"]=="login"
             previous = evidence
         else:
-            for key in ("mode", "entry_sha256", "console", "product_code", "product_name", "installed_files", "win_version"):
+            for key in ("mode", "entry_sha256", "console", "registration", "service", "product_code", "product_name", "installed_files", "win_version"):
                 if previous.get(key) != evidence.get(key):
                     return "failed", stage, f"trial/formal {key} mismatch", detail
     return "passed", "formal", "", detail
@@ -132,6 +147,10 @@ def measure(args, row, scratch):
 def classify(result, stage, reason, detail):
     if result == "passed":
         return "verified"
+    if detail.get("disposition")=="license_blocked_user_confirmed":
+        return "application_license_expired"
+    if reason=="安装向导需要人工确认或输入":
+        return "manual_input"
     attempt = detail["attempts"][stage]
     for record in attempt.get("audit", []):
         try:
@@ -151,19 +170,48 @@ def classify(result, stage, reason, detail):
             return "installer_package_metadata"
         if cause in ("blank_window","login_controls_unverified","application_error_window"):
             return "startup_verification"
-        if cause in ("startup_download_dns_failed","application_license_expired"):
+        if cause in ("startup_download_dns_failed","application_license_expired","service_not_running","powershell_engine_unavailable"):
             return cause
         if cause=="installer_timeout":
             return "installer_timeout"
         if cause=="window_timeout":
             return "launch_window_timeout"
-    if reason=="安装向导需要人工确认或输入":
-        return "manual_input"
+        if cause in ("interactive_installer_window","installer_failed"):
+            return cause
+        if cause in ("installer_network_unresolved","network_name_unresolved"):
+            return "network_name_resolution"
+    if detail.get("review_of") or "installer_payload_unverified" in reason:
+        return "installer_payload_unverified"
+    if "未在 Wine 前缀中找到可启动的程序" in reason:
+        return "no_installed_entry"
+    if "超过" in reason and "运行库" in reason:
+        return "dependency_timeout"
+    if "安装程序执行超时" in reason:
+        return "installer_timeout"
+    if "安装程序退出码" in reason or "MSI native exit" in reason or reason.startswith("wine exit "):
+        return "network_name_resolution" if "exit=12007" in reason else "installer_exit_nonzero"
     if "installer exit=12007" in reason:
         return "network_name_resolution"
     if "timed out" in reason or "deadline" in reason:
         return "timeout_unattributed"
     return "needs_diagnosis"
+
+
+def refresh_classifications(db, run):
+    # Read and update the same transaction so a concurrent retest keeps its new evidence.
+    with db:
+        db.execute("begin immediate")
+        rows=db.execute("select task_id,outcome,stage,reason,detail_json from batch_test_results where run_id=?",(run,)).fetchall()
+        changed=0
+        for task,outcome,stage,reason,raw in rows:
+            detail=json.loads(raw)
+            category=classify(outcome,stage,reason,detail)
+            if detail.get("classification")!=category:
+                detail["classification"]=category
+                db.execute("update batch_test_results set detail_json=? where run_id=? and task_id=?",
+                           (json.dumps(detail,ensure_ascii=False),run,task))
+                changed+=1
+    print(f"{changed} classifications updated across {len(rows)} measured samples",flush=True)
 
 
 def retest(db, args, rows):
@@ -210,6 +258,9 @@ def batch(args):
             sample TEXT NOT NULL, sha256 TEXT NOT NULL, arch TEXT NOT NULL, installer TEXT NOT NULL,
             require_login INTEGER NOT NULL, PRIMARY KEY(run_id,sample),UNIQUE(run_id,sha256));
         """)
+        if args.classify_existing:
+            refresh_classifications(db,args.run)
+            return
         if args.retest:
             retest(db,args,rows)
             return
@@ -264,13 +315,18 @@ if __name__=="__main__":
         parser.add_argument("--"+key, type=Path, required=True)
     parser.add_argument("--run", required=True)
     parser.add_argument("--jobs", type=int, choices=range(1,5), default=2)
-    parser.add_argument("--retest", nargs="+", metavar="SAMPLE_ID")
+    operation=parser.add_mutually_exclusive_group()
+    operation.add_argument("--retest", nargs="+", metavar="SAMPLE_ID")
+    operation.add_argument("--classify-existing",action="store_true",help="refresh classifications using stored evidence")
     parser.add_argument("--recheck", action="store_true", help="also reverify explicitly named successful samples")
     args = parser.parse_args()
     if args.recheck and not args.retest:
         parser.error("--recheck requires explicit sample IDs in --retest")
     if not args.run.startswith("exeharbor-") or Path(args.run).name!=args.run:
         parser.error("invalid batch name")
+    if args.classify_existing:
+        batch(args)
+        raise SystemExit(0)
     with open(args.manifest.parent/("retest.lock" if args.retest else "batch.lock"),"a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX if args.retest else fcntl.LOCK_EX|fcntl.LOCK_NB)
         batch(args)

@@ -76,7 +76,7 @@ def phase(source, expected_hash, login, repair):
     if digest == expected_hash and info.get("plan", {}).get("installer") == "none":
         raise ValueError("installer_payload_unverified")
     return dict(mode=mode, entry=entry.name, entry_sha256=digest, window=ready.get("window"),
-                registered_process=ready.get("registered_process"), registrations=ready.get("installed_records", []), installer=info.get("plan", {}).get("installer"),
+                registered_process=ready.get("registered_process"), registration=ready.get("registration"), service=ready.get("service"), registrations=ready.get("installed_records", []), installer=info.get("plan", {}).get("installer"),
                 console=ready.get("console_probe"), installer_exit=0, win_version=result["plan"].get("win_version"))
 
 

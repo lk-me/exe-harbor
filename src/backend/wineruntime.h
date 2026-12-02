@@ -15,10 +15,10 @@ QString wineTool(const QString &name, const QString &prefix = {});
 QString winetricksCache();
 QString cachedWineMono(const QString &wine);
 bool cachedDotnet48();
-const QJsonObject &dotnetRuntimeCatalog();
+const QJsonObject &offlineRuntimeCatalog();
 bool hasOfflineDotnet(const QStringList &verbs);
-// Wine 自带 PowerShell 存根，需在前缀注册 Windows PowerShell 的 ShellIds 路径才能满足 MSI 前置检查。
+// 只有确认真实 PowerShell 能执行命令后，才能登记其发现路径。
 inline constexpr auto PowerShellRuntime = "powershell";
-QString cachedDotnetRuntime(const QString &verb);
+QString cachedOfflineRuntime(const QString &verb);
 
 }
