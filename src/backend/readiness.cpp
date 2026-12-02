@@ -53,9 +53,32 @@ bool consoleProof(const QJsonObject &proof)
             || (argument=="--version" && probe["evidence"]=="version"));
 }
 
+// Wine can interleave UTF-8 diagnostics with BOM-less UTF-16LE console messages.
+static QString startupText(const QByteArray &bytes)
+{
+    if (!bytes.contains('\0'))
+        return QString::fromUtf8(bytes);
+    QByteArray normalized;
+    const auto ascii=[](char c) { return (c>=' ' && c<='~') || c=='\r' || c=='\n' || c=='\t'; };
+    for (qsizetype i=0;i<bytes.size();) {
+        auto end=i;
+        while (end+1<bytes.size() && ascii(bytes[end]) && bytes[end+1]=='\0')
+            end+=2;
+        if (end-i>=8) {
+            while (i<end) {
+                normalized+=bytes[i];
+                i+=2;
+            }
+        } else {
+            normalized+=bytes[i++];
+        }
+    }
+    return QString::fromUtf8(normalized);
+}
+
 QString consoleProbeOutput(const QString &argument,const QByteArray &output)
 {
-    auto text=QString::fromUtf8(output.left(32*1024));
+    auto text=startupText(output.left(32*1024));
     static const QRegularExpression escapes(QStringLiteral("\\x1b\\[[0-?]*[ -/]*[@-~]"));
     text.remove(escapes);
     text.remove('\r');
@@ -253,7 +276,10 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
 
 QJsonObject launchFailure(const QByteArray &log)
 {
-    const auto text=QString::fromUtf8(log);
+    const auto text=startupText(log);
+    if (text.contains("Developer mode is not enabled.",Qt::CaseInsensitive)
+            && text.contains("Failed to initialize:",Qt::CaseInsensitive))
+        return {{"reason","windows_developer_mode_required"}};
     if (text.contains("[GDI+ status: FontFamilyNotFound]",Qt::CaseInsensitive))
         return {{"reason","missing_font_family"}};
     static const QRegularExpression unimplemented(QStringLiteral(

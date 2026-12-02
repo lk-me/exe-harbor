@@ -16,7 +16,8 @@ namespace ExeHarbor {
 class Error : public std::runtime_error
 {
 public:
-    explicit Error(const QString &message, int status = 1);
+    explicit Error(const QString &message, int status = 1, const QJsonObject &evidence = {});
+    QJsonObject evidence;
     int status;
 };
 

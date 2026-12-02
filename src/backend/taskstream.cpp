@@ -21,7 +21,7 @@ namespace ExeHarbor {
 namespace {
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 15;
+constexpr int RulesVersion = 16;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -125,6 +125,7 @@ QString trialFailureMessage(const QString &reason)
         {"wine_unimplemented_api",QStringLiteral("当前 Wine 运行时缺少程序调用的 Windows 接口。")},
         {"application_error_window",QStringLiteral("应用启动时只出现错误对话框。请查看对话导出中的启动日志。")},
         {"installer_error_log",QStringLiteral("安装器虽返回成功，但 Wine 安装日志有明确错误。")},
+        {"windows_developer_mode_required",QStringLiteral("应用报告需要 Windows 开发者模式，当前环境未通过启动验收。")},
         {"launch_error_log",QStringLiteral("Windows 程序启动日志有明确错误。")},
         {"missing_font_family",QStringLiteral("程序启动时报告缺少字体。")},
         {"window_probe_unavailable",QStringLiteral("无法读取 Wine 中的窗口和控件。")},
@@ -228,8 +229,13 @@ public:
                 auto proof=detectsWindow(window)?backend.installedProof(appid,requireLogin):QJsonObject{};
                 if (proof.isEmpty() && detectsWindow(window)) {
                     choose("reuse_installed",{{"installed",true}});
-                    proof=backend.verifyLaunch(appid,requireLogin);
-                    verifyReadiness("verify_formal",proof);
+                    try {
+                        proof=backend.verifyLaunch(appid,requireLogin);
+                        verifyReadiness("verify_formal",proof);
+                    } catch (const Error &error) {
+                        diagnoseFormalFailure(error,"formal_verification");
+                        throw;
+                    }
                 }
                 publish("result","complete",{{"status","already-installed"},{"app",probe["app"]},
                     {"launch_verified",!proof.isEmpty()},{"window_verified",!proof.isEmpty() && !consoleProof(proof)},{"report",proof}});
@@ -308,15 +314,7 @@ public:
                 const auto failed=stage;
                 if (detectsWindow(window) && QStringList{"formal_installer","formal_restart","formal_entry","formal_window",
                                                         "formal_verification"}.contains(failed)) {
-                    try {
-                        choose("diagnose_formal",{{"failed_stage",failed},{"status","verification_failed"}},
-                               QJsonArray{"stop_install"});
-                        publish("diagnosis","diagnose_formal",{{"message",QString::fromUtf8(error.what())},
-                                {"action","stop_install"},{"failed_stage",failed}});
-                    } catch (const Error &) {
-                    } catch (const Cancelled &) {
-                    }
-                    stage=failed;
+                    diagnoseFormalFailure(error,failed);
                 }
                 throw;
             }
@@ -370,6 +368,23 @@ private:
     QString failureSha;
     QString failureEnvironment;
     QString appDbTrialEnvironment;
+
+    void diagnoseFormalFailure(const Error &error,QString failed)
+    {
+        QString decisionSource="model";
+        try {
+            choose("diagnose_formal",{{"failed_stage",failed},{"status","verification_failed"},{"startup_evidence",error.evidence}},
+                   QJsonArray{"stop_install"});
+        } catch (const Error &) {
+            decisionSource="model_unavailable";
+        } catch (const Cancelled &) {
+            decisionSource="cancelled";
+        }
+        publish("diagnosis","diagnose_formal",{{"message",QString::fromUtf8(error.what())},
+                {"action","stop_install"},{"failed_stage",failed},{"startup_evidence",error.evidence},
+                {"decision_source",decisionSource}});
+        stage=failed;
+    }
 
     void saveTrial(const QString &sha,const QString &environment,const QJsonObject &evidence)
     {

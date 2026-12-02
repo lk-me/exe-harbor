@@ -266,6 +266,13 @@ private slots:
 
     void startupVerificationDetectsErrorsAndRealUninstallRecords()
     {
+        QCOMPARE(launchFailure("Developer mode is not enabled. Enable it through Settings.\r\nFailed to initialize: 0x80004005")["reason"],
+                 QJsonValue("windows_developer_mode_required"));
+        QByteArray mixed="Wine diagnostic\n";
+        for (char c : QByteArray("Developer mode is not enabled.\r\nFailed to initialize: 0x80004005"))
+            mixed.append(c).append('\0');
+        QCOMPARE(launchFailure(mixed)["reason"],QJsonValue("windows_developer_mode_required"));
+        QVERIFY(launchFailure("Failed to initialize: 0x80004005").isEmpty());
         QVERIFY(startupError("wine: Unhandled exception in thread 123"));
         QVERIFY(startupError("err:module:import_dll Library named.dll not found"));
         QVERIFY(!startupError("fixme:ntdll:Win32 routine note\nerr:service:sample"));

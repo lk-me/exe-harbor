@@ -47,8 +47,8 @@ QByteArray randomBytes()
 
 }
 
-Error::Error(const QString &message, int status)
-    : std::runtime_error(message.toUtf8().constData()), status(status)
+Error::Error(const QString &message, int status, const QJsonObject &facts)
+    : std::runtime_error(message.toUtf8().constData()), evidence(facts), status(status)
 {
 }
 

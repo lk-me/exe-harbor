@@ -18,6 +18,7 @@
 namespace {
 
 struct Controls {
+    bool missingRuntime=false;
     bool account = false;
     bool password = false;
     bool server = false;
@@ -78,7 +79,10 @@ BOOL CALLBACK nativeControl(HWND window, LPARAM argument)
     GetClassNameW(window,name,64);
     if (!_wcsicmp(name,L"Static")) {
         controls.previousLabel=window;
-        controls.login |= loginLabel(labelText(window));
+        const auto label=labelText(window);
+        controls.login |= loginLabel(label);
+        controls.missingRuntime |= contains(label,{L"you must install .net to run this application",
+            L"you must install or update .net to run this application"});
     } else if (!_wcsicmp(name,L"Button")) {
         const auto label=buttonLabel(labelText(window));
         controls.login |= loginLabel(label);
@@ -276,7 +280,10 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
     controls.login=loginLabel(title);
     EnumChildWindows(window,nativeControl,reinterpret_cast<LPARAM>(&controls));
     inspectAccessible(search.automation,window,controls);
-    const bool error=!_wcsicmp(title.c_str(),L"Error") || contains(title,{L"fatal error",L"application error",L"错误",L"安装失败"});
+    wchar_t windowClass[64]{};
+    GetClassNameW(window,windowClass,64);
+    const bool runtimeDialog=controls.missingRuntime && !_wcsicmp(windowClass,L"#32770");
+    const bool error=runtimeDialog || !_wcsicmp(title.c_str(),L"Error") || contains(title,{L"fatal error",L"application error",L"错误",L"安装失败"});
     const bool blank=!controls.edits && whiteClient(window);
     const bool loading=contains(title,{L"splash",L"loading",L"正在启动",L"加载中"});
     const bool setup=contains(title,{L"installation wizard",L"setup wizard",L"install wizard",L"安装向导"})

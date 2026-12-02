@@ -626,9 +626,19 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
         evidence=inspectReadiness(entry,arch,env);
         log.seek(qMax<qint64>(0,log.size()-16384));
         const auto output=log.read(16384);
-        if (startupError(output) || evidence["reason"]=="application_error_window") {
+        auto failure=launchFailure(output);
+        if (!failure.isEmpty() || evidence["reason"]=="application_error_window") {
+            if (failure.isEmpty())
+                failure.insert("reason","application_error_window");
             appendLog(paths,"launch.log",output);
-            throw Error(QStringLiteral("正式启动检测到错误。请检查 launch.log。"));
+            QString message=QStringLiteral("正式启动失败（%1）。请检查 launch.log。").arg(value(failure,"reason"));
+            if (failure["reason"]=="windows_developer_mode_required")
+                message=QStringLiteral("程序报告需要 Windows 开发者模式，启动未通过。");
+            if (failure["reason"]=="dotnet_host_missing") {
+                const auto host=failure["dotnet_host"].toObject();
+                message=QStringLiteral("程序找不到 .NET 宿主，架构 %1，宿主版本 %2。").arg(value(host,"arch"),value(host,"version"));
+            }
+            throw Error(message,1,failure);
         }
         const auto observed=value(evidence,"mode");
         const bool titleMatches=expectedTitle.isEmpty() || evidence["window"].toObject()["title"]==expectedTitle;
@@ -639,12 +649,17 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
         }
         QThread::msleep(350);
     }
+    log.seek(qMax<qint64>(0,log.size()-16384));
+    appendLog(paths,"launch.log",log.read(16384));
     if (evidence["reason"]=="blank_window")
-        throw Error(QStringLiteral("正式启动后应用持续白屏，安装未通过验收。"));
+        throw Error(QStringLiteral("正式启动后应用持续白屏，安装未通过验收。"),1,{{"reason","blank_window"}});
     if (!expectedTitle.isEmpty())
-        throw Error(QStringLiteral("正式启动未验证目标窗口「%1」。请查看 launch.log。").arg(expectedTitle));
+        throw Error(QStringLiteral("正式启动未验证目标窗口「%1」。请查看 launch.log。").arg(expectedTitle),1,{{"reason","window_title_mismatch"}});
+    auto reason=value(evidence,"reason");
+    if (reason.isEmpty())
+        reason=mode=="login"?QStringLiteral("login_controls_unverified"):QStringLiteral("window_timeout");
     throw Error(mode=="login"?QStringLiteral("正式启动未验证登录所需的输入控件。"):
-                              QStringLiteral("正式启动未验证应用主窗口。"));
+                              QStringLiteral("正式启动未验证应用主窗口。"),1,{{"reason",reason}});
 }
 
 QJsonArray reviewDependencies(const QJsonArray &items, const QString &arch)
@@ -1771,7 +1786,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         }
         db.audit("app.install",appid,{{"error",QString::fromUtf8(error.what())},{"stage",stage},
                                     {"container",prefix},{"sha256",hash},{"recovery_task",options.recoveryTask},
-                                    {"installer_state",installerState}},"failed");
+                                    {"installer_state",installerState},{"startup_evidence",error.evidence}},"failed");
         throw;
     }
 
@@ -1830,8 +1845,9 @@ QJsonObject Lifecycle::installedProof(const QString &appid,bool requireLogin)
                              "ON c.id=a.container_id WHERE a.appid=?",{appid});
     if (wine.isEmpty() || record["wine_version"]!=wine)
         return {};
-    const auto previous=db.one("SELECT detail_json FROM audit WHERE action='app.window' AND target=? AND result='ok' "
-                               "ORDER BY id DESC LIMIT 1",{appid});
+    const auto previous=db.one("SELECT detail_json FROM audit AS w WHERE action='app.window' AND target=? AND result='ok' "
+                               "AND NOT EXISTS (SELECT 1 FROM audit WHERE target=w.target AND id>w.id "
+                               "AND action='app.launch_verify' AND result='failed') ORDER BY id DESC LIMIT 1",{appid});
     if (previous.isEmpty())
         return {};
     const auto detail=parseJson(value(previous,"detail_json").toUtf8()).toObject();
@@ -1877,12 +1893,16 @@ QJsonObject Lifecycle::verifyLaunch(const QString &appid,bool requireLogin)
                 throw Error(QStringLiteral("命令行程序未通过启动验证。"));
         }
         if (evidence.isEmpty()) {
-            evidence=verifyDetectedWindow(paths,entry,prefix,arch,login?QStringLiteral("login"):QString{},true);
+            const auto last=db.one("SELECT result FROM audit WHERE action='app.launch_verify' AND target=? ORDER BY id DESC LIMIT 1",{appid});
+            // A failed launch can leave a dependency dialog owned by the application's process.
+            evidence=verifyDetectedWindow(paths,entry,prefix,arch,login?QStringLiteral("login"):QString{},last["result"]!="failed");
         }
         db.audit("app.launch_verify",appid,evidence);
         return evidence;
     } catch (const Error &error) {
-        db.audit("app.launch_verify",appid,{{"error",QString::fromUtf8(error.what())}},"failed");
+        auto detail=error.evidence;
+        detail.insert("error",QString::fromUtf8(error.what()));
+        db.audit("app.launch_verify",appid,detail,"failed");
         throw;
     }
 }
