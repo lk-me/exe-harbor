@@ -127,7 +127,7 @@ void setupParser(QCommandLineParser &parser)
         "remote-artifact, publish-fingerprint, ai-profile, wine-runtime, task-stream, export-task, export-data, import-data, "
         "import-appdb, export-appdb, appdb-match, appdb-bind, appdb-sync, appdb-status, repair-shortcuts");
     parser.addPositionalArgument("arguments",QStringLiteral("命令的文件、应用 ID 或其他位置参数。"),"[arguments...]");
-    const QStringList switches{"json","no-rea","offer-remote","no-deps","local-dependencies-stdin",
+    const QStringList switches{"json","no-rea","offer-remote","no-deps","local-dependencies-stdin","retry-offline-stdin",
         "no-run-installer","interactive","force-installer","auto-wizard","require-login","preinstall","no-launch","status","exact","purge","all",
         "overwrite","for-trial","app","verify-window","console"};
     for (const auto &name : switches)
@@ -395,6 +395,15 @@ int dispatch(const QCommandLineParser &parser)
         options.launch=!parser.isSet("no-launch");
         options.runInstaller=!parser.isSet("no-run-installer");
         options.timeout=number(parser,"timeout",1,86400);
+        if (parser.isSet("retry-offline-stdin")) {
+            if (!parser.isSet("yes") || !isSha(options.reviewed.expectedSha) || !options.dependencies
+                    || !options.runInstaller || parser.isSet("local-dependencies-stdin") || !options.remoteTrialUrl.isEmpty())
+                throw Error(QStringLiteral("离线修复须确认原包 SHA-256 并启用本机依赖安装。"),2);
+            const auto envelope=parseJson(input(8192)).toObject();
+            options.offlineRetry=envelope["startup_evidence"].toObject();
+            if (envelope["sha256"]!=options.reviewed.expectedSha || options.offlineRetry.isEmpty())
+                throw Error(QStringLiteral("修复证据与原包不匹配。"),2);
+        }
         if (parser.isSet("local-dependencies-stdin")) {
             const auto content=parseJson(input(256*1024));
             if (!content.isArray())

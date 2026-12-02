@@ -1,5 +1,6 @@
 #include "analysis.h"
 #include "network.h"
+#include "readiness.h"
 #include "wineruntime.h"
 
 #include <QDir>
@@ -9,6 +10,7 @@
 #include <QSet>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QVersionNumber>
 #include <QtEndian>
 #include <algorithm>
 #include <array>
@@ -450,7 +452,7 @@ QStringList installerArguments(const QJsonObject &plan)
 
 QSet<QString> allowedRuntimes()
 {
-    QSet<QString> runtimes{"dotnet48","wine-mono",Dotnet8X64Runtime,PowerShellRuntime,"corefonts"};
+    QSet<QString> runtimes{"dotnet48","wine-mono",Dotnet8X64Runtime,Dotnet10DesktopX86Runtime,PowerShellRuntime,"corefonts"};
     for (const auto &rule : Rules)
         runtimes.insert(rule.verb);
     for (const auto &rule : FontRules)
@@ -465,6 +467,67 @@ QStringList runtimeHints(const QStringList &imports)
         if (std::any_of(rule.imports.begin(), rule.imports.end(), [&](const auto &dll) { return imports.contains(dll); }))
             names.append(rule.verb);
     return names;
+}
+
+QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch)
+{
+    const auto reason=value(failure,"reason");
+    if (reason=="missing_runtime" || reason=="missing_font_family") {
+        const auto cache=winetricksCache();
+        if (cache.isEmpty())
+            return {};
+        auto hints=runtimeHints(strings(failure["missing_dlls"].toArray()));
+        if (reason=="missing_font_family") {
+            hints=strings(failure["font_runtime_hints"].toArray());
+            if (hints.isEmpty())
+                hints.append("corefonts");
+        }
+        const auto allowed=allowedRuntimes();
+        QStringList found;
+        for (const auto &verb : hints) {
+            if (!allowed.contains(verb))
+                continue;
+            const QFileInfo folder(cache+'/'+runtimeCacheSubdirectory(verb));
+            if (!folder.isSymLink() && folder.isDir()
+                    && !QDir(folder.filePath()).entryList(QDir::Files|QDir::Readable|QDir::NoSymLinks).isEmpty())
+                found.append(verb);
+        }
+        return found;
+    }
+    if (reason=="installer_framework_missing" || reason=="installer_msi_framework_required") {
+        const auto log=failure["installer_log_evidence"].toObject();
+        const auto required=classicFrameworkVersion(log);
+        // The pinned Winetricks dotnet48 recipe also installs the full .NET 4.0 redistributable.
+        const bool client40=required=="4.0" && value(log,"framework_payload").startsWith("NetFx40",Qt::CaseInsensitive);
+        return ((supportsDotnet48Repair(required) || client40) && cachedDotnet48())
+            ?QStringList{"dotnet48"}:QStringList{};
+    }
+    if (reason!="dotnet_host_missing")
+        return {};
+    const auto host=failure["dotnet_host"].toObject();
+    const bool desktop=host["arch"]=="x86";
+    if (!desktop && (host["arch"]!="x64" || (arch=="x86" && !wineRuntimeWow64())))
+        return {};
+    const int major=desktop?10:8;
+    const int patch=desktop?15:34;
+    const auto supported=[&](const QString &version) {
+        const auto required=QVersionNumber::fromString(version);
+        return required.segmentCount()==3 && required.majorVersion()==major && required.minorVersion()==0
+            && required.microVersion()<=patch;
+    };
+    const auto frameworks=host["frameworks"].toArray();
+    bool needsDesktop=false;
+    for (const auto &item : frameworks) {
+        const auto framework=item.toObject();
+        needsDesktop |= framework["name"]=="Microsoft.WindowsDesktop.App";
+        if ((framework["name"]!="Microsoft.NETCore.App" && !(desktop && framework["name"]=="Microsoft.WindowsDesktop.App"))
+                || !supported(value(framework,"version")))
+            return {};
+    }
+    if ((desktop && !needsDesktop) || (frameworks.isEmpty() && !supported(value(host,"version"))))
+        return {};
+    const QString verb=desktop?Dotnet10DesktopX86Runtime:Dotnet8X64Runtime;
+    return cachedDotnetRuntime(verb).isEmpty()?QStringList{}:QStringList{verb};
 }
 
 QStringList fontRuntimeHints(const QString &path)
@@ -501,7 +564,7 @@ QStringList runtimeVerbs(const QJsonObject &plan)
         const auto source=value(dep,"source");
         if (source=="winetricks" || source=="wine-addon" || source=="offline-runtime" || source=="prefix-config") {
             const auto verb = value(dep, "name");
-            const auto expected=verb=="wine-mono"?"wine-addon":verb==Dotnet8X64Runtime?"offline-runtime"
+            const auto expected=verb=="wine-mono"?"wine-addon":(verb==Dotnet8X64Runtime || verb==Dotnet10DesktopX86Runtime)?"offline-runtime"
                 :verb==PowerShellRuntime?"prefix-config":"winetricks";
             if (!allowed.contains(verb) || source!=expected)
                 throw Error(QStringLiteral("依赖名不在白名单内。"));
@@ -534,8 +597,10 @@ void addRuntimeRepairs(QJsonObject &plan, const QStringList &verbs)
             continue;
         if (verb=="wine-mono")
             dependencies.append(dependency(verb,"wine-addon",{},QStringLiteral("匹配 Wine 版本的离线 CLR"),"runtime",true));
-        else if (verb==Dotnet8X64Runtime)
-            dependencies.append(dependency(verb,"offline-runtime",{},QStringLiteral("经摘要验证的 Microsoft .NET 8 x64"),"runtime",true));
+        else if (verb==Dotnet8X64Runtime || verb==Dotnet10DesktopX86Runtime)
+            dependencies.append(dependency(verb,"offline-runtime",{},verb==Dotnet8X64Runtime
+                ?QStringLiteral("经摘要验证的 Microsoft .NET 8 x64")
+                :QStringLiteral("经摘要验证的 Microsoft .NET 10 Desktop x86"),"runtime",true));
         else if (verb==PowerShellRuntime)
             dependencies.append(dependency(verb,"prefix-config",{},
                 QStringLiteral("注册 Windows PowerShell 的 ShellIds 路径"),"runtime",true));

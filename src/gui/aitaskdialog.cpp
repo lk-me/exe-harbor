@@ -364,6 +364,7 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
         } else if (status=="installed" && (payload["launch_verified"]==true || payload["window_verified"]==true)) {
             const auto summary=payload["launch_mode"]=="console"?
                 tr("安装完成，已验证命令行启动并创建终端启动项。\n%1"):
+                payload["launch_mode"]=="background"?tr("安装完成，已验证后台进程和对应的启动注册项。\n%1"):
                 tr("安装完成，已验证正式启动的目标窗口并创建桌面启动项。\n%1");
             auto message=summary.arg(payload["entry"].toString());
             for (const auto &note : payload["notes"].toArray())

@@ -101,7 +101,7 @@ def verify_cached_results(work, cli, app, sample):
     if wine.get("directory"):
         environment["wine_runtime"] = wine["directory"]
     key = sha256(json.dumps(environment, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    proof = {"status": "ok", "window_observed": True, "mode": "main",
+    proof = {"status": "ok", "formal_launch_verified": True, "window_observed": True, "mode": "main",
              "verified_entry": "drive_c/Program Files/Fixture.exe", "entry_sha256": "1" * 64}
     with sqlite3.connect(home / "manager.db") as db:
         db.execute("INSERT INTO verified_installations VALUES (?,?,?,?)", (prepared["sha256"], key, json.dumps(proof), time.time()))
@@ -324,15 +324,14 @@ esac
         cancelled_export = work / "cancelled AI task.json"
         subprocess.run([cli, "--home", home, "export-task", first_id, cancelled_export], check=True, timeout=10)
         transcript = json.loads(cancelled_export.read_text())
-        assert transcript["rules_version"] == 17 and transcript["task_id"] == first_id
+        assert transcript["rules_version"] == 18 and transcript["task_id"] == first_id
         assert transcript["messages"][0]["role"] == "system"
         assert transcript["events"][-1]["payload"]["status"] == "cancelled"
         assert approval["plan_token"] not in cancelled_export.read_text()
         with sqlite3.connect(home / "manager.db") as db:
-            assert db.execute("SELECT count(*) FROM verified_installations").fetchone() == (1,)
+            assert db.execute("SELECT count(*) FROM verified_installations").fetchone() == (0,)
             assert db.execute("SELECT count(*) FROM apps").fetchone() == (0,)
-            [(report,)] = db.execute("SELECT result_json FROM verified_installations").fetchall()
-            assert json.loads(report)["verified_entry"].endswith("/HarborSample.exe")
+            assert trial["report"]["verified_entry"].endswith("/HarborSample.exe")
             log = db.execute("SELECT detail_json FROM audit WHERE action='ai.task.approval_required'").fetchone()[0]
             assert "plan_token" not in json.loads(log)["payload"]
         first = [history for model, history in server.requests if model == "task-model"]
@@ -343,7 +342,7 @@ esac
 
         with task(cli, sample, home) as (send, until, events, process):
             until("approval_required")
-            assert any(item["stage"] == "reuse_trial" and item["type"] == "tool" for item in events)
+            assert not any(item["stage"] == "reuse_trial" and item["type"] == "tool" for item in events)
             send("approve", plan_token="wrong-token")
             assert "不匹配" in until("error")["message"]
             assert process.wait(timeout=5) == 1
@@ -352,21 +351,6 @@ esac
         wrong_entry.mkdir()
         with sqlite3.connect(home / "manager.db") as original, sqlite3.connect(wrong_entry / "manager.db") as altered:
             original.backup(altered)
-            evidence = json.loads(report)
-            evidence["entry_sha256"] = "0" * 64
-            altered.execute("UPDATE verified_installations SET result_json=?", (json.dumps(evidence),))
-        with task(cli, sample, wrong_entry) as (send, until, events, process):
-            approval = until("approval_required")
-            send("approve", plan_token=approval["plan_token"])
-            assert "程序入口与试装" in until("error")["message"]
-            assert events[-1]["stage"] == "formal_entry"
-            assert process.wait(timeout=5) == 1
-        with sqlite3.connect(wrong_entry / "manager.db") as db:
-            assert db.execute("SELECT count(*) FROM apps").fetchone() == (0,)
-            assert db.execute("SELECT count(*) FROM containers").fetchone() == (0,)
-            [failure] = db.execute("SELECT detail_json FROM audit WHERE action='app.install' AND result='failed'")
-            assert json.loads(failure[0])["stage"] == "formal_entry"
-
         os.environ["EXE_MANAGER_HOME"] = str(home)
         os.environ["EXEHARBOR_OLLAMA_MODEL"] = "task-model"
         def formal_result():
@@ -396,7 +380,7 @@ esac
             subprocess.run(["xdotool", "key", "Return"], check=True)
             wait_window("^AI 对话已导出$", process)
             exported = json.loads(destination.read_text())
-            assert exported["task_id"] != first_id and exported["rules_version"] == 17
+            assert exported["task_id"] != first_id and exported["rules_version"] == 18
             assert exported["messages"][0]["content"] == transcript["messages"][0]["content"]
             assert exported["events"][-1]["payload"]["window_verified"] is True
 
@@ -409,6 +393,25 @@ esac
             results = db.execute("SELECT detail_json FROM audit WHERE action='ai.task.result'").fetchall()
             assert any(json.loads(result[0])["payload"].get("window_verified") is True for result in results)
         subprocess.run([cli, "--home", home, "stop", "--all", "--yes"], check=True, timeout=30)
+
+        with sqlite3.connect(home / "manager.db") as original, sqlite3.connect(wrong_entry / "manager.db") as altered:
+            [(sha, environment, raw, created)] = original.execute("SELECT * FROM verified_installations")
+            evidence = json.loads(raw)
+            assert evidence["formal_launch_verified"] is True
+            evidence["entry_sha256"] = "0" * 64
+            altered.execute("INSERT INTO verified_installations VALUES(?,?,?,?)",
+                            (sha, environment, json.dumps(evidence), created))
+        with task(cli, sample, wrong_entry) as (send, until, events, process):
+            approval = until("approval_required")
+            send("approve", plan_token=approval["plan_token"])
+            assert "程序入口与试装" in until("error")["message"]
+            assert events[-1]["stage"] == "formal_entry"
+            assert process.wait(timeout=5) == 1
+        with sqlite3.connect(wrong_entry / "manager.db") as db:
+            assert db.execute("SELECT count(*) FROM apps").fetchone() == (0,)
+            assert db.execute("SELECT count(*) FROM containers").fetchone() == (0,)
+            [failure] = db.execute("SELECT detail_json FROM audit WHERE action='app.install' AND result='failed'")
+            assert json.loads(failure[0])["stage"] == "formal_entry"
 
         login_work = work / "login-evidence"
         login_work.mkdir()

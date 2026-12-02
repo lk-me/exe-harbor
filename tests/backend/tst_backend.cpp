@@ -533,6 +533,24 @@ private slots:
         QCOMPARE(failure["dotnet_host"].toObject(),(QJsonObject{{"arch","x64"},{"version","8.0.23"}}));
         QCOMPARE(installerExecutionFailure(false,91,{},log),failure);
         QVERIFY(launchFailure("A .NET installer exists. Architecture: x64.").isEmpty());
+        QCOMPARE(launchFailure("GC: Failed to initialize GCToOSInterface\nFailed to create CoreCLR, HRESULT: 0x80004005")["reason"],
+                 QJsonValue("coreclr_gc_os_initialization_failed"));
+        QTemporaryDir prefix;
+        QVERIFY(QDir(prefix.path()).mkdir("drive_c"));
+        const auto entry=prefix.filePath("drive_c/Student.Task.exe");
+        const auto config=prefix.filePath("drive_c/Student.Task.runtimeconfig.json");
+        writeFile(config,R"({"runtimeOptions":{"frameworks":[{"name":"Microsoft.NETCore.App","version":"10.0.0"},{"name":"Microsoft.WindowsDesktop.App","version":"10.0.0"}]}})");
+        const auto frames=launchFailure(log,entry,prefix.path())["dotnet_host"].toObject()["frameworks"].toArray();
+        QCOMPARE(frames.size(),2);
+        QCOMPARE(frames.last().toObject()["name"],QJsonValue("Microsoft.WindowsDesktop.App"));
+        QVERIFY(QFile::remove(config));
+        const auto outside=prefix.filePath("private.json");
+        writeFile(outside,R"({"runtimeOptions":{"framework":{"name":"Microsoft.NETCore.App","version":"8.0.0"}}})");
+        QVERIFY(QFile::link(outside,config));
+        QVERIFY(!launchFailure(log,entry,prefix.path())["dotnet_host"].toObject().contains("frameworks"));
+        QJsonObject desktopPlan;
+        addRuntimeRepairs(desktopPlan,{Dotnet10DesktopX86Runtime});
+        QCOMPARE(runtimeVerbs(desktopPlan),QStringList{Dotnet10DesktopX86Runtime});
         QJsonObject plan;
         addRuntimeRepairs(plan,{"wine-mono","dotnet8-x64"});
         QCOMPARE(runtimeVerbs(plan),(QStringList{"wine-mono","dotnet8-x64"}));

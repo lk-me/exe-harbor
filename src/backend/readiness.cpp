@@ -44,6 +44,23 @@ bool installerCachePath(const QString &relative)
         || path.contains("/appdata/local/temp/") || path.contains("/appdata/roaming/microsoft/installer/");
 }
 
+bool backgroundProof(const QJsonObject &proof)
+{
+    return proof["mode"]=="background" && proof["registered_process"]==true;
+}
+
+QJsonObject inspectBackground(const QString &entry,const QString &arch,const QProcessEnvironment &environment)
+{
+    const auto prefix=environment.value("WINEPREFIX");
+    const auto probe=windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?"x86":"x64");
+    if (probe.isEmpty())
+        return {};
+    const auto result=command(wineTool("wine",prefix),{probe,windowsEntry(prefix,entry),"--background"},4000,environment);
+    if (result.exitCode!=0 || QJsonDocument::fromJson(result.output).object()["registered_process"]!=true)
+        return {};
+    return {{"mode","background"},{"registered_process",true},{"installed_records",jsonArray(installationRecords(prefix))}};
+}
+
 bool consoleProof(const QJsonObject &proof)
 {
     const auto probe=proof["console_probe"].toObject();
@@ -293,9 +310,45 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
     return evidence;
 }
 
-QJsonObject launchFailure(const QByteArray &log)
+// The apphost version identifies the launcher build. The sidecar names the actual shared frameworks.
+static QJsonArray declaredFrameworks(const QString &entry,const QString &prefix)
+{
+    if (entry.isEmpty() || prefix.isEmpty())
+        return {};
+    const QFileInfo binary(entry);
+    const QFileInfo spec(binary.dir(),binary.completeBaseName()+".runtimeconfig.json");
+    const auto root=QFileInfo(prefix+"/drive_c").canonicalFilePath();
+    if (root.isEmpty() || !spec.isFile() || spec.isSymLink() || spec.size()>65536
+            || !containedPath(spec.canonicalFilePath(),root))
+        return {};
+    QFile file(spec.absoluteFilePath());
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    const auto options=QJsonDocument::fromJson(file.read(65537)).object()["runtimeOptions"].toObject();
+    auto items=options["frameworks"].toArray();
+    if (options["framework"].isObject())
+        items.append(options["framework"]);
+    if (items.size()>16)
+        return {};
+    static const QRegularExpression version(QStringLiteral(R"(^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,4}$)"));
+    QJsonArray result;
+    for (const auto &item : items) {
+        const auto framework=item.toObject();
+        const auto name=value(framework,"name");
+        const auto minimum=value(framework,"version");
+        if ((name=="Microsoft.NETCore.App" || name=="Microsoft.WindowsDesktop.App" || name=="Microsoft.AspNetCore.App")
+                && version.match(minimum).hasMatch())
+            result.append(QJsonObject{{"name",name},{"version",minimum}});
+    }
+    return result;
+}
+
+QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QString &prefix)
 {
     const auto text=startupText(log);
+    if (text.contains("Failed to initialize GCToOSInterface",Qt::CaseInsensitive)
+            && text.contains("Failed to create CoreCLR",Qt::CaseInsensitive))
+        return {{"reason","coreclr_gc_os_initialization_failed"}};
     if (text.contains("Developer mode is not enabled.",Qt::CaseInsensitive)
             && text.contains("Failed to initialize:",Qt::CaseInsensitive))
         return {{"reason","windows_developer_mode_required"}};
@@ -310,9 +363,13 @@ QJsonObject launchFailure(const QByteArray &log)
         R"rea(\bYou must install \.NET to run this application\.[\s\S]{0,560}?(?:\r?\n|\\n)Architecture:[ \t]+(x64|x86|arm64)(?:\r?\n|\\[nr]|[ \t])+App host version:[ \t]+([0-9]{1,2}\.[0-9]{1,2}\.[0-9]{1,4})(?:\r?\n|\\[nr]|[ \t])+\.NET location:[ \t]+Not found\b)rea",
         QRegularExpression::CaseInsensitiveOption);
     const auto host=dotnetHost.match(text);
-    if (host.hasMatch())
-        return {{"reason","dotnet_host_missing"},
-                {"dotnet_host",QJsonObject{{"arch",host.captured(1).toLower()},{"version",host.captured(2)}}}};
+    if (host.hasMatch()) {
+        QJsonObject info{{"arch",host.captured(1).toLower()},{"version",host.captured(2)}};
+        const auto frameworks=declaredFrameworks(entry,prefix);
+        if (!frameworks.isEmpty())
+            info["frameworks"]=frameworks;
+        return {{"reason","dotnet_host_missing"},{"dotnet_host",info}};
+    }
     static const QRegularExpression missing(QStringLiteral(
         R"rea(err:module:(?:import_dll|fixup_imports_ilonly)\s+(?:Library\s+)?([A-Za-z0-9_.+-]{1,76}\.dll)\b[^\r\n]*\bnot found\b)rea"),
         QRegularExpression::CaseInsensitiveOption);
@@ -409,8 +466,11 @@ QString classicFrameworkVersion(const QJsonObject &installerLog)
     const auto declared=value(installerLog,"msi_required_framework");
     if (!declared.isEmpty())
         return declared;
-    if (value(installerLog,"framework_payload").startsWith("NetFx48",Qt::CaseInsensitive))
-        return QStringLiteral("4.8");
+    static const QRegularExpression payload(QStringLiteral(R"(^NetFx4([0-8])([0-9]?)(?:Client)?(?:Web|Redist|Full)$)"),
+                                            QRegularExpression::CaseInsensitiveOption);
+    const auto match=payload.match(value(installerLog,"framework_payload"));
+    if (match.hasMatch())
+        return "4."+match.captured(1)+(match.captured(2).isEmpty()?QString{}:"."+match.captured(2));
     return {};
 }
 

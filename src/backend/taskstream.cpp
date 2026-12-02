@@ -12,7 +12,6 @@
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QSysInfo>
-#include <QVersionNumber>
 #include <algorithm>
 #include <functional>
 #include <optional>
@@ -21,7 +20,7 @@ namespace ExeHarbor {
 namespace {
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 17;
+constexpr int RulesVersion = 18;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -108,7 +107,7 @@ QString trialFailure(const QJsonObject &report)
         return report["failure_stage"]=="installer" && !reason.isEmpty()?reason:QStringLiteral("installer_error_log");
     if (report["mode"]=="main" && informationWindow(report["window"].toObject()))
         return QStringLiteral("information_window_only");
-    if (report["status"]=="ok" && (report["window_observed"]==true || consoleProof(report))
+    if (report["status"]=="ok" && (report["window_observed"]==true || consoleProof(report) || backgroundProof(report))
             && !value(report,"verified_entry").isEmpty() && isSha(value(report,"entry_sha256")))
         return {};
     return reason.isEmpty()?QStringLiteral("unverified"):reason;
@@ -121,6 +120,7 @@ QString trialFailureMessage(const QString &reason)
         {"installer_cache_entry",QStringLiteral("记录中的入口指向安装器缓存，需重新验收实际应用。")},
         {"window_title_mismatch",QStringLiteral("找到了程序窗口，但标题与目标不一致。请核对实际的登录窗口标题。")},
         {"missing_runtime",QStringLiteral("Wine 报告缺少 DLL。请按诊断中列出的名称核对或补充受支持的运行库。")},
+        {"coreclr_gc_os_initialization_failed",QStringLiteral("CoreCLR 垃圾回收器无法初始化操作系统接口。请核对容器的 CPU 和 NUMA 拓扑。")},
         {"dotnet_host_missing",QStringLiteral("程序报告缺少新版 .NET 运行库。")},
         {"wine_unimplemented_api",QStringLiteral("当前 Wine 运行时缺少程序调用的 Windows 接口。")},
         {"application_error_window",QStringLiteral("应用启动时只出现错误对话框。请查看对话导出中的启动日志。")},
@@ -169,7 +169,7 @@ QJsonObject verificationFacts(const QJsonObject &report)
     const auto window=report["window"].toObject();
     return {{"mode",report["mode"]},{"editable",window["editable"]},{"account",window["account"]},
         {"password",window["password"]},{"server",window["server"]},{"accessible",window["accessible"]},
-        {"window_count",report["windows"].toArray().size()},{"console_probe",report["console_probe"]},
+        {"window_count",report["windows"].toArray().size()},{"console_probe",report["console_probe"]},{"registered_process",backgroundProof(report)},
         {"uninstall_registry_records",report["registry_install_records"].toArray().size()},
         {"registry_files_changed",report["diff"].toObject()["registry_changed"].toArray().size()},
         {"installer_execution",report["installer_execution"]},
@@ -240,7 +240,7 @@ public:
                     }
                 }
                 publish("result","complete",{{"status","already-installed"},{"app",probe["app"]},
-                    {"launch_verified",!proof.isEmpty()},{"window_verified",!proof.isEmpty() && !consoleProof(proof)},{"report",proof}});
+                    {"launch_verified",!proof.isEmpty()},{"window_verified",!proof.isEmpty() && !consoleProof(proof) && !backgroundProof(proof)},{"report",proof}});
                 return 0;
             }
 
@@ -282,7 +282,7 @@ public:
                 throw Error(QStringLiteral("安装确认与当前计划不匹配。"));
             publish("input_received","review",{{"approved",true}});
             choose("install",{{"window_observed",evidence["window_observed"]==true},
-                              {"console_verified",consoleProof(evidence)},{"user_approved",true}});
+                              {"background_verified",backgroundProof(evidence)},{"console_verified",consoleProof(evidence)},{"user_approved",true}});
             InstallOptions installation;
             installation.requireLogin=requireLogin;
             installation.reviewed.expectedSha=scan.expectedSha;
@@ -322,10 +322,10 @@ public:
             }
             if (result["status"]=="installed" && result["launch_verified"]!=true)
                 throw Error(QStringLiteral("正式安装未通过启动验证。"));
-            if (!appDbTrialEnvironment.isEmpty() && result["status"]=="installed" && result["launch_verified"]==true) {
+            if (!verifiedTrialEnvironment.isEmpty() && result["status"]=="installed" && result["launch_verified"]==true) {
                 auto proof=evidence;
                 proof["formal_launch_verified"]=true;
-                saveTrial(scan.expectedSha,appDbTrialEnvironment,proof);
+                saveTrial(scan.expectedSha,verifiedTrialEnvironment,proof);
             }
             try {
                 audit->query("DELETE FROM installation_failures WHERE sha256=? AND environment=?",{failureSha,failureEnvironment});
@@ -369,7 +369,7 @@ private:
     QJsonObject pendingProfile;
     QString failureSha;
     QString failureEnvironment;
-    QString appDbTrialEnvironment;
+    QString verifiedTrialEnvironment;
 
     void diagnoseFormalFailure(const Error &error,QString failed)
     {
@@ -398,10 +398,11 @@ private:
     void verifyReadiness(const QString &phase,const QJsonObject &report)
     {
         const auto facts=verificationFacts(report);
-        if (report["mode"]!="login" && report["mode"]!="main" && !consoleProof(report))
+        if (report["mode"]!="login" && report["mode"]!="main" && !consoleProof(report) && !backgroundProof(report))
             throw Error(QStringLiteral("启动证据不足。"));
         const auto action=report["mode"]=="login"?QStringLiteral("verify_login"):
-            consoleProof(report)?QStringLiteral("verify_console"):QStringLiteral("verify_main");
+            consoleProof(report)?QStringLiteral("verify_console"):
+            backgroundProof(report)?QStringLiteral("verify_background"):QStringLiteral("verify_main");
         if (choose(phase,facts,QJsonArray{action,"reject_install"})["action"]!=action)
             throw Error(QStringLiteral("AI 未通过安装证据验收。"));
         publish("readiness",phase,facts);
@@ -454,7 +455,7 @@ private:
             if (row.isEmpty())
                 return QJsonObject{};
             const auto proof=parseJson(value(row,"result_json").toUtf8()).toObject();
-            return trialFailure(proof).isEmpty() && (!proof["appdb_repair"].isObject() || proof["formal_launch_verified"]==true)
+            return trialFailure(proof).isEmpty() && proof["formal_launch_verified"]==true
                 ?proof:QJsonObject{};
         };
         const auto requested=signatureFor(plan);
@@ -498,7 +499,7 @@ private:
                         || std::any_of(verbs.cbegin(),verbs.cend(),[&](const auto &verb) { return !allowed.contains(verb); })
                         || (arch!=plan["arch"] && !(canTryX64 && arch=="x64"))
                         || (windows!=plan["win_version"] && !(plan["win_version"]=="win7" && windows=="win10"))
-                        || (proof["appdb_repair"].isObject() && proof["formal_launch_verified"]!=true)
+                        || proof["formal_launch_verified"]!=true
                         || !trialFailure(proof).isEmpty())
                     continue;
                 auto alternative=plan;
@@ -566,12 +567,10 @@ private:
                 if (detectsWindow(window))
                     verifyReadiness("verify_trial",evidence);
                 choose("record",{{"window_observed",evidence["window_observed"]==true},
-                                 {"console_verified",consoleProof(evidence)},{"architecture",plan["arch"]}});
+                                 {"background_verified",backgroundProof(evidence)},{"console_verified",consoleProof(evidence)},{"architecture",plan["arch"]}});
                 evidence["requested_environment"]=requested;
-                if (appliedAppDb.isEmpty())
-                    saveTrial(sha,signature,evidence);
-                else
-                    appDbTrialEnvironment=signature;
+                // Keep provisional proof in this task until the separate local installation is verified.
+                verifiedTrialEnvironment=signature;
                 audit->query("DELETE FROM installation_failures WHERE sha256=? AND environment=? AND stage NOT LIKE 'formal_%'",
                              {sha,requested});
                 return evidence;
@@ -604,24 +603,14 @@ private:
             const auto detail=value(evidence,"detail");
             const auto current=runtimeVerbs(plan);
             QStringList offlineRepairs;
-            if ((reason=="missing_runtime" || reason=="missing_font_family") && attempt<MaxAttempts && !hints.isEmpty()) {
-                const auto cache=winetricksCache();
-                for (const auto &verb : hints) {
-                    const QFileInfo folder(cache+'/'+runtimeCacheSubdirectory(verb));
-                    if (!cache.isEmpty() && !current.contains(verb) && !folder.isSymLink() && folder.isDir()
-                            && !QDir(folder.filePath()).entryList(QDir::Files|QDir::Readable|QDir::NoSymLinks).isEmpty())
+            if (attempt<MaxAttempts) {
+                for (const auto &verb : offlineStartupRepairs(evidence,value(plan,"arch")))
+                    if (!current.contains(verb))
                         offlineRepairs.append(verb);
-                }
             }
             const auto installerLog=evidence["installer_log_evidence"].toObject();
             const auto dotnetHost=evidence["dotnet_host"].toObject();
-            const auto hostVersion=QVersionNumber::fromString(value(dotnetHost,"version"));
-            const bool cachedDotnet=reason=="dotnet_host_missing" && attempt<MaxAttempts && dotnetHost["arch"]=="x64"
-                && (plan["arch"]!="x86" || wineRuntimeWow64()) && !current.contains(Dotnet8X64Runtime)
-                && hostVersion.majorVersion()==8 && hostVersion.minorVersion()==0 && hostVersion.microVersion()<=34
-                && !cachedDotnet8X64().isEmpty();
-            if (cachedDotnet)
-                offlineRepairs.append(Dotnet8X64Runtime);
+            const bool modernDotnet=offlineRepairs.contains(Dotnet8X64Runtime) || offlineRepairs.contains(Dotnet10DesktopX86Runtime);
             if (reason=="installer_msi_dependency_required" && attempt<MaxAttempts) {
                 const auto cache=winetricksCache();
                 for (const auto &component : strings(installerLog["msi_required_components"].toArray())) {
@@ -638,12 +627,7 @@ private:
                 }
             }
             const auto framework=classicFrameworkVersion(installerLog);
-            const bool offlineNativeFramework=attempt<MaxAttempts && supportsDotnet48Repair(framework)
-                    && !current.contains("dotnet48")
-                    && (reason=="installer_msi_framework_required" || reason=="installer_framework_missing")
-                    && cachedDotnet48();
-            if (offlineNativeFramework)
-                offlineRepairs.append("dotnet48");
+            const bool offlineNativeFramework=offlineRepairs.contains("dotnet48");
             QJsonArray actions;
             if (!offlineRepairs.isEmpty())
                 actions.append("retry_cached_runtime");
@@ -689,7 +673,7 @@ private:
                                        "application_exited","launch_error_log","blank_window"}.contains(reason)))
                     actions.append("retry_win10");
             }
-            if (!canSatisfyAssemblySupport && !cachedDotnet && offlineRepairs.isEmpty())
+            if (!canSatisfyAssemblySupport && offlineRepairs.isEmpty())
                 actions.append("stop_trial");
             auto message=trialFailureMessage(reason);
             if (!dotnetHost.isEmpty())
@@ -763,7 +747,7 @@ private:
             } else if (action=="retry_cached_runtime") {
                 addRuntimeRepairs(plan,offlineRepairs);
                 appliedRepairs.append(offlineRepairs);
-                if (cachedDotnet && plan["win_version"]=="win7")
+                if (modernDotnet && plan["win_version"]=="win7")
                     plan["win_version"]="win10";
             } else if (action=="retry_cached_mono") {
                 addRuntimeRepairs(plan,QStringList{"wine-mono"});

@@ -189,22 +189,29 @@ bool cachedDotnet48()
     return true;
 }
 
-QString cachedDotnet8X64()
+QString cachedDotnetRuntime(const QString &verb)
 {
+    const bool desktop=verb==Dotnet10DesktopX86Runtime;
+    if (!desktop && verb!=Dotnet8X64Runtime)
+        return {};
+    const auto filename=desktop?Dotnet10DesktopX86Filename:Dotnet8X64Filename;
     const auto standard=QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)
         +"/exe-manager/offline-installers";
-    const QFileInfo package(qEnvironmentVariable("EXEHARBOR_OFFLINE_INSTALLERS",standard)+'/'+Dotnet8X64Filename);
-    if (!package.isFile() || !package.isReadable() || package.isSymLink() || package.size()!=28451136)
+    const QFileInfo package(qEnvironmentVariable("EXEHARBOR_OFFLINE_INSTALLERS",standard)+'/'+filename);
+    if (!package.isFile() || !package.isReadable() || package.isSymLink() || package.size()!=(desktop?55617744:28451136))
         return {};
     const auto canonical=package.canonicalFilePath();
     QFile file(canonical);
     QCryptographicHash hash(QCryptographicHash::Sha512);
     if (!file.open(QIODevice::ReadOnly) || !hash.addData(&file))
         return {};
-    // SHA-512 from Microsoft's release metadata for Runtime 8.0.34, Windows x64.
-    return hash.result().toHex()=="88b85dd84f4061d593177a1bad1cfda6d1b260fb950de5dd4d8457b17a89fbfc0f"
-                                  "edfe8e90878915c2f3632e9385bf7bb51e5c4a6a2af2c9f45656ce22b0ff5a"
-        ?canonical:QString{};
+    // SHA-512 pinned to the Windows release artifact in Microsoft's .NET release metadata.
+    const QByteArray expected=desktop?
+        "9a6d83c00aa9e292085ca234c0074cff67070ae48832f64e9184b2f062b0af05"
+        "052626bee633bd87e5df0837958435a5098d84e2e969a18cb43f3f65f73e0f74":
+        "88b85dd84f4061d593177a1bad1cfda6d1b260fb950de5dd4d8457b17a89fbfc0f"
+                                  "edfe8e90878915c2f3632e9385bf7bb51e5c4a6a2af2c9f45656ce22b0ff5a";
+    return hash.result().toHex()==expected?canonical:QString{};
 }
 
 }

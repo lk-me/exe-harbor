@@ -29,6 +29,7 @@ struct InstallOptions {
     QJsonArray custom;
     QString remoteTrialUrl;
     QString recoveryTask;
+    QJsonObject offlineRetry;
     QJsonObject verifiedWindow;
     std::function<void(const QString &)> reportStage;
     std::function<void(const QJsonObject &)> verifyFormal;

@@ -1,0 +1,233 @@
+"""Trusted guest-side coordinator. Each phase gets one input and a fresh writable directory."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import contextlib
+import fcntl
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+import shutil
+import subprocess
+import tempfile
+import time
+import uuid
+
+
+HOME = Path.home()
+CACHE = HOME/".cache"
+DATABASE = HOME/".local/share/exe-manager/manager.db"
+
+
+def sandbox(args, row, login, folder, repair=None):
+    stage = args.stage
+    src = args.samples / row["name"]
+    cmd = ["bwrap", "--unshare-user", "--unshare-net", "--unshare-pid", "--unshare-ipc",
+           "--unshare-uts", "--disable-userns", "--die-with-parent", "--new-session", "--clearenv",
+           "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
+           "--symlink", "usr/lib64", "/lib64", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
+    for kind in ("cpu", "node"):
+        topology = "/sys/devices/system/"+kind
+        cmd.extend(["--ro-bind-try",topology,topology])
+    for filename in ("fonts", "alternatives", "ld.so.cache", "localtime", "passwd", "group"):
+        cmd.extend(["--ro-bind-try", "/etc/"+filename, "/etc/"+filename])
+    cmd.extend(["--bind", str(folder), "/work", "--ro-bind", str(stage), "/stage",
+                "--ro-bind", str(args.wine), "/opt/wine", "--ro-bind", str(src), "/input/"+src.name,
+                "--ro-bind-try", str(CACHE/"wine"), "/addons",
+                "--ro-bind-try", str(CACHE/"winetricks"), "/wincache",
+                "--ro-bind-try", str(CACHE/"exe-manager/offline-installers"), "/offline", "--chdir", "/work"])
+    for key, value in dict(PATH="/usr/bin:/bin", HOME="/work/home", LANG="C.UTF-8",
+                           USER="harbor", LOGNAME="harbor", XDG_RUNTIME_DIR="/work/run",
+                           EXEHARBOR_WINE_ADDON_CACHE="/addons", W_CACHE="/wincache",
+                           EXEHARBOR_RUNTIME_CACHE="/wincache", EXEHARBOR_OFFLINE_INSTALLERS="/offline",
+                           WINEDLLOVERRIDES="winemenubuilder.exe=", WINEDEBUG="-all").items():
+        cmd.extend(["--setenv", key, value])
+    cmd.extend(["xvfb-run", "-a", "python3", "/stage/corpus_phase.py", "/input/"+src.name,
+                row["sha"], str(int(login)), json.dumps(repair or {})])
+    try:
+        p = subprocess.run(cmd, capture_output=True, timeout=820)
+    except subprocess.TimeoutExpired:
+        return dict(ok=False, reason="phase deadline 820 seconds")
+    if p.returncode:
+        raise RuntimeError(f"sandbox exit {p.returncode}: {p.stderr.decode(errors='replace')[-1200:]}")
+    result = json.loads(p.stdout)
+    if result.get("infrastructure"):
+        raise RuntimeError(result["reason"])
+    return result
+
+
+def measure(args, row, scratch):
+    name = row["name"]
+    if Path(name).name != name:
+        raise ValueError("invalid sample basename")
+    src = args.samples/name
+    with src.open("rb") as f:
+        if hashlib.file_digest(f, "sha256").hexdigest() != row["sha"]:
+            raise ValueError("input differs from manifest: "+name)
+    detail = dict(wine="wine-11.16", wow64=True, required_login=row["login"], attempts={})
+    login = row["login"]
+    repair = {}
+    for stage in ("trial", "formal"):
+        with tempfile.TemporaryDirectory(prefix=stage+"-", dir=scratch) as folder:
+            result = sandbox(args, row, login, folder, repair)
+        if stage=="trial" and not result["ok"]:
+            for audit in result.get("audit",[]):
+                failure = json.loads(audit["detail"])
+                if audit["action"]=="app.install":
+                    failure = failure.get("startup_evidence",{})
+                elif audit["action"]!="app.launch_verify":
+                    continue
+                if failure.get("reason") in ("missing_runtime","missing_font_family","dotnet_host_missing",
+                                              "installer_framework_missing","installer_msi_framework_required"):
+                    repair = {k:failure[k] for k in ("reason","missing_dlls","font_runtime_hints","dotnet_host","installer_log_evidence") if k in failure}
+                    detail["initial_trial"] = result
+                    detail["repair_evidence"] = repair
+                    with tempfile.TemporaryDirectory(prefix="repair-", dir=scratch) as folder:
+                        result = sandbox(args,row,login,folder,repair)
+                    if not result["ok"] and "未找到与本次启动错误匹配" in result.get("reason",""):
+                        detail["unavailable_repair"] = result
+                        result = detail["initial_trial"]
+                    break
+        if result.get("ok") and result["evidence"].get("mode")=="background" and result["evidence"].get("registered_process") is not True:
+            raise RuntimeError("background verification omitted its registry and process evidence")
+        detail["attempts"][stage] = result
+        if not result["ok"]:
+            return "failed", stage, result["reason"], detail
+        evidence = result["evidence"]
+        if stage == "trial":
+            login = login or evidence["mode"]=="login"
+            previous = evidence
+        else:
+            for key in ("mode", "entry_sha256", "product_code", "product_name", "installed_files", "win_version"):
+                if previous.get(key) != evidence.get(key):
+                    return "failed", stage, f"trial/formal {key} mismatch", detail
+    return "passed", "formal", "", detail
+
+
+def classify(result, stage, reason, detail):
+    if result == "passed":
+        return "verified"
+    attempt = detail["attempts"][stage]
+    for record in attempt.get("audit", []):
+        try:
+            item = json.loads(record["detail"])
+        except ValueError:
+            continue
+        if item.get("reason")=="wine_unimplemented_api" and item.get("wine_missing_api"):
+            return "wine_unimplemented_api"
+        if item.get("reason") in ("missing_runtime", "dotnet_host_missing", "missing_font_family"):
+            return "container_dependency"
+        if item.get("reason") in ("blank_window", "login_controls_unverified"):
+            return "startup_verification"
+    if "installer exit=12007" in reason:
+        return "network_name_resolution"
+    if "timed out" in reason or "deadline" in reason:
+        return "timeout_unattributed"
+    return "needs_diagnosis"
+
+
+def retest(db, args, rows):
+    for key in args.retest:
+        matches = [r for r in rows if r["name"].split("_",1)[0]==key]
+        if len(matches)!=1:
+            raise ValueError("ambiguous sample: "+key)
+        row = matches[0]
+        previous = db.execute("select task_id,outcome,stage,reason,detail_json,created_at from batch_test_results "
+                              "where run_id=? and path=?", (args.run,row["name"])).fetchone()
+        if not previous or previous[1]!="failed":
+            continue
+        with tempfile.TemporaryDirectory(prefix="exeharbor-retest-",dir=CACHE) as scratch:
+            outcome, stage, reason, detail = measure(args,row,scratch)
+        detail["classification"] = classify(outcome,stage,reason,detail)
+        history = json.loads(previous[4])
+        detail["history"] = history.pop("history",[])
+        detail["history"].append(dict(task_id=previous[0],outcome=previous[1],stage=previous[2],
+                                      reason=previous[3],detail=history,created_at=previous[5]))
+        task = uuid.uuid4().hex
+        with db:
+            cursor=db.execute("update batch_test_results set task_id=?, outcome=?,stage=?,reason=?,detail_json=?,created_at=? "
+                              "where run_id=? and path=? and task_id=?",
+                              (task,outcome,stage,reason,json.dumps(detail,ensure_ascii=False),time.time(),
+                               args.run,row["name"],previous[0]))
+            if cursor.rowcount!=1:
+                raise RuntimeError("concurrent retest for "+row["name"])
+        print(row["name"],task,outcome,stage,reason[:120],flush=True)
+
+
+def batch(args):
+    rows = json.loads(args.manifest.read_text())
+    if len(rows)!=545 or len({r["sha"] for r in rows})!=545 or len({r["name"] for r in rows})!=545:
+        raise ValueError("expected exactly 545 distinct packages")
+    with contextlib.closing(sqlite3.connect(DATABASE.as_uri()+"?mode=rw", uri=True, timeout=60)) as db:
+        db.executescript("""
+          CREATE TABLE IF NOT EXISTS batch_test_runs(run_id TEXT PRIMARY KEY, total INTEGER NOT NULL,
+            completed INTEGER NOT NULL DEFAULT 0, started_at REAL NOT NULL, ended_at REAL, status TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS batch_test_results(run_id TEXT NOT NULL REFERENCES batch_test_runs(run_id),
+            path TEXT NOT NULL, sha256 TEXT NOT NULL, task_id TEXT NOT NULL, outcome TEXT NOT NULL, installer TEXT,
+            arch TEXT, framework TEXT, stage TEXT, reason TEXT, detail_json TEXT NOT NULL, created_at REAL NOT NULL,
+            PRIMARY KEY(run_id,path));
+          CREATE TABLE IF NOT EXISTS batch_run_inputs(run_id TEXT NOT NULL REFERENCES batch_test_runs(run_id),
+            sample TEXT NOT NULL, sha256 TEXT NOT NULL, arch TEXT NOT NULL, installer TEXT NOT NULL,
+            require_login INTEGER NOT NULL, PRIMARY KEY(run_id,sample),UNIQUE(run_id,sha256));
+        """)
+        if args.retest:
+            retest(db,args,rows)
+            return
+        with db:
+            db.execute("insert or ignore into batch_test_runs values(?,?,0,?,NULL,'running')",
+                       (args.run, len(rows), time.time()))
+            db.executemany("insert or ignore into batch_run_inputs values(?,?,?,?,?,?)",
+                           [(args.run,r["name"],r["sha"],r["arch"],r["installer"],int(r["login"])) for r in rows])
+            stored = dict(db.execute("select sample,sha256 from batch_run_inputs where run_id=?", (args.run,)))
+            if stored!={r["name"]:r["sha"] for r in rows}:
+                raise ValueError("run manifest differs from database inventory")
+            db.execute("update batch_test_runs set status='running',ended_at=NULL where run_id=?",(args.run,))
+        done = dict(db.execute("select path,sha256 from batch_test_results where run_id=?", (args.run,)))
+        if any(done.get(r["name"],r["sha"])!=r["sha"] for r in rows):
+            raise ValueError("manifest changed for this run")
+        pending = [r for r in rows if r["name"] not in done]
+        root = CACHE / args.run
+        root.mkdir(mode=0o700, exist_ok=True)
+        # The batch lock excludes active workers from this run before cleaning crash leftovers.
+        for stale in root.glob("session-*"):
+            if stale.is_dir() and not stale.is_symlink():
+                shutil.rmtree(stale)
+        with tempfile.TemporaryDirectory(prefix="session-",dir=root) as scratch, ThreadPoolExecutor(args.jobs) as pool:
+            jobs = {pool.submit(measure, args, r, scratch): r for r in pending}
+            try:
+                for future in as_completed(jobs):
+                    row = jobs[future]
+                    outcome, stage, reason, detail = future.result()
+                    detail["classification"] = classify(outcome,stage,reason,detail)
+                    task = uuid.uuid5(uuid.NAMESPACE_URL, args.run+"/"+row["sha"]).hex
+                    with db:
+                        db.execute("insert into batch_test_results(run_id,path,sha256,task_id,outcome,installer,arch,"
+                                   "framework,stage,reason,detail_json,created_at) values(?,?,?,?,?,?,?,?,?,?,?,?)",
+                                   (args.run,row["name"],row["sha"],task,outcome,row["installer"],row["arch"],"",
+                                    stage,reason,json.dumps(detail,ensure_ascii=False),time.time()))
+                        db.execute("update batch_test_runs set completed=completed+1 where run_id=?", (args.run,))
+                    print(row["name"],task,stage,outcome,reason[:160],flush=True)
+            except BaseException:
+                for job in jobs:
+                    job.cancel()
+                with db:
+                    db.execute("update batch_test_runs set status='interrupted' where run_id=?", (args.run,))
+                raise
+        root.rmdir()
+        with db:
+            db.execute("update batch_test_runs set status='completed', ended_at=? where run_id=?", (time.time(),args.run))
+
+
+if __name__=="__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for key in ("manifest","samples","stage","wine"):
+        parser.add_argument("--"+key, type=Path, required=True)
+    parser.add_argument("--run", required=True)
+    parser.add_argument("--jobs", type=int, choices=range(1,5), default=2)
+    parser.add_argument("--retest", nargs="+", metavar="SAMPLE_ID")
+    args = parser.parse_args()
+    if not args.run.startswith("exeharbor-") or Path(args.run).name!=args.run:
+        parser.error("invalid batch name")
+    with open(args.manifest.parent/("retest.lock" if args.retest else "batch.lock"),"a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX|fcntl.LOCK_NB)
+        batch(args)

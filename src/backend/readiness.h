@@ -13,6 +13,8 @@ QString windowsEntry(const QString &prefix, const QString &entry);
 QJsonObject inspectReadiness(const QString &entry, const QString &arch, const QProcessEnvironment &environment);
 bool informationWindow(const QJsonObject &window);
 bool installerCachePath(const QString &relative);
+bool backgroundProof(const QJsonObject &proof);
+QJsonObject inspectBackground(const QString &entry,const QString &arch,const QProcessEnvironment &environment);
 bool consoleProof(const QJsonObject &proof);
 QString consoleProbeOutput(const QString &argument,const QByteArray &output);
 QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnostics = {});
@@ -22,7 +24,7 @@ QStringList requiredMsiComponents(const QJsonArray &conditions);
 bool requiresNewerMsiWindows(const QJsonArray &conditions);
 QString classicFrameworkVersion(const QJsonObject &installerLog);
 bool supportsDotnet48Repair(const QString &version);
-QJsonObject launchFailure(const QByteArray &log);
+QJsonObject launchFailure(const QByteArray &log, const QString &entry = {}, const QString &prefix = {});
 QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObject &installerLog,
                                       const QByteArray &diagnostics);
 bool startupError(const QByteArray &log);

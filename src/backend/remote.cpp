@@ -257,10 +257,10 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
     // RLIMIT_NPROC counts all threads owned by the UID, including its desktop session.
     const QString processLimit=window.isEmpty()?QStringLiteral("--nproc=384"):QStringLiteral("--nproc=1024");
     const bool widePrefix=wineRuntimeWow64() || (!window.isEmpty() && request["environment"].toObject()["arch"]=="x64");
-    const bool dotnet8=verbs.contains(Dotnet8X64Runtime);
+    const bool dotnet=verbs.contains(Dotnet8X64Runtime) || verbs.contains(Dotnet10DesktopX86Runtime);
     const bool dotnet48=verbs.contains("dotnet48");
     // Mono and the native .NET runtime can coexist; the standard WoW64 limit leaves too little staging space.
-    const auto workLimit=dotnet48?QStringLiteral("3221225472"):dotnet8?QStringLiteral("2684354560"):
+    const auto workLimit=dotnet48?QStringLiteral("3221225472"):dotnet?QStringLiteral("2684354560"):
         widePrefix?QStringLiteral("2147483648"):QStringLiteral("1610612736");
     // A multiarch Wine prefix needs more descriptors while populating its 32- and 64-bit system DLLs.
     const auto descriptors=widePrefix?QStringLiteral("--nofile=1024"):QStringLiteral("--nofile=256");
@@ -277,6 +277,10 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
         "--setenv","USER","harbor","--setenv","LOGNAME","harbor",
         "--setenv","XDG_RUNTIME_DIR","/work/run","--setenv","LANG","C.UTF-8",
         "--setenv","WINEDLLOVERRIDES","winemenubuilder.exe="};
+    // Wine rebuilds Windows processor groups and NUMA information from these two sysfs subtrees.
+    // CoreCLR can install correctly yet fail during GC initialization when they are absent.
+    for (const auto *topology : {"/sys/devices/system/cpu","/sys/devices/system/node"})
+        args << "--ro-bind-try" << topology << topology;
     if (!verbs.isEmpty()) {
         const auto packages=winetricksCache();
         if (!packages.isEmpty())
@@ -291,12 +295,14 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
         args << "--ro-bind" << addon << directory+'/'+QFileInfo(addon).fileName()
              << "--setenv" << "EXEHARBOR_WINE_ADDON_CACHE" << directory;
     }
-    if (dotnet8) {
-        const auto package=cachedDotnet8X64();
+    for (const auto *verb : {Dotnet8X64Runtime,Dotnet10DesktopX86Runtime}) {
+        if (!verbs.contains(verb))
+            continue;
+        const auto package=cachedDotnetRuntime(verb);
         if (package.isEmpty())
             throw Error(QStringLiteral(".NET 8 x64 离线缓存校验失败。"));
         const auto directory=QStringLiteral("/opt/harbor-offline-installers");
-        args << "--ro-bind" << package << directory+'/'+Dotnet8X64Filename
+        args << "--ro-bind" << package << directory+'/'+QFileInfo(package).fileName()
              << "--setenv" << "EXEHARBOR_OFFLINE_INSTALLERS" << directory;
     }
     const auto runtime=wineRuntimeDirectory();
@@ -329,7 +335,7 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
     const int trialTimeout=extension!=TrialExtension::None?180000:window.isEmpty()?95000:120000;
     const int monoBudget=verbs.contains("wine-mono")?(TrialRuntimeRecoverySeconds-TrialRuntimeSeconds)*1000:0;
     const auto result=command("prlimit",args,trialTimeout+(kind=="msi"?30000:0)+monoBudget
-                              +(dotnet8?TrialRuntimeRecoverySeconds*1000+15000:0)
+                              +(dotnet?TrialRuntimeRecoverySeconds*1000+15000:0)
                               +(dotnet48?TrialFrameworkRecoverySeconds*1000:0));
     if (result.exitCode!=0) {
         if (!result.detail().isEmpty())
@@ -869,7 +875,7 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
         throw Error(QStringLiteral("试装依赖不在支持的运行库范围内。"));
     const int installerSeconds=extension==TrialExtension::Installer?90:50;
     const int startupMilliseconds=extension==TrialExtension::Startup?30000:18000;
-    const bool runtimeRecovery=verbs.contains("wine-mono") || verbs.contains(Dotnet8X64Runtime);
+    const bool runtimeRecovery=verbs.contains("wine-mono") || verbs.contains(Dotnet8X64Runtime) || verbs.contains(Dotnet10DesktopX86Runtime);
     const int runtimeSeconds=verbs.contains("dotnet48")?TrialFrameworkRecoverySeconds:
         runtimeRecovery?TrialRuntimeRecoverySeconds:TrialRuntimeSeconds;
     const auto outcome=performTrial(paths,installer,analysis,verbs,{runtimeSeconds,installerSeconds,startupMilliseconds},
@@ -914,7 +920,7 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
             result["detail"]=value(outcome,"log_tail").right(1200);
         for (const auto *key : {"verified_entry","profile_entry","entry_sha256","reason","observed_window_titles",
                                "missing_dlls","wine_missing_api","dotnet_host","launch_exit_code","launch_log_tail","attempted_entry","entry_attempts",
-                               "mode","window","windows","console_probe","entry_managed","font_runtime_hints",
+                               "mode","window","windows","registered_process","console_probe","entry_managed","font_runtime_hints",
                                "registry_install_records","installer_error_log","failure_stage",
                                "installer_log_evidence"})
             if (outcome.contains(key))

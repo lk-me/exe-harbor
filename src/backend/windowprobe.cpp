@@ -257,6 +257,83 @@ void registrations()
     std::putchar(']');
 }
 
+// Match the executable itself. A similarly named Run value or a live helper is insufficient.
+bool registeredBackgroundEntry(const wchar_t *entry)
+{
+    const std::wstring expected(entry);
+    if (expected.size()<4)
+        return false;
+    for (const auto hive : {HKEY_CURRENT_USER,HKEY_LOCAL_MACHINE}) {
+        for (const auto view : {KEY_WOW64_32KEY,KEY_WOW64_64KEY}) {
+            HKEY key=nullptr;
+            if (RegOpenKeyExW(hive,L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",0,
+                              KEY_QUERY_VALUE|view,&key)!=ERROR_SUCCESS)
+                continue;
+            bool found=false;
+            for (DWORD index=0;index<512 && !found;++index) {
+                wchar_t name[256]{},line[4096]{};
+                DWORD names=std::size(name),bytes=sizeof(line)-sizeof(wchar_t),type=0;
+                const auto rc=RegEnumValueW(key,index,name,&names,nullptr,&type,reinterpret_cast<BYTE *>(line),&bytes);
+                if (rc==ERROR_NO_MORE_ITEMS)
+                    break;
+                if (rc!=ERROR_SUCCESS || type!=REG_SZ)
+                    continue;
+                const wchar_t *start=line;
+                while (*start && std::iswspace(*start))
+                    ++start;
+                const bool quoted=*start==L'"';
+                if (quoted)
+                    ++start;
+                if (_wcsnicmp(start,entry,expected.size())!=0)
+                    continue;
+                const auto end=start+expected.size();
+                found=quoted?(*end==L'"' && (!end[1] || std::iswspace(end[1]))):(!*end || std::iswspace(*end));
+            }
+            RegCloseKey(key);
+            if (found)
+                return true;
+        }
+    }
+    return false;
+}
+
+bool activeBackgroundEntry(const wchar_t *entry)
+{
+    if (!registeredBackgroundEntry(entry))
+        return false;
+    HANDLE snapshot=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
+    if (snapshot==INVALID_HANDLE_VALUE)
+        return false;
+    PROCESSENTRY32W item{};
+    item.dwSize=sizeof(item);
+    const auto slash=std::wcsrchr(entry,L'\\');
+    const auto name=slash?slash+1:entry;
+    bool verified=false;
+    for (BOOL more=Process32FirstW(snapshot,&item);more && !verified;more=Process32NextW(snapshot,&item)) {
+        if (_wcsicmp(name,item.szExeFile)!=0)
+            continue;
+        HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,item.th32ProcessID);
+        if (!process)
+            continue;
+        wchar_t image[32768]{};
+        DWORD size=std::size(image);
+        FILETIME created{},end{},kernel{},user{},now{};
+        GetSystemTimeAsFileTime(&now);
+        if (QueryFullProcessImageNameW(process,0,image,&size) && !_wcsicmp(entry,image)
+                && GetProcessTimes(process,&created,&end,&kernel,&user)) {
+            ULARGE_INTEGER since{},current{};
+            since.LowPart=created.dwLowDateTime;
+            since.HighPart=created.dwHighDateTime;
+            current.LowPart=now.dwLowDateTime;
+            current.HighPart=now.dwHighDateTime;
+            verified=current.QuadPart>=since.QuadPart && current.QuadPart-since.QuadPart>=50000000ULL;
+        }
+        CloseHandle(process);
+    }
+    CloseHandle(snapshot);
+    return verified;
+}
+
 BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
 {
     auto &search=*reinterpret_cast<Search *>(argument);
@@ -736,6 +813,10 @@ int wmain(int argc,wchar_t **argv)
         if (argc==4 && std::wcscmp(argv[3],L"--msi")!=0)
             return 2;
         return driveInstaller(argv[2],argc==4);
+    }
+    if (argc==3 && std::wcscmp(argv[2],L"--background")==0) {
+        std::printf("{\"registered_process\":%s}\n",activeBackgroundEntry(argv[1])?"true":"false");
+        return 0;
     }
     if (argc!=2 && (argc!=3 || std::wcscmp(argv[2],L"--native")!=0))
         return 2;
