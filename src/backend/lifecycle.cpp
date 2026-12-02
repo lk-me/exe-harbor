@@ -404,8 +404,11 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
             commandLine={probe,msi?(acceptLicense?"--run-msi-with-license":"--run-msi"):"--run-exe",target};
     }
     if (autoWizard) {
-        if (msi)
+        if (msi) {
             commandLine << "--msi";
+            if (!diagnosticLog.isEmpty())
+                commandLine << windowsEntry(prefix,diagnosticLog);
+        }
     } else {
         commandLine << args;
         if (msi && !args.contains("/norestart",Qt::CaseInsensitive))
@@ -691,13 +694,22 @@ QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const 
     QList<QPair<int,QString>> ranked,desktopRanked,serviceRanked;
     const auto desktopEntries=msiDesktopEntries(prefix,plan);
     const auto files = snapshot(prefix);
+    // A command suite may install a primary executable beside named subcommands.
+    QSet<QString> suiteCommands;
+    for (auto file=files.cbegin();file!=files.cend();++file) {
+        const QFileInfo binary(file.key().toLower());
+        if (binary.suffix()!="exe" || (previous && previous->value(file.key())==file.value())) continue;
+        const auto stem=binary.completeBaseName();
+        const auto dash=stem.indexOf('-');
+        if (dash>=3) suiteCommands.insert(binary.path()+'/'+stem.left(dash)+".exe");
+    }
     const bool hasGuiShortcut=std::any_of(desktopEntries.cbegin(),desktopEntries.cend(),[](int priority){return priority>1;});
     const auto targets=hasGuiShortcut?QSet<QString>{}:changedShortcutTargets(prefix,plan,files,previous);
     for (auto file = files.cbegin(); file != files.cend(); ++file) {
         const auto relative = file.key().toLower();
         const auto base = QFileInfo(relative).fileName();
         if (relative.startsWith("drive_c/windows/") || installerCachePath(relative)
-                || !base.endsWith(".exe") || base.startsWith(QStringLiteral("卸载")) || base.startsWith(QStringLiteral("解除安裝"))
+                || !base.endsWith(".exe") || bundledHelperEntry(base,target) || base.startsWith(QStringLiteral("卸载")) || base.startsWith(QStringLiteral("解除安裝"))
                 || base.startsWith("wine") || base == "explorer.exe" || base=="helper.exe"
                 || base=="releaselicense.exe" || base=="aipackagechainer.exe"
                 || (sevenZip && base != "7zfm.exe")
@@ -716,7 +728,7 @@ QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const 
             productStem.chop(8);
         const auto folder=QFileInfo(QFileInfo(relative).path()).fileName().remove(separator);
         const int priority=qMax(targets.contains(relative)?20:0,desktopEntries.value(qMakePair(base,file.value().section(':',0,0).toLongLong())));
-        const int score = 32*priority + (stem == target ? 8 : stem.contains(target) ? 5 : 0)
+        const int score = 32*priority + (suiteCommands.contains(relative)?3:0) + (stem == target ? 8 : stem.contains(target) ? 5 : 0)
             + (productStem.size()>=4 && normalizedTarget.contains(productStem)?4:0)
             + (productStem.size()>=4 && folder==productStem?2:0)
             + (folder.size()>=4 && normalizedTarget.contains(folder)?3:0)
@@ -930,7 +942,7 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
             readiness=inspectReadiness(entry,arch,env);
             observation.observe(readiness,wait.elapsed());
             observed=(title!=DetectLogin || readiness["mode"]=="login") && observation.stable(readiness,wait.elapsed());
-            if (readiness["reason"]=="application_error_window" || readiness["reason"]=="webview2_runtime_missing")
+            if (readiness["reason"]=="application_error_window" || readiness["reason"]=="managed_entry_framework_required" || readiness["reason"]=="webview2_runtime_missing")
                 break;
         } else {
             observed=visibleApplicationWindow(entry,title,env,false,&titles);
@@ -1100,7 +1112,9 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
         observation.observe(evidence,wait.elapsed());
         const auto output=startupLogSample(log);
         auto failure=launchFailure(output,entry,prefix);
-        if (!failure.isEmpty() || evidence["reason"]=="application_error_window" || evidence["reason"]=="webview2_runtime_missing") {
+        if (!failure.isEmpty() || evidence["reason"]=="application_error_window" || evidence["reason"]=="managed_entry_framework_required" || evidence["reason"]=="webview2_runtime_missing") {
+            if (failure.isEmpty() && evidence.contains("installer_log_evidence"))
+                failure.insert("installer_log_evidence",evidence["installer_log_evidence"]);
             if (failure.isEmpty())
                 failure.insert("reason",evidence["reason"]);
             appendLog(paths,"launch.log",output);
@@ -1130,6 +1144,10 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
         if (background["reason"]=="service_not_running")
             throw Error(QStringLiteral("服务 %1 已注册，但未持续运行。").arg(value(background,"service")),1,background);
     }
+    if (evidence["reason"]=="product_activation_required")
+        throw Error(QStringLiteral("正式启动停在产品注册或激活页。"),1,{{"reason",evidence["reason"]}});
+    if (evidence["reason"]=="introductory_window_only")
+        throw Error(QStringLiteral("正式启动只看到欢迎、声明或等待页面。"),1,{{"reason",evidence["reason"]}});
     if (evidence["reason"]=="blank_window")
         throw Error(QStringLiteral("正式启动后应用持续白屏，安装未通过验收。"),1,{{"reason","blank_window"}});
     if (!expectedTitle.isEmpty())
@@ -1506,7 +1524,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         const auto logPath=installerLog.fileName();
         const auto installerLogData=readInstallerLog(logPath,installer);
         installerLog.remove();
-        auto installerEvidence=installerLogEvidence(installerLogData,diagnostics);
+        auto installerEvidence=installerLogEvidence(installerLogData,diagnostics,execution.timedOut);
         if (!installCompleted && !execution.timedOut)
             addWebViewInstallerEvidence(installerEvidence,file,installer,prefix,execution.exitCode);
         if (installer=="msi" && !installCompleted && !execution.timedOut)
@@ -1897,7 +1915,12 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         QJsonArray reasons;
         for (const auto &item : options.offlineRetry) {
             const auto failure=item.toObject();
-            const auto proposed=offlineStartupRepairs(failure,arch);
+            auto proposed=offlineStartupRepairs(failure,arch);
+            const auto log=failure["installer_log_evidence"].toObject();
+            if (proposed.isEmpty() && failure["reason"]=="installer_framework_missing"
+                    && log["framework_installer_missing"]==true && !classicFrameworkVersion(log).startsWith("4.8")
+                    && !cachedWineMono(wine).isEmpty())
+                proposed.append("wine-mono");
             const bool windows=failure["reason"]=="installer_msi_windows_required"
                 && failure["installer_log_evidence"].toObject()["msi_required_windows"]=="win10";
             if (proposed.isEmpty() && !windows)
@@ -2023,14 +2046,15 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                     continue;
                 }
                 const auto framework=classicFrameworkVersion(evidence);
-                if (framework.isEmpty() && evidence["custom_action_clr_missing"]!=true)
+                if (framework.isEmpty() && evidence["custom_action_clr_missing"]!=true && evidence["framework_installer_missing"]!=true)
                     break;
-                const bool native=supportsDotnet48Repair(framework) && cachedDotnet48();
-                const QString repair=native?QStringLiteral("dotnet48"):QStringLiteral("wine-mono");
-                if (attemptedFrameworks.contains(repair) || (!native
+                const auto native=offlineStartupRepairs({{"reason","installer_framework_missing"},{"installer_log_evidence",evidence}},arch);
+                const QString repair=native.isEmpty()?QStringLiteral("wine-mono"):native.first();
+                if (attemptedFrameworks.contains(repair) || (native.isEmpty()
                         && (framework.startsWith("4.8") || cachedWineMono(wine).isEmpty())))
                     break;
-                verbs.removeAll(repair=="dotnet48"?QStringLiteral("wine-mono"):QStringLiteral("dotnet48"));
+                for (const auto &previous : {QStringLiteral("dotnet40"),QStringLiteral("dotnet48"),QStringLiteral("wine-mono")})
+                    verbs.removeAll(previous);
                 verbs.append(repair);
                 attemptedFrameworks.insert(repair);
                 notes.append(QStringLiteral("试装记录了 .NET Framework %1 前置条件，已加入离线运行库 %2 重新试装。")
@@ -2132,7 +2156,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             const QString temp=prefix+"/drive_c/windows/temp";
             std::unique_ptr<QTemporaryDir> diagnostic;
             QString logPath;
-            if (!options.autoWizard && (installer=="msi" || installer=="wix" || installer=="inno")
+            if ((installer=="msi" || (!options.autoWizard && (installer=="wix" || installer=="inno")))
                     && containedPath(QFileInfo(temp).canonicalFilePath(),prefix)) {
                 diagnostic=std::make_unique<QTemporaryDir>(temp+"/exeharbor-logs-XXXXXX");
                 if (diagnostic->isValid())
@@ -2152,7 +2176,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                     failInstaller(execution.process,execution.nativeExit);
                 } catch (const Error &error) {
                     const auto output=execution.process.output+'\n'+execution.process.error;
-                    auto log=installerLogEvidence(readInstallerLog(logPath,installer),output);
+                    auto log=installerLogEvidence(readInstallerLog(logPath,installer),output,execution.process.timedOut);
                     if (!execution.process.timedOut)
                         addWebViewInstallerEvidence(log,path,installer,prefix,execution.process.exitCode);
                     if (installer=="msi" && !execution.process.timedOut)
@@ -2353,7 +2377,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
 
 QJsonObject Lifecycle::installedProof(const QString &appid,bool requireLogin)
 {
-    const auto record=db.one("SELECT a.entry,a.exe_sha256,c.path,c.wine_version FROM apps a JOIN containers c "
+    const auto record=db.one("SELECT a.entry,a.name,a.exe_sha256,c.path,c.wine_version FROM apps a JOIN containers c "
                              "ON c.id=a.container_id WHERE a.appid=?",{appid});
     if (wine.isEmpty() || record["wine_version"]!=wine)
         return {};
@@ -2365,6 +2389,7 @@ QJsonObject Lifecycle::installedProof(const QString &appid,bool requireLogin)
     const auto detail=parseJson(value(previous,"detail_json").toUtf8()).toObject();
     const auto proof=detail["readiness"].toObject();
     if ((proof["mode"]=="main" || proof["mode"]=="login") && !stableWindowProof(proof)) return {};
+    if (!blockingWindowReason(proof["window"].toObject(),value(record,"entry")).isEmpty()) return {};
     if (proof["mode"]=="login" && !loginProof(proof)) return {};
     if (proof["mode"]=="main" && (informationWindow(proof["window"].toObject()) || installerWindow(proof["window"].toObject())))
         return {};
@@ -2372,7 +2397,7 @@ QJsonObject Lifecycle::installedProof(const QString &appid,bool requireLogin)
             || (proof["mode"]!="login" && (requireLogin || (proof["mode"]!="main" && !consoleProof(proof) && !backgroundProof(proof)))))
         return {};
     const auto path=value(record,"entry");
-    if (!QFileInfo(path).isFile() || installerCachePath(QDir(value(record,"path")).relativeFilePath(path)))
+    if (!QFileInfo(path).isFile() || bundledHelperEntry(path,value(record,"name")) || installerCachePath(QDir(value(record,"path")).relativeFilePath(path)))
         return {};
     const auto hash=sha256(path);
     if (detail.contains("entry_sha256"))
@@ -2392,7 +2417,7 @@ QJsonObject Lifecycle::verifyLaunch(const QString &appid,bool requireLogin)
     const FileLock lock(applicationLockPath(paths,value(container,"appid")),false);
     const auto prefix=validatedPrefix(paths,container);
     const auto entry=drivePath(prefix,value(app,"entry"));
-    if (!QFileInfo(entry).isFile() || installerCachePath(QDir(prefix).relativeFilePath(entry)))
+    if (!QFileInfo(entry).isFile() || bundledHelperEntry(entry,value(app,"name")) || installerCachePath(QDir(prefix).relativeFilePath(entry)))
         throw Error(QStringLiteral("程序入口已丢失或无效。"));
     const auto previous=db.one("SELECT detail_json FROM audit WHERE action='app.window' AND target=? ORDER BY id DESC LIMIT 1",
                               {appid});

@@ -914,10 +914,12 @@ int runSetup(int argc,wchar_t **argv,bool msi,bool licenseConsent=false)
     return installerExitCode(process.hProcess,msi);
 }
 
-int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent)
+int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent,const std::wstring &log)
 {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     if (file.empty() || file.find_first_of(L"\"\r\n")!=file.npos)
+        return 2;
+    if (log.find_first_of(L"\"\r\n")!=log.npos)
         return 2;
     const auto program=msi?msiExecutable():file;
     if (program.empty())
@@ -925,6 +927,8 @@ int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent)
     std::wstring arguments=L'"'+program+L'"';
     if (msi)
         arguments+=L" /i \""+file+L"\" /norestart";
+    if (msi && !log.empty())
+        arguments+=L" /L*V! \""+log+L"\"";
     const auto separator=file.find_last_of(L"\\/");
     const auto folder=separator==file.npos?std::wstring{}:file.substr(0,separator+1);
     STARTUPINFOW startup{};
@@ -1416,10 +1420,10 @@ int wmain(int argc,wchar_t **argv)
         return msiSummary(argv[2]);
     if (argc==3 && std::wcscmp(argv[1],L"--msi-launch-conditions")==0)
         return msiLaunchConditions(argv[2]);
-    if ((argc==3 || argc==4) && (std::wcscmp(argv[1],L"--drive-wizard")==0 || std::wcscmp(argv[1],L"--drive-wizard-with-license")==0)) {
-        if (argc==4 && std::wcscmp(argv[3],L"--msi")!=0)
+    if (argc>=3 && argc<=5 && (std::wcscmp(argv[1],L"--drive-wizard")==0 || std::wcscmp(argv[1],L"--drive-wizard-with-license")==0)) {
+        if (argc>=4 && std::wcscmp(argv[3],L"--msi")!=0)
             return 2;
-        return driveInstaller(argv[2],argc==4,std::wcscmp(argv[1],L"--drive-wizard-with-license")==0);
+        return driveInstaller(argv[2],argc>=4,std::wcscmp(argv[1],L"--drive-wizard-with-license")==0,argc==5?argv[4]:L"");
     }
     if (argc==3 && (!std::wcscmp(argv[2],L"--background") || !std::wcscmp(argv[2],L"--launch-background"))) {
         const bool run=activeBackgroundEntry(argv[1]);

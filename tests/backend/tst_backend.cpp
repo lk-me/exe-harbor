@@ -67,6 +67,29 @@ class BackendTest : public QObject
     Q_OBJECT
 
 private slots:
+    void blockingProductWindows()
+    {
+        for (const auto &caption : {"Error running pdflatex","cx_Freeze: Python error in main script"})
+            QCOMPARE(blockingWindowReason({{"title",caption}}),QStringLiteral("application_error_window"));
+        for (const auto &caption : {"Register Office Tab Enterprise","Activate License"})
+            QCOMPARE(blockingWindowReason({{"title",caption}},"OfficeTabCenter.exe"),QStringLiteral("product_activation_required"));
+        QVERIFY(blockingWindowReason({{"title","Register Editor"}},"register-editor.exe").isEmpty());
+        for (const auto &caption : {"Disclaimer - App","Welcome","Please wait while the application opens"})
+            QCOMPARE(blockingWindowReason({{"title",caption},{"editable",0}}),QStringLiteral("introductory_window_only"));
+        QVERIFY(blockingWindowReason({{"title","Markdown Viewer - Welcome"}}).isEmpty());
+        QVERIFY(blockingWindowReason({{"title","Error Lookup"}}).isEmpty());
+    }
+
+    void rejectBundledHelpers()
+    {
+        QVERIFY(bundledHelperEntry("C:/Program Files/Docman/7za.exe","Docman Migration Agent"));
+        QVERIFY(bundledHelperEntry("WSRegWizard.exe","Gadwin WebSnapshot"));
+        QVERIFY(bundledHelperEntry("KmdUtil.exe","Sandboxie Classic"));
+        QVERIFY(!bundledHelperEntry("7za.exe","7-Zip"));
+        QVERIFY(!bundledHelperEntry("KmdUtil.exe","KmdUtil"));
+        QVERIFY(!bundledHelperEntry("PCTI.DM10.Migration.Console.exe","Docman Migration Agent"));
+    }
+
     void stableWindowEvidence()
     {
         QJsonObject proof{{"mode","main"}};
@@ -417,6 +440,12 @@ private slots:
             "Error 1722. Private installer text\nMainEngineThread is returning 1603")));
         QCOMPARE(msi, (QJsonObject{{"error_codes",QJsonArray{"1722"}},
                                     {"msi_result",1603},{"msi_action_failed",true}}));
+        const QByteArray timeoutLog="Action ended 01:20:15: InstallFiles. Return value 1.\r\n"
+            "Action start 01:20:16: RegisterProduct.\r\n";
+        const auto timeout=installerLogEvidence(timeoutLog,{},true);
+        QCOMPARE(timeout["msi_last_action"],QJsonValue("RegisterProduct"));
+        QCOMPARE(timeout["msi_last_action_completed"],QJsonValue(false));
+        QVERIFY(!installerLogEvidence(timeoutLog).contains("msi_last_action"));
         const auto inno=installerLogEvidence("2026-12-01 00:12:23.924   PrepareToInstall failed: "
             "Failed to launch .NET Framework Installer with error \"File not found\". More installer details");
         QCOMPARE(inno,(QJsonObject{{"framework_installer_missing",true}}));

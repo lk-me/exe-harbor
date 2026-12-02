@@ -20,7 +20,7 @@ namespace ExeHarbor {
 namespace {
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 19;
+constexpr int RulesVersion = 20;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -96,14 +96,18 @@ QString requestedTitle(const QJsonValue &title)
 class Cancelled {};
 struct InteractiveRequired { QJsonObject context; };
 
-QString trialFailure(const QJsonObject &report)
+QString trialFailure(const QJsonObject &report,const QString &product)
 {
     if (!report["risk_flags"].toArray().isEmpty())
         return QStringLiteral("risk_review");
     if ((report["mode"]=="main" || report["mode"]=="login") && !stableWindowProof(report))
         return QStringLiteral("window_stability_unverified");
+    const auto blocked=blockingWindowReason(report["window"].toObject(),value(report,"verified_entry"));
+    if (!blocked.isEmpty()) return blocked;
     if (report["mode"]=="login" && !loginProof(report))
         return QStringLiteral("login_controls_unverified");
+    if (bundledHelperEntry(value(report,"verified_entry"),product))
+        return QStringLiteral("bundled_helper_entry");
     if (installerCachePath(value(report,"verified_entry")))
         return QStringLiteral("installer_cache_entry");
     const auto reason=value(report,"reason");
@@ -125,12 +129,14 @@ QString trialFailureMessage(const QString &reason)
 {
     return QHash<QString,QString>{
         {"no_program_entry",QStringLiteral("安装器退出成功，但没有找到可启动的程序。请核对安装包是否包含完整应用。")},
+        {"bundled_helper_entry",QStringLiteral("已启动随包工具，仍需验收目标程序本身。")},
         {"installer_cache_entry",QStringLiteral("记录中的入口指向安装器缓存，需重新验收实际应用。")},
         {"window_title_mismatch",QStringLiteral("找到了程序窗口，但标题与目标不一致。请核对实际的登录窗口标题。")},
         {"webview2_runtime_missing",QStringLiteral("应用错误对话框明确报告找不到 WebView2 Runtime。")},
         {"webview2_runtime_candidate",QStringLiteral("Tauri 安装器中止且未检测到 WebView2，可在新前缀中使用已校验的离线运行库复验。")},
         {"missing_runtime",QStringLiteral("Wine 报告缺少 DLL。请按诊断中列出的名称核对或补充受支持的运行库。")},
         {"coreclr_gc_os_initialization_failed",QStringLiteral("CoreCLR 垃圾回收器无法初始化操作系统接口。请核对容器的 CPU 和 NUMA 拓扑。")},
+        {"managed_entry_framework_required",QStringLiteral("安装入口声明的 .NET Framework 版本高于该前缀已注册的版本。")},
         {"dotnet_host_missing",QStringLiteral("程序报告缺少新版 .NET 运行库。")},
         {"wine_unimplemented_api",QStringLiteral("当前 Wine 运行时缺少程序调用的 Windows 接口。")},
         {"local_packages_directory_missing",QStringLiteral("应用枚举当前用户的 LocalAppData 下的 Packages 目录时失败。可在 Win10 前缀中补齐标准空目录后复验。")},
@@ -144,6 +150,8 @@ QString trialFailureMessage(const QString &reason)
         {"login_controls_unverified",QStringLiteral("检测到登录提示，但未验证账号密码或服务器地址输入框。")},
         {"login_required_main_window",QStringLiteral("程序已显示主窗口，但此任务要求验证登录输入框。如果应用无需登录，请取消勾选「必须验证登录输入框」后重试。")},
         {"blank_window",QStringLiteral("程序窗口持续白屏，未通过启动验收。")},
+        {"product_activation_required",QStringLiteral("应用停在产品注册或许可激活页。")},
+        {"introductory_window_only",QStringLiteral("仅观察到欢迎、声明或等待页面。")},
         {"information_window_only",QStringLiteral("只观察到通用提示对话框，未验证程序主窗口。")},
         {"application_exited",QStringLiteral("程序在显示目标窗口前退出。请查看诊断记录中的启动退出码。")},
         {"launch_unavailable",QStringLiteral("试装程序入口无法启动。")},
@@ -480,7 +488,7 @@ private:
             if (row.isEmpty())
                 return QJsonObject{};
             const auto proof=parseJson(value(row,"result_json").toUtf8()).toObject();
-            return (window!=DetectLogin || proof["mode"]=="login") && trialFailure(proof).isEmpty() && (proof["formal_launch_verified"]==true
+            return (window!=DetectLogin || proof["mode"]=="login") && trialFailure(proof,value(plan,"name")).isEmpty() && (proof["formal_launch_verified"]==true
                     || (window==DetectWindow && componentProof(proof) && proof["formal_component_verified"]==true))
                 ?proof:QJsonObject{};
         };
@@ -526,7 +534,7 @@ private:
                         || (arch!=plan["arch"] && !(canTryX64 && arch=="x64"))
                         || (windows!=plan["win_version"] && !(plan["win_version"]=="win7" && windows=="win10"))
                         || (proof["formal_launch_verified"]!=true && !(window==DetectWindow && componentProof(proof) && proof["formal_component_verified"]==true))
-                        || !trialFailure(proof).isEmpty())
+                        || !trialFailure(proof,value(plan,"name")).isEmpty())
                     continue;
                 auto alternative=plan;
                 alternative["arch"]=arch;
@@ -588,7 +596,7 @@ private:
             if (!appliedAppDb.isEmpty())
                 evidence["appdb_repair"]=appliedAppDb;
             publish("evidence","trial",{{"reused",false},{"attempt",attempt},{"arch",plan["arch"]},{"report",evidence}});
-            auto reason=trialFailure(evidence);
+            auto reason=trialFailure(evidence,value(plan,"name"));
             if (reason.isEmpty() && window==DetectLogin && evidence["mode"]!="login")
                 reason=QStringLiteral("login_controls_unverified");
             if (reason.isEmpty()) {

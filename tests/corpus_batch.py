@@ -71,7 +71,7 @@ def repair_dependencies(args, row, login, scratch, result, repair, detail):
             record = json.loads(audit["detail"])
             candidate = record.get("startup_evidence", {}) if audit["action"]=="app.install" else record
             if audit["action"] in ("app.install","app.launch_verify") and candidate.get("reason") in (
-                    "local_packages_directory_missing","webview2_runtime_candidate","webview2_runtime_missing","missing_runtime","missing_font_family","dotnet_host_missing","installer_framework_missing",
+                    "local_packages_directory_missing","webview2_runtime_candidate","webview2_runtime_missing","missing_runtime","missing_font_family","dotnet_host_missing","managed_entry_framework_required","installer_framework_missing",
                     "installer_msi_framework_required","installer_msi_windows_required","installer_msi_dependency_required"):
                 failure = {k:candidate[k] for k in ("reason","missing_dlls","font_runtime_hints","dotnet_host",
                                                      "installer_log_evidence") if k in candidate}
@@ -172,9 +172,9 @@ def classify(result, stage, reason, detail):
         cause = evidence.get("reason")
         if cause=="wine_unimplemented_api" and evidence.get("wine_missing_api"):
             return "wine_unimplemented_api"
-        if cause in ("local_packages_directory_missing","webview2_runtime_candidate","startup_access_violation","windows_developer_mode_required"):
+        if cause in ("local_packages_directory_missing","webview2_runtime_candidate","startup_access_violation","windows_developer_mode_required","introductory_window_only","product_activation_required"):
             return cause
-        if cause in ("webview2_runtime_missing","missing_runtime","dotnet_host_missing","missing_font_family","installer_framework_missing",
+        if cause in ("webview2_runtime_missing","missing_runtime","dotnet_host_missing","missing_font_family","managed_entry_framework_required","installer_framework_missing",
                      "installer_msi_framework_required","installer_msi_dependency_required"):
             return "container_dependency"
         if cause=="installer_msi_windows_required":
@@ -219,7 +219,7 @@ def classify(result, stage, reason, detail):
 def attribution(category):
     if category=="wine_unimplemented_api":
         return "wine"
-    if category in ("installer_license_required","application_license_expired"):
+    if category in ("installer_license_required","application_license_expired","product_activation_required"):
         return "licensing"
     if category=="installer_package_metadata":
         return "vendor_package"

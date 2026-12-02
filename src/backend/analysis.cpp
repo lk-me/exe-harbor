@@ -539,10 +539,10 @@ QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch
             repairs.append("vcrun2022");
         return repairs;
     }
-    if (reason=="installer_framework_missing" || reason=="installer_msi_framework_required") {
+    if (reason=="installer_framework_missing" || reason=="installer_msi_framework_required" || reason=="managed_entry_framework_required") {
         const auto log=failure["installer_log_evidence"].toObject();
         const auto required=classicFrameworkVersion(log);
-        if (required=="4.0" && log["msi_failed_action"]=="VSDCA_VsdLaunchConditions" && cachedDotnet40())
+        if (required=="4.0" && cachedDotnet40())
             return {"dotnet40"};
         // The pinned Winetricks dotnet48 recipe also installs the full .NET 4.0 redistributable.
         const bool client40=required=="4.0" && value(log,"framework_payload").startsWith("NetFx40",Qt::CaseInsensitive);
