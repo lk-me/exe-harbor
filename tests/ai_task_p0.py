@@ -324,7 +324,7 @@ esac
         cancelled_export = work / "cancelled AI task.json"
         subprocess.run([cli, "--home", home, "export-task", first_id, cancelled_export], check=True, timeout=10)
         transcript = json.loads(cancelled_export.read_text())
-        assert transcript["rules_version"] == 16 and transcript["task_id"] == first_id
+        assert transcript["rules_version"] == 17 and transcript["task_id"] == first_id
         assert transcript["messages"][0]["role"] == "system"
         assert transcript["events"][-1]["payload"]["status"] == "cancelled"
         assert approval["plan_token"] not in cancelled_export.read_text()
@@ -396,7 +396,7 @@ esac
             subprocess.run(["xdotool", "key", "Return"], check=True)
             wait_window("^AI 对话已导出$", process)
             exported = json.loads(destination.read_text())
-            assert exported["task_id"] != first_id and exported["rules_version"] == 16
+            assert exported["task_id"] != first_id and exported["rules_version"] == 17
             assert exported["messages"][0]["content"] == transcript["messages"][0]["content"]
             assert exported["events"][-1]["payload"]["window_verified"] is True
 

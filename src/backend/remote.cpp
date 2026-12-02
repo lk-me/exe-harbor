@@ -30,7 +30,8 @@ constexpr qint64 ArtifactLimit = 64*1024*1024;
 constexpr qint64 JsonLimit = 24*1024;
 constexpr int TrialRuntimeSeconds = 50;
 constexpr int TrialRuntimeRecoverySeconds = 110;
-constexpr int TrialFrameworkRecoverySeconds = 360;
+// The verified offline recipe installs both .NET 4.0 and 4.8 before the application MSI.
+constexpr int TrialFrameworkRecoverySeconds = 720;
 constexpr auto TrialCapability = "trial:approved-installers";
 const QStringList BaseCapabilities{"analyze:features","artifacts:download","fingerprints:install"};
 const QRegularExpression Token(QStringLiteral("\\A[A-Za-z0-9._~+/-]{1,512}={0,2}\\z"));
@@ -80,8 +81,8 @@ QJsonObject spec(const QJsonObject &request,bool allowPortable=false)
     environmentHash(request["environment"].toObject());
     if (allowPortable && (request["installer"]=="none" || request["installer"]=="pyinstaller") && request["args"]==QJsonArray{})
         return request;
-    const auto arguments = silentArguments(value(request,"installer"));
-    if (arguments.isEmpty() || request["args"] != jsonArray(arguments.split(' ',Qt::SkipEmptyParts)))
+    const auto arguments = silentArguments(value(request,"installer"),value(request,"sha256"));
+    if (arguments.isEmpty() || request["args"] != jsonArray(installerArguments({{"installer",request["installer"]},{"sha256",request["sha256"]},{"silent_args",arguments}})))
         throw Error("unsupported_silent_profile",400);
     return request;
 }

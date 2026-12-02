@@ -26,7 +26,7 @@ QString runtimeCacheSubdirectory(const QString &verb);
 QStringList runtimeVerbs(const QJsonObject &plan);
 void addRuntimeRepairs(QJsonObject &plan, const QStringList &verbs);
 QStringList installerArguments(const QJsonObject &plan);
-QString silentArguments(const QString &installer);
+QString silentArguments(const QString &installer, const QString &sha256 = {});
 void addHint(QJsonObject &plan, const QString &name, const QString &reason, const QString &kind = "runtime");
 QJsonObject inspectDependency(const QString &path, qint64 maximum = -1);
 QJsonObject setupAnalysis(const Paths &paths, const QString &ghidra, const QString &archive);

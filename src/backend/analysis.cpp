@@ -36,6 +36,7 @@ const RuntimeRule Rules[] = {
     {{"msvcr100.dll","msvcp100.dll"}, "vcrun2010", "Visual C++ 2010"},
     {{"msvcr90.dll","msvcp90.dll"}, "vcrun2008", "Visual C++ 2008"},
     {{"msvcr80.dll","msvcp80.dll"}, "vcrun2005", "Visual C++ 2005"},
+    {{"mfc42.dll","mfc42u.dll"}, "vcrun6sp6", "Visual C++ 6 SP6 (MFC)"},
     {{"msvbvm60.dll"}, "vb6run", "VB6"},
     {{"d3dx9_24.dll","d3dx9_43.dll","d3dx9_31.dll"}, "d3dx9", "DirectX 9"},
     {{"d3dcompiler_43.dll"}, "d3dcompiler_43", "DirectX Shader Compiler"},
@@ -429,8 +430,12 @@ void enrich(const Paths &paths, const QString &path, Analysis &result, bool useM
 
 }
 
-QString silentArguments(const QString &installer)
+QString silentArguments(const QString &installer, const QString &sha256)
 {
+    if (installer=="manifest-exe") {
+        static const auto profiles=parseJson(readFile(":/exeharbor/installer-profiles.json")).toObject();
+        return value(profiles.value(sha256).toObject(),"silent");
+    }
     return QHash<QString,QString>{{"nsis","/S"},{"7zip","/S"},{"inno","/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-"},
         {"installshield","/s /v\"/qn\""},{"msi","/qn /norestart"},{"wix","/quiet"},{"squirrel","--silent"}}
         .value(installer);
@@ -438,6 +443,8 @@ QString silentArguments(const QString &installer)
 
 QStringList installerArguments(const QJsonObject &plan)
 {
+    if (plan["installer"]=="manifest-exe")
+        return QProcess::splitCommand(silentArguments("manifest-exe",value(plan,"sha256")));
     return value(plan, "silent_args").split(' ', Qt::SkipEmptyParts);
 }
 
@@ -661,7 +668,8 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         }
         if (installer=="7z-sfx" && embeddedSfxWrapper(image,sectionEnd)) {
             installer="sfx-wrapper";
-            notes.append(QStringLiteral("7z 载荷位于 PE 节内。需要确认外层安装器的参数或进入交互向导。"));
+            if (silentArguments("manifest-exe",hash).isEmpty())
+                notes.append(QStringLiteral("7z 载荷位于 PE 节内。需要确认外层安装器的参数或进入交互向导。"));
         }
         const auto locate = [&](quint64 rva) -> quint64 {
             for (const auto &section : sections)
@@ -781,6 +789,11 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         structure.insert("archive", archive);
         evidence.append("magic:" + archive);
     }
+    const auto detectedInstaller=installer;
+    if (pe && !silentArguments("manifest-exe",hash).isEmpty()) {
+        installer="manifest-exe";
+        evidence.append("winget:sha256");
+    }
     if (installer != "none")
         evidence.append("installer:" + installer);
     evidence.append("framework:" + runtime);
@@ -791,10 +804,12 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
     });
     QJsonObject plan{{"schema_version",1},{"appid",slug+'-'+hash.left(8)},{"name",name},{"sha256",hash},
         {"size",double(image.size())},{"source_exe",path},{"win_version",windowsVersion(arch)},{"arch",arch},
-        {"kind",kind},{"installer",installer},{"framework",runtime},{"silent_args",silentArguments(installer)},
+        {"kind",kind},{"installer",installer},{"framework",runtime},{"silent_args",silentArguments(installer,hash)},
         {"dependencies",deps},{"imports",jsonArray(libraries)},{"notes",notes},{"evidence",evidence},
         {"confidence",pe ? (libraries.isEmpty() ? .6 : .85) : .4},
         {"backend","rules"},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
+    if (installer=="manifest-exe")
+        plan["detected_installer"]=detectedInstaller;
     if (importsComplete)
         plan["delay_imports"] = jsonArray(delayedLibraries);
     binary.insert("key_hash", digest(structure));

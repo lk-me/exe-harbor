@@ -264,6 +264,38 @@ private slots:
         QVERIFY(resumed["completed_at"].toDouble()>0);
     }
 
+    void exactInstallerProfilesAndLicenseActions()
+    {
+        const QString hash="5ebe8ffa3e2a78b521ec3502e8f07df344c48fb04f00ce492e9319aef16c84f6";
+        QCOMPARE(silentArguments("manifest-exe",hash),QStringLiteral("/S"));
+        QVERIFY(silentArguments("manifest-exe",QString(64,'0')).isEmpty());
+        QCOMPARE(installerArguments({{"installer","manifest-exe"},{"sha256","d750b1a8df45e61cbdad96a6b346781c90dc3dbaa24ec2df521f66648ced5e91"}}),
+                 QStringList({"-s1","-sp/s /v/quiet /w"}));
+        QJsonObject signaturePlan{{"imports",QJsonArray{"kernel32.dll"}},{"delay_imports",QJsonArray{}},{"installer","nsis"}};
+        const auto nsisSignature=requirementSignature(signaturePlan);
+        QVERIFY(!nsisSignature.isEmpty());
+        signaturePlan["installer"]="manifest-exe";
+        QVERIFY(requirementSignature(signaturePlan).isEmpty());
+        signaturePlan["detected_installer"]="nsis";
+        QCOMPARE(requirementSignature(signaturePlan),nsisSignature);
+        QCOMPARE(installerArguments({{"installer","manifest-exe"},{"sha256",hash},{"silent_args","/invalid"}}),QStringList{"/S"});
+        const auto observed=installerLogEvidence("Property(S): DOTNETVERSION48FULL = #528049\r\n");
+        const QJsonArray required{"DOTNETVERSION48FULL>=\"#528040\"" };
+        QVERIFY(requiredMsiFramework(required,observed["msi_framework_releases"].toObject()).isEmpty());
+        QCOMPARE(requiredMsiFramework(required),QStringLiteral("4.8"));
+        QCOMPARE(runtimeHints({"mfc42u.dll"}),QStringList{"vcrun6sp6"});
+        const QByteArray missingRoot="01c0:err:mscoree:CLRRuntimeInfo_GetRuntimeDirectory error reading registry key for installroot";
+        QVERIFY(!installerLogEvidence({},missingRoot).contains("custom_action_clr_missing"));
+        QVERIFY(installerLogEvidence({},missingRoot+"\n01b4:err:msi:ITERATE_Actions Execution halted, action L\"FindBoxEditsPerUser\" returned 1603")["custom_action_clr_missing"].toBool());
+        const auto custom=installerLogEvidence("SFXCA: Failed to load mscoree.dll (Error code 126). This custom action requires the .NET Framework to be installed.");
+        QVERIFY(custom["custom_action_clr_missing"].toBool());
+        QCOMPARE(installerExecutionFailure(false,67,custom,{})["reason"],QJsonValue("installer_framework_missing"));
+        QJsonObject log{{"msi_failed_action","SNAC_IAcceptSQLNCLILicenseTerms"},{"msi_action_result",1603}};
+        QCOMPARE(installerExecutionFailure(false,67,log,{})["reason"],QJsonValue("installer_license_required"));
+        log["msi_failed_action"]="StartServices";
+        QCOMPARE(installerExecutionFailure(false,67,log,{})["reason"],QJsonValue("installer_failed"));
+    }
+
     void startupVerificationDetectsErrorsAndRealUninstallRecords()
     {
         QCOMPARE(launchFailure("Developer mode is not enabled. Enable it through Settings.\r\nFailed to initialize: 0x80004005")["reason"],
@@ -301,15 +333,18 @@ private slots:
 
     void msiExitRetainsFullWindowsStatus()
     {
-        QCOMPARE(nativeMsiProcessExit({194,"exeharbor msiexec exit=3010\r\n",{},false}),3010);
-        QCOMPARE(nativeMsiProcessExit({105,"exeharbor msiexec exit=1641\n",{},false}),1641);
-        QCOMPARE(nativeMsiProcessExit({67,"exeharbor msiexec exit=1603\n",{},false}),1603);
-        QCOMPARE(nativeMsiProcessExit({67,"exeharbor msiexec exit=2147944003\n",{},false}),2147944003LL);
-        QCOMPARE(nativeMsiProcessExit({67,"exeharbor msiexec exit=4294967363\n",{},false}),-1);
-        QCOMPARE(nativeMsiProcessExit({194,"",{},false}),-1);
-        QCOMPARE(nativeMsiProcessExit({67,"exeharbor msiexec exit=3010\n",{},false}),-1);
-        QCOMPARE(nativeMsiProcessExit({194,"exeharbor msiexec exit=3010\n",{},true}),-1);
-        QCOMPARE(nativeMsiProcessExit({194,"exeharbor msiexec exit=3010\ninvalid\n",{},false}),-1);
+        QCOMPARE(nativeInstallerExit({194,"exeharbor msiexec exit=3010\r\n",{},false}),3010);
+        QCOMPARE(nativeInstallerExit({105,"exeharbor msiexec exit=1641\n",{},false}),1641);
+        QCOMPARE(nativeInstallerExit({67,"exeharbor msiexec exit=1603\n",{},false}),1603);
+        QCOMPARE(nativeInstallerExit({67,"exeharbor msiexec exit=2147944003\n",{},false}),2147944003LL);
+        QCOMPARE(nativeInstallerExit({67,"exeharbor msiexec exit=4294967363\n",{},false}),-1);
+        QCOMPARE(nativeInstallerExit({194,"exeharbor installer exit=3010\n",{},false}),3010);
+        QCOMPARE(nativeInstallerExit({194,"exeharbor installer exit=194\n",{},false}),194);
+        QCOMPARE(nativeInstallerExit({0,"exeharbor installer exit=256\n",{},false}),256);
+        QCOMPARE(nativeInstallerExit({194,"",{},false}),-1);
+        QCOMPARE(nativeInstallerExit({67,"exeharbor msiexec exit=3010\n",{},false}),-1);
+        QCOMPARE(nativeInstallerExit({194,"exeharbor msiexec exit=3010\n",{},true}),-1);
+        QCOMPARE(nativeInstallerExit({194,"exeharbor msiexec exit=3010\ninvalid\n",{},false}),-1);
     }
 
     void installerDiagnosticsRetainCodesAndRejectGenericMessages()

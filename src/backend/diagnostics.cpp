@@ -160,7 +160,7 @@ QJsonObject transferablePlan(const QJsonObject &plan)
 
     QJsonObject cleaned;
     for (const auto *name : {"schema_version","appid","name","sha256","size","win_version","arch","kind",
-                            "installer","framework","imports","delay_imports","notes","evidence","confidence",
+                            "installer","detected_installer","framework","imports","delay_imports","notes","evidence","confidence",
                             "backend","model","structure_facts","rea_evidence","rea_exports"})
         if (plan.contains(name))
             cleaned[name]=redactLocalData(plan[name]);
@@ -182,7 +182,7 @@ QJsonObject transferablePlan(const QJsonObject &plan)
     cleaned["dependencies"]=dependencies;
     cleaned["needs_extraction"]=kind=="archive";
     cleaned["needs_manual"]=manual || kind=="archive";
-    cleaned["silent_args"]=silentArguments(installer);
+    cleaned["silent_args"]=silentArguments(installer,hash);
     return cleaned;
 }
 

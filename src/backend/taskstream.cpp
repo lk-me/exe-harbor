@@ -21,7 +21,7 @@ namespace ExeHarbor {
 namespace {
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 16;
+constexpr int RulesVersion = 17;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -144,6 +144,8 @@ QString trialFailureMessage(const QString &reason)
         {"installer_framework_missing",QStringLiteral("安装器未找到所需的 .NET Framework。")},
         {"installer_msi_framework_required",QStringLiteral("MSI 前置条件检查失败，安装包声明需要 .NET Framework。")},
         {"installer_msi_dependency_required",QStringLiteral("MSI 前置条件检查失败，安装包声明需要 Windows PowerShell 或 Visual C++ 运行库。")},
+        {"installer_host_application_required",QStringLiteral("安装器查询 Outlook 的安装路径与 MAPI 配置失败。请先核实宿主应用。")},
+        {"installer_license_required",QStringLiteral("原 MSI 要求确认许可条款，请在交互安装向导中查看并决定。")},
         {"installer_msi_windows_required",QStringLiteral("MSI 声明需要比 Windows 7 更新的系统版本，可在 Windows 10 前缀复验。")},
         {"installer_msi_summary_invalid",QStringLiteral("x64 MSI 声明的最低 Windows Installer 版本低于格式要求 200。")},
         {"prefix_setup",QStringLiteral("无法初始化试装 Wine 前缀。")},
@@ -672,7 +674,7 @@ private:
                 actions.append("retry_timeout");
             // NSIS uses exit code 2 for script aborts, including choices unavailable in silent mode.
             const bool abortedNsis=reason=="installer_failed" && plan["installer"]=="nsis" && evidence["exit_code"]==2;
-            const bool offerWizard=reason=="interactive_installer_window" || abortedNsis
+            const bool offerWizard=reason=="interactive_installer_window" || reason=="installer_license_required" || abortedNsis
                 || (reason=="installer_timeout" && plan["kind"]=="installer" && !canExtend);
             if (offerWizard)
                 actions.append("open_interactive");

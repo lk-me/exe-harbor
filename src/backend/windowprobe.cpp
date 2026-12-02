@@ -1,6 +1,7 @@
 #include <windows.h>
 #include <msiquery.h>
 #include <propidl.h>
+#include <shobjidl.h>
 #include <tlhelp32.h>
 #include <uiautomationclient.h>
 #include <oleauto.h>
@@ -454,24 +455,26 @@ int installerExitCode(HANDLE process,bool msi)
     DWORD result=1;
     const bool known=GetExitCodeProcess(process,&result);
     CloseHandle(process);
-    if (known && msi)
-        std::printf("exeharbor msiexec exit=%lu\n",result);
+    if (known)
+        std::printf("exeharbor %s exit=%lu\n",msi?"msiexec":"installer",result);
     return static_cast<int>(result);
 }
 
-int runMsi(int argc,wchar_t **argv)
+int runSetup(int argc,wchar_t **argv,bool msi)
 {
-    const auto program=msiExecutable();
+    const auto program=msi?msiExecutable():std::wstring(argv[2]);
     if (program.empty())
         return 2;
-    auto arguments=quoteArgument(program)+L" /i";
-    for (int index=2;index<argc;++index)
+    auto arguments=quoteArgument(program);
+    if (msi)
+        arguments+=L" /i";
+    for (int index=msi?2:3;index<argc;++index)
         arguments+=L' '+quoteArgument(argv[index]);
     STARTUPINFOW startup{};
     startup.cb=sizeof(startup);
     PROCESS_INFORMATION process{};
     if (!CreateProcessW(program.c_str(),arguments.data(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&startup,&process)) {
-        std::fprintf(stderr,"msiexec start error=%lu\n",GetLastError());
+        std::fprintf(stderr,"installer start error=%lu\n",GetLastError());
         return 2;
     }
     CloseHandle(process.hThread);
@@ -479,7 +482,7 @@ int runMsi(int argc,wchar_t **argv)
         CloseHandle(process.hProcess);
         return 2;
     }
-    return installerExitCode(process.hProcess,true);
+    return installerExitCode(process.hProcess,msi);
 }
 
 int driveInstaller(const std::wstring &file,bool msi)
@@ -572,6 +575,113 @@ int msiSummary(const wchar_t *file)
     return 0;
 }
 
+int desktopLinks(int argc,wchar_t **argv)
+{
+    if (FAILED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)))
+        return 2;
+    std::printf("{\"targets\":[");
+    bool first=true;
+    for (int i=2;i<argc;++i) {
+        IShellLinkW *link=nullptr;
+        if (FAILED(CoCreateInstance(CLSID_ShellLink,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&link))))
+            continue;
+        IPersistFile *file=nullptr;
+        if (SUCCEEDED(link->QueryInterface(IID_PPV_ARGS(&file)))) {
+            wchar_t target[MAX_PATH]{},arguments[2048]{};
+            if (SUCCEEDED(file->Load(argv[i],STGM_READ))
+                    && link->GetArguments(arguments,std::size(arguments))==S_OK && !arguments[0]
+                    && link->GetPath(target,std::size(target),nullptr,SLGP_RAWPATH)==S_OK && target[0]) {
+                if (!first) std::putchar(',');
+                jsonText(target);
+                first=false;
+            }
+            file->Release();
+        }
+        link->Release();
+    }
+    std::puts("]}");
+    CoUninitialize();
+    return 0;
+}
+
+// Desktop shortcuts may name an installed file or advertise a feature's component.
+void printDesktopFile(MSIHANDLE view,MSIHANDLE params,bool &first)
+{
+    if (!view || MsiViewExecute(view,params)!=ERROR_SUCCESS)
+        return;
+    MSIHANDLE entry=0;
+    if (MsiViewFetch(view,&entry)==ERROR_SUCCESS) {
+        wchar_t names[512]{};
+        DWORD length=std::size(names);
+        const auto size=MsiRecordGetInteger(entry,2);
+        if (size>0 && MsiRecordGetStringW(entry,1,names,&length)==ERROR_SUCCESS) {
+            const auto separator=std::wcschr(names,L'|');
+            const auto name=separator?separator+1:names;
+            const auto suffix=std::wcsrchr(name,L'.');
+            if (suffix && !_wcsicmp(suffix,L".exe")) {
+                std::printf("%s{\"name\":",first?"":",");
+                jsonText(name);
+                std::printf(",\"size\":%d}",size);
+                first=false;
+            }
+        }
+        MsiCloseHandle(entry);
+    }
+    MsiViewClose(view);
+}
+
+int msiDesktopEntries(const wchar_t *path)
+{
+    MSIHANDLE db=0,shortcuts=0,files=0,components=0;
+    if (MsiOpenDatabaseW(path,MSIDBOPEN_READONLY,&db)!=ERROR_SUCCESS)
+        return 2;
+    std::printf("{\"entries\":[");
+    bool first=true;
+    MsiDatabaseOpenViewW(db,L"SELECT `FileName`, `FileSize` FROM `File` WHERE `File` = ?",&files);
+    MsiDatabaseOpenViewW(db,L"SELECT `KeyPath` FROM `Component` WHERE `Component` = ?",&components);
+    if (MsiDatabaseOpenViewW(db,L"SELECT `Target`, `Arguments`, `Component_` FROM `Shortcut` WHERE `Directory_` = 'DesktopFolder'",&shortcuts)==ERROR_SUCCESS
+            && MsiViewExecute(shortcuts,0)==ERROR_SUCCESS) {
+        for (unsigned n=0;n<32;++n) {
+            MSIHANDLE row=0;
+            if (MsiViewFetch(shortcuts,&row)!=ERROR_SUCCESS)
+                break;
+            wchar_t target[160]{};
+            DWORD length=std::size(target);
+            if (MsiRecordDataSize(row,2)==0 && MsiRecordGetStringW(row,1,target,&length)==ERROR_SUCCESS && length) {
+                const bool direct=length>3 && target[0]==L'[' && target[1]==L'#' && target[length-1]==L']';
+                if (direct)
+                    target[length-1]=0;
+                MSIHANDLE params=MsiCreateRecord(1);
+                if (MsiRecordSetStringW(params,1,direct?target+2:target)==ERROR_SUCCESS) {
+                    if (direct) {
+                        printDesktopFile(files,params,first);
+                    } else {
+                        wchar_t component[160]{};
+                        length=std::size(component);
+                        if (components && target[0]!=L'[' && MsiRecordGetStringW(row,3,component,&length)==ERROR_SUCCESS
+                                && MsiRecordSetStringW(params,1,component)==ERROR_SUCCESS && MsiViewExecute(components,params)==ERROR_SUCCESS) {
+                            MSIHANDLE key=0;
+                            if (MsiViewFetch(components,&key)==ERROR_SUCCESS) {
+                                printDesktopFile(files,key,first);
+                                MsiCloseHandle(key);
+                            }
+                            MsiViewClose(components);
+                        }
+                    }
+                }
+                MsiCloseHandle(params);
+            }
+            MsiCloseHandle(row);
+        }
+    }
+    if (components) MsiCloseHandle(components);
+    if (files) MsiCloseHandle(files);
+    if (shortcuts) MsiCloseHandle(shortcuts);
+    MsiCloseHandle(db);
+    std::puts("]}");
+    return 0;
+}
+
 int msiLaunchConditions(const wchar_t *file)
 {
     MSIHANDLE database=0, view=0;
@@ -610,8 +720,14 @@ int msiLaunchConditions(const wchar_t *file)
 
 int wmain(int argc,wchar_t **argv)
 {
+    if (argc>=3 && argc<=18 && std::wcscmp(argv[1],L"--desktop-links")==0)
+        return desktopLinks(argc,argv);
     if (argc>=3 && std::wcscmp(argv[1],L"--run-msi")==0)
-        return runMsi(argc,argv);
+        return runSetup(argc,argv,true);
+    if (argc>=3 && std::wcscmp(argv[1],L"--run-exe")==0)
+        return runSetup(argc,argv,false);
+    if (argc==3 && std::wcscmp(argv[1],L"--msi-desktop-entries")==0)
+        return msiDesktopEntries(argv[2]);
     if (argc==3 && std::wcscmp(argv[1],L"--msi-summary")==0)
         return msiSummary(argv[2]);
     if (argc==3 && std::wcscmp(argv[1],L"--msi-launch-conditions")==0)

@@ -183,6 +183,8 @@ Use **Download dependency from server** in the wizard to fetch an artifact by ha
 
 On 2026-12-02, a system Wine 10.0 batch completed 302 samples. The installation stage passed for 236 and failed for 66. That batch ran with launch checks disabled. Separate startup acceptance results are documented in the test plan. Use `exe-manager appdb-status` for live AppDB progress. [Regression records](docs/08-回归测试样本清单.md) · [Testing and acceptance](docs/05-测试与验收清单.md)
 
+The 66 original installation failures were reviewed on Debian 13 with Wine 11.16 WoW64. The per-package records distinguish normal launches, launches with a preinstalled runtime, component probes, and remaining installation blockers. ExeHarbor can select reviewed WinGet switches by installer SHA-256 and identify the main executable from the vendor’s MSI desktop entry or shortcuts created during installation. [Per-package results, section 9.16](docs/08-回归测试样本清单.md#916-原-66-个安装失败样本的通用修复与复验)
+
 ## Project documentation
 
 The detailed design documents are in Chinese.

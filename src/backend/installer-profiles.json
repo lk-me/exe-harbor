@@ -1,0 +1,92 @@
+{
+  "81e99c84d866c7f819ab3652712a9c2ae34246e5389a7300deca15ab6a32bd46": {
+    "package": "SteveTheKiller.KillerShell",
+    "version": "1.6.2",
+    "architecture": "x64",
+    "silent": "/silent"
+  },
+  "e31454e12de6334584698bf2c1d5e1b4544b8388368f4bdb09a5237a87ad0bf8": {
+    "package": "Tachosys.digiCentralArchiveSync",
+    "version": "1.41",
+    "architecture": "x64",
+    "silent": "/S /V/quiet /V/norestart"
+  },
+  "2a56edd5515ddd916410de3d84e00069ce07566b2f81c612a4241a8b109d7f4c": {
+    "package": "Maximus5.ConEmu",
+    "version": "11.230.7240",
+    "architecture": "x64",
+    "silent": "/p:x64 /quiet /norestart"
+  },
+  "f6baa168ae96fe5d032b1117313e0585bd1418bf23afbbb42304afab63fd0d77": {
+    "package": "JinweiZhiguang.Lanhu.Photoshop",
+    "version": "2.417.0",
+    "architecture": "neutral",
+    "silent": "--mode unattended --unattendedmodeui none"
+  },
+  "5ebe8ffa3e2a78b521ec3502e8f07df344c48fb04f00ce492e9319aef16c84f6": {
+    "package": "MarkWesker.PyPad",
+    "version": "1.0.0.0",
+    "architecture": "x64",
+    "silent": "/S"
+  },
+  "158d867374c4376ad41ffa892f0c91d32466decf43b1e022f2ba0fa6fa7b7e24": {
+    "package": "Abbott.LibreViewDeviceDrivers",
+    "version": "3.3.8",
+    "architecture": "x86",
+    "silent": "/S /V/quiet /V/norestart"
+  },
+  "a418288d872e4a9ff130f0828541f27fda0076c37f9f5ba4b8a87459991ebe67": {
+    "package": "TexasInstruments.TIConnect",
+    "version": "4.0.0.218",
+    "architecture": "x64",
+    "silent": "/quiet /norestart"
+  },
+  "a11a61ca40c8df2c98ccb2bdda6cf1c9c440d704af3bbed8d95e6691226a43f2": {
+    "package": "Tachosys.digiCentralAuthenticate",
+    "version": "1.33",
+    "architecture": "x64",
+    "silent": "/S /V/quiet /V/norestart"
+  },
+  "0070e821f3bfae1f8a6bfee80e3de4946771a01f6e8fd2af5b5fc2411733ab2c": {
+    "package": "Robomatter.RobotVirtualWorlds.FTCCascadeEffect",
+    "version": "2.0.1",
+    "architecture": "x86",
+    "silent": "/S /V/quiet /V/norestart"
+  },
+  "8e762fa119e72dac7a52cd7302ebfd21ef012894e49acf245657d38318611c0b": {
+    "package": "360.360CleanMaster",
+    "version": "1.0.0.1020",
+    "architecture": "x86",
+    "silent": "/Silence"
+  },
+  "892f4a197808c799f354f0f372eeede4cde1787894dd023561a96cf248329389": {
+    "package": "Thunder.Thunder.Speed",
+    "version": "1.0.35.366",
+    "architecture": "x86",
+    "silent": "/S"
+  },
+  "a5eb650865579a8c47a7fbab797c4bb20592dd8e8ea9351a0fc07b824aa818e9": {
+    "package": "TUitTUWien.TUtoolbox",
+    "version": "2026.0.0.723",
+    "architecture": "x64",
+    "silent": "/verysilent /suppressmsgboxes /OnlyToolBox"
+  },
+  "adaa56618c66142f0c86f0b0530efafc3929b241f77d8ba73772f4ab217f8e54": {
+    "package": "Lascar.WiFiSensorSoftware",
+    "version": "1.40.15",
+    "architecture": "x86",
+    "silent": "/S /V/quiet /V/norestart"
+  },
+  "d750b1a8df45e61cbdad96a6b346781c90dc3dbaa24ec2df521f66648ced5e91": {
+    "package": "Lakes.SCREENView",
+    "version": "4.0.1",
+    "architecture": "x86",
+    "silent": "-s1 -sp\"/s /v/quiet /w\""
+  },
+  "93cf1870b1711b642482ddb3f9839ca6dc04b2919992acd8800884dd25ca3377": {
+    "package": "AnInsomniacy.MotrixNext",
+    "version": "3.9.9",
+    "architecture": "x64",
+    "silent": "/S /currentuser"
+  }
+}

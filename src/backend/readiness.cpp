@@ -210,6 +210,16 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
         evidence["msi_action_failed"]=true;
     if (unimplementedFirewallLookup.match(text).hasMatch())
         evidence["wine_missing_api"]="INetFwRules::Item";
+    static const QRegularExpression releaseProperty(
+        R"(^Property\(S\): (NETFXRELEASE|DOTNETVERSION48FULL|NETFRAMEWORK480) = #([0-9]{6})[ \t\r]*$)",
+        QRegularExpression::MultilineOption);
+    QJsonObject observedReleases;
+    for (auto matches=releaseProperty.globalMatch(text);matches.hasNext();) {
+        const auto match=matches.next();
+        observedReleases.insert(match.captured(1),match.captured(2).toInt());
+    }
+    if (!observedReleases.isEmpty())
+        evidence["msi_framework_releases"]=observedReleases;
     const auto trace=QString::fromUtf8(diagnostics);
     const auto action=failedMsiAction.match(trace);
     if (action.hasMatch()) {
@@ -235,6 +245,15 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
                 evidence["advanced_framework_version"]=advanced.captured(1);
         }
     }
+    const bool missingClrRoot=action.hasMatch() && action.captured(2)=="1603"
+        && trace.contains(":err:mscoree:CLRRuntimeInfo_GetRuntimeDirectory error reading registry key for installroot");
+    if (missingClrRoot || text.contains("SFXCA: Failed to load mscoree.dll (Error code 126). This custom action requires the .NET Framework",Qt::CaseInsensitive)) {
+        evidence["custom_action_clr_missing"]=true;
+        evidence["framework_installer_missing"]=true;
+    }
+    if (text.contains("Failed to find path to MAPISVC.INF",Qt::CaseInsensitive)
+            && text.contains("Cannot open Outlook path in registry",Qt::CaseInsensitive))
+        evidence["required_host_application"]="Outlook";
     if (missingFrameworkInstaller.match(text).hasMatch())
         evidence["framework_installer_missing"]=true;
     const auto frameworkPayload=missingBurnFramework.match(text);
@@ -314,13 +333,13 @@ QJsonObject launchFailure(const QByteArray &log)
     return fatal.match(text).hasMatch()?QJsonObject{{"reason","launch_error_log"}}:QJsonObject{};
 }
 
-QString requiredMsiFramework(const QJsonArray &conditions)
+QString requiredMsiFramework(const QJsonArray &conditions,const QJsonObject &observedReleases)
 {
     static const QRegularExpression frameworkProperty(
         R"rea(\A\s*(?:Installed\s+OR\s+)?(NETFRAMEWORK45|WIX_IS_NETFRAMEWORK_(4\d{1,2})_OR_LATER_INSTALLED)\s*\z)rea",
         QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression frameworkRelease48(
-        R"rea(\A\s*(?:Installed\s+OR\s+)?\s*\(?(?:NETFXRELEASE|DOTNETVERSION48FULL|NETFRAMEWORK480)\s*>=\s*"#528040"\)?(?:\s+OR\s+IGNOREPREREQS)?\s*\z)rea",
+        R"rea(\A\s*(?:Installed\s+OR\s+)?\s*\(?(NETFXRELEASE|DOTNETVERSION48FULL|NETFRAMEWORK480)\s*>=\s*"#528040"\)?(?:\s+OR\s+IGNOREPREREQS)?\s*\z)rea",
         QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression frameworkVersion48(
         R"rea(\A\s*\(?\s*AI_DOTNET48_SEARCH\s*>=\s*"4\.8"\s*\)?\s*\z)rea",
@@ -340,7 +359,10 @@ QString requiredMsiFramework(const QJsonArray &conditions)
                 return QStringLiteral("4.5");
             return version.size()==2?version.left(1)+'.'+version.mid(1):version.left(1)+'.'+version.mid(1,1)+'.'+version.right(1);
         }
-        if (frameworkRelease48.match(condition).hasMatch() || frameworkVersion48.match(condition).hasMatch())
+        const auto release=frameworkRelease48.match(condition);
+        if (release.hasMatch() && observedReleases.value(release.captured(1).toUpper()).toInt()>=528040)
+            continue;
+        if (release.hasMatch() || frameworkVersion48.match(condition).hasMatch())
             return QStringLiteral("4.8");
         const auto registration=frameworkRegistration.match(condition);
         if (registration.hasMatch())
@@ -399,11 +421,13 @@ bool supportsDotnet48Repair(const QString &version)
     return supported.match(version).hasMatch();
 }
 
-bool startupError(const QByteArray &log) { return !launchFailure(log).isEmpty(); }qint64 nativeMsiProcessExit(const CommandResult &result)
+bool startupError(const QByteArray &log) { return !launchFailure(log).isEmpty(); }
+
+qint64 nativeInstallerExit(const CommandResult &result)
 {
     if (result.timedOut || result.exitCode<0)
         return -1;
-    static const QRegularExpression nativeExit(R"((?:^|\n)exeharbor msiexec exit=(\d{1,10})\s*$)");
+    static const QRegularExpression nativeExit(R"((?:^|\n)exeharbor (?:msiexec|installer) exit=(\d{1,10})\s*$)");
     const auto match=nativeExit.match(QString::fromUtf8(result.output));
     bool valid=false;
     const auto code=match.captured(1).toLongLong(&valid);
@@ -425,6 +449,12 @@ QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObje
     const auto missingApi=value(installerLog,"wine_missing_api");
     if (!missingApi.isEmpty())
         return {{"reason","wine_unimplemented_api"},{"wine_missing_api",missingApi}};
+    static const QRegularExpression licenseAction(QStringLiteral("^SNAC_IAccept[A-Za-z0-9_]{1,50}LicenseTerms$"),
+                                                   QRegularExpression::CaseInsensitiveOption);
+    if (installerLog["msi_action_result"]==1603 && licenseAction.match(value(installerLog,"msi_failed_action")).hasMatch())
+        return {{"reason","installer_license_required"}};
+    if (installerLog["required_host_application"]=="Outlook")
+        return {{"reason","installer_host_application_required"}};
     if (installerLog["framework_installer_missing"]==true)
         return {{"reason","installer_framework_missing"}};
     if ((installerLog["msi_failed_action"]=="LaunchConditions" || installerLog["framework_bundle_required"]==true)
