@@ -1,6 +1,7 @@
 <RCC>
   <qresource prefix="/exeharbor">
     <file>installer-profiles.json</file>
+    <file>offline-dotnet.json</file>
     <file>manager.sql</file>
     <file>server.sql</file>
     <file>appdb-snapshot.sql</file>

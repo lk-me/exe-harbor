@@ -1,0 +1,34 @@
+{
+  "dotnet8-x64": {
+    "filename": "dotnet-runtime-8.0.34-win-x64.exe",
+    "arch": "x64",
+    "version": "8.0.34",
+    "frameworks": [
+      "Microsoft.NETCore.App"
+    ],
+    "sha512": "88b85dd84f4061d593177a1bad1cfda6d1b260fb950de5dd4d8457b17a89fbfc0fedfe8e90878915c2f3632e9385bf7bb51e5c4a6a2af2c9f45656ce22b0ff5a",
+    "source": "https://builds.dotnet.microsoft.com/dotnet/release-metadata/8.0/releases.json"
+  },
+  "dotnet10-desktop-x64": {
+    "filename": "windowsdesktop-runtime-10.0.15-win-x64.exe",
+    "arch": "x64",
+    "version": "10.0.15",
+    "frameworks": [
+      "Microsoft.NETCore.App",
+      "Microsoft.WindowsDesktop.App"
+    ],
+    "sha512": "f838960962172f1a769c49fa600e6f60f56f8d08a28e3cb878890ffc2e3a7a2e1b65697588e23efa767b8b8e8523ec01f55e875120507dde16d9a0869102dab3",
+    "source": "https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json"
+  },
+  "dotnet10-desktop-x86": {
+    "filename": "windowsdesktop-runtime-10.0.15-win-x86.exe",
+    "arch": "x86",
+    "version": "10.0.15",
+    "frameworks": [
+      "Microsoft.NETCore.App",
+      "Microsoft.WindowsDesktop.App"
+    ],
+    "sha512": "9a6d83c00aa9e292085ca234c0074cff67070ae48832f64e9184b2f062b0af05052626bee633bd87e5df0837958435a5098d84e2e969a18cb43f3f65f73e0f74",
+    "source": "https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json"
+  }
+}

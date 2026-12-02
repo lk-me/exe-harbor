@@ -361,6 +361,9 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
             interactiveInstaller=true;
             QMessageBox::information(this,tr("交互安装"),tr("接下来将打开交互安装向导。可以启用自动操作，协议和安装选项由你确认。"));
             QDialog::reject();
+        } else if (status=="installed-component" && payload["component_verified"]==true) {
+            stopWithMessage(tr("组件已安装，已核验 MSI 产品登记及其文件。\n%1")
+                            .arg(payload["readiness"].toObject()["product_name"].toString()));
         } else if (status=="installed" && (payload["launch_verified"]==true || payload["window_verified"]==true)) {
             const auto summary=payload["launch_mode"]=="console"?
                 tr("安装完成，已验证命令行启动并创建终端启动项。\n%1"):

@@ -182,7 +182,7 @@ void installVerbs(const Paths &paths, const QString &prefix, const QString &arch
         if (result.exitCode!=0)
             throw Error(QStringLiteral("离线 Wine Mono 安装失败。%1").arg(result.detail()));
     }
-    for (const auto *verb : {Dotnet8X64Runtime,Dotnet10DesktopX86Runtime}) {
+    for (const auto &verb : dotnetRuntimeCatalog().keys()) {
         if (!winetricksVerbs.removeAll(verb))
             continue;
         const auto package=cachedDotnetRuntime(verb);
@@ -206,16 +206,14 @@ void installVerbs(const Paths &paths, const QString &prefix, const QString &arch
             throw Error(QStringLiteral("离线 .NET 运行库安装失败，退出码 %1。%2 %3")
                 .arg(result.exitCode).arg(codes,result.detail()));
         }
-        const bool desktop=QString::fromLatin1(verb)==Dotnet10DesktopX86Runtime;
-        const QString dotnet=desktop && (wineRuntimeWow64(prefix) || arch!="x86")
+        const auto profile=dotnetRuntimeCatalog().value(verb).toObject();
+        const QString dotnet=profile["arch"]=="x86" && (wineRuntimeWow64(prefix) || arch!="x86")
             ?QStringLiteral(R"(C:\Program Files (x86)\dotnet\dotnet.exe)")
             :QStringLiteral(R"(C:\Program Files\dotnet\dotnet.exe)");
         const auto report=checkedCommand(tool,{dotnet,"--list-runtimes"},15000,environment);
-        const bool available=desktop?(report.contains("Microsoft.WindowsDesktop.App 10.0.15 ")
-                                    && report.contains("Microsoft.NETCore.App 10.0.15 "))
-                                    :report.contains("Microsoft.NETCore.App 8.0.34 ");
-        if (!available)
-            throw Error(QStringLiteral("安装后未检测到运行库 %1。").arg(verb));
+        for (const auto &framework : strings(profile["frameworks"].toArray()))
+            if (!report.contains(framework+' '+value(profile,"version")+' '))
+                throw Error(QStringLiteral("安装后未检测到运行库 %1 (%2)。").arg(verb,framework));
     }
     if (winetricksVerbs.removeAll(PowerShellRuntime)) {
         const auto tool=wineTool("wine",prefix);
@@ -228,6 +226,16 @@ void installVerbs(const Paths &paths, const QString &prefix, const QString &arch
                   {QStringLiteral("32"),QStringLiteral(R"(C:\windows\syswow64\WindowsPowerShell\v1.0\powershell.exe)")}}
             : QList<QPair<QString,QString>>{
                   {QStringLiteral("32"),QStringLiteral(R"(C:\windows\system32\WindowsPowerShell\v1.0\powershell.exe)")}};
+        // Wine's built-in powershell.exe can exit zero without evaluating -Command.
+        // Verify every advertised view before writing the first discovery key.
+        for (const auto &view : views) {
+            const auto script=QStringLiteral("[Console]::WriteLine(('Harbor' + (6 * 7)) + ':' + $PSVersionTable.PSVersion.Major)");
+            const auto check=command(tool,{view.second,"-NoLogo","-NoProfile","-NonInteractive","-Command",script},15000,environment);
+            static const QRegularExpression answer(QStringLiteral(R"(^Harbor42:[1-9][0-9]*$)"));
+            if (check.exitCode!=0 || !answer.match(QString::fromUtf8(check.output).trimmed()).hasMatch())
+                throw Error(QStringLiteral("容器的 %1 位 Windows PowerShell 未能执行命令，无法满足 MSI 前置条件。").arg(view.first),
+                            1,{{"reason","powershell_engine_unavailable"},{"registry_view",view.first}});
+        }
         for (const auto &view : views) {
             const auto reg=QStringLiteral("/reg:")+view.first;
             checkedCommand(tool,{"reg","add",key,"/v","Path","/t","REG_SZ","/d",view.second,"/f",reg},30000,environment);
@@ -270,9 +278,11 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
                           const QString &diagnosticLog = {})
 {
     const auto wine = wineTool("wine",prefix);
-    const auto environment = wineEnv(prefix,arch,trace);
+    auto environment = wineEnv(prefix,arch,trace);
+    if (!trace)
+        environment.insert("WINEDEBUG","-all,err+module,err+msi");
     const bool msi=installer=="msi";
-    const bool setupWrapper=installer=="manifest-exe" || installer=="wix";
+    const bool setupWrapper=installer=="manifest-exe" || installer=="wix" || installer=="sse-setup";
     const auto probe=msi || setupWrapper || autoWizard
         ?windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?QStringLiteral("x86"):QStringLiteral("x64"))
         :QString{};
@@ -361,6 +371,46 @@ QByteArray readInstallerLog(const QString &logPath,const QString &installer)
         }
     }
     return installerLogData;
+}
+
+void addMsiFailureEvidence(QJsonObject &installerEvidence,const QString &file,const QString &prefix,
+                           const QString &arch,const QString &version,qint64 nativeExit,int unixExit)
+{
+    const auto env=wineEnv(prefix,arch);
+    // Older probes can only supply the POSIX low byte.
+    const bool invalidSummary=nativeExit>=0?nativeExit==1620:unixExit==(1620 & 0xff);
+    const bool failedConditions=installerEvidence["msi_failed_action"]=="LaunchConditions";
+    if (invalidSummary || failedConditions) {
+        const auto wine=wineTool("wine",prefix);
+        const auto probe=windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?QStringLiteral("x86"):QStringLiteral("x64"));
+        const auto path=command(wine,{"winepath.exe","-w",file},5000,env);
+        if (!probe.isEmpty() && path.exitCode==0 && !path.output.trimmed().isEmpty()) {
+            const auto flag=invalidSummary?QStringLiteral("--msi-summary"):QStringLiteral("--msi-launch-conditions");
+            const auto report=command(wine,{probe,flag,QString::fromUtf8(path.output).trimmed()},5000,env);
+            if (report.exitCode==0) {
+                const auto package=QJsonDocument::fromJson(report.output).object();
+                if (invalidSummary) {
+                    for (auto it=package.constBegin();it!=package.constEnd();++it)
+                        installerEvidence.insert(it.key(),it.value());
+                } else {
+                    const auto conditions=package["conditions"].toArray();
+                    const auto framework=requiredMsiFramework(conditions,installerEvidence["msi_framework_releases"].toObject());
+                    if (!framework.isEmpty())
+                        installerEvidence["msi_required_framework"]=framework;
+                    else if (conditions.contains("AI_DETECTED_DOTNET_VERSION >= AI_REQUIRED_DOTNET_VERSION")) {
+                        const auto declared=value(installerEvidence,"advanced_framework_version");
+                        if (!declared.isEmpty())
+                            installerEvidence["msi_required_framework"]=declared;
+                    }
+                    const auto components=requiredMsiComponents(conditions);
+                    if (!components.isEmpty())
+                        installerEvidence["msi_required_components"]=jsonArray(components);
+                    if (version=="win7" && requiresNewerMsiWindows(conditions))
+                        installerEvidence["msi_required_windows"]="win10";
+                }
+            }
+        }
+    }
 }
 
 void failInstaller(const CommandResult &result)
@@ -530,6 +580,20 @@ QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const 
         if (entries.size()==3)
             break;
         entries.append(item.second);
+    }
+    return entries;
+}
+
+QStringList waitForInstalledEntries(const QString &prefix,const QJsonObject &plan,
+                                    const QMap<QString,QString> *previous)
+{
+    // A successful bootstrapper may delegate file installation to a second process.
+    QElapsedTimer elapsed;
+    elapsed.start();
+    auto entries=entryCandidates(prefix,plan,previous);
+    while (entries.isEmpty() && elapsed.elapsed()<12000) {
+        QThread::msleep(600);
+        entries=entryCandidates(prefix,plan,previous);
     }
     return entries;
 }
@@ -1124,8 +1188,14 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         }
         if (installCompleted && !expectedWindow.isEmpty()) {
             trialPhase="launch_unavailable";
-            const auto entries=portable?QStringList{copied}:entryCandidates(prefix,plan,&before);
-            if (entries.isEmpty()) {
+            const auto component=(installer=="msi" || installer=="wix") && expectedWindow==DetectWindow
+                ?inspectInstallerComponent(file,installer,arch,env):QJsonObject{};
+            const auto entries=componentProof(component)?QStringList{}:portable?QStringList{copied}
+                :waitForInstalledEntries(prefix,plan,&before);
+            if (componentProof(component)) {
+                for (auto it=component.constBegin();it!=component.constEnd();++it)
+                    result.insert(it.key(),it.value());
+            } else if (entries.isEmpty()) {
                 result["reason"]="no_program_entry";
                 result["failure_stage"]="entry";
             } else {
@@ -1171,43 +1241,9 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         const auto installerLogData=readInstallerLog(logPath,installer);
         installerLog.remove();
         auto installerEvidence=installerLogEvidence(installerLogData,diagnostics);
-        if (installer=="msi" && !installCompleted && !execution.timedOut) {
-            const auto nativeExit=result["installer_native_exit_code"].toInteger(-1);
-            // Older probes can only supply the POSIX low byte.
-            const bool invalidSummary=nativeExit>=0?nativeExit==1620:execution.exitCode==(1620 & 0xff);
-            const bool failedConditions=installerEvidence["msi_failed_action"]=="LaunchConditions";
-            if (invalidSummary || failedConditions) {
-                const auto wine=wineTool("wine",prefix);
-                const auto probe=windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?QStringLiteral("x86"):QStringLiteral("x64"));
-                const auto path=command(wine,{"winepath.exe","-w",file},5000,env);
-                if (!probe.isEmpty() && path.exitCode==0 && !path.output.trimmed().isEmpty()) {
-                    const auto flag=invalidSummary?QStringLiteral("--msi-summary"):QStringLiteral("--msi-launch-conditions");
-                    const auto report=command(wine,{probe,flag,QString::fromUtf8(path.output).trimmed()},5000,env);
-                    if (report.exitCode==0) {
-                        const auto package=QJsonDocument::fromJson(report.output).object();
-                        if (invalidSummary) {
-                            for (auto it=package.constBegin();it!=package.constEnd();++it)
-                                installerEvidence.insert(it.key(),it.value());
-                        } else {
-                            const auto conditions=package["conditions"].toArray();
-                            const auto framework=requiredMsiFramework(conditions,installerEvidence["msi_framework_releases"].toObject());
-                            if (!framework.isEmpty())
-                                installerEvidence["msi_required_framework"]=framework;
-                            else if (conditions.contains("AI_DETECTED_DOTNET_VERSION >= AI_REQUIRED_DOTNET_VERSION")) {
-                                const auto declared=value(installerEvidence,"advanced_framework_version");
-                                if (!declared.isEmpty())
-                                    installerEvidence["msi_required_framework"]=declared;
-                            }
-                            const auto components=requiredMsiComponents(conditions);
-                            if (!components.isEmpty())
-                                installerEvidence["msi_required_components"]=jsonArray(components);
-                            if (value(plan,"win_version")=="win7" && requiresNewerMsiWindows(conditions))
-                                installerEvidence["msi_required_windows"]="win10";
-                        }
-                    }
-                }
-            }
-        }
+        if (installer=="msi" && !installCompleted && !execution.timedOut)
+            addMsiFailureEvidence(installerEvidence,file,prefix,arch,value(plan,"win_version"),
+                                  result["installer_native_exit_code"].toInteger(-1),execution.exitCode);
         command(wineTool("wineserver",prefix),{"-k"},15000,env);
         if (!installerEvidence.isEmpty())
             result["installer_log_evidence"]=installerEvidence;
@@ -1586,10 +1622,12 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     }
     if (!options.offlineRetry.isEmpty()) {
         repairs=offlineStartupRepairs(options.offlineRetry,arch);
-        if (repairs.isEmpty())
+        const bool needsWin10=plan["win_version"]=="win7" && options.offlineRetry["reason"]=="installer_msi_windows_required"
+            && options.offlineRetry["installer_log_evidence"].toObject()["msi_required_windows"]=="win10";
+        if (repairs.isEmpty() && !needsWin10)
             throw Error(QStringLiteral("未找到与本次启动错误匹配的离线运行库。"));
         addRuntimeRepairs(plan,repairs);
-        if (repairs.contains(Dotnet8X64Runtime) || repairs.contains(Dotnet10DesktopX86Runtime))
+        if (needsWin10 || hasOfflineDotnet(repairs))
             plan["win_version"]="win10";
         db.audit("deps.offline.retry",appid,{{"sha256",hash},{"reason",options.offlineRetry["reason"]},
                     {"runtime_verbs",jsonArray(repairs)},{"win_version",plan["win_version"]}});
@@ -1829,7 +1867,9 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                     failInstaller(execution.process);
                 } catch (const Error &error) {
                     const auto output=execution.process.output+'\n'+execution.process.error;
-                    const auto log=installerLogEvidence(readInstallerLog(logPath,installer),output);
+                    auto log=installerLogEvidence(readInstallerLog(logPath,installer),output);
+                    if (installer=="msi" && !execution.process.timedOut)
+                        addMsiFailureEvidence(log,path,prefix,arch,version,execution.nativeExit,execution.process.exitCode);
                     auto failure=installerExecutionFailure(execution.process.timedOut,execution.process.exitCode,log,output);
                     failure["installer_log_evidence"]=log;
                     throw Error(QString::fromUtf8(error.what()),1,failure);
@@ -1838,7 +1878,29 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             if ((!readinessMode.isEmpty() || options.forceInstaller)
                     && startupError(execution.process.output+execution.process.error))
                 throw Error(QStringLiteral("安装器退出后仍检测到错误。请检查 container.log。"));
-            entry = findEntry(prefix,plan,custom.isEmpty() && !shared && !options.forceInstaller?nullptr:&previous);
+            if ((installer=="msi" || installer=="wix") && !options.requireLogin && handoff.isEmpty() && custom.isEmpty()
+                    && (options.verifiedWindow.isEmpty() || readinessMode=="component_registry")) {
+                auto component=inspectInstallerComponent(path,installer,arch,wineEnv(prefix,arch));
+                if (readinessMode=="component_registry" && (!componentProof(component)
+                        || component["product_code"]!=options.verifiedWindow["product_code"]
+                        || component["installed_files"]!=options.verifiedWindow["installed_files"]))
+                    throw Error(QStringLiteral("正式安装的 MSI 产品或组件文件与试装不一致。"));
+                if (componentProof(component)) {
+                    reportStage("formal_verification");
+                    component["installer_native_exit_code"]=installerState["installer_native_exit_code"];
+                    component["installer_execution"]=installerState["installer_execution"];
+                    if (options.verifyFormal)
+                        options.verifyFormal(component);
+                    db.query("INSERT INTO local_components(container_id,product_code,sha256,evidence_json,created_at) "
+                             "VALUES(?,?,?,?,?) ON CONFLICT(container_id,product_code) DO UPDATE SET sha256=excluded.sha256,"
+                             "evidence_json=excluded.evidence_json,created_at=excluded.created_at",
+                             {containerId,value(component,"product_code"),hash,compact(component),now()});
+                    db.audit("component.install",appid,component);
+                    return {{"status","installed-component"},{"appid",appid},{"plan",plan},{"container_path",prefix},
+                            {"component_verified",true},{"launch_verified",false},{"readiness",component}};
+                }
+            }
+            entry=waitForInstalledEntries(prefix,plan,custom.isEmpty() && !shared && !options.forceInstaller?nullptr:&previous).value(0);
         } else {
             return outcome("prepared",plan,plan,prefix,false,notes,trial,dependencyResult);
         }
@@ -2008,7 +2070,7 @@ QJsonObject Lifecycle::installedProof(const QString &appid,bool requireLogin)
         return {};
     const auto detail=parseJson(value(previous,"detail_json").toUtf8()).toObject();
     const auto proof=detail["readiness"].toObject();
-    if (proof["mode"]=="main" && informationWindow(proof["window"].toObject()))
+    if (proof["mode"]=="main" && (informationWindow(proof["window"].toObject()) || installerWindow(proof["window"].toObject())))
         return {};
     if (detail["entry"]!=record["entry"]
             || (proof["mode"]!="login" && (requireLogin || (proof["mode"]!="main" && !consoleProof(proof) && !backgroundProof(proof)))))
@@ -2261,7 +2323,9 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
         removed.append(path);
     };
     try {
-        if (!safeComponent(appId) || (option && !peers.isEmpty()))
+        const bool hasComponents=!container.isEmpty() && !db.one(
+            "SELECT 1 FROM local_components WHERE container_id=? LIMIT 1",{field(container,"id")}).isEmpty();
+        if (!safeComponent(appId) || (option && (!peers.isEmpty() || hasComponents)))
             throw Error(QStringLiteral("应用 ID 无效或容器仍由其他程序使用。"));
         const auto filename = "exe-manager-" + appId + ".desktop";
         const auto menu = paths.applications() + '/' + filename;
@@ -2270,7 +2334,7 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
         if (!registered.isEmpty() && registered != menu && registered != shortcut)
             retained.append(QJsonObject{{"path",registered},{"reason",QStringLiteral("原快捷方式位于当前桌面目录之外")}});
         if (!prefix.isEmpty()) {
-            if (peers.isEmpty())
+            if (peers.isEmpty() && !hasComponents)
                 stopRecord(container);
             else {
                 for (const auto &row : processes(prefix,arch))

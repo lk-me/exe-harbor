@@ -425,7 +425,8 @@ int dispatch(const QCommandLineParser &parser)
             options.reviewed.reviewedPlan=preview["plan_id"].toVariant().toLongLong();
         }
         const auto result=lifecycle.install(target,options);
-        print(result,json,QStringLiteral("完成。")+value(result,"entry"));
+        print(result,json,result["component_verified"]==true?QStringLiteral("已验证组件 ")+value(result["readiness"].toObject(),"product_name")
+              :QStringLiteral("完成。")+value(result,"entry"));
     } else if (operation=="list") {
         require(0);
         const auto apps=lifecycle.list(parser.isSet("status"));

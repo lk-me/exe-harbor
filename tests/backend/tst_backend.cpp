@@ -298,6 +298,10 @@ private slots:
 
     void startupVerificationDetectsErrorsAndRealUninstallRecords()
     {
+        QCOMPARE(launchFailure("error: License has expired.\n")["reason"],QJsonValue("application_license_expired"));
+        QVERIFY(launchFailure("License has expired in an example sentence").isEmpty());
+        QCOMPARE(launchFailure("Error: download failed\nCaused by: dns error")["reason"],QJsonValue("startup_download_dns_failed"));
+        QVERIFY(launchFailure("dns error").isEmpty());
         QCOMPARE(launchFailure("Developer mode is not enabled. Enable it through Settings.\r\nFailed to initialize: 0x80004005")["reason"],
                  QJsonValue("windows_developer_mode_required"));
         QByteArray mixed="Wine diagnostic\n";
@@ -355,6 +359,12 @@ private slots:
         QVERIFY(informationWindow({{"title"," Information "},{"editable",0}}));
         QVERIFY(!informationWindow({{"title","Information"},{"editable",2}}));
         QVERIFY(!informationWindow({{"title","Document Manager"},{"editable",0}}));
+        QVERIFY(!componentProof({{"mode","component_registry"},{"product_name","Dependency"}}));
+        QVERIFY(componentProof({{"mode","component_registry"},{"product_code","{11111111-2222-3333-4444-555555555555}"},
+            {"product_name","Dependency"},{"installed_files",QJsonArray{"C:/Product/extension.dll"}}}));
+        QVERIFY(installerWindow({{"title","Setup Notepad2"}}));
+        QVERIFY(installerWindow({{"title","Free Window Registry Repair Installation"}}));
+        QVERIFY(!installerWindow({{"title","Notepad2 - Untitled"}}));
         const auto bundle=installerLogEvidence("e000: Error 0x80070057: confidential property\n"
                                                "i399: Apply complete, result: 0x80070057\n"
                                                "i500: Shutting down, exit code: 0x80070057");
@@ -549,8 +559,8 @@ private slots:
         QVERIFY(QFile::link(outside,config));
         QVERIFY(!launchFailure(log,entry,prefix.path())["dotnet_host"].toObject().contains("frameworks"));
         QJsonObject desktopPlan;
-        addRuntimeRepairs(desktopPlan,{Dotnet10DesktopX86Runtime});
-        QCOMPARE(runtimeVerbs(desktopPlan),QStringList{Dotnet10DesktopX86Runtime});
+        addRuntimeRepairs(desktopPlan,{"dotnet10-desktop-x86"});
+        QCOMPARE(runtimeVerbs(desktopPlan),QStringList{"dotnet10-desktop-x86"});
         QJsonObject plan;
         addRuntimeRepairs(plan,{"wine-mono","dotnet8-x64"});
         QCOMPARE(runtimeVerbs(plan),(QStringList{"wine-mono","dotnet8-x64"}));

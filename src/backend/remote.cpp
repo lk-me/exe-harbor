@@ -257,7 +257,7 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
     // RLIMIT_NPROC counts all threads owned by the UID, including its desktop session.
     const QString processLimit=window.isEmpty()?QStringLiteral("--nproc=384"):QStringLiteral("--nproc=1024");
     const bool widePrefix=wineRuntimeWow64() || (!window.isEmpty() && request["environment"].toObject()["arch"]=="x64");
-    const bool dotnet=verbs.contains(Dotnet8X64Runtime) || verbs.contains(Dotnet10DesktopX86Runtime);
+    const bool dotnet=hasOfflineDotnet(verbs);
     const bool dotnet48=verbs.contains("dotnet48");
     // Mono and the native .NET runtime can coexist; the standard WoW64 limit leaves too little staging space.
     const auto workLimit=dotnet48?QStringLiteral("3221225472"):dotnet?QStringLiteral("2684354560"):
@@ -295,7 +295,7 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
         args << "--ro-bind" << addon << directory+'/'+QFileInfo(addon).fileName()
              << "--setenv" << "EXEHARBOR_WINE_ADDON_CACHE" << directory;
     }
-    for (const auto *verb : {Dotnet8X64Runtime,Dotnet10DesktopX86Runtime}) {
+    for (const auto &verb : dotnetRuntimeCatalog().keys()) {
         if (!verbs.contains(verb))
             continue;
         const auto package=cachedDotnetRuntime(verb);
@@ -875,7 +875,7 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
         throw Error(QStringLiteral("试装依赖不在支持的运行库范围内。"));
     const int installerSeconds=extension==TrialExtension::Installer?90:50;
     const int startupMilliseconds=extension==TrialExtension::Startup?30000:18000;
-    const bool runtimeRecovery=verbs.contains("wine-mono") || verbs.contains(Dotnet8X64Runtime) || verbs.contains(Dotnet10DesktopX86Runtime);
+    const bool runtimeRecovery=verbs.contains("wine-mono") || hasOfflineDotnet(verbs);
     const int runtimeSeconds=verbs.contains("dotnet48")?TrialFrameworkRecoverySeconds:
         runtimeRecovery?TrialRuntimeRecoverySeconds:TrialRuntimeSeconds;
     const auto outcome=performTrial(paths,installer,analysis,verbs,{runtimeSeconds,installerSeconds,startupMilliseconds},
@@ -920,7 +920,7 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
             result["detail"]=value(outcome,"log_tail").right(1200);
         for (const auto *key : {"verified_entry","profile_entry","entry_sha256","reason","observed_window_titles",
                                "missing_dlls","wine_missing_api","dotnet_host","launch_exit_code","launch_log_tail","attempted_entry","entry_attempts",
-                               "mode","window","windows","registered_process","console_probe","entry_managed","font_runtime_hints",
+                               "mode","window","windows","registered_process","product_code","product_name","installed_files","console_probe","entry_managed","font_runtime_hints",
                                "registry_install_records","installer_error_log","failure_stage",
                                "installer_log_evidence"})
             if (outcome.contains(key))

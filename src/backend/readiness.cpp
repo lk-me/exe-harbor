@@ -6,6 +6,8 @@
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QStringConverter>
+#include <QTemporaryFile>
+#include <QXmlStreamReader>
 
 namespace ExeHarbor {
 
@@ -29,6 +31,14 @@ QString windowsEntry(const QString &prefix,const QString &entry)
     return "C:"+entry.mid(drive.size()).replace('/','\\');
 }
 
+bool installerWindow(const QJsonObject &window)
+{
+    static const QRegularExpression caption(QStringLiteral(
+        R"(^(?:setup\s+\S|installing\s+\S)|(?:^|\s)(?:installation|setup wizard|installation wizard)$)"),
+        QRegularExpression::CaseInsensitiveOption);
+    return window["setup"]==true || caption.match(value(window,"title").trimmed()).hasMatch();
+}
+
 bool informationWindow(const QJsonObject &window)
 {
     static const QStringList titles{"information","notice","message","notification","提示","信息","通知"};
@@ -42,6 +52,106 @@ bool installerCachePath(const QString &relative)
     return path.startsWith("drive_c/programdata/package cache/")
         || path.startsWith("drive_c/windows/installer/")
         || path.contains("/appdata/local/temp/") || path.contains("/appdata/roaming/microsoft/installer/");
+}
+
+bool componentProof(const QJsonObject &proof)
+{
+    static const QRegularExpression guid(QStringLiteral(R"(^\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}$)"),
+                                         QRegularExpression::CaseInsensitiveOption);
+    return proof["mode"]=="component_registry" && guid.match(value(proof,"product_code")).hasMatch()
+        && !value(proof,"product_name").isEmpty() && !proof["installed_files"].toArray().isEmpty();
+}
+
+// Burn stores its chain manifest as file 0 in its first cabinet. Never execute the bundle to read it.
+static QJsonObject bundleChain(const QString &source)
+{
+    QTemporaryFile manifest;
+    if (!manifest.open())
+        return {};
+    QProcess unpack;
+    unpack.setStandardOutputFile(manifest.fileName());
+    unpack.setStandardErrorFile(QProcess::nullDevice());
+    unpack.setStandardInputFile(QProcess::nullDevice());
+    unpack.start("prlimit",{"--fsize=2097152","--cpu=5","--","cabextract","-q","-p","-F","0",source});
+    if (!unpack.waitForFinished(7000)) {
+        unpack.kill();
+        unpack.waitForFinished(2000);
+        return {};
+    }
+    if (unpack.exitStatus()!=QProcess::NormalExit || unpack.exitCode()!=0 || manifest.size()>2*1024*1024)
+        return {};
+    QXmlStreamReader xml(&manifest);
+    QString code,name;
+    QStringList products;
+    if (!xml.readNextStartElement() || xml.name()!=QLatin1String("BurnManifest"))
+        return {};
+    while (!xml.atEnd()) {
+        xml.readNext();
+        if (xml.isDTD())
+            return {};
+        if (!xml.isStartElement())
+            continue;
+        const auto tag=xml.name();
+        const auto fields=xml.attributes();
+        if (tag==QLatin1String("Registration"))
+            code=fields.value("Id").toString();
+        else if (tag==QLatin1String("Arp"))
+            name=fields.value("DisplayName").toString();
+        else if (tag==QLatin1String("Chain")) {
+            while (xml.readNextStartElement()) {
+                if (xml.name()!=QLatin1String("MsiPackage"))
+                    return {};
+                const auto id=xml.attributes().value("ProductCode").toString();
+                if (id.size()!=38 || products.size()>=32)
+                    return {};
+                products.append(id);
+                // RelatedPackage describes upgrade relationships inside this MSI.
+                xml.skipCurrentElement();
+            }
+        }
+    }
+    if (xml.hasError() || name.isEmpty() || name.size()>250 || products.isEmpty())
+        return {};
+    if (code.isEmpty() && products.size()==1)
+        code=products.first();
+    return {{"product_code",code},{"product_name",name},{"products",jsonArray(products)}};
+}
+
+QJsonObject inspectInstallerComponent(const QString &source,const QString &installer,const QString &arch,
+                                      const QProcessEnvironment &environment)
+{
+    const auto prefix=environment.value("WINEPREFIX");
+    const auto probe=windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?"x86":"x64");
+    if (probe.isEmpty())
+        return {};
+    const auto wine=wineTool("wine",prefix);
+    const auto inspect=[&](const QString &operation,const QString &argument) {
+        const auto report=command(wine,{probe,operation,argument},15000,environment);
+        const auto evidence=QJsonDocument::fromJson(report.output).object();
+        return report.exitCode==0 && componentProof(evidence)?evidence:QJsonObject{};
+    };
+    if (installer=="msi") {
+        const auto path=command(wine,{"winepath.exe","-w",source},5000,environment);
+        if (path.exitCode!=0 || path.output.trimmed().isEmpty())
+            return {};
+        return inspect("--installed-msi-component",QString::fromUtf8(path.output).trimmed());
+    }
+    if (installer!="wix")
+        return {};
+    auto proof=bundleChain(source);
+    const auto products=strings(proof["products"].toArray());
+    QStringList files;
+    for (const auto &product : products) {
+        const auto item=inspect("--installed-msi-product",product);
+        if (value(item,"product_code").compare(product,Qt::CaseInsensitive)!=0)
+            return {};
+        files.append(strings(item["installed_files"].toArray()));
+    }
+    files.removeDuplicates();
+    files.sort();
+    proof["mode"]="component_registry";
+    proof["installed_files"]=jsonArray(files);
+    return componentProof(proof)?proof:QJsonObject{};
 }
 
 bool backgroundProof(const QJsonObject &proof)
@@ -156,7 +266,7 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
         const auto window=item.toObject();
         if (window["error"]==true)
             return {{"reason","application_error_window"},{"windows",windows}};
-        if (window["setup"]==true) {
+        if (installerWindow(window)) {
             setup=true;
             continue;
         }
@@ -339,6 +449,8 @@ static QJsonArray declaredFrameworks(const QString &entry,const QString &prefix)
         if ((name=="Microsoft.NETCore.App" || name=="Microsoft.WindowsDesktop.App" || name=="Microsoft.AspNetCore.App")
                 && version.match(minimum).hasMatch())
             result.append(QJsonObject{{"name",name},{"version",minimum}});
+        else
+            result.append(QJsonObject{{"name","unsupported"},{"version",""}});
     }
     return result;
 }
@@ -359,6 +471,14 @@ QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QStri
     const auto api=unimplemented.match(text);
     if (api.hasMatch())
         return {{"reason","wine_unimplemented_api"},{"wine_missing_api",api.captured(1)}};
+    static const QRegularExpression expired(QStringLiteral(
+        R"rea((?:^|[\r\n])[ \t]*(?:error:[ \t]*)?(?:the |your )?licen[cs]e (?:has expired|is expired)[.!]?[ \t]*(?:[\r\n]|$))rea"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (expired.match(text).hasMatch())
+        return {{"reason","application_license_expired"}};
+    if ((text.contains("download failed",Qt::CaseInsensitive) || text.contains("error sending request",Qt::CaseInsensitive))
+            && (text.contains("dns error",Qt::CaseInsensitive) || text.contains("host not found",Qt::CaseInsensitive)))
+        return {{"reason","startup_download_dns_failed"}};
     static const QRegularExpression dotnetHost(
         R"rea(\bYou must install \.NET to run this application\.[\s\S]{0,560}?(?:\r?\n|\\n)Architecture:[ \t]+(x64|x86|arm64)(?:\r?\n|\\[nr]|[ \t])+App host version:[ \t]+([0-9]{1,2}\.[0-9]{1,2}\.[0-9]{1,4})(?:\r?\n|\\[nr]|[ \t])+\.NET location:[ \t]+Not found\b)rea",
         QRegularExpression::CaseInsensitiveOption);

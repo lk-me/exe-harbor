@@ -3,11 +3,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import sqlite3
 import subprocess
 import sys
-import tempfile
 
 
 def execute(args, timeout, data=None):
@@ -23,105 +21,6 @@ def cli(*args, data=None):
     return json.loads(output)
 
 
-def msi_properties(source):
-    if source.suffix.lower() != ".msi":
-        return {}
-    status, table, _ = execute(["msiinfo", "export", str(source), "Property"], 30)
-    if status:
-        return {}
-    return dict(line.split("\t", 1) for line in table.splitlines()[3:] if "\t" in line)
-
-
-def component(source):
-    props = msi_properties(source)
-    guid = props.get("ProductCode", "")
-    if not re.fullmatch(r"\{[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\}", guid) or not props.get("ProductName"):
-        return None
-    status, files, _ = execute(["msiinfo", "export", str(source), "File"], 30)
-    rows = files.splitlines()[3:]
-    if status or not rows or any(re.search(r"\.(exe|com|bat|cmd|lnk)(?:\t|\||$)", line, re.I) for line in rows):
-        return None
-    status, tables, _ = execute(["msiinfo", "tables", str(source)], 30)
-    if status:
-        return None
-    if "Shortcut" in tables.splitlines():
-        status, links, _ = execute(["msiinfo", "export", str(source), "Shortcut"], 30)
-        if status or links.splitlines()[3:]:
-            return None
-    filenames = {fields[2].split("|")[-1].casefold() for line in rows
-                 if len(fields := line.split("\t")) >= 3}
-    if not filenames:
-        return None
-    return guid, props["ProductName"], filenames
-
-
-def verify_component(source, identity):
-    prefix = Path("/work/component")
-    env = dict(os.environ, WINEPREFIX=str(prefix), PATH="/opt/wine/bin:"+os.environ["PATH"])
-    def wine(*args, boot=False, msi=False):
-        environment = env.copy()
-        if boot:
-            environment["WINEDLLOVERRIDES"] += ";mscoree,mshtml="
-        # Wine children may inherit stderr after wineboot exits. Do not wait for pipe EOF.
-        with tempfile.TemporaryFile() as log:
-            p = subprocess.run(args, env=environment, stdout=log, stderr=log, timeout=360)
-            log.seek(max(0, log.tell()-1600))
-            tail = log.read().decode(errors="replace")
-            if msi:
-                native = re.search(r"exeharbor msiexec exit=(\d+)",tail)
-                if not native:
-                    raise ValueError("MSI wrapper did not report native exit status: "+tail)
-                code = int(native.group(1))
-                if code in (0,1641,3010):
-                    return code
-                raise ValueError(f"MSI native exit {code}: {tail}")
-            if p.returncode:
-                raise ValueError(f"{Path(args[0]).name} exit {p.returncode}: {tail}")
-    wine("/opt/wine/bin/wineboot", "--init", boot=True)
-    wine("/opt/wine/bin/wineserver", "-w")
-    wine("/opt/wine/bin/wine", "winecfg", "-v", "win7")
-    guid, name, filenames = identity
-    drive = prefix/"drive_c"
-    def inventory():
-        installed = {}
-        executables = set()
-        for folder, _, items in os.walk(drive, followlinks=False):
-            for item in items:
-                path = Path(folder)/item
-                if path.is_symlink():
-                    continue
-                if path.suffix.casefold()==".exe":
-                    executables.add(path)
-                if item.casefold() in filenames:
-                    installed[path] = path.stat().st_size
-        return installed, executables
-    before, existing_exes = inventory()
-    native = wine("/opt/wine/bin/wine", "/stage/probes/window-probe-x64.exe", "--run-msi", "Z:"+str(source).replace("/", "\\"), "/qn",
-         "/norestart", "/L*v", r"Z:\work\msi.log", msi=True)
-    if native in (1641,3010):
-        wine("/opt/wine/bin/wineboot", "--restart")
-    wine("/opt/wine/bin/wineserver", "-w")
-    installed, exes = inventory()
-    if exes-existing_exes:
-        raise ValueError("component installed executable payload; startup verification required")
-    changed = sorted(str(p.relative_to(drive)) for p,size in installed.items()
-                     if size and before.get(p)!=size and not str(p.relative_to(drive)).casefold().startswith("windows/installer/"))
-    if not changed:
-        raise ValueError("no installed file from original MSI File table found")
-    for view in ("32", "64"):
-        p = subprocess.run(["/opt/wine/bin/wine", "reg", "query",
-                            r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall"+"\\"+guid,
-                            "/v", "DisplayName", "/reg:"+view], env=env, capture_output=True, timeout=25)
-        for encoding in ("utf-8", "utf-16le", "cp1252"):
-            output = p.stdout.decode(encoding, errors="replace")
-            matches = re.findall(r"DisplayName\s+REG_SZ\s+([^\r\n]+)", output, re.I)
-            if p.returncode == 0 and any(item.strip().casefold() == name.casefold() for item in matches):
-                return dict(mode="component_registry", product_code=guid.upper(), product_name=name,
-                            registry_view=view, installed_files=changed[:12], installer_exit=native,
-                            restart_completed=native in (1641,3010))
-    raise ValueError("MSI ProductCode and DisplayName were not registered")
-
-
 def phase(source, expected_hash, login, repair):
     os.makedirs("/work/home", exist_ok=True)
     os.makedirs("/work/run", mode=0o700, exist_ok=True)
@@ -133,15 +32,22 @@ def phase(source, expected_hash, login, repair):
     if selected.get("version") != "wine-11.16" or not selected.get("wow64"):
         raise RuntimeError("unexpected Wine runtime: "+str(selected))
     info = cli("prepare", str(source))
-    headless = None if login else component(source)
-    if headless:
-        evidence = verify_component(source, headless)
-        evidence["installer_path"] = "native_msiexec_component"
-        return evidence
-    repair_args = ["--retry-offline-stdin"] if repair else []
-    payload = json.dumps({"sha256": expected_hash, "startup_evidence": repair}).encode() if repair else None
-    result = cli("install", "--yes", "--expected-sha", expected_hash, "--timeout", "300",
+    repair_args = ["--retry-offline-stdin"] if repair.get("reason") else []
+    payload = json.dumps({"sha256": expected_hash, "startup_evidence": repair}).encode() if repair_args else None
+    wizard = bool(repair.get("wizard"))
+    if wizard:
+        repair_args.extend(["--interactive","--force-installer","--auto-wizard"])
+    result = cli("install", "--yes", "--expected-sha", expected_hash, "--timeout", "90" if wizard else "300",
                  "--no-launch", *repair_args, str(source), data=payload)
+    if result.get("status")=="installed-component":
+        evidence=result.get("readiness",{})
+        if (login or result.get("component_verified") is not True or evidence.get("mode")!="component_registry"
+                or not evidence.get("product_code") or not evidence.get("installed_files")):
+            raise ValueError("component evidence does not satisfy this acceptance target")
+        return dict(mode="component_registry",product_code=evidence["product_code"],product_name=evidence["product_name"],
+                    installed_files=evidence["installed_files"],installer_exit=evidence.get("installer_native_exit_code"),
+                    restart_completed=evidence.get("installer_execution")=="restart_completed",
+                    installer_path="exeharbor",win_version=result["plan"]["win_version"])
     if result.get("status") != "installed":
         raise ValueError("fresh install returned "+str(result.get("status")))
     flags = ["--require-login"] if login else []
@@ -187,8 +93,12 @@ if __name__ == "__main__":
             path = Path("/work/state/logs")/name
             if path.is_file() and not path.is_symlink():
                 with path.open("rb") as f:
-                    f.seek(max(0, path.stat().st_size-2200))
-                    logs[name] = f.read(2200).decode(errors="replace")
+                    size = path.stat().st_size
+                    head = f.read(2200)
+                    if size > 4400:
+                        f.seek(-2200, os.SEEK_END)
+                        head += b"\n[... truncated ...]\n"
+                    logs[name] = (head + f.read(2200)).decode(errors="replace")
         if logs:
             result["logs"] = logs
     print(json.dumps(result, ensure_ascii=True))

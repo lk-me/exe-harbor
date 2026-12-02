@@ -105,8 +105,12 @@ QString trialFailure(const QJsonObject &report)
     const auto reason=value(report,"reason");
     if (report["installer_error_log"]==true)
         return report["failure_stage"]=="installer" && !reason.isEmpty()?reason:QStringLiteral("installer_error_log");
+    if (report["mode"]=="main" && installerWindow(report["window"].toObject()))
+        return QStringLiteral("interactive_installer_window");
     if (report["mode"]=="main" && informationWindow(report["window"].toObject()))
         return QStringLiteral("information_window_only");
+    if (report["status"]=="ok" && componentProof(report))
+        return {};
     if (report["status"]=="ok" && (report["window_observed"]==true || consoleProof(report) || backgroundProof(report))
             && !value(report,"verified_entry").isEmpty() && isSha(value(report,"entry_sha256")))
         return {};
@@ -170,6 +174,7 @@ QJsonObject verificationFacts(const QJsonObject &report)
     return {{"mode",report["mode"]},{"editable",window["editable"]},{"account",window["account"]},
         {"password",window["password"]},{"server",window["server"]},{"accessible",window["accessible"]},
         {"window_count",report["windows"].toArray().size()},{"console_probe",report["console_probe"]},{"registered_process",backgroundProof(report)},
+        {"component_verified",componentProof(report)},{"component_files",report["installed_files"].toArray().size()},
         {"uninstall_registry_records",report["registry_install_records"].toArray().size()},
         {"registry_files_changed",report["diff"].toObject()["registry_changed"].toArray().size()},
         {"installer_execution",report["installer_execution"]},
@@ -282,7 +287,7 @@ public:
                 throw Error(QStringLiteral("安装确认与当前计划不匹配。"));
             publish("input_received","review",{{"approved",true}});
             choose("install",{{"window_observed",evidence["window_observed"]==true},
-                              {"background_verified",backgroundProof(evidence)},{"console_verified",consoleProof(evidence)},{"user_approved",true}});
+                              {"component_verified",componentProof(evidence)},{"background_verified",backgroundProof(evidence)},{"console_verified",consoleProof(evidence)},{"user_approved",true}});
             InstallOptions installation;
             installation.requireLogin=requireLogin;
             installation.reviewed.expectedSha=scan.expectedSha;
@@ -296,6 +301,10 @@ public:
                 {"runtime_repairs",evidence["runtime_repairs"]}};
             if (detectsWindow(window)) {
                 installation.verifiedWindow["mode"]=evidence["mode"];
+                if (componentProof(evidence)) {
+                    installation.verifiedWindow["product_code"]=evidence["product_code"];
+                    installation.verifiedWindow["installed_files"]=evidence["installed_files"];
+                }
                 installation.verifiedWindow["registry_install_records"]=evidence["registry_install_records"];
                 installation.verifiedWindow["console_probe"]=evidence["console_probe"];
                 installation.verifyFormal=[this](const QJsonObject &proof) {
@@ -322,9 +331,11 @@ public:
             }
             if (result["status"]=="installed" && result["launch_verified"]!=true)
                 throw Error(QStringLiteral("正式安装未通过启动验证。"));
-            if (!verifiedTrialEnvironment.isEmpty() && result["status"]=="installed" && result["launch_verified"]==true) {
+            const bool formalComponent=result["status"]=="installed-component" && result["component_verified"]==true;
+            if (!verifiedTrialEnvironment.isEmpty() && (formalComponent || (result["status"]=="installed" && result["launch_verified"]==true))) {
                 auto proof=evidence;
-                proof["formal_launch_verified"]=true;
+                proof["formal_launch_verified"]=result["launch_verified"]==true;
+                proof["formal_component_verified"]=formalComponent;
                 saveTrial(scan.expectedSha,verifiedTrialEnvironment,proof);
             }
             try {
@@ -398,11 +409,12 @@ private:
     void verifyReadiness(const QString &phase,const QJsonObject &report)
     {
         const auto facts=verificationFacts(report);
-        if (report["mode"]!="login" && report["mode"]!="main" && !consoleProof(report) && !backgroundProof(report))
+        if (report["mode"]!="login" && report["mode"]!="main" && !consoleProof(report) && !backgroundProof(report) && !componentProof(report))
             throw Error(QStringLiteral("启动证据不足。"));
         const auto action=report["mode"]=="login"?QStringLiteral("verify_login"):
             consoleProof(report)?QStringLiteral("verify_console"):
-            backgroundProof(report)?QStringLiteral("verify_background"):QStringLiteral("verify_main");
+            backgroundProof(report)?QStringLiteral("verify_background"):
+            componentProof(report)?QStringLiteral("verify_component"):QStringLiteral("verify_main");
         if (choose(phase,facts,QJsonArray{action,"reject_install"})["action"]!=action)
             throw Error(QStringLiteral("AI 未通过安装证据验收。"));
         publish("readiness",phase,facts);
@@ -455,7 +467,8 @@ private:
             if (row.isEmpty())
                 return QJsonObject{};
             const auto proof=parseJson(value(row,"result_json").toUtf8()).toObject();
-            return trialFailure(proof).isEmpty() && proof["formal_launch_verified"]==true
+            return (window!=DetectLogin || proof["mode"]=="login") && trialFailure(proof).isEmpty() && (proof["formal_launch_verified"]==true
+                    || (window==DetectWindow && componentProof(proof) && proof["formal_component_verified"]==true))
                 ?proof:QJsonObject{};
         };
         const auto requested=signatureFor(plan);
@@ -495,11 +508,11 @@ private:
                 const auto verbs=strings(proof["runtime_repairs"].toArray());
                 const auto arch=proof["verified_arch"];
                 const auto windows=proof["verified_windows"];
-                if (verbs.isEmpty() || verbs.size()!=proof["runtime_repairs"].toArray().size()
+                if ((window==DetectLogin && proof["mode"]!="login") || verbs.isEmpty() || verbs.size()!=proof["runtime_repairs"].toArray().size()
                         || std::any_of(verbs.cbegin(),verbs.cend(),[&](const auto &verb) { return !allowed.contains(verb); })
                         || (arch!=plan["arch"] && !(canTryX64 && arch=="x64"))
                         || (windows!=plan["win_version"] && !(plan["win_version"]=="win7" && windows=="win10"))
-                        || proof["formal_launch_verified"]!=true
+                        || (proof["formal_launch_verified"]!=true && !(window==DetectWindow && componentProof(proof) && proof["formal_component_verified"]==true))
                         || !trialFailure(proof).isEmpty())
                     continue;
                 auto alternative=plan;
@@ -562,12 +575,14 @@ private:
             if (!appliedAppDb.isEmpty())
                 evidence["appdb_repair"]=appliedAppDb;
             publish("evidence","trial",{{"reused",false},{"attempt",attempt},{"arch",plan["arch"]},{"report",evidence}});
-            const auto reason=trialFailure(evidence);
+            auto reason=trialFailure(evidence);
+            if (reason.isEmpty() && window==DetectLogin && evidence["mode"]!="login")
+                reason=QStringLiteral("login_controls_unverified");
             if (reason.isEmpty()) {
                 if (detectsWindow(window))
                     verifyReadiness("verify_trial",evidence);
                 choose("record",{{"window_observed",evidence["window_observed"]==true},
-                                 {"background_verified",backgroundProof(evidence)},{"console_verified",consoleProof(evidence)},{"architecture",plan["arch"]}});
+                                 {"component_verified",componentProof(evidence)},{"background_verified",backgroundProof(evidence)},{"console_verified",consoleProof(evidence)},{"architecture",plan["arch"]}});
                 evidence["requested_environment"]=requested;
                 // Keep provisional proof in this task until the separate local installation is verified.
                 verifiedTrialEnvironment=signature;
@@ -610,22 +625,7 @@ private:
             }
             const auto installerLog=evidence["installer_log_evidence"].toObject();
             const auto dotnetHost=evidence["dotnet_host"].toObject();
-            const bool modernDotnet=offlineRepairs.contains(Dotnet8X64Runtime) || offlineRepairs.contains(Dotnet10DesktopX86Runtime);
-            if (reason=="installer_msi_dependency_required" && attempt<MaxAttempts) {
-                const auto cache=winetricksCache();
-                for (const auto &component : strings(installerLog["msi_required_components"].toArray())) {
-                    if (current.contains(component) || offlineRepairs.contains(component))
-                        continue;
-                    if (component==PowerShellRuntime) {
-                        offlineRepairs.append(PowerShellRuntime);
-                    } else if (component=="vcruntime") {
-                        const QFileInfo folder(cache+'/'+runtimeCacheSubdirectory("vcrun2022"));
-                        if (!cache.isEmpty() && !folder.isSymLink() && folder.isDir()
-                                && !QDir(folder.filePath()).entryList(QDir::Files|QDir::Readable|QDir::NoSymLinks).isEmpty())
-                            offlineRepairs.append("vcrun2022");
-                    }
-                }
-            }
+            const bool modernDotnet=hasOfflineDotnet(offlineRepairs);
             const auto framework=classicFrameworkVersion(installerLog);
             const bool offlineNativeFramework=offlineRepairs.contains("dotnet48");
             QJsonArray actions;

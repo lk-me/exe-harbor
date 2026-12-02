@@ -88,5 +88,42 @@
     "version": "3.9.9",
     "architecture": "x64",
     "silent": "/S /currentuser"
+  },
+  "2c947cade89bc53f0fd5b76c74eca4a730f53cc0e1e3af444b2701e066d4ca93": {
+    "package": "flos-freeware.Notepad2",
+    "version": "4.2.25",
+    "architecture": "x64",
+    "silent": "/QUIET",
+    "source": "https://www.flos-freeware.ch/doc/notepad2-FAQs.html"
+  },
+  "93298363a84c2c867e957fb78a7c633eacfb0a87a2cdd8988d9bb63c7696b748": {
+    "package": "RegsoftsSoftware.RegistryRepair",
+    "version": "4.7",
+    "architecture": "x86",
+    "silent": "/s"
+  },
+  "4dc5b828166d76fcb4a176afa8faa75d9a61bb1782c0dff0df7c21a821699b0e": {
+    "package": "ChrisLong.EZSignIt",
+    "version": "4.1",
+    "architecture": "x86",
+    "silent": "/SILENT"
+  },
+  "b7c154a931e2da39a2e302684f4343a558de12cbdbf3d519952c1f076c3f2752": {
+    "package": "Illustrate.dBpowerampOggVorbisEncoder",
+    "version": "R27",
+    "architecture": "x86",
+    "silent": "--silent"
+  },
+  "497e103ff0e9b0699ebcd06c51e4e1065b2c8a54ae57be0de7cad89350bfcc3f": {
+    "package": "Apple.DVDorCDSharing",
+    "version": "1.0.1.4",
+    "architecture": "x86",
+    "silent": "/quiet"
+  },
+  "1eee71cccd2ea6e94d5bcea54ee2f759844da3e1a0ee2f6045035b1d17b94381": {
+    "package": "SumatraPDF.SumatraPDF",
+    "version": "3.6.1",
+    "architecture": "x64",
+    "silent": "-s"
   }
 }

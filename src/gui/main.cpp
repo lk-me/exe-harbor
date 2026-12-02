@@ -966,6 +966,11 @@ private:
                 return;
             }
             const QJsonObject installed = result.json().object();
+            if (installed["status"]=="installed-component" && installed["component_verified"]==true) {
+                showInstalled(QStringLiteral("组件已安装。已验证 %1 的产品登记及文件。")
+                              .arg(installed["readiness"].toObject()["product_name"].toString()));
+                return;
+            }
             const QString entry = value(installed, "entry");
             if (entry.isEmpty()) {
                 showFailure(QStringLiteral("安装服务未返回有效的程序入口。"));

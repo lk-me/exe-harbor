@@ -78,7 +78,8 @@ def measure(args, row, scratch):
                 elif audit["action"]!="app.launch_verify":
                     continue
                 if failure.get("reason") in ("missing_runtime","missing_font_family","dotnet_host_missing",
-                                              "installer_framework_missing","installer_msi_framework_required"):
+                                              "installer_framework_missing","installer_msi_framework_required",
+                                              "installer_msi_windows_required","installer_msi_dependency_required"):
                     repair = {k:failure[k] for k in ("reason","missing_dlls","font_runtime_hints","dotnet_host","installer_log_evidence") if k in failure}
                     detail["initial_trial"] = result
                     detail["repair_evidence"] = repair
@@ -88,6 +89,20 @@ def measure(args, row, scratch):
                         detail["unavailable_repair"] = result
                         result = detail["initial_trial"]
                     break
+        if stage=="trial" and not result["ok"]:
+            reasons = {result["reason"]}
+            for item in result.get("audit",[]):
+                record=json.loads(item["detail"])
+                reasons.add(record.get("reason",""))
+                reasons.add(record.get("startup_evidence",{}).get("reason",""))
+            if reasons.intersection({"interactive_installer_window","installer_timeout","安装程序执行超时。",
+                                     "无已知的静默安装参数，请使用交互安装。"}):
+                detail["before_wizard"]=result
+                repair["wizard"]=True
+                with tempfile.TemporaryDirectory(prefix="wizard-",dir=scratch) as folder:
+                    result=sandbox(args,row,login,folder,repair)
+                if "wizard paused=manual_input" in result.get("logs",{}).get("container.log",""):
+                    result["reason"]="安装向导需要人工确认或输入"
         if result.get("ok") and result["evidence"].get("mode")=="background" and result["evidence"].get("registered_process") is not True:
             raise RuntimeError("background verification omitted its registry and process evidence")
         detail["attempts"][stage] = result
@@ -113,12 +128,27 @@ def classify(result, stage, reason, detail):
             item = json.loads(record["detail"])
         except ValueError:
             continue
-        if item.get("reason")=="wine_unimplemented_api" and item.get("wine_missing_api"):
+        evidence = item.get("startup_evidence") or item
+        cause = evidence.get("reason")
+        if cause=="wine_unimplemented_api" and evidence.get("wine_missing_api"):
             return "wine_unimplemented_api"
-        if item.get("reason") in ("missing_runtime", "dotnet_host_missing", "missing_font_family"):
+        if cause in ("missing_runtime","dotnet_host_missing","missing_font_family","installer_framework_missing",
+                     "installer_msi_framework_required","installer_msi_dependency_required"):
             return "container_dependency"
-        if item.get("reason") in ("blank_window", "login_controls_unverified"):
+        if cause=="installer_msi_windows_required":
+            return "container_windows_version"
+        if cause=="installer_msi_summary_invalid":
+            return "installer_package_metadata"
+        if cause in ("blank_window","login_controls_unverified","application_error_window"):
             return "startup_verification"
+        if cause in ("startup_download_dns_failed","application_license_expired"):
+            return cause
+        if cause=="installer_timeout":
+            return "installer_timeout"
+        if cause=="window_timeout":
+            return "launch_window_timeout"
+    if reason=="安装向导需要人工确认或输入":
+        return "manual_input"
     if "installer exit=12007" in reason:
         return "network_name_resolution"
     if "timed out" in reason or "deadline" in reason:
@@ -128,13 +158,13 @@ def classify(result, stage, reason, detail):
 
 def retest(db, args, rows):
     for key in args.retest:
-        matches = [r for r in rows if r["name"].split("_",1)[0]==key]
+        matches = [r for r in rows if key in (r["sha"],r["name"],r["name"].split("_",1)[0])]
         if len(matches)!=1:
             raise ValueError("ambiguous sample: "+key)
         row = matches[0]
         previous = db.execute("select task_id,outcome,stage,reason,detail_json,created_at from batch_test_results "
                               "where run_id=? and path=?", (args.run,row["name"])).fetchone()
-        if not previous or previous[1]!="failed":
+        if not previous or (previous[1]!="failed" and not args.recheck):
             continue
         with tempfile.TemporaryDirectory(prefix="exeharbor-retest-",dir=CACHE) as scratch:
             outcome, stage, reason, detail = measure(args,row,scratch)
@@ -225,9 +255,12 @@ if __name__=="__main__":
     parser.add_argument("--run", required=True)
     parser.add_argument("--jobs", type=int, choices=range(1,5), default=2)
     parser.add_argument("--retest", nargs="+", metavar="SAMPLE_ID")
+    parser.add_argument("--recheck", action="store_true", help="also reverify explicitly named successful samples")
     args = parser.parse_args()
+    if args.recheck and not args.retest:
+        parser.error("--recheck requires explicit sample IDs in --retest")
     if not args.run.startswith("exeharbor-") or Path(args.run).name!=args.run:
         parser.error("invalid batch name")
     with open(args.manifest.parent/("retest.lock" if args.retest else "batch.lock"),"a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX|fcntl.LOCK_NB)
+        fcntl.flock(lock, fcntl.LOCK_EX if args.retest else fcntl.LOCK_EX|fcntl.LOCK_NB)
         batch(args)

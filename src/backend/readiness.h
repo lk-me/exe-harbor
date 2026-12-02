@@ -11,8 +11,11 @@ inline bool detectsWindow(const QString &mode) { return mode==DetectWindow || mo
 QString windowProbePath(const QString &arch);
 QString windowsEntry(const QString &prefix, const QString &entry);
 QJsonObject inspectReadiness(const QString &entry, const QString &arch, const QProcessEnvironment &environment);
+bool installerWindow(const QJsonObject &window);
 bool informationWindow(const QJsonObject &window);
 bool installerCachePath(const QString &relative);
+bool componentProof(const QJsonObject &proof);
+QJsonObject inspectInstallerComponent(const QString &source,const QString &installer,const QString &arch,const QProcessEnvironment &environment);
 bool backgroundProof(const QJsonObject &proof);
 QJsonObject inspectBackground(const QString &entry,const QString &arch,const QProcessEnvironment &environment);
 bool consoleProof(const QJsonObject &proof);

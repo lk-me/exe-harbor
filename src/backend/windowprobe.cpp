@@ -26,6 +26,7 @@ struct Controls {
     bool login = false;
     bool accessible = false;
     bool installButton = false;
+    bool editorReady = false;
     HWND previousLabel = nullptr;
     unsigned edits = 0;
 };
@@ -88,6 +89,15 @@ BOOL CALLBACK nativeControl(HWND window, LPARAM argument)
         const auto label=buttonLabel(labelText(window));
         controls.login |= loginLabel(label);
         controls.installButton |= label==L"install" || label==L"安装";
+        controls.previousLabel=nullptr;
+    } else if (!_wcsicmp(name,L"Scintilla")) {
+        // An empty document can fill the client area with white pixels. Query the editor without reading its text.
+        constexpr UINT getLineCount = 2154; // SCI_GETLINECOUNT
+        DWORD_PTR lines=0;
+        RECT area{};
+        if (GetClientRect(window,&area) && area.right>=120 && area.bottom>=40
+                && SendMessageTimeoutW(window,getLineCount,0,0,SMTO_ABORTIFHUNG,150,&lines) && lines>=1)
+            controls.editorReady=true;
         controls.previousLabel=nullptr;
     } else if (!_wcsicmp(name,L"Edit") || contains(name,{L"richedit"})) {
         const auto style=GetWindowLongPtrW(window,GWL_STYLE);
@@ -362,7 +372,7 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
     GetClassNameW(window,windowClass,64);
     const bool runtimeDialog=controls.missingRuntime && !_wcsicmp(windowClass,L"#32770");
     const bool error=runtimeDialog || !_wcsicmp(title.c_str(),L"Error") || contains(title,{L"fatal error",L"application error",L"错误",L"安装失败"});
-    const bool blank=!controls.edits && whiteClient(window);
+    const bool blank=!controls.edits && !controls.editorReady && whiteClient(window);
     const bool loading=contains(title,{L"splash",L"loading",L"正在启动",L"加载中"});
     const bool setup=contains(title,{L"installation wizard",L"setup wizard",L"install wizard",L"安装向导"})
         || (controls.installButton && contains(L' '+title,{L" setup",L" installer",L"安装程序"}));
@@ -564,6 +574,7 @@ int runSetup(int argc,wchar_t **argv,bool msi)
 
 int driveInstaller(const std::wstring &file,bool msi)
 {
+    std::setvbuf(stdout,nullptr,_IONBF,0);
     if (file.empty() || file.find_first_of(L"\"\r\n")!=file.npos)
         return 2;
     const auto program=msi?msiExecutable():file;
@@ -793,10 +804,127 @@ int msiLaunchConditions(const wchar_t *file)
     return 0;
 }
 
+// An installed MSI component can have a product registration and files without providing an application to launch.
+std::wstring recordText(MSIHANDLE record,unsigned field)
+{
+    wchar_t buffer[4096]{};
+    DWORD size=std::size(buffer);
+    if (MsiRecordGetStringW(record,field,buffer,&size)!=ERROR_SUCCESS)
+        return {};
+    return std::wstring(buffer,size);
+}
+
+int installedMsiComponent(const wchar_t *source)
+{
+    MSIHANDLE raw=0;
+    if (MsiOpenDatabaseW(source,MSIDBOPEN_READONLY,&raw)!=ERROR_SUCCESS)
+        return 1;
+    PMSIHANDLE database=raw;
+    const auto rows=[&](const wchar_t *sql,const auto &take) {
+        MSIHANDLE rawView=0;
+        if (MsiDatabaseOpenViewW(database,sql,&rawView)!=ERROR_SUCCESS)
+            return false;
+        PMSIHANDLE view=rawView;
+        if (MsiViewExecute(view,0)!=ERROR_SUCCESS)
+            return false;
+        for (unsigned i=0;i<25000;++i) {
+            MSIHANDLE rawRow=0;
+            const auto status=MsiViewFetch(view,&rawRow);
+            if (status==ERROR_NO_MORE_ITEMS)
+                return true;
+            if (status!=ERROR_SUCCESS)
+                return false;
+            PMSIHANDLE row=rawRow;
+            if (!take(row))
+                return false;
+        }
+        return false;
+    };
+    std::wstring product,name;
+    if (!rows(L"SELECT `Property`,`Value` FROM `Property`", [&](MSIHANDLE row) {
+        const auto key=recordText(row,1);
+        if (key==L"ProductCode") product=recordText(row,2);
+        if (key==L"ProductName") name=recordText(row,2);
+        return true;
+    }) || product.size()!=38 || name.empty() || MsiQueryProductStateW(product.c_str())!=INSTALLSTATE_DEFAULT)
+        return 1;
+    wchar_t installedName[1024]{};
+    DWORD size=std::size(installedName);
+    if (MsiGetProductInfoW(product.c_str(),INSTALLPROPERTY_INSTALLEDPRODUCTNAME,installedName,&size)!=ERROR_SUCCESS
+            || _wcsicmp(name.c_str(),installedName)!=0)
+        return 1;
+    // Optional features may declare a shortcut even when the feature was not installed.
+    if (MsiDatabaseIsTablePersistentW(database,L"Shortcut")==MSICONDITION_TRUE
+            && !rows(L"SELECT `Component`.`ComponentId` FROM `Shortcut`,`Component` "
+                     L"WHERE `Shortcut`.`Component_`=`Component`.`Component`",[&](MSIHANDLE row) {
+        const auto guid=recordText(row,1);
+        wchar_t path[4096]{};
+        DWORD length=std::size(path);
+        if (guid.empty())
+            return false;
+        const auto state=MsiGetComponentPathW(product.c_str(),guid.c_str(),path,&length);
+        return state==INSTALLSTATE_ABSENT || state==INSTALLSTATE_UNKNOWN;
+    }))
+        return 1;
+    std::set<std::wstring> files;
+    const auto sql=L"SELECT `File`.`File`,`File`.`FileName`,`File`.`FileSize`,`Component`.`ComponentId`,"
+                   L"`Component`.`KeyPath` FROM `File`,`Component` WHERE `File`.`Component_`=`Component`.`Component`";
+    if (!rows(sql,[&](MSIHANDLE row) {
+        const auto guid=recordText(row,4);
+        if (guid.empty())
+            return true;
+        wchar_t path[4096]{};
+        DWORD length=std::size(path);
+        if (MsiGetComponentPathW(product.c_str(),guid.c_str(),path,&length)!=INSTALLSTATE_LOCAL)
+            return true;
+        auto filename=recordText(row,2);
+        const auto bar=filename.find(L'|');
+        if (bar!=filename.npos) filename.erase(0,bar+1);
+        const auto dot=filename.rfind(L'.');
+        const auto extension=dot==filename.npos?L"":filename.c_str()+dot;
+        for (const auto *runnable : {L".exe",L".com",L".bat",L".cmd",L".lnk"})
+            if (!_wcsicmp(extension,runnable))
+                return false;
+        if (recordText(row,1)!=recordText(row,5) || length<4 || _wcsnicmp(path,L"C:\\",3)!=0)
+            return true;
+        const auto leaf=std::wcsrchr(path,L'\\');
+        WIN32_FILE_ATTRIBUTE_DATA data{};
+        const int expected=MsiRecordGetInteger(row,3);
+        if (leaf && !_wcsicmp(leaf+1,filename.c_str()) && expected>0 && GetFileAttributesExW(path,GetFileExInfoStandard,&data)
+                && !(data.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))
+                && !data.nFileSizeHigh && data.nFileSizeLow==static_cast<DWORD>(expected))
+            files.insert(path);
+        return true;
+    }) || files.empty())
+        return 1;
+    std::printf("{\"mode\":\"component_registry\",\"product_code\":");
+    jsonText(product);
+    std::printf(",\"product_name\":");
+    jsonText(name);
+    std::printf(",\"installed_files\":[");
+    unsigned count=0;
+    for (const auto &path : files) {
+        if (count>=12) break;
+        if (count++) std::putchar(',');
+        jsonText(path);
+    }
+    std::puts("]}");
+    return 0;
+}
+
 }
 
 int wmain(int argc,wchar_t **argv)
 {
+    if (argc==3 && std::wcscmp(argv[1],L"--installed-msi-product")==0) {
+        wchar_t package[4096]{};
+        DWORD length=std::size(package);
+        if (MsiGetProductInfoW(argv[2],INSTALLPROPERTY_LOCALPACKAGE,package,&length)!=ERROR_SUCCESS)
+            return 1;
+        return installedMsiComponent(package);
+    }
+    if (argc==3 && std::wcscmp(argv[1],L"--installed-msi-component")==0)
+        return installedMsiComponent(argv[2]);
     if (argc>=3 && argc<=18 && std::wcscmp(argv[1],L"--desktop-links")==0)
         return desktopLinks(argc,argv);
     if (argc>=3 && std::wcscmp(argv[1],L"--run-msi")==0)

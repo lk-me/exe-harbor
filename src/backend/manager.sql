@@ -192,6 +192,15 @@ CREATE TABLE IF NOT EXISTS containers (
   UNIQUE(appid, win_version, arch)
 );
 
+CREATE TABLE IF NOT EXISTS local_components (
+  container_id INTEGER NOT NULL REFERENCES containers(id) ON DELETE CASCADE,
+  product_code TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  evidence_json TEXT NOT NULL,
+  created_at REAL NOT NULL,
+  PRIMARY KEY (container_id, product_code)
+);
+
 CREATE TABLE IF NOT EXISTS apps (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   appid TEXT NOT NULL UNIQUE,
