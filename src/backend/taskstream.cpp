@@ -100,6 +100,8 @@ QString trialFailure(const QJsonObject &report)
 {
     if (!report["risk_flags"].toArray().isEmpty())
         return QStringLiteral("risk_review");
+    if ((report["mode"]=="main" || report["mode"]=="login") && !stableWindowProof(report))
+        return QStringLiteral("window_stability_unverified");
     if (report["mode"]=="login" && !loginProof(report))
         return QStringLiteral("login_controls_unverified");
     if (installerCachePath(value(report,"verified_entry")))
@@ -179,6 +181,7 @@ QJsonObject verificationFacts(const QJsonObject &report)
     const auto window=report["window"].toObject();
     return {{"mode",report["mode"]},{"editable",window["editable"]},{"account",window["account"]},
         {"password",window["password"]},{"server",window["server"]},{"accessible",window["accessible"]},
+        {"stable_samples",window["stable_samples"]},{"stable_ms",window["stable_ms"]},
         {"window_count",report["windows"].toArray().size()},{"console_probe",report["console_probe"]},{"registered_process",backgroundProof(report)},
         {"component_verified",componentProof(report)},{"component_files",report["installed_files"].toArray().size()},
         {"uninstall_registry_records",report["registry_install_records"].toArray().size()},

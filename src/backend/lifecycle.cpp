@@ -816,12 +816,28 @@ bool visibleApplicationWindow(const QString &entry, const QString &title, const 
 struct WindowObservation {
     bool disqualifying=false;
     qint64 emptySince=-1;
+    qint64 readySince=-1;
+    int readySamples=0;
+    QString lastReadyWindow;
     QJsonObject counts;
 
     void observe(const QJsonObject &report,qint64 elapsed)
     {
         const auto state=value(report,"reason").isEmpty()?value(report,"mode"):value(report,"reason");
         counts[state]=counts[state].toInt()+1;
+        const auto w=report["window"].toObject();
+        if ((state=="main" || state=="login") && !w.isEmpty()) {
+            const auto identity=state+'\n'+value(w,"title")+'\n'+value(w,"observation_window");
+            if (identity!=lastReadyWindow || readySince<0) {
+                lastReadyWindow=identity;
+                readySince=elapsed;
+                readySamples=0;
+            }
+            ++readySamples;
+        } else {
+            readySince=-1;
+            readySamples=0;
+        }
         const auto windows=report["windows"].toArray();
         // A timed-out UI Automation call provides no observation. Require a fresh continuous
         // sequence of successful empty snapshots after it. A real blank or login window still vetoes.
@@ -837,6 +853,19 @@ struct WindowObservation {
         } else {
             emptySince=-1;
         }
+    }
+
+    bool stable(QJsonObject &report,qint64 elapsed) const
+    {
+        const bool login=report["mode"]=="login";
+        const auto duration=elapsed-readySince;
+        if (readySince<0 || readySamples<2 || (!login && elapsed<5500) || duration<(login?1000:2500))
+            return false;
+        auto window=report["window"].toObject();
+        window["stable_ms"]=duration;
+        window["stable_samples"]=readySamples;
+        report["window"]=window;
+        return true;
     }
 
     bool permitsBackground(qint64 elapsed) const
@@ -900,8 +929,7 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
                 break;
             readiness=inspectReadiness(entry,arch,env);
             observation.observe(readiness,wait.elapsed());
-            observed=(readiness["mode"]=="login" && wait.elapsed()>=1000)
-                || (title!=DetectLogin && readiness["mode"]=="main" && wait.elapsed()>=5500);
+            observed=(title!=DetectLogin || readiness["mode"]=="login") && observation.stable(readiness,wait.elapsed());
             if (readiness["reason"]=="application_error_window" || readiness["reason"]=="webview2_runtime_missing")
                 break;
         } else {
@@ -1088,7 +1116,7 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
         const auto observed=value(evidence,"mode");
         const bool titleMatches=expectedTitle.isEmpty() || evidence["window"].toObject()["title"]==expectedTitle;
         if (titleMatches && !observed.isEmpty() && (observed==mode || mode.isEmpty())
-                && (observed=="login" || wait.elapsed()>=5500)) {
+                && observation.stable(evidence,wait.elapsed())) {
             appendLog(paths,"launch.log",output);
             return evidence;
         }
@@ -2336,6 +2364,7 @@ QJsonObject Lifecycle::installedProof(const QString &appid,bool requireLogin)
         return {};
     const auto detail=parseJson(value(previous,"detail_json").toUtf8()).toObject();
     const auto proof=detail["readiness"].toObject();
+    if ((proof["mode"]=="main" || proof["mode"]=="login") && !stableWindowProof(proof)) return {};
     if (proof["mode"]=="login" && !loginProof(proof)) return {};
     if (proof["mode"]=="main" && (informationWindow(proof["window"].toObject()) || installerWindow(proof["window"].toObject())))
         return {};

@@ -597,7 +597,7 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
         || (controls.installButton && contains(L' '+title,{L" setup",L" installer",L"安装程序"}));
     if (search.windows++)
         std::putchar(',');
-    std::printf("{\"title\":");
+    std::printf("{\"observation_window\":\"%p\",\"title\":",static_cast<void *>(window));
     jsonText(title);
     std::printf(",\"editable\":%u,\"account\":%s,\"password\":%s,\"server\":%s,\"login_hint\":%s,"
                 "\"accessible\":%s,\"error\":%s,\"missing_webview2\":%s,\"blank\":%s,\"loading\":%s,\"setup\":%s",controls.edits,controls.account?"true":"false",

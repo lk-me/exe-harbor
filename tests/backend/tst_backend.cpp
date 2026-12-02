@@ -67,6 +67,20 @@ class BackendTest : public QObject
     Q_OBJECT
 
 private slots:
+    void stableWindowEvidence()
+    {
+        QJsonObject proof{{"mode","main"}};
+        QVERIFY(!stableWindowProof(proof));
+        proof["window"]=QJsonObject{{"stable_samples",1},{"stable_ms",3000}};
+        QVERIFY(!stableWindowProof(proof));
+        proof["window"]=QJsonObject{{"stable_samples",2},{"stable_ms",1000}};
+        QVERIFY(!stableWindowProof(proof));
+        proof["mode"]="login";
+        QVERIFY(stableWindowProof(proof));
+        proof["mode"]="main";
+        proof["window"]=QJsonObject{{"stable_samples",2},{"stable_ms",2500}};
+        QVERIFY(stableWindowProof(proof));
+    }
     void initTestCase() { Q_INIT_RESOURCE(backend); }
 
     void appDbImportsBronzeAndRequiresExactFileAndWineForRecovery()

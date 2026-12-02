@@ -288,6 +288,14 @@ QString consoleProbeOutput(const QString &argument,const QByteArray &output)
     return {};
 }
 
+bool stableWindowProof(const QJsonObject &proof)
+{
+    const auto window=proof["window"].toObject();
+    const bool login=proof["mode"]=="login";
+    return (login || proof["mode"]=="main") && window["stable_samples"].toInt()>=2
+        && window["stable_ms"].toInteger()>=(login?1000:2500);
+}
+
 bool loginProof(const QJsonObject &proof)
 {
     const auto w=proof["window"].toObject();

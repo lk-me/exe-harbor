@@ -19,6 +19,7 @@ QJsonObject inspectInstallerComponent(const QString &source,const QString &insta
 bool backgroundProof(const QJsonObject &proof);
 QJsonObject inspectBackground(const QString &entry,const QString &arch,const QProcessEnvironment &environment);
 const QJsonObject &consoleContracts();
+bool stableWindowProof(const QJsonObject &proof);
 bool loginProof(const QJsonObject &proof);
 bool consoleProof(const QJsonObject &proof);
 QString consoleProbeOutput(const QString &argument,const QByteArray &output);

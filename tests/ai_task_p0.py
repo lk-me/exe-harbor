@@ -102,6 +102,7 @@ def verify_cached_results(work, cli, app, sample):
         environment["wine_runtime"] = wine["directory"]
     key = sha256(json.dumps(environment, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     proof = {"status": "ok", "formal_launch_verified": True, "window_observed": True, "mode": "main",
+             "window": {"stable_samples": 3, "stable_ms": 3200},
              "verified_entry": "drive_c/Program Files/Fixture.exe", "entry_sha256": "1" * 64}
     with sqlite3.connect(home / "manager.db") as db:
         db.execute("INSERT INTO verified_installations VALUES (?,?,?,?)", (prepared["sha256"], key, json.dumps(proof), time.time()))
@@ -157,7 +158,7 @@ def verify_cached_results(work, cli, app, sample):
             (appid,plan["win_version"],plan["arch"],str(prefix),wine["version"],time.time())).lastrowid
         db.execute("INSERT INTO apps(appid,name,exe_sha256,container_id,entry,installed_at) VALUES(?,?,?,?,?,?)",
                    (appid,plan["name"],prepared["sha256"],container,str(entry),time.time()))
-        detail = {"entry":str(entry),"readiness":{"mode":"main"},"wine_runtime":wine.get("directory", ""),
+        detail = {"entry":str(entry),"readiness":{"mode":"main","window":{"stable_samples":3,"stable_ms":3200}},"wine_runtime":wine.get("directory", ""),
                   "entry_sha256":sha256(entry.read_bytes()).hexdigest()}
         db.execute("INSERT INTO audit(action,target,detail_json,result,created_at) VALUES('app.window',?,?,'ok',?)",
                    (appid,json.dumps(detail),time.time()))
