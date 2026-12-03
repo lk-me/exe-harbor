@@ -69,6 +69,14 @@ def phase(source, expected_hash, login, repair):
     selected = cli("wine-runtime", "status")
     if selected.get("version") != "wine-11.16" or not selected.get("wow64"):
         raise RuntimeError("unexpected Wine runtime: "+str(selected))
+    # Make the same optional 11.16 addons visible at Wine's own lookup path.
+    # appwiz.cpl verifies its embedded digest before installing a cached MSI.
+    cache = Path("/work/home/.cache/wine")
+    for arch in ("x86", "x86_64"):
+        addon = Path("/addons") / f"wine-gecko-2.47.4-{arch}.msi"
+        if addon.is_file() and not addon.is_symlink():
+            cache.mkdir(parents=True, exist_ok=True)
+            (cache / addon.name).symlink_to(addon)
     info = cli("prepare", str(source))
     history = repair.get("repair_history") or ([repair] if repair.get("reason") else [])
     repair_args = ["--retry-offline-stdin"] if history else []

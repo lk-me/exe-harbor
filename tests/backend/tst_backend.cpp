@@ -132,6 +132,26 @@ private slots:
     }
     void initTestCase() { Q_INIT_RESOURCE(backend); }
 
+    void unrelatedGeckoCacheIsRejected()
+    {
+        QTemporaryDir cache;
+        QVERIFY(cache.isValid());
+        const auto before=qgetenv("EXEHARBOR_WINE_ADDON_CACHE");
+        const auto restore=qScopeGuard([&] {
+            if (before.isNull()) qunsetenv("EXEHARBOR_WINE_ADDON_CACHE");
+            else qputenv("EXEHARBOR_WINE_ADDON_CACHE",before);
+        });
+        qputenv("EXEHARBOR_WINE_ADDON_CACHE",QFile::encodeName(cache.path()));
+        const auto filename=cache.filePath("wine-gecko-2.47.4-x86.msi");
+        QFile invalid(filename);
+        QVERIFY(invalid.open(QIODevice::WriteOnly));
+        QVERIFY(invalid.resize(55187968));
+        invalid.close();
+        QVERIFY(cachedWineGecko("wine-11.16").isEmpty());
+        QVERIFY(QFileInfo::exists(filename));
+        QVERIFY(cachedWineGecko("wine-10.0").isEmpty());
+    }
+
     void installationCaseRouting()
     {
         const auto cases=parseJson(readFile(":/exeharbor/prompts/installer-cases.json")).toObject();
@@ -149,6 +169,8 @@ private slots:
                 QCOMPARE(installationCase(reason)["category"].toString(),it.key());
             }
         }
+        QCOMPARE(installationCase("startup_verification")["category"].toString(),QStringLiteral("startup"));
+        QCOMPARE(installationCase("windows_java_runtime_missing")["category"].toString(),QStringLiteral("dependency"));
         QCOMPARE(installationCase("blank_window")["category"].toString(),QStringLiteral("startup"));
         QCOMPARE(installationCase("wine_unimplemented_api")["category"].toString(),QStringLiteral("wine_implementation"));
         QCOMPARE(installationCase("new_vendor_error")["category"].toString(),QStringLiteral("unclassified"));

@@ -304,6 +304,9 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
             args << "--ro-bind" << packages << "/opt/harbor-runtime-cache"
                  << "--setenv" << "W_CACHE" << "/opt/harbor-runtime-cache";
     }
+    // appwiz.cpl discovers Gecko in the Wine user's cache on the first MSHTML request.
+    for (const auto &addon : cachedWineGecko(value(request["environment"].toObject(),"wine")))
+        args << "--ro-bind" << addon << "/work/home/.cache/wine/"+QFileInfo(addon).fileName();
     if (verbs.contains("wine-mono")) {
         const auto addon=cachedWineMono(value(request["environment"].toObject(),"wine"));
         if (addon.isEmpty())

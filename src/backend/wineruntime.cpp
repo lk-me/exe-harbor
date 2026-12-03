@@ -136,6 +136,20 @@ QString winetricksCache()
     return !path.isEmpty() && path!=QDir::rootPath() && QFileInfo(path).isDir()?path:QString{};
 }
 
+static QString cachedWineAddon(const QString &filename,qint64 size,const QString &digest)
+{
+    const auto standard=QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)+"/wine";
+    const auto cache=qEnvironmentVariable("EXEHARBOR_WINE_ADDON_CACHE",standard);
+    const QFileInfo package(cache+'/'+filename);
+    if (!package.isFile() || !package.isReadable() || package.isSymLink() || package.size()!=size)
+        return {};
+    try {
+        return sha256(package.filePath())==digest?package.canonicalFilePath():QString{};
+    } catch (const Error &) {
+        return {};
+    }
+}
+
 QString cachedWineMono(const QString &wine)
 {
     // The filename and digest are the add-on pins in each Wine release's appwiz.cpl.
@@ -155,16 +169,20 @@ QString cachedWineMono(const QString &wine)
     } else {
         return {};
     }
-    const auto standard=QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)+"/wine";
-    const auto cache=qEnvironmentVariable("EXEHARBOR_WINE_ADDON_CACHE",standard);
-    const QFileInfo package(cache+'/'+filename);
-    if (!package.isFile() || !package.isReadable() || package.isSymLink() || package.size()!=size)
-        return {};
-    try {
-        return sha256(package.filePath())==digest?package.canonicalFilePath():QString{};
-    } catch (const Error &) {
-        return {};
-    }
+    return cachedWineAddon(filename,size,digest);
+}
+
+QStringList cachedWineGecko(const QString &wine)
+{
+    if (wine.section(' ',0,0)!="wine-11.16") return {};
+    QStringList files;
+    const auto x86=cachedWineAddon("wine-gecko-2.47.4-x86.msi",55187968,
+        "26cecc47706b091908f7f814bddb074c61beb8063318e9efc5a7f789857793d6");
+    const auto x64=cachedWineAddon("wine-gecko-2.47.4-x86_64.msi",53898752,
+        "e590b7d988a32d6aa4cf1d8aa3aa3d33766fdd4cf4c89c2dcc2095ecb28d066f");
+    if (!x86.isEmpty()) files.append(x86);
+    if (!x64.isEmpty()) files.append(x64);
+    return files;
 }
 
 static bool cachedFrameworkInstaller(const QString &relative,const QString &checksum)

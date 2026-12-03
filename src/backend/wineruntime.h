@@ -14,6 +14,7 @@ bool wineRuntimeWow64(const QString &prefix = {});
 QString wineTool(const QString &name, const QString &prefix = {});
 QString winetricksCache();
 QString cachedWineMono(const QString &wine);
+QStringList cachedWineGecko(const QString &wine);
 bool cachedDotnet40();
 bool cachedDotnet48();
 const QJsonObject &offlineRuntimeCatalog();
