@@ -469,6 +469,11 @@ QString silentArguments(const QString &installer, const QString &sha256)
         .value(installer);
 }
 
+QJsonObject bundledRuntimeFile(const QString &sha256)
+{
+    return installerProfiles().value(sha256).toObject()["runtime_file"].toObject();
+}
+
 QJsonObject bundledComponentMsi(const QString &sha256)
 {
     return installerProfiles().value(sha256).toObject()["component_msi"].toObject();

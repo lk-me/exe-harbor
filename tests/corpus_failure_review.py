@@ -60,6 +60,8 @@ def public_detail(detail):
             fields = ("mode entry entry_sha256 java_jar_sha256 installer installer_exit win_version declared_entry_scan product_code product_name "
                       "installed_files verified_key_files verified_registry_files verified_payload_files registry_view restart_completed registered_process registration service registrations")
             phase["evidence"] = public = select(receipt, fields)
+            if receipt.get("runtime_file_repair"):
+                public["runtime_file_repair"]=select(receipt["runtime_file_repair"],"reason file previous_sha256 installed_sha256 product_code")
             if receipt.get("window"):
                 public["controls"] = select(receipt["window"], "account password server editable blank compact_render_verified stable_samples stable_ms label_source")
             if receipt.get("console"):

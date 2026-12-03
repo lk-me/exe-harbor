@@ -414,5 +414,21 @@
     "architecture": "x86",
     "silent": "/S",
     "manifest": "manifests/l/Locklizard/SafeguardPDFWriter/Enterprise/5.0.46/Locklizard.SafeguardPDFWriter.Enterprise.installer.yaml"
+  },
+  "a4bba7701e355ae29c403431f871a537897c363e215cafe706615e270984f17c": {
+    "package": "Microsoft.VCRedist.2013.x64",
+    "version": "12.0.40664",
+    "architecture": "x64",
+    "runtime_file": {
+      "product_code": "{53CF6934-A98D-3D84-9146-FC4EDF3D5641}",
+      "product_name": "Microsoft Visual C++ 2013 x64 Minimum Runtime - 12.0.40664",
+      "cabinet": "ProgramData/Package Cache/{53CF6934-A98D-3D84-9146-FC4EDF3D5641}v12.0.40664/packages/vcRuntimeMinimum_amd64/cab1.cab",
+      "cabinet_sha256": "e95d29cbb06bb323d9d43fc2ce61d4565b0866622a83d93df76430a0c252b433",
+      "member": "F_CENTRAL_msvcr120_x64",
+      "destination": "windows/system32/msvcr120.dll",
+      "wine_machine": "x86_64-windows",
+      "bytes": 963240,
+      "sha256": "753ac30c30aae62415cc225e3d057b8b6254afe280696e0a43f1a7c3132632a6"
+    }
   }
 }

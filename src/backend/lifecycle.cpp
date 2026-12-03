@@ -438,6 +438,7 @@ struct InstallerRun {
     CommandResult process;
     qint64 nativeExit=-1;
     QJsonObject bootstrapEvidence;
+    QJsonObject runtimeFile;
 
     bool needsRestart() const { return nativeExit==3010 || nativeExit==1641; }
 };
@@ -519,7 +520,12 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
             {"verified_requirements",profile["requirements"]},{"offline_cache_used",bool(cacheWork)}};
         appendLog(paths,"container.log",(bootstrap+": verified installed environment\n").toUtf8());
     }
-    return {std::move(result),nativeExit,bootstrapEvidence};
+    QJsonObject runtimeFile;
+    if (!result.timedOut && result.exitCode==0 && (nativeExit==0 || nativeExit==-1)) {
+        runtimeFile=repairBundledRuntimeFile(installerSha,prefix,arch,environment);
+        if (!runtimeFile.isEmpty()) appendLog(paths,"container.log",compact(runtimeFile).toUtf8()+'\n');
+    }
+    return {std::move(result),nativeExit,bootstrapEvidence,runtimeFile};
 }
 
 void finishInstallerRestart(const Paths &paths,const QString &prefix,const QString &arch,const InstallerRun &run)
@@ -1613,6 +1619,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
             auto run=runInstaller(paths,prefix,arch,file,installer,installerArguments(plan),limits.installerSeconds,
                                   true,false,diagnostic,acceptInstallerLicense,value(plan,"sha256"));
             if (!run.bootstrapEvidence.isEmpty()) result["bootstrap_environment"]=run.bootstrapEvidence;
+            if (!run.runtimeFile.isEmpty()) result["runtime_file_repair"]=run.runtimeFile;
             if (run.nativeExit>=0)
                 result["installer_native_exit_code"]=run.nativeExit;
             execution=std::move(run.process);
@@ -2364,6 +2371,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             }
             const auto execution=runInstaller(paths,prefix,arch,path,installer,args,timeout,false,options.autoWizard,logPath,options.acceptInstallerLicense,hash);
             if (!execution.bootstrapEvidence.isEmpty()) dependencyResult["bootstrap_environment"]=execution.bootstrapEvidence;
+            if (!execution.runtimeFile.isEmpty()) installerState["runtime_file_repair"]=execution.runtimeFile;
             if (execution.nativeExit>=0)
                 installerState["installer_native_exit_code"]=execution.nativeExit;
             if (execution.needsRestart()) {
@@ -2403,6 +2411,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                     throw Error(QStringLiteral("正式安装的 MSI 产品或组件文件与试装不一致。"));
                 if (componentProof(component)) {
                     reportStage("formal_verification");
+                    if (installerState.contains("runtime_file_repair")) component["runtime_file_repair"]=installerState["runtime_file_repair"];
                     component["installer_native_exit_code"]=installerState["installer_native_exit_code"];
                     component["installer_execution"]=installerState["installer_execution"];
                     if (options.verifyFormal)

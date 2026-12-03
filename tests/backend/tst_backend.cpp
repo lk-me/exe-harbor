@@ -646,6 +646,12 @@ private slots:
         component["verified_registry_files"]=2;
         QVERIFY(targetProof(DetectComponent,component));
         QVERIFY(!targetProof(DetectLogin,component));
+        component["verified_key_files"]=1;
+        component["verified_payload_files"]=3;
+        QVERIFY(!targetProof(DetectComponent,component));
+        component["products"]=QJsonArray{"first","second"};
+        component["verified_product_count"]=2;
+        QVERIFY(targetProof(DetectComponent,component));
         component.remove("installed_files");
         QVERIFY(!targetProof(DetectComponent,component));
     }
@@ -1020,6 +1026,19 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
             writeFile(root+"/bin/"+name,"#!/bin/sh\nprintf 'wine-11.16\\n'\n",
                       QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner);
         saveWineRuntime(paths,root+"/bin/wine");
+        const auto prefix=temp.filePath("safe-prefix");
+        const auto dll=prefix+"/drive_c/windows/system32/msvcr120.dll";
+        const auto builtin=root+"/lib/wine/x86_64-windows/msvcr120.dll";
+        writeFile(builtin,"Wine builtin DLL fixture");
+        writeFile(dll,"existing native payload");
+        const QString input="a4bba7701e355ae29c403431f871a537897c363e215cafe706615e270984f17c";
+        QVERIFY(repairBundledRuntimeFile(input,prefix,"x64",{}).isEmpty());
+        QCOMPARE(readFile(dll),QByteArray("existing native payload"));
+        QVERIFY(QFile::remove(dll));
+        QVERIFY(QFile::link(builtin,dll));
+        QVERIFY(repairBundledRuntimeFile(input,prefix,"x64",{}).isEmpty());
+        QVERIFY(QFileInfo(dll).isSymLink());
+        QCOMPARE(readFile(builtin),QByteArray("Wine builtin DLL fixture"));
         QCOMPARE(wineRuntimeStatus(paths)["version"].toString(),QStringLiteral("wine-11.16"));
         QVERIFY(wineRuntimeStatus(paths)["wow64"].toBool());
         QVERIFY_EXCEPTION_THROWN(saveWineRuntime(paths,temp.filePath("missing")),Error);

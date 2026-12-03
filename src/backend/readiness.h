@@ -22,6 +22,7 @@ bool informationWindow(const QJsonObject &window);
 bool bundledHelperEntry(const QString &path,const QString &product);
 bool installerCachePath(const QString &relative);
 bool componentProof(const QJsonObject &proof);
+QJsonObject repairBundledRuntimeFile(const QString &installerSha,const QString &prefix,const QString &arch,const QProcessEnvironment &env);
 QJsonObject inspectInstallerComponent(const QString &source,const QString &installer,const QString &arch,const QProcessEnvironment &environment,const QString &sourceSha);
 bool targetProof(const QString &target,const QJsonObject &proof);
 bool backgroundProof(const QJsonObject &proof);

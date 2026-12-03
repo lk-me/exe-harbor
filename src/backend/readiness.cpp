@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QStandardPaths>
+#include <QSaveFile>
 #include <algorithm>
 #include <QRegularExpression>
 #include <QStringConverter>
@@ -208,6 +209,49 @@ static bool readCabinet(const QStringList &arguments,QTemporaryFile &output,qint
     return unpack.exitStatus()==QProcess::NormalExit && unpack.exitCode()==0 && output.size()>0 && output.size()<=limit;
 }
 
+// A registered MSI can retain Wine's preinstalled copy of a versioned system DLL.
+// Recover only a publisher file bound to the original package and the selected Wine build.
+QJsonObject repairBundledRuntimeFile(const QString &installerSha,const QString &prefix,const QString &arch,const QProcessEnvironment &env)
+{
+    const auto profile=bundledRuntimeFile(installerSha);
+    if (profile.isEmpty()) return {};
+    const auto runtime=wineRuntimeDirectory(prefix);
+    if (runtime.isEmpty()) return {};
+    const auto drive=QFileInfo(prefix+"/drive_c").canonicalFilePath();
+    if (drive.isEmpty() || drive!=QFileInfo(prefix).canonicalFilePath()+"/drive_c") return {};
+    const auto target=drive+'/'+value(profile,"destination");
+    const auto cabinet=drive+'/'+value(profile,"cabinet");
+    if (!containedPath(target,drive) || QFileInfo(target).canonicalFilePath()!=target
+            || !QFileInfo(target).isFile() || QFileInfo(target).size()>128*1024*1024) return {};
+    const auto previous=sha256(target);
+    if (previous==value(profile,"sha256")) return {};
+    const auto builtin=runtime+'/'+wineRuntimeLibrary()+'/'+value(profile,"wine_machine")+'/'+QFileInfo(target).fileName();
+    QFile reference(builtin);
+    if (!reference.open(QIODevice::ReadOnly) || !reference.peek(512).contains("Wine builtin DLL")
+            || reference.size()!=QFileInfo(target).size() || sha256(builtin)!=previous) return {};
+    const auto probe=windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?"x86":"x64");
+    if (probe.isEmpty() || command(wineTool("wine",prefix),{probe,"--registered-product",
+            value(profile,"product_code"),value(profile,"product_name")},5000,env).exitCode!=0)
+        return {};
+    if (!containedPath(cabinet,drive) || QFileInfo(cabinet).canonicalFilePath()!=cabinet
+            || !QFileInfo(cabinet).isFile() || QFileInfo(cabinet).size()>128*1024*1024
+            || sha256(cabinet)!=value(profile,"cabinet_sha256"))
+        throw Error(QStringLiteral("运行库已登记，但原安装器缓存的 CAB 缺失或摘要不符。"));
+    const auto bytes=profile["bytes"].toInteger();
+    QTemporaryFile extracted;
+    if (bytes<=0 || bytes>32*1024*1024 || !readCabinet({"-q","-p","-F",value(profile,"member"),cabinet},extracted,bytes)
+            || extracted.size()!=bytes || sha256(extracted.fileName())!=value(profile,"sha256") || !extracted.seek(0))
+        throw Error(QStringLiteral("原安装包中的运行库文件未通过完整性核验。"));
+    const auto data=extracted.readAll();
+    QSaveFile replace(target);
+    replace.setDirectWriteFallback(false);
+    if (data.size()!=bytes || !replace.open(QIODevice::WriteOnly) || replace.write(data)!=bytes
+            || QFileInfo(target).canonicalFilePath()!=target || sha256(target)!=previous || !replace.commit())
+        throw Error(QStringLiteral("无法在当前 Wine 前缀内还原经核验的运行库文件。"));
+    return {{"reason","msi_builtin_payload_conflict"},{"file",QFileInfo(target).fileName()},
+            {"previous_sha256",previous},{"installed_sha256",profile["sha256"]},{"product_code",profile["product_code"]}};
+}
+
 // Burn stores its chain manifest as file 0 in its first cabinet. Never execute the bundle to read it.
 static QJsonObject bundleChain(const QString &source)
 {
@@ -311,16 +355,28 @@ QJsonObject inspectInstallerComponent(const QString &source,const QString &insta
     auto proof=bundleChain(source);
     const auto products=strings(proof["products"].toArray());
     QStringList files;
+    int keys=0,registryFiles=0,payload=0;
+    bool complete=!products.isEmpty();
     for (const auto &product : products) {
         const auto item=inspect("--installed-msi-product",product);
         if (value(item,"product_code").compare(product,Qt::CaseInsensitive)!=0)
             return {};
         files.append(strings(item["installed_files"].toArray()));
+        complete=complete && targetProof(DetectComponent,item);
+        keys+=item["verified_key_files"].toInt();
+        registryFiles+=item["verified_registry_files"].toInt();
+        payload+=item["verified_payload_files"].toInt();
     }
     files.removeDuplicates();
     files.sort();
     proof["mode"]="component_registry";
     proof["declared_entry_scan"]=!products.isEmpty();
+    if (complete) {
+        proof["verified_product_count"]=products.size();
+        proof["verified_key_files"]=keys;
+        if (registryFiles) proof["verified_registry_files"]=registryFiles;
+        proof["verified_payload_files"]=payload;
+    }
     proof["installed_files"]=jsonArray(files);
     return componentProof(proof)?proof:QJsonObject{};
 }
@@ -339,6 +395,10 @@ bool targetProof(const QString &target,const QJsonObject &proof)
         const int keys=proof["verified_key_files"].toInt();
         const int registryFiles=proof["verified_registry_files"].toInt();
         const int payload=proof["verified_payload_files"].toInt();
+        if (keys>0 && registryFiles>0)
+            return componentProof(proof) && proof["verified_product_count"].toInt()>1
+                && proof["verified_product_count"].toInt()==proof["products"].toArray().size()
+                && payload>=static_cast<qint64>(keys)+registryFiles;
         return componentProof(proof) && (registryFiles>0 ? keys==0 && registryFiles==payload
                                                           : registryFiles==0 && keys>0 && payload>=keys);
     }

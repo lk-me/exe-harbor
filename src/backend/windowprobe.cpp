@@ -1730,6 +1730,13 @@ static int javaGuiAvailability()
 
 int wmain(int argc,wchar_t **argv)
 {
+    if (argc==4 && !std::wcscmp(argv[1],L"--registered-product")) {
+        wchar_t name[1024]{};
+        DWORD length=std::size(name);
+        return MsiQueryProductStateW(argv[2])==INSTALLSTATE_DEFAULT
+            && MsiGetProductInfoW(argv[2],INSTALLPROPERTY_INSTALLEDPRODUCTNAME,name,&length)==ERROR_SUCCESS
+            && !_wcsicmp(name,argv[3])?0:1;
+    }
     if (argc==2 && !std::wcscmp(argv[1],L"--java-gui-availability"))
         return javaGuiAvailability();
     if (argc==3 && (!std::wcscmp(argv[1],L"--confirm-default-language") || !std::wcscmp(argv[1],L"--acknowledge-trial-notice"))) {
