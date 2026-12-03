@@ -186,7 +186,7 @@ bool componentProof(const QJsonObject &proof)
 {
     static const QRegularExpression guid(QStringLiteral(R"(^\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}$)"),
                                          QRegularExpression::CaseInsensitiveOption);
-    return proof["mode"]=="component_registry" && guid.match(value(proof,"product_code")).hasMatch()
+    return proof["mode"]=="component_registry" && proof["declared_entry_scan"]==true && guid.match(value(proof,"product_code")).hasMatch()
         && !value(proof,"product_name").isEmpty() && !proof["installed_files"].toArray().isEmpty();
 }
 
@@ -320,6 +320,7 @@ QJsonObject inspectInstallerComponent(const QString &source,const QString &insta
     files.removeDuplicates();
     files.sort();
     proof["mode"]="component_registry";
+    proof["declared_entry_scan"]=!products.isEmpty();
     proof["installed_files"]=jsonArray(files);
     return componentProof(proof)?proof:QJsonObject{};
 }

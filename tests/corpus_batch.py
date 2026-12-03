@@ -155,7 +155,7 @@ def measure(args, row, scratch, prior_webview=None):
             login = login or evidence["mode"]=="login"
             previous = evidence
         else:
-            for key in ("mode", "bootstrap_environment", "entry_sha256", "java_jar_sha256", "console", "registration", "service", "product_code", "product_name", "installed_files",
+            for key in ("mode", "bootstrap_environment", "entry_sha256", "java_jar_sha256", "console", "registration", "service", "product_code", "product_name", "declared_entry_scan", "installed_files",
                         "verified_key_files", "verified_registry_files", "verified_payload_files", "win_version"):
                 if previous.get(key) != evidence.get(key):
                     return "failed", stage, f"trial/formal {key} mismatch", detail

@@ -659,7 +659,9 @@ private slots:
         QVERIFY(!informationWindow({{"title","Information"},{"editable",2}}));
         QVERIFY(!informationWindow({{"title","Document Manager"},{"editable",0}}));
         QVERIFY(!componentProof({{"mode","component_registry"},{"product_name","Dependency"}}));
-        QVERIFY(componentProof({{"mode","component_registry"},{"product_code","{11111111-2222-3333-4444-555555555555}"},
+        QVERIFY(!componentProof({{"mode","component_registry"},{"product_code","{11111111-2222-3333-4444-555555555555}"},
+            {"product_name","Legacy receipt"},{"installed_files",QJsonArray{"C:/Product/extension.dll"}}}));
+        QVERIFY(componentProof({{"mode","component_registry"},{"declared_entry_scan",true},{"product_code","{11111111-2222-3333-4444-555555555555}"},
             {"product_name","Dependency"},{"installed_files",QJsonArray{"C:/Product/extension.dll"}}}));
         QVERIFY(installerWindow({{"title","Cygwin Setup"}}));
         QVERIFY(installerWindow({{"title","Setup Notepad2"}}));

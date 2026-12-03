@@ -1506,45 +1506,49 @@ int installedMsiComponent(const wchar_t *source)
     if (MsiGetProductInfoW(product.c_str(),INSTALLPROPERTY_INSTALLEDPRODUCTNAME,installedName,&size)!=ERROR_SUCCESS
             || _wcsicmp(name.c_str(),installedName)!=0)
         return 1;
+    std::map<std::wstring,bool> unselected;
+    std::map<std::wstring,INSTALLSTATE> states;
+    if (!rows(L"SELECT `Feature_`,`Component_` FROM `FeatureComponents`",[&](MSIHANDLE row) {
+        const auto feature=recordText(row,1),component=recordText(row,2);
+        if (feature.empty() || component.empty()) return false;
+        if (!states.count(feature))
+            states[feature]=MsiQueryFeatureStateW(product.c_str(),feature.c_str());
+        const bool absent=states[feature]==INSTALLSTATE_ABSENT;
+        auto [it,added]=unselected.emplace(component,absent);
+        if (!added) it->second=it->second && absent;
+        return true;
+    })) return 1;
     // Optional features may declare a shortcut even when the feature was not installed.
-    if (MsiDatabaseIsTablePersistentW(database,L"Shortcut")==MSICONDITION_TRUE
-            && !rows(L"SELECT `Component`.`ComponentId` FROM `Shortcut`,`Component` "
-                     L"WHERE `Shortcut`.`Component_`=`Component`.`Component`",[&](MSIHANDLE row) {
-        const auto guid=recordText(row,1);
-        wchar_t path[4096]{};
-        DWORD length=std::size(path);
-        if (guid.empty())
-            return false;
-        const auto state=MsiGetComponentPathW(product.c_str(),guid.c_str(),path,&length);
-        return state==INSTALLSTATE_ABSENT || state==INSTALLSTATE_UNKNOWN;
-    }))
-        return 1;
+    // Components in unknown selection states cannot establish that a declared entry is disabled.
+    for (const auto *table : {L"Shortcut",L"ServiceInstall"}) {
+        if (MsiDatabaseIsTablePersistentW(database,table)!=MSICONDITION_TRUE) continue;
+        const auto query=std::wstring(L"SELECT `Component_` FROM `")+table+L"`";
+        if (!rows(query.c_str(),[&](MSIHANDLE row) {
+            const auto feature=unselected.find(recordText(row,1));
+            return feature!=unselected.end() && feature->second;
+        })) return 1;
+    }
     std::set<std::wstring> files;
     bool completePayload=true;
     unsigned verifiedFiles=0;
     const auto sql=L"SELECT `File`.`File`,`File`.`FileName`,`File`.`FileSize`,`Component`.`ComponentId`,"
-                   L"`Component`.`KeyPath`,`Component`.`Condition`,`Component`.`Attributes` FROM `File`,`Component` WHERE `File`.`Component_`=`Component`.`Component`";
+                   L"`Component`.`KeyPath`,`File`.`Component_`,`Component`.`Condition`,`Component`.`Attributes` FROM `File`,`Component` WHERE `File`.`Component_`=`Component`.`Component`";
     if (!rows(sql,[&](MSIHANDLE row) {
-        const auto guid=recordText(row,4);
-        if (guid.empty()) {
-            completePayload=false;
-            return true;
-        }
-        wchar_t path[4096]{};
-        DWORD length=std::size(path);
-        if (MsiGetComponentPathW(product.c_str(),guid.c_str(),path,&length)!=INSTALLSTATE_LOCAL) {
-            completePayload=false;
-            return true;
-        }
         auto filename=recordText(row,2);
         const auto bar=filename.find(L'|');
         if (bar!=filename.npos) filename.erase(0,bar+1);
         const auto dot=filename.rfind(L'.');
         const auto extension=dot==filename.npos?L"":filename.c_str()+dot;
+        const auto guid=recordText(row,4);
+        wchar_t path[4096]{};
+        DWORD length=std::size(path);
+        const bool local=!guid.empty() && MsiGetComponentPathW(product.c_str(),guid.c_str(),path,&length)==INSTALLSTATE_LOCAL;
         for (const auto *runnable : {L".exe",L".com",L".bat",L".cmd",L".lnk"})
             if (!_wcsicmp(extension,runnable)) {
                 // A disabled directory-key component can resolve to C:\ even though its EXE was never installed.
-                const auto condition=recordText(row,6);
+                if (unselected[recordText(row,6)]) return true;
+                if (!local) return false;
+                const auto condition=recordText(row,7);
                 if (!recordText(row,5).empty() || (condition!=L"FALSE" && condition!=L"0")
                         || _wcsnicmp(path,L"C:\\",3)!=0 || filename.find_first_of(L"/\\:")!=filename.npos)
                     return false;
@@ -1555,9 +1559,13 @@ int installedMsiComponent(const wchar_t *source)
                 const auto target=std::wstring(path)+L"\\"+filename;
                 return GetFileAttributesW(target.c_str())==INVALID_FILE_ATTRIBUTES && GetLastError()==ERROR_FILE_NOT_FOUND;
             }
+        if (!local) {
+            if (!unselected[recordText(row,6)]) completePayload=false;
+            return true;
+        }
         const auto key=recordText(row,5);
         const bool keyFile=recordText(row,1)==key;
-        const int componentAttributes=MsiRecordGetInteger(row,7);
+        const int componentAttributes=MsiRecordGetInteger(row,8);
         const auto leaf=std::wcsrchr(path,L'\\');
         if (!leaf || length<4 || _wcsnicmp(path,L"C:\\",3)!=0 || filename.empty()
                 || filename==L"." || filename==L".." || filename.find_first_of(L"/\\:")!=filename.npos
@@ -1587,7 +1595,7 @@ int installedMsiComponent(const wchar_t *source)
         verifiedFiles=static_cast<unsigned>(files.size());
         completePayload=true;
     }
-    std::printf("{\"mode\":\"component_registry\",\"verified_key_files\":%u,",keyFiles);
+    std::printf("{\"mode\":\"component_registry\",\"declared_entry_scan\":true,\"verified_key_files\":%u,",keyFiles);
     if (!keyFiles) std::printf("\"verified_registry_files\":%u,",verifiedFiles);
     std::printf("\"product_code\":");
     jsonText(product);
