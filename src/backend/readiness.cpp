@@ -775,8 +775,15 @@ QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QStri
     static const QRegularExpression noUiFont(
         QStringLiteral(R"rx(^(?:[\w.+-]{1,80}:\s*)?no usable UI font[.!]?[ \t]*\r?$)rx"),
         QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
-    if (noUiFont.match(text).hasMatch())
-        return {{"reason","missing_font_family"},{"font_evidence","no_usable_ui_font"}};
+    if (noUiFont.match(text).hasMatch()) {
+        QJsonObject failure{{"reason","missing_font_family"},{"font_evidence","no_usable_ui_font"}};
+        const auto path=QFileInfo(entry).canonicalFilePath();
+        if (!prefix.isEmpty() && !path.isEmpty() && containedPath(path,prefix+"/drive_c")) {
+            const auto candidates=declaredFontFileRepairs(path);
+            if (!candidates.isEmpty()) failure["font_runtime_hints"]=jsonArray(candidates);
+        }
+        return failure;
+    }
     if (missingSystemFont.match(text).hasMatch())
         return {{"reason","missing_font_family"},{"font_evidence","missing_system_font_file"},
                 {"font_runtime_hints",QJsonArray{"corefonts"}}};

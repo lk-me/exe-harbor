@@ -531,7 +531,13 @@ QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch
                     found.append(it.key());
             }
         }
-        if (cache.isEmpty())
+        if (reason=="missing_font_family") {
+            for (const auto &hint : strings(failure["font_runtime_hints"].toArray())) {
+                if (offlineRuntimeCatalog().value(hint).toObject()["kind"]=="font-file" && !cachedOfflineRuntime(hint).isEmpty())
+                    found.append(hint);
+            }
+        }
+        if (cache.isEmpty() || (reason=="missing_font_family" && !found.isEmpty()))
             return found;
         auto hints=runtimeHints(missing);
         if (reason=="missing_font_family") {
@@ -541,7 +547,7 @@ QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch
         }
         const auto allowed=allowedRuntimes();
         for (const auto &verb : hints) {
-            if (!allowed.contains(verb))
+            if (!allowed.contains(verb) || offlineRuntimeCatalog().contains(verb))
                 continue;
             const QFileInfo folder(cache+'/'+runtimeCacheSubdirectory(verb));
             if (!folder.isSymLink() && folder.isDir()
@@ -622,6 +628,36 @@ QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch
         }
     }
     return selected.isEmpty()?QStringList{}:QStringList{selected};
+}
+
+QStringList declaredFontFileRepairs(const QString &path)
+{
+    QStringList matches;
+    const auto &catalog=offlineRuntimeCatalog();
+    try {
+        const Image image(path);
+        if (!image.header()) return {};
+        for (auto it=catalog.begin();it!=catalog.end();++it) {
+            const auto profile=it.value().toObject();
+            if (profile["kind"]!="font-file") continue;
+            const auto name=QStringLiteral("c:\\windows\\fonts\\")+value(profile,"windows_filename");
+            const auto ascii=name.toLatin1();
+            QByteArray wide;
+            for (const auto ch : ascii) wide.append(ch).append('\0');
+            const quint64 limit=std::min<quint64>(64*1024*1024,image.size());
+            constexpr quint64 step=256*1024;
+            for (quint64 at=0;at<limit;at+=step) {
+                const auto block=image.slice(at,std::min<quint64>(step+wide.size()-1,limit-at)).toLower();
+                if (block.contains(ascii) || block.contains(wide)) {
+                    matches.append(it.key());
+                    break;
+                }
+            }
+        }
+    } catch (const Error &) {
+        return {};
+    }
+    return matches;
 }
 
 QStringList fontRuntimeHints(const QString &path)

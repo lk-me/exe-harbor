@@ -51,7 +51,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 29;
+constexpr int RulesVersion = 30;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)

@@ -75,5 +75,16 @@
         "source": "https://github.com/jimradford/superputty/blob/1.5.0.0/SuperPutty/Utils/PortableSettingsProvider.cs"
       }
     }
+  },
+  "selawik-ui-regular": {
+    "kind": "font-file",
+    "family": "Selawik",
+    "filename": "selawk.ttf",
+    "version": "1.01",
+    "bytes": 44224,
+    "sha512": "87b96ba28a8eaebedddf659848a9e767c4798124a3d2c5cecf65201e857c437b0d5cd734d05570fc83da2b92450aef25206d40ae4c6b42697b2445ddfc1e0ddd",
+    "sha256": "e9d98518d8ac2817782a9a382430463a2e0793ea68350b695bb727d9a830ee1c",
+    "windows_filename": "segoeui.ttf",
+    "source": "https://github.com/microsoft/Selawik/releases/download/1.01/Selawik_Release.zip"
   }
 }

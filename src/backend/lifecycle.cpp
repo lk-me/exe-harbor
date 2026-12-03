@@ -244,6 +244,25 @@ void installVerbs(const Paths &paths, const QString &prefix, const QString &arch
             throw Error(QStringLiteral("缺少通过校验的离线运行库 %1。").arg(verb));
         const auto tool=wineTool("wine",prefix);
         const auto profile=offlineRuntimeCatalog().value(verb).toObject();
+        if (profile["kind"]=="font-file") {
+            const auto windows=prefix+"/drive_c/windows";
+            const auto dirs=QDir(windows).entryList(QStringList{"[Ff][Oo][Nn][Tt][Ss]"},QDir::Dirs|QDir::NoSymLinks);
+            if (dirs.size()!=1)
+                throw Error(QStringLiteral("无法定位当前前缀的字体目录。"));
+            const auto folder=windows+'/'+dirs.first();
+            const auto font=value(profile,"windows_filename");
+            if (QFileInfo(folder).canonicalFilePath()!=QFileInfo(prefix).canonicalFilePath()+folder.mid(prefix.size())
+                    || QFileInfo(font).fileName()!=font)
+                throw Error(QStringLiteral("字体目录或文件名无效。"));
+            const auto existing=QDir(folder).entryList(QStringList{font},QDir::Files|QDir::System|QDir::Hidden);
+            const auto destination=folder+'/'+(existing.isEmpty()?font:existing.first());
+            if (existing.size()>1 || QFileInfo(destination).isSymLink()
+                    || (!QFileInfo::exists(destination) && !QFile::copy(package,destination))
+                    || sha256(destination)!=value(profile,"sha256"))
+                throw Error(QStringLiteral("字体文件与计划不一致，保留现有文件。"));
+            appendLog(paths,"container.log",(verb+": verified font file "+font+'\n').toUtf8());
+            continue;
+        }
         if (profile["kind"]=="portable-companion") {
             installCompanion(prefix,package,profile,inputHash,environment);
             continue;

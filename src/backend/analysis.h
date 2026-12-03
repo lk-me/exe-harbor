@@ -24,6 +24,7 @@ QJsonObject modelSuggestions(const Paths &paths, const QString &model, const QJs
 QSet<QString> allowedRuntimes();
 QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch,const QString &sha256={});
 QStringList runtimeHints(const QStringList &imports);
+QStringList declaredFontFileRepairs(const QString &path);
 QStringList fontRuntimeHints(const QString &path);
 QString runtimeCacheSubdirectory(const QString &verb);
 QStringList runtimeVerbs(const QJsonObject &plan);

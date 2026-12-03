@@ -499,6 +499,15 @@ private slots:
         QVERIFY(launchFailure("Failed to initialize: 0x80004005").isEmpty());
         QCOMPARE(launchFailure("sample: no usable UI font\n")["reason"],QJsonValue("missing_font_family"));
         QVERIFY(launchFailure("no usable UI font in theme, fallback loaded").isEmpty());
+        QTemporaryDir fontPrefix;
+        QVERIFY(fontPrefix.isValid());
+        QVERIFY(QDir().mkpath(fontPrefix.filePath("drive_c")));
+        const auto fontEntry=fontPrefix.filePath("drive_c/product.exe");
+        writeFile(fontEntry,minimalPe(1)+QByteArray(R"(C:\Windows\Fonts\segoeui.ttf)"));
+        const auto fontError=launchFailure("product: no usable UI font",fontEntry,fontPrefix.path());
+        QCOMPARE(fontError["font_runtime_hints"].toArray(),QJsonArray{"selawik-ui-regular"});
+        QVERIFY(!launchFailure("product: no usable UI font",fontEntry,fontPrefix.filePath("other")).contains("font_runtime_hints"));
+        QVERIFY(launchFailure("product successfully started",fontEntry,fontPrefix.path()).isEmpty());
         const auto crash=launchFailure("wine: Unhandled exception 0x0eedfade in thread 164 at address 7B57AB96 (thread 0164), starting debugger...\n");
         QCOMPARE(crash["reason"],QJsonValue("launch_error_log"));
         QCOMPARE(crash["exception_code"],QJsonValue("0x0eedfade"));

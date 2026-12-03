@@ -50,7 +50,7 @@ def select(obj, keys):
 
 def public_detail(detail):
     """Keep acceptance receipts and typed diagnostics. Window text and raw logs stay on the guest."""
-    result = select(detail, "wine wow64 required_login classification failure_owner disposition")
+    result = select(detail, "wine wow64 required_login classification failure_owner disposition stage_sha256")
     result["attempts"] = {}
     for stage, attempt in detail["attempts"].items():
         phase = select(attempt, "ok installer_license_authorized")
@@ -78,7 +78,7 @@ def public_detail(detail):
                     phase["diagnostics"].append(facts)
     history = (detail.get("repair_evidence") or {}).get("repair_history", [])
     if history:
-        result["repairs"] = [select(item, "reason missing_dlls wine_mono_missing") for item in history]
+        result["repairs"] = [select(item, "reason missing_dlls wine_mono_missing font_runtime_hints") for item in history]
     return result
 
 
