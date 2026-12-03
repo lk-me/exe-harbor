@@ -51,7 +51,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 32;
+constexpr int RulesVersion = 33;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -370,6 +370,7 @@ public:
             if (detectsWindow(window)) {
                 installation.verifiedWindow["mode"]=evidence["mode"];
                 installation.verifiedWindow["expected_state"]=acceptanceTarget;
+                if (evidence.contains("java_jar_sha256")) installation.verifiedWindow["java_jar_sha256"]=evidence["java_jar_sha256"];
                 if (componentProof(evidence)) {
                     installation.verifiedWindow["verified_key_files"]=evidence["verified_key_files"];
                     installation.verifiedWindow["verified_registry_files"]=evidence["verified_registry_files"];

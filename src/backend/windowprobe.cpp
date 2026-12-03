@@ -289,6 +289,7 @@ struct Search {
     const wchar_t *entry;
     IUIAutomation *automation;
     unsigned windows = 0;
+    DWORD requiredPid = 0;
 };
 
 enum class ClientRender { Unknown, White, Uniform, Painted };
@@ -585,6 +586,32 @@ bool activeBackgroundEntry(const wchar_t *entry)
     return verified;
 }
 
+DWORD uniqueJavaProcess(const wchar_t *target)
+{
+    const auto leaf=std::wcsrchr(target,L'\\');
+    if (!leaf || _wcsicmp(leaf+1,L"javaw.exe")) return 0;
+    HANDLE snapshot=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
+    if (snapshot==INVALID_HANDLE_VALUE) return 0;
+    PROCESSENTRY32W item{};
+    item.dwSize=sizeof(item);
+    DWORD matched=0;
+    for (BOOL more=Process32FirstW(snapshot,&item);more;more=Process32NextW(snapshot,&item)) {
+        if (_wcsicmp(item.szExeFile,leaf+1)) continue;
+        HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,item.th32ProcessID);
+        wchar_t path[32768]{};
+        DWORD length=std::size(path);
+        const bool readable=process && QueryFullProcessImageNameW(process,0,path,&length);
+        if (process) CloseHandle(process);
+        if (!readable) { matched=0; break; }
+        if (!_wcsicmp(path,target)) {
+            if (matched) { matched=0; break; }
+            matched=item.th32ProcessID;
+        }
+    }
+    CloseHandle(snapshot);
+    return matched;
+}
+
 BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
 {
     auto &search=*reinterpret_cast<Search *>(argument);
@@ -594,6 +621,7 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
         return TRUE;
     DWORD pid=0;
     GetWindowThreadProcessId(window,&pid);
+    if (search.requiredPid && pid!=search.requiredPid) return TRUE;
     HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
     if (!process)
         return TRUE;
@@ -1671,8 +1699,31 @@ static BOOL CALLBACK openWineCrashDetails(HWND window,LPARAM found)
     return TRUE;
 }
 
+static int javaGuiAvailability()
+{
+    wchar_t home[32768]{};
+    const auto length=GetEnvironmentVariableW(L"JAVA_HOME",home,std::size(home));
+    if (length>=std::size(home)) return 1;
+    std::wstring executable;
+    if (length) {
+        executable=std::wstring(home,length)+L"\\bin\\javaw.exe";
+    } else {
+        wchar_t path[32768]{};
+        const auto found=SearchPathW(nullptr,L"javaw.exe",nullptr,std::size(path),path,nullptr);
+        if (!found) return GetLastError()==ERROR_FILE_NOT_FOUND?3:1;
+        if (found>=std::size(path)) return 1;
+        executable.assign(path,found);
+    }
+    DWORD type=0;
+    if (GetBinaryTypeW(executable.c_str(),&type)) return 0;
+    const auto error=GetLastError();
+    return error==ERROR_FILE_NOT_FOUND || error==ERROR_PATH_NOT_FOUND?3:1;
+}
+
 int wmain(int argc,wchar_t **argv)
 {
+    if (argc==2 && !std::wcscmp(argv[1],L"--java-gui-availability"))
+        return javaGuiAvailability();
     if (argc==3 && (!std::wcscmp(argv[1],L"--confirm-default-language") || !std::wcscmp(argv[1],L"--acknowledge-trial-notice"))) {
         FirstRunDialog dialog{argv[2],!std::wcscmp(argv[1],L"--acknowledge-trial-notice")};
         EnumWindows(advanceFirstRun,reinterpret_cast<LPARAM>(&dialog));
@@ -1729,15 +1780,18 @@ int wmain(int argc,wchar_t **argv)
         std::puts("}");
         return 0;
     }
-    if (argc!=2 && (argc!=3 || std::wcscmp(argv[2],L"--native")!=0))
+    const bool uniqueJava=argc>=3 && !std::wcscmp(argv[2],L"--unique-java-image");
+    const int option=uniqueJava?3:2;
+    if (argc!=option && (argc!=option+1 || std::wcscmp(argv[option],L"--native")!=0))
         return 2;
     IUIAutomation *automation=nullptr;
-    const auto com=argc==2?CoInitializeEx(nullptr,COINIT_MULTITHREADED):E_FAIL;
+    const auto com=argc==option?CoInitializeEx(nullptr,COINIT_MULTITHREADED):E_FAIL;
     if (SUCCEEDED(com))
         CoCreateInstance(__uuidof(CUIAutomation),nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&automation));
     Search search{argv[1],automation};
     std::printf("{\"windows\":[");
-    EnumWindows(inspectWindow,reinterpret_cast<LPARAM>(&search));
+    search.requiredPid=uniqueJava?uniqueJavaProcess(argv[1]):0;
+    if (!uniqueJava || search.requiredPid) EnumWindows(inspectWindow,reinterpret_cast<LPARAM>(&search));
     std::putchar(']');
     registrations();
     std::printf("}\n");

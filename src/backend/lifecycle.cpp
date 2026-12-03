@@ -882,7 +882,7 @@ QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const 
                     || previous->value(file.key())==file.value() || installerCachePath(path))
                 continue;
             const auto candidate=prefix+'/'+file.key();
-            if (javaConsoleLauncher(candidate)) entries.append(candidate);
+            if (javaConsoleLauncher(candidate) || !javaGuiJar(candidate).isEmpty()) entries.append(candidate);
         }
         if (entries.size()>1) entries.clear();
     }
@@ -1033,12 +1033,21 @@ QByteArray startupLogSample(QFile &file)
     return text+"\n[...]\n"+file.read(limit/2);
 }
 
+bool missingJavaGuiRuntime(const QString &entry,const QString &arch,const QProcessEnvironment &env)
+{
+    if (javaGuiJar(entry).isEmpty()) return false;
+    const auto prefix=env.value("WINEPREFIX");
+    const auto probe=windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?"x86":"x64");
+    return !probe.isEmpty() && command(wineTool("wine",prefix),{probe,"--java-gui-availability"},5000,env).exitCode==3;
+}
+
 QJsonObject observeTrialWindow(const QString &entry,const QString &title,const QString &arch,const QProcessEnvironment &env,
                                int deadline=18000)
 {
     // Windows apps under Wine can expect inherited standard error to be a file or console.
     const auto prefix=env.value("WINEPREFIX");
     const bool automatic=detectsWindow(title);
+    if (missingJavaGuiRuntime(entry,arch,env)) return {{"reason","windows_java_runtime_missing"}};
     QTemporaryFile errors(prefix+"/.trial-stderr-XXXXXX");
     QTemporaryFile output(prefix+"/.trial-stdout-XXXXXX");
     if (!errors.open() || !output.open())
@@ -1058,7 +1067,7 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
     application.setStandardInputFile(QProcess::nullDevice());
     application.setStandardOutputFile(output.fileName());
     application.setStandardErrorFile(errors.fileName());
-    application.start(wineTool("wine",prefix),{automatic?windowsEntry(prefix,entry):entry});
+    application.start(wineTool("wine",prefix),entryArguments(prefix,entry));
     if (!application.waitForStarted(5000))
         return {{"reason","launch_unavailable"}};
     QElapsedTimer wait;
@@ -1117,6 +1126,8 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
             readiness["launch_exit_code"]=exitCode;
         if (readiness["window_observed"]!=true)
             readiness["launch_log_tail"]=QString::fromUtf8(startup).trimmed().right(1200);
+        const auto jar=javaGuiJar(entry);
+        if (readiness["window_observed"]==true && !jar.isEmpty()) readiness["java_jar_sha256"]=sha256(jar);
         return readiness;
     }
     if (observed)
@@ -1242,10 +1253,12 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
         throw Error(QStringLiteral("无法创建正式启动日志。"));
     auto env=wineEnv(prefix,arch);
     env.insert("WINEDEBUG","-all,err+module,err+mscoree");
+    if (missingJavaGuiRuntime(entry,arch,env))
+        throw Error(QStringLiteral("产品图形启动脚本需要 Windows Java 运行时。"),1,{{"reason","windows_java_runtime_missing"}});
     const bool alreadyVisible=reuseRunning && running(prefix,arch)
         && !inspectReadiness(entry,arch,env)["windows"].toArray().isEmpty();
     if (!alreadyVisible)
-        detached(paths,wineTool("wine",prefix),{windowsEntry(prefix,entry)},QFileInfo(log.fileName()).fileName(),
+        detached(paths,wineTool("wine",prefix),entryArguments(prefix,entry),QFileInfo(log.fileName()).fileName(),
                  env,QFileInfo(entry).absolutePath());
     QElapsedTimer wait;
     wait.start();
@@ -1279,6 +1292,8 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
         if (titleMatches && !observed.isEmpty() && (observed==mode || mode.isEmpty())
                 && observation.stable(evidence,wait.elapsed())) {
             appendLog(paths,"launch.log",output);
+            const auto jar=javaGuiJar(entry);
+            if (!jar.isEmpty()) evidence["java_jar_sha256"]=sha256(jar);
             return evidence;
         }
         QThread::msleep(350);
@@ -2487,6 +2502,9 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                 for (const auto &expected : options.verifiedWindow["registry_install_records"].toArray())
                     if (!installed.contains(expected.toString()))
                         throw Error(QStringLiteral("正式安装缺少试装时写入的卸载注册项。"));
+                if (options.verifiedWindow.contains("java_jar_sha256")
+                        && options.verifiedWindow["java_jar_sha256"]!=evidence["java_jar_sha256"])
+                    throw Error(QStringLiteral("正式安装的 Java 产品 JAR 与试装不一致。"));
                 if (options.verifyFormal)
                     options.verifyFormal(evidence);
             }
@@ -2599,6 +2617,10 @@ QJsonObject Lifecycle::installedProof(const QString &appid,bool requireLogin)
     const auto path=value(record,"entry");
     if (!QFileInfo(path).isFile() || bundledHelperEntry(path,value(record,"name")) || installerCachePath(QDir(value(record,"path")).relativeFilePath(path)))
         return {};
+    if (proof.contains("java_jar_sha256")) {
+        const auto jar=javaGuiJar(path);
+        if (jar.isEmpty() || sha256(jar)!=proof["java_jar_sha256"].toString()) return {};
+    }
     const auto hash=sha256(path);
     if (detail.contains("entry_sha256"))
         return detail["entry_sha256"]==hash && detail["wine_runtime"]==wineRuntimeDirectory(value(record,"path"))
@@ -2637,7 +2659,7 @@ QJsonObject Lifecycle::verifyLaunch(const QString &appid,bool requireLogin,bool 
             evidence=observeConsole(entry,wineEnv(prefix,arch),{},&diagnostics);
             if (evidence.isEmpty() && !diagnostics.isEmpty())
                 appendLog(paths,"launch.log",diagnostics);
-            if (evidence["reason"]=="windows_java_runtime_missing")
+            if (evidence.value("reason")=="windows_java_runtime_missing")
                 throw Error(QStringLiteral("Java 产品启动脚本报告找不到 Windows Java 运行时。"),1,evidence);
             if (consoleProof(detail["readiness"].toObject()) && !consoleProof(evidence))
                 throw Error(QStringLiteral("命令行程序未通过启动验证。"));

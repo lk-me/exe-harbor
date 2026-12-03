@@ -57,7 +57,7 @@ def public_detail(detail):
         result["attempts"][stage] = phase
         if attempt.get("ok"):
             receipt = attempt["evidence"]
-            fields = ("mode entry entry_sha256 installer installer_exit win_version product_code product_name "
+            fields = ("mode entry entry_sha256 java_jar_sha256 installer installer_exit win_version product_code product_name "
                       "installed_files verified_key_files verified_registry_files verified_payload_files registry_view restart_completed registered_process registration service registrations")
             phase["evidence"] = public = select(receipt, fields)
             if receipt.get("window"):

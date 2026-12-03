@@ -595,6 +595,35 @@ private slots:
         QVERIFY(!javaConsoleLauncher(entry));
     }
 
+    void javaGuiRequiresTheProductJarFromTheNoArgumentBranch()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir().mkpath(dir.path()+"/lib"));
+        const auto entry=dir.path()+"/Example.bat";
+        QFile script(entry);
+        QVERIFY(script.open(QIODevice::WriteOnly));
+        const QByteArray header="if \"%1\"==\"\" set JAVA_EXE=javaw\r\n";
+        const QByteArray body="start \"Example\" \"%JAVA_EXE%\" %JAVA_OPTS% -jar \"%~dp0\\lib\\Example.jar\"\r\n";
+        script.write(header+body);
+        script.close();
+        QVERIFY(javaGuiJar(entry).isEmpty());
+        QFile jar(dir.path()+"/lib/Example.jar");
+        QVERIFY(jar.open(QIODevice::WriteOnly));
+        jar.write("test");
+        jar.close();
+        QCOMPARE(javaGuiJar(entry),QFileInfo(jar.fileName()).canonicalFilePath());
+        QVERIFY(!javaConsoleLauncher(entry));
+        QVERIFY(script.open(QIODevice::WriteOnly|QIODevice::Truncate));
+        script.write(header+body+body);
+        script.close();
+        QVERIFY(javaGuiJar(entry).isEmpty());
+        QVERIFY(script.open(QIODevice::WriteOnly|QIODevice::Truncate));
+        script.write(header+QByteArray(body).replace("Example.jar","../Example.jar"));
+        script.close();
+        QVERIFY(javaGuiJar(entry).isEmpty());
+    }
+
     void nonWindowTargetsRequireProductEvidence()
     {
         const QJsonObject service{{"mode","background"},{"registered_process",true},{"registration","service"},{"service","DemoSvc"}};

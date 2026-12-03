@@ -137,7 +137,7 @@ def phase(source, expected_hash, login, repair):
             raise ValueError("login_controls_unverified")
     if mode not in (("login",) if login else ("main", "login", "console", "background")):
         raise ValueError("unexpected readiness evidence "+str(ready)[:1200])
-    return dict(mode=mode, bootstrap_environment=(result.get("deps") or {}).get("bootstrap_environment"), entry=entry.name, entry_sha256=digest, window=ready.get("window"),
+    return dict(mode=mode, bootstrap_environment=(result.get("deps") or {}).get("bootstrap_environment"), entry=entry.name, entry_sha256=digest, java_jar_sha256=ready.get("java_jar_sha256"), window=ready.get("window"),
                 registered_process=ready.get("registered_process"), registration=ready.get("registration"), service=ready.get("service"), registrations=ready.get("installed_records", []), installer=info.get("plan", {}).get("installer"),
                 console=ready.get("console_probe"), installer_exit=0, win_version=result["plan"].get("win_version"))
 

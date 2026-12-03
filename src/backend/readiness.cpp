@@ -68,11 +68,36 @@ bool javaConsoleLauncher(const QString &entry)
     return true;
 }
 
+QString javaGuiJar(const QString &entry)
+{
+    const QFileInfo script(entry);
+    static const QRegularExpression name(QStringLiteral(R"(^[A-Za-z0-9][A-Za-z0-9_.-]{0,126}\.bat$)"),
+                                         QRegularExpression::CaseInsensitiveOption);
+    if (!name.match(script.fileName()).hasMatch() || script.isSymLink() || script.size()>128*1024) return {};
+    QFile source(entry);
+    if (!source.open(QIODevice::ReadOnly)) return {};
+    const auto text=QString::fromLatin1(source.read(128*1024));
+    static const QRegularExpression gui(QStringLiteral(R"re(^if "%1"=="" set ([A-Za-z_][A-Za-z0-9_]*)=javaw\s*$)re"),
+                                        QRegularExpression::MultilineOption|QRegularExpression::CaseInsensitiveOption);
+    const auto var=gui.match(text).captured(1);
+    if (var.isEmpty()) return {};
+    static const QRegularExpression launch(QStringLiteral(R"re(^start "[^"\r\n]*" "%([A-Za-z_][A-Za-z0-9_]*)%"(?: %[A-Za-z_][A-Za-z0-9_]*%)? -jar "%~dp0\\?lib\\([A-Za-z0-9_.+-]+\.jar)"[ \t]*\r?$)re"),
+                                           QRegularExpression::MultilineOption|QRegularExpression::CaseInsensitiveOption);
+    auto matches=launch.globalMatch(text);
+    if (!matches.hasNext()) return {};
+    const auto match=matches.next();
+    if (matches.hasNext() || match.captured(1).compare(var,Qt::CaseInsensitive)
+            || match.captured(2).compare(script.completeBaseName()+".jar",Qt::CaseInsensitive)) return {};
+    const QFileInfo jar(script.dir().absoluteFilePath("lib/"+match.captured(2)));
+    return jar.isFile() && !jar.isSymLink() && jar.size()>0 && jar.canonicalPath()==script.canonicalPath()+"/lib"
+        ?jar.canonicalFilePath():QString{};
+}
+
 QStringList entryArguments(const QString &prefix,const QString &entry,const QStringList &args)
 {
     const auto path=windowsEntry(prefix,entry);
     if (!entry.endsWith(".bat",Qt::CaseInsensitive)) return QStringList{path}+args;
-    if (!javaConsoleLauncher(entry))
+    if (!javaConsoleLauncher(entry) && javaGuiJar(entry).isEmpty())
         throw Error(QStringLiteral("未识别已安装的 Java 命令行启动脚本。"));
     // cmd runs in the installed bin directory. Only the literal basename and plain arguments
     // enter its command line; paths with parentheses in the installation directory stay out.
@@ -524,6 +549,39 @@ static QJsonObject missingManagedFramework(const QString &entry,const QProcessEn
         {"framework_version",version},{"entry_required_release",threshold},{"observed_release",highest}}}};
 }
 
+// X11 exposes the Unix PID. Match the visible JVM to this prefix and the exact -jar
+// argument before asking the Windows probe for controls on the unique matching image.
+static QString javaWindowImage(const QString &jar,const QString &prefix,const QProcessEnvironment &env)
+{
+    const auto tree=command("xwininfo",{"-root","-tree"},1200,env);
+    static const QRegularExpression javaWindow(QStringLiteral(R"re(^\s*(0x[0-9a-f]+) "[^\r\n]*": \("javaw\.exe" "javaw\.exe"\))re"),
+        QRegularExpression::MultilineOption|QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression processId(QStringLiteral(R"(=\s*([1-9][0-9]{0,9})\s*$)"));
+    const auto wanted=QDir::cleanPath(windowsEntry(prefix,jar).replace('\\','/'));
+    auto matches=javaWindow.globalMatch(QString::fromUtf8(tree.output));
+    QString image;
+    for (int count=0;matches.hasNext();++count) {
+        if (count>=12) return {};
+        const auto property=command("xprop",{"-id",matches.next().captured(1),"_NET_WM_PID"},700,env);
+        const auto pid=processId.match(QString::fromUtf8(property.output)).captured(1);
+        if (pid.isEmpty()) continue;
+        QFile args("/proc/"+pid+"/cmdline"),vars("/proc/"+pid+"/environ");
+        if (!args.open(QIODevice::ReadOnly) || !vars.open(QIODevice::ReadOnly)) continue;
+        const auto environment=vars.read(128*1024).split('\0');
+        if (!environment.contains("WINEPREFIX="+prefix.toUtf8())) continue;
+        const auto commandLine=args.read(64*1024).split('\0');
+        const auto flag=commandLine.indexOf("-jar");
+        if (flag<=0 || flag+1>=commandLine.size()) continue;
+        const auto actual=QDir::cleanPath(QString::fromUtf8(commandLine[flag+1]).replace('\\','/'));
+        if (wanted.compare(actual,Qt::CaseInsensitive)) continue;
+        const auto program=QString::fromUtf8(commandLine.first());
+        if (!program.startsWith("C:\\",Qt::CaseInsensitive) || !program.endsWith("\\javaw.exe",Qt::CaseInsensitive)
+                || (!image.isEmpty() && image.compare(program,Qt::CaseInsensitive))) return {};
+        image=program;
+    }
+    return image;
+}
+
 QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QProcessEnvironment &environment,QSet<QString> *attemptedPages)
 {
     const auto prefix=environment.value("WINEPREFIX");
@@ -531,15 +589,21 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
     if (probe.isEmpty())
         return {{"reason","window_probe_unavailable"}};
     const auto executable=wineTool("wine",prefix);
-    const auto target=windowsEntry(prefix,entry);
-    auto result=command(executable,{probe,target},3500,environment);
+    const auto jar=javaGuiJar(entry);
+    const auto target=jar.isEmpty()?windowsEntry(prefix,entry):javaWindowImage(jar,prefix,environment);
+    if (target.isEmpty()) return {{"reason","window_timeout"},{"windows",QJsonArray{}}};
+    QStringList arguments{probe,target};
+    if (!jar.isEmpty()) arguments.append("--unique-java-image");
+    auto result=command(executable,arguments,3500,environment);
     auto report=QJsonDocument::fromJson(result.output).object();
     if (result.exitCode!=0 || !report["windows"].isArray()) {
-        result=command(executable,{probe,target,"--native"},3500,environment);
+        result=command(executable,arguments+QStringList{"--native"},3500,environment);
         report=QJsonDocument::fromJson(result.output).object();
     }
     if (result.exitCode!=0 || !report["windows"].isArray())
         return {{"reason","window_probe_unavailable"}};
+    if (!jar.isEmpty() && javaWindowImage(jar,prefix,environment)!=target)
+        return {{"reason","window_timeout"},{"windows",QJsonArray{}}};
     QJsonArray windows;
     for (const auto &item:report["windows"].toArray()) {
         auto window=item.toObject();
@@ -567,7 +631,7 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
         const auto window=item.toObject();
         const auto blocked=blockingWindowReason(window,entry);
         if (!blocked.isEmpty()) {
-            if (attemptedPages && !attemptedPages->contains(blocked) && (blocked=="first_run_language" || blocked=="first_run_trial_notice")) {
+            if (jar.isEmpty() && attemptedPages && !attemptedPages->contains(blocked) && (blocked=="first_run_language" || blocked=="first_run_trial_notice")) {
                 attemptedPages->insert(blocked);
                 const auto action=blocked=="first_run_language"?"--confirm-default-language":"--acknowledge-trial-notice";
                 command(executable,{probe,action,target},3500,environment);
