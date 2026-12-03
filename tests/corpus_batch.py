@@ -71,7 +71,7 @@ def repair_dependencies(args, row, login, scratch, result, repair, detail):
             record = json.loads(audit["detail"])
             candidate = record.get("startup_evidence", {}) if audit["action"]=="app.install" else record
             if audit["action"] in ("app.install","app.launch_verify") and candidate.get("reason") in (
-                    "first_run_executable_required","managed_pipe_enumeration_failed","local_packages_directory_missing","webview2_runtime_candidate","webview2_runtime_missing","missing_runtime","missing_font_family","dotnet_host_missing","managed_entry_framework_required","installer_framework_missing",
+                    "first_run_executable_required","managed_pipe_enumeration_failed","local_packages_directory_missing","windows_developer_mode_required","webview2_runtime_candidate","webview2_runtime_missing","missing_runtime","missing_font_family","dotnet_host_missing","managed_entry_framework_required","installer_framework_missing",
                     "installer_msi_framework_required","installer_msi_windows_required","installer_windows_version_rejected","installer_msi_dependency_required"):
                 failure = {k:candidate[k] for k in ("reason","missing_dlls","required_executable","wine_mono_missing","font_runtime_hints","dotnet_host",
                                                      "installer_log_evidence") if k in candidate}

@@ -250,16 +250,61 @@ def describe(e):
     return "，".join(dict.fromkeys(parts)).replace("|","｜").replace("\n"," ")
 
 
+def save_trial_baseline(db, baseline, latest, metadata, prior):
+    """Record each initially failed trial once. Join the latest receipt by run and digest."""
+    db.execute("""CREATE TABLE IF NOT EXISTS batch_trial_baselines(
+        run_id TEXT NOT NULL, sha256 TEXT NOT NULL, baseline_task TEXT NOT NULL,
+        reason_code TEXT NOT NULL, finding TEXT NOT NULL, owner TEXT NOT NULL, evidence_json TEXT NOT NULL CHECK(json_valid(evidence_json)),
+        PRIMARY KEY(run_id,sha256,baseline_task))""")
+    assessments = {}
+    for task, raw in db.execute("SELECT task_id,detail_json FROM batch_findings WHERE json_type(detail_json,'$.category')='text' ORDER BY task_id"):
+        item = json.loads(raw)
+        environment = item.get("test_environment") or {}
+        if environment.get("wine") == "11.16 WoW64" and re.fullmatch("[0-9a-f]{32}", task):
+            assessments.setdefault(item.get("sha256"), []).append(dict(task_id=task, category=item["category"],
+                windows_target=environment.get("windows_target")))
+    seen = set()
+    for row in baseline:
+        if (row["outcome"], row["stage"]) != ("failed", "trial"):
+            continue
+        sha = row["sha256"]
+        if sha in seen or latest[sha]["run_id"] != row["run_id"] or latest[sha]["path"] != row["path"]:
+            raise ValueError("trial baseline identity mismatch")
+        seen.add(sha)
+        review = inspect(row, row, metadata.get(sha, {}), prior.get(sha, {}))
+        evidence = json.loads(review[11])
+        detail = json.loads(row["detail_json"])
+        first = detail.get("before_wizard", {})
+        if first.get("reason") == "installer_payload_unverified":
+            evidence["before_wizard"] = "installer_payload_unverified"
+        elif first.get("reason") == "安装程序执行超时。":
+            evidence["before_wizard"] = "installer_timeout"
+        if assessments.get(sha):
+            evidence["prior_wine_1116_assessments"] = assessments[sha]
+        phase = detail["attempts"]["trial"]
+        if phase.get("launch_context", {}).get("entry_sha256") == sha:
+            evidence["observed_entry_equals_installer"] = True
+        db.execute("INSERT OR IGNORE INTO batch_trial_baselines VALUES(?,?,?,?,?,?,?)",
+                   (row["run_id"], sha, row["task_id"], detail["classification"], review[10], review[9],
+                    json.dumps(evidence, ensure_ascii=False, separators=(",", ":"))))
+    if not seen:
+        raise ValueError("trial baseline contained no failed trials")
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     for key in ("baseline","current","inventory","database"):
         parser.add_argument("--"+key,type=Path,required=True)
+    parser.add_argument("--trial-baseline",type=Path,help="also retain the baseline receipts for a trial-only cohort")
     parser.add_argument("--markdown",type=Path)
     parser.add_argument("--sync-results",action="store_true",help="also publish sanitized receipts into the repository snapshot")
     parser.add_argument("--historical-database",type=Path,help="read previous findings tied to the same SHA-256")
     args=parser.parse_args()
     before=[r for r in json.loads(args.baseline.read_text()) if r["outcome"]=="failed"]
-    after={r["sha256"]:r for r in json.loads(args.current.read_text())}
+    current = json.loads(args.current.read_text())
+    after = {row["sha256"]: row for row in current}
+    if len(after) != len(current):
+        raise ValueError("duplicate SHA-256 in current batch")
     metadata=json.loads(args.inventory.read_text())
     prior={}
     if args.historical_database:
@@ -271,9 +316,13 @@ def main():
     with sqlite3.connect(args.database) as db:
         db.execute(SCHEMA)
         db.executemany("insert or replace into batch_failure_reviews values(?,?,?,?,?,?,?,?,?,?,?,?)",rows)
+        if args.trial_baseline:
+            save_trial_baseline(db, json.loads(args.trial_baseline.read_text()), after, metadata, prior)
         if args.sync_results:
-            for original in before:
-                sync_result(db, after[original["sha256"]])
+            for item in after.values():
+                if item["run_id"] != rows[0][0]:
+                    raise ValueError("expected one current batch")
+                sync_result(db, item)
             stamp=datetime.fromtimestamp(max(item["created_at"] for item in after.values()), timezone.utc)
             db.executemany("INSERT OR REPLACE INTO snapshot_metadata(key,value) VALUES(?,?)",
                            [("failure_review_run",rows[0][0]),("failure_review_as_of_utc",stamp.isoformat())])

@@ -230,5 +230,189 @@
     "architecture": "x64",
     "source": "installer-help",
     "silent": "--mode unattended --unattendedmodeui none --install_for local"
+  },
+  "d8429842218b205f5272c722c8bffc5d3d8ac9e9487d9b4a4f40866fda05a95f": {
+    "package": "BotProductions.PSPThumbnailHandler",
+    "version": "2.10.49",
+    "architecture": "x64",
+    "silent": "/quiet",
+    "manifest": "manifests/b/BotProductions/PSPThumbnailHandler/2.10.49/BotProductions.PSPThumbnailHandler.installer.yaml"
+  },
+  "14003558cd4ec920e588d9b220977db9ec38a62cd028c2eccf08a93b9551d791": {
+    "package": "ArtisteerLimited.Nicepage",
+    "version": "6.3.1",
+    "architecture": "x64",
+    "silent": "/S",
+    "manifest": "manifests/a/ArtisteerLimited/Nicepage/6.3.1/ArtisteerLimited.Nicepage.installer.yaml"
+  },
+  "33f95910b7f003666264f3581abaf08c912e29cb039689118bff69fcde661888": {
+    "package": "JFLarvoire.Ag",
+    "version": "2.2.7",
+    "architecture": "neutral",
+    "silent": "-y",
+    "manifest": "manifests/j/JFLarvoire/Ag/2.2.7/JFLarvoire.Ag.installer.yaml"
+  },
+  "1516f906dbf858491f83375300691b50c7b7d9e47ec4a4f8921baaeaa153c2d4": {
+    "package": "Gekorm.Dart.stable",
+    "version": "1.6.0",
+    "architecture": "x64",
+    "silent": "/SILENT /NORESTART /SUPPRESSMSGBOXES",
+    "manifest": "manifests/g/Gekorm/Dart/stable/1.6.0/Gekorm.Dart.stable.installer.yaml",
+    "log_family": "inno"
+  },
+  "fe26b2c19029994bbd25f9e96d1999eb5d0ddc0e78367982409bc1e192f557d6": {
+    "package": "SnailDOS.Fifo",
+    "version": "1.3.1",
+    "architecture": "x86",
+    "silent": "/S",
+    "manifest": "manifests/s/SnailDOS/Fifo/1.3.1/SnailDOS.Fifo.installer.yaml"
+  },
+  "f4141abfb80f799c467b1e94409cb13cb1fde6663eb473c5ea3ce876b6f183e4": {
+    "package": "voidtools.Everything.Alpha",
+    "version": "1.5.0.1409a",
+    "architecture": "x64",
+    "silent": "/S",
+    "manifest": "manifests/v/voidtools/Everything/Alpha/1.5.0.1409a/voidtools.Everything.Alpha.installer.yaml"
+  },
+  "9def9cb60000bcc9dc22c040a8a2553b36b98bac215cd1c2039f785cd6d5ed17": {
+    "package": "DrakeetXu.PureWriter",
+    "version": "1.9.0",
+    "architecture": "x64",
+    "silent": "/quiet /norestart",
+    "manifest": "manifests/d/DrakeetXu/PureWriter/1.9.0/DrakeetXu.PureWriter.installer.yaml",
+    "log_family": "wix"
+  },
+  "7757474ed0ed74280959171c9d27fdddd7a8b00b764bc6c823ec1f6aa325e2ea": {
+    "package": "voidtools.Everything.Beta",
+    "version": "1.5.0.1423b",
+    "architecture": "x64",
+    "silent": "/S",
+    "manifest": "manifests/v/voidtools/Everything/Beta/1.5.0.1423b/voidtools.Everything.Beta.installer.yaml"
+  },
+  "c5e273a4a16ab4d5471e91c7477719a2f45ddadb76c7f98a38fa5074a6838654": {
+    "package": "Microsoft.VCRedist.2008.x64",
+    "version": "9.0.30729.6161",
+    "architecture": "x64",
+    "silent": "/qn /norestart",
+    "manifest": "manifests/m/Microsoft/VCRedist/2008/x64/9.0.30729.6161/Microsoft.VCRedist.2008.x64.installer.yaml",
+    "component_msi": {
+      "member": "vc_red.msi",
+      "sha256": "017e62a7a046acf00f5565e60f8eed4c5f409913e7ddc2f431d4236bbfdabab8"
+    }
+  },
+  "54da34f75fe9f9e5ee3342458b6e6e49864c900aaf061f0816a080ce67d876a4": {
+    "package": "Bandisoft.BandiView",
+    "version": "8.05",
+    "architecture": "x64",
+    "silent": "/S",
+    "manifest": "manifests/b/Bandisoft/BandiView/8.05/Bandisoft.BandiView.installer.yaml"
+  },
+  "c331da75aa868437c831aefa3d29a4f0c0f24567befd670e3557117c3592449c": {
+    "package": "pulsejet.edgeandbingdeflector",
+    "version": "1.2",
+    "architecture": "x64",
+    "silent": "/S",
+    "manifest": "manifests/p/pulsejet/edgeandbingdeflector/1.2/pulsejet.edgeandbingdeflector.installer.yaml"
+  },
+  "1155cb66555764d497962d7857eb61d3ea13d5e6ca4c847fb0a4bbc46b802e83": {
+    "package": "BenHollis.PNGGauntlet",
+    "version": "3.1.1",
+    "architecture": "x86",
+    "silent": "-sp/passive",
+    "manifest": "manifests/b/BenHollis/PNGGauntlet/3.1.1/BenHollis.PNGGauntlet.installer.yaml"
+  },
+  "89220a7865076b342892f98865f3499fb7c4cfd673159e89d352c360fd014c6a": {
+    "package": "ViGEm.ViGEmBus",
+    "version": "1.22.0",
+    "architecture": "neutral",
+    "silent": "/exenoui /qn /norestart",
+    "manifest": "manifests/v/ViGEm/ViGEmBus/1.22.0/ViGEm.ViGEmBus.installer.yaml",
+    "manifest_architectures": [
+      "arm64",
+      "x64",
+      "x86"
+    ]
+  },
+  "22f050b51c80a344cbdaf368c7f6a9266efca4d95b5109d606466906a421ff7e": {
+    "package": "CodeSector.TeraCopy",
+    "version": "4.0.5",
+    "architecture": "x64",
+    "silent": "/exenoupdates /exenoui /quiet /norestart",
+    "manifest": "manifests/c/CodeSector/TeraCopy/4.0.5/CodeSector.TeraCopy.installer.yaml"
+  },
+  "ecdb9a0b41bb80aad442b7254ea7b22b9e1d00a5ef7f4ab8d64f9747db5ca6c2": {
+    "package": "Stardock.Groupy.v2",
+    "version": "2.3.1.1",
+    "architecture": "x86",
+    "silent": "\"/s\"",
+    "manifest": "manifests/s/Stardock/Groupy/v2/2.3.1.1/Stardock.Groupy.v2.installer.yaml"
+  },
+  "48cc4f55a886b6b65850d08b6498ec3d1f11f89b50802416734f41e7010e8431": {
+    "package": "regify.regimail",
+    "version": "4.5.2",
+    "architecture": "x86",
+    "silent": "/silent 2 /msiparam \"REBOOT=ReallySuppress\"",
+    "manifest": "manifests/r/regify/regimail/4.5.2/regify.regimail.installer.yaml"
+  },
+  "116c8085907dd0c17a43011a93ab97925c6731fe95f900df665287ad27968388": {
+    "package": "RobWalsh.BertBrowser",
+    "version": "2.0.1",
+    "architecture": "x64",
+    "silent": "--silent",
+    "manifest": "manifests/r/RobWalsh/BertBrowser/2.0.1/RobWalsh.BertBrowser.installer.yaml"
+  },
+  "1d065211160e4ba6a104a7ca89fb0c7bc8ae28678a51caf789e5a240e48b134d": {
+    "package": "Endicia.EndiciaConnect",
+    "version": "3.1.0.403",
+    "architecture": "x86",
+    "silent": "/S",
+    "manifest": "manifests/e/Endicia/EndiciaConnect/3.1.0.403/Endicia.EndiciaConnect.installer.yaml"
+  },
+  "fdd722c109b74cc38f9670437a4d6e91abbce1b4de95cc8ed4ee60b294c2c7bc": {
+    "package": "regify.regibox",
+    "version": "3.0.3",
+    "architecture": "x86",
+    "silent": "/silent 2 /msiparam \"REBOOT=ReallySuppress\"",
+    "manifest": "manifests/r/regify/regibox/3.0.3/regify.regibox.installer.yaml"
+  },
+  "3f03bda2522d1d10d05461ce8a47364f9af6f5dc8642b7c45e43943dba164303": {
+    "package": "KhronosGroup.VulkanRT",
+    "version": "1.4.363.0",
+    "architecture": "x64",
+    "silent": "/S",
+    "manifest": "manifests/k/KhronosGroup/VulkanRT/1.4.363.0/KhronosGroup.VulkanRT.installer.yaml"
+  },
+  "37a2149daf58cbd4efddd1ba3b7eb01c14816c5cef4cc7e6566086a98927c0b4": {
+    "package": "FineprintSoftware.FinePrint",
+    "version": "12.36",
+    "architecture": "neutral",
+    "silent": "/quiet /reboot=0",
+    "manifest": "manifests/f/FineprintSoftware/FinePrint/12.36/FineprintSoftware.FinePrint.installer.yaml",
+    "manifest_architectures": [
+      "arm64",
+      "x64",
+      "x86"
+    ]
+  },
+  "a832fad3ad67bcc78a7c5c1573247ced450388ab30023140f5dd88963027ed35": {
+    "package": "StardockSystems.Multiplicity4",
+    "version": "4.0.7.2",
+    "architecture": "x86",
+    "silent": "\"/s\"",
+    "manifest": "manifests/s/StardockSystems/Multiplicity4/4.0.7.2/StardockSystems.Multiplicity4.installer.yaml"
+  },
+  "e0f847b054906113f700efbcb988abba1c3d5e1d5aff2ca949330812bfa9de04": {
+    "package": "Locklizard.SafeguardPDFWriter",
+    "version": "4.0.26.0",
+    "architecture": "x86",
+    "silent": "/S",
+    "manifest": "manifests/l/Locklizard/SafeguardPDFWriter/4.0.26.0/Locklizard.SafeguardPDFWriter.installer.yaml"
+  },
+  "166998f9a33a5e52b85b89ee39b2c4aeba210a7e462d7e8fa4d83a99b9a42d71": {
+    "package": "Locklizard.SafeguardPDFWriter.Enterprise",
+    "version": "5.0.46",
+    "architecture": "x86",
+    "silent": "/S",
+    "manifest": "manifests/l/Locklizard/SafeguardPDFWriter/Enterprise/5.0.46/Locklizard.SafeguardPDFWriter.Enterprise.installer.yaml"
   }
 }

@@ -19,6 +19,7 @@ bool cachedDotnet48();
 const QJsonObject &offlineRuntimeCatalog();
 bool hasOfflineDotnet(const QStringList &verbs);
 // 只有确认真实 PowerShell 能执行命令后，才能登记其发现路径。
+inline constexpr auto DeveloperMode = "windows-developer-mode";
 inline constexpr auto LocalPackagesFolder = "windows-local-packages";
 inline constexpr auto WebView2Runtime = "webview2-evergreen-x64";
 inline constexpr auto PowerShellRuntime = "powershell";

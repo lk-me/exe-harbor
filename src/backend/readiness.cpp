@@ -52,6 +52,11 @@ QString blockingWindowReason(const QJsonObject &window,const QString &entry)
         return QStringLiteral("first_run_language");
     if (caption.endsWith(" - Free Trial",Qt::CaseInsensitive) && window["fixed_dialog"]!=false)
         return QStringLiteral("first_run_trial_notice");
+    static const QRegularExpression preferenceQuestion(
+        QStringLiteral(R"(^always (?:show|use|enable|allow) .+\?$)"),QRegularExpression::CaseInsensitiveOption);
+    if (window["fixed_dialog"]==true && window["editable"].toInt(-1)==0
+            && preferenceQuestion.match(caption).hasMatch())
+        return QStringLiteral("first_run_review_required");
     if (caption.endsWith(" Options",Qt::CaseInsensitive) && !window.contains("required_executable"))
         return QStringLiteral("first_run_review_required");
     if (window["required_executable"].isString() && !window["required_executable"].toString().isEmpty())
@@ -91,7 +96,7 @@ bool bundledHelperEntry(const QString &path,const QString &product)
     if (file.isEmpty() || target==file) return false;
     if (file=="7za" || file=="7zr" || file=="7z")
         return !target.contains("7zip") && !target.contains(file);
-    return (file.endsWith("regwizard") || file=="kmdutil" || file=="remoteinstallmacosx"
+    return (file.endsWith("keystorecleaner") || file.endsWith("regwizard") || file=="kmdutil" || file=="remoteinstallmacosx"
             || file=="dirmngr" || file=="dirmngr_ldap") && !target.contains(QString(file).remove(separator));
 }
 
@@ -174,7 +179,7 @@ static QJsonObject bundleChain(const QString &source)
 }
 
 QJsonObject inspectInstallerComponent(const QString &source,const QString &installer,const QString &arch,
-                                      const QProcessEnvironment &environment)
+                                      const QProcessEnvironment &environment,const QString &sourceSha)
 {
     const auto prefix=environment.value("WINEPREFIX");
     const auto probe=windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?"x86":"x64");
@@ -191,6 +196,16 @@ QJsonObject inspectInstallerComponent(const QString &source,const QString &insta
         if (path.exitCode!=0 || path.output.trimmed().isEmpty())
             return {};
         return inspect("--installed-msi-component",QString::fromUtf8(path.output).trimmed());
+    }
+    if (installer=="manifest-exe") {
+        const auto payload=bundledComponentMsi(sourceSha);
+        if (payload.isEmpty())
+            return {};
+        QTemporaryFile metadata(prefix+"/drive_c/windows/temp/exeharbor-msi-XXXXXX.msi");
+        if (!readCabinet({"-q","-p","-F",value(payload,"member"),source},metadata,32*1024*1024)
+                || sha256(metadata.fileName())!=value(payload,"sha256"))
+            return {};
+        return inspect("--installed-msi-component",windowsEntry(prefix,metadata.fileName()));
     }
     if (installer=="iexpress" || installer=="cabinet-setup") {
         QTemporaryFile listing;

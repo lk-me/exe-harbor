@@ -51,7 +51,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 26;
+constexpr int RulesVersion = 27;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -176,7 +176,7 @@ QString trialFailureMessage(const QString &reason)
         {"startup_access_violation",QStringLiteral("启动时出现未处理的内存访问异常。检查应用和运行库的崩溃栈以确定归属。")},
         {"application_error_window",QStringLiteral("应用启动时只出现错误对话框。请查看对话导出中的启动日志。")},
         {"installer_error_log",QStringLiteral("安装器虽返回成功，但 Wine 安装日志有明确错误。")},
-        {"windows_developer_mode_required",QStringLiteral("应用报告需要 Windows 开发者模式，当前环境未通过启动验收。")},
+        {"windows_developer_mode_required",QStringLiteral("应用报告开发者模式未启用，可在 Windows 10 前缀内启用后重新验证启动。")},
         {"launch_error_log",QStringLiteral("Windows 程序启动日志有明确错误。")},
         {"missing_font_family",QStringLiteral("程序启动时报告缺少字体。")},
         {"window_probe_unavailable",QStringLiteral("无法读取 Wine 中的窗口和控件。")},
@@ -726,7 +726,8 @@ private:
                 actions.append("retry_cached_mono");
             const bool canSatisfyAssemblySupport=offlineMono && reason=="installer_msi_framework_required"
                 && (framework=="2.0" || framework=="4.0");
-            const auto owner=reason=="installer_msi_summary_invalid"?QStringLiteral("vendor_package"):
+            const auto owner=reason=="windows_developer_mode_required"?QStringLiteral("container_configuration"):
+                reason=="installer_msi_summary_invalid"?QStringLiteral("vendor_package"):
                 (reason=="missing_runtime" || reason=="missing_font_family" || reason=="installer_msi_framework_required"
                     || reason=="installer_msi_dependency_required" || reason=="local_packages_directory_missing"
                     || reason=="first_run_executable_required" || reason=="webview2_runtime_candidate" || reason=="webview2_runtime_missing" || reason=="installer_framework_missing" || reason=="dotnet_host_missing")
@@ -820,7 +821,7 @@ private:
             } else if (action=="retry_cached_runtime") {
                 addRuntimeRepairs(plan,offlineRepairs);
                 appliedRepairs.append(offlineRepairs);
-                if ((modernDotnet || offlineRepairs.contains(WebView2Runtime) || offlineRepairs.contains(LocalPackagesFolder)) && plan["win_version"]=="win7")
+                if ((modernDotnet || offlineRepairs.contains(WebView2Runtime) || offlineRepairs.contains(LocalPackagesFolder) || offlineRepairs.contains(DeveloperMode)) && plan["win_version"]=="win7")
                     plan["win_version"]="win10";
             } else if (action=="retry_cached_mono") {
                 addRuntimeRepairs(plan,QStringList{"wine-mono"});

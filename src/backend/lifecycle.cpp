@@ -200,6 +200,16 @@ void installVerbs(const Paths &paths, const QString &prefix, const QString &arch
         return;
     auto environment=wineEnv(prefix,arch);
     auto winetricksVerbs=verbs;
+    if (winetricksVerbs.removeAll(DeveloperMode)) {
+        if (targetWindows!="win10")
+            throw Error(QStringLiteral("开发者模式修复需要 Windows 10 前缀。"));
+        QStringList args{"reg","add",R"(HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock)",
+                         "/v","AllowDevelopmentWithoutDevLicense","/t","REG_DWORD","/d","1","/f"};
+        if (arch=="x64" || wineRuntimeWow64(prefix))
+            args.append("/reg:64");
+        checkedCommand(wineTool("wine",prefix),args,10000,environment);
+        appendLog(paths,"container.log","enabled developer mode in the Wine prefix\n");
+    }
     if (winetricksVerbs.removeAll(LocalPackagesFolder)) {
         const auto wine=wineTool("wine",prefix);
         const auto folder=checkedCommand(wine,{"cmd","/d","/c","echo","%LOCALAPPDATA%"},10000,environment).trimmed();
@@ -450,9 +460,10 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
     }
     if (!diagnosticLog.isEmpty() && !autoWizard) {
         const auto log=windowsEntry(prefix,diagnosticLog);
-        if (installer=="inno")
+        const auto family=installerLogFamily(installer,installerSha);
+        if (family=="inno")
             commandLine << "/LOG="+log;
-        else if (installer=="wix")
+        else if (family=="wix")
             commandLine << "/log" << log;
         else
             commandLine << (installer=="msi"?QStringLiteral("/L*V"):QStringLiteral("-l")) << log;
@@ -1485,6 +1496,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
     const auto arch = archFor(plan);
     const auto env = wineEnv(prefix,arch);
     const auto installer = value(plan,"installer");
+    const auto logFamily=installerLogFamily(installer,value(plan,"sha256"));
     QElapsedTimer timer;
     timer.start();
     QJsonObject result{{"status","failed"},{"exit_code",-1},{"log_tail",QString{}},
@@ -1536,7 +1548,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
             result["installer_execution"]="not_applicable";
         } else {
             QString diagnostic;
-            if ((installer=="msi" || installer=="wix" || installer=="inno") && installerLog.open()) {
+            if (!logFamily.isEmpty() && installerLog.open()) {
                 diagnostic=installerLog.fileName();
                 installerLog.close();
             }
@@ -1566,7 +1578,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         if (installCompleted && !expectedWindow.isEmpty()) {
             trialPhase="launch_unavailable";
             const auto component=expectedWindow==DetectWindow
-                ?inspectInstallerComponent(file,installer,arch,env):QJsonObject{};
+                ?inspectInstallerComponent(file,installer,arch,env,value(plan,"sha256")):QJsonObject{};
             const auto entries=componentProof(component)?QStringList{}:portable?QStringList{copied}
                 :waitForInstalledEntries(prefix,plan,&before);
             if (componentProof(component)) {
@@ -1615,7 +1627,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         }
         const auto diagnostics=execution.output+'\n'+execution.error;
         const auto logPath=installerLog.fileName();
-        const auto installerLogData=readInstallerLog(logPath,installer);
+        const auto installerLogData=readInstallerLog(logPath,logFamily);
         installerLog.remove();
         auto installerEvidence=installerLogEvidence(installerLogData,diagnostics,execution.timedOut);
         if (!installCompleted && !execution.timedOut)
@@ -2032,13 +2044,14 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         }
         repairs.removeDuplicates();
         addRuntimeRepairs(plan,repairs);
-        if (needsWin10 || hasOfflineDotnet(repairs) || repairs.contains(WebView2Runtime) || repairs.contains(LocalPackagesFolder))
+        if (needsWin10 || hasOfflineDotnet(repairs) || repairs.contains(WebView2Runtime) || repairs.contains(LocalPackagesFolder) || repairs.contains(DeveloperMode))
             plan["win_version"]="win10";
         db.audit("deps.offline.retry",appid,{{"sha256",hash},{"reasons",reasons},
                     {"runtime_verbs",jsonArray(repairs)},{"win_version",plan["win_version"]}});
     }
     const auto version = value(plan,"win_version");
     const auto installer = value(plan,"installer");
+    const auto logFamily=installerLogFamily(installer,value(plan,"sha256"));
     const auto args = options.forceInstaller?QStringList{}:installerArguments(plan);
     const bool shared=wineRuntimeWow64() && options.remoteTrialUrl.isEmpty();
     const auto owner=shared?QStringLiteral("shared-wow64"):appid;
@@ -2257,7 +2270,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             const QString temp=prefix+"/drive_c/windows/temp";
             std::unique_ptr<QTemporaryDir> diagnostic;
             QString logPath;
-            if ((installer=="msi" || (!options.autoWizard && (installer=="wix" || installer=="inno")))
+            if (!logFamily.isEmpty() && (installer=="msi" || !options.autoWizard)
                     && containedPath(QFileInfo(temp).canonicalFilePath(),prefix)) {
                 diagnostic=std::make_unique<QTemporaryDir>(temp+"/exeharbor-logs-XXXXXX");
                 if (diagnostic->isValid())
@@ -2277,7 +2290,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                     failInstaller(execution.process,execution.nativeExit);
                 } catch (const Error &error) {
                     const auto output=execution.process.output+'\n'+execution.process.error;
-                    auto log=installerLogEvidence(readInstallerLog(logPath,installer),output,execution.process.timedOut);
+                    auto log=installerLogEvidence(readInstallerLog(logPath,logFamily),output,execution.process.timedOut);
                     if (!execution.process.timedOut)
                         addWebViewInstallerEvidence(log,path,installer,prefix,execution.process.exitCode);
                     if (installer=="msi" && !execution.process.timedOut)
@@ -2292,7 +2305,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                 throw Error(QStringLiteral("安装器退出后仍检测到错误。请检查 container.log。"));
             if (!options.requireLogin && handoff.isEmpty() && custom.isEmpty()
                     && (options.verifiedWindow.isEmpty() || readinessMode=="component_registry")) {
-                auto component=inspectInstallerComponent(path,installer,arch,wineEnv(prefix,arch));
+                auto component=inspectInstallerComponent(path,installer,arch,wineEnv(prefix,arch),hash);
                 if (readinessMode=="component_registry" && (!componentProof(component)
                         || component["product_code"]!=options.verifiedWindow["product_code"]
                         || component["installed_files"]!=options.verifiedWindow["installed_files"]))

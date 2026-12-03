@@ -28,6 +28,8 @@ QStringList fontRuntimeHints(const QString &path);
 QString runtimeCacheSubdirectory(const QString &verb);
 QStringList runtimeVerbs(const QJsonObject &plan);
 void addRuntimeRepairs(QJsonObject &plan, const QStringList &verbs);
+QJsonObject bundledComponentMsi(const QString &sha256);
+QString installerLogFamily(const QString &installer, const QString &sha256);
 QStringList installerArguments(const QJsonObject &plan);
 QString silentArguments(const QString &installer, const QString &sha256 = {});
 void addHint(QJsonObject &plan, const QString &name, const QString &reason, const QString &kind = "runtime");

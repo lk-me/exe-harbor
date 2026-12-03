@@ -24,7 +24,7 @@
     "reasons": ["installer_network_unresolved", "startup_download_dns_failed", "network_name_resolution"]
   },
   "installer_execution": {
-    "handling": "Inspect the native exit status, last installer action, restart completion and specific errors. Select the supported intervention from that evidence.",
+    "handling": "Check the exact-hash installer plan and executed arguments, native exit status, installer log, last failed child action and restart completion. Select the supported intervention from that evidence.",
     "reasons": ["installer_failed", "installer_exit_nonzero", "installer_error_log", "installer_restart_failed", "msi_launch_conditions_rejected", "msi_start_services_failed"]
   },
   "timeout": {

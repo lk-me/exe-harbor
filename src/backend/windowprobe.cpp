@@ -1385,7 +1385,7 @@ int installedMsiComponent(const wchar_t *source)
         return 1;
     std::set<std::wstring> files;
     const auto sql=L"SELECT `File`.`File`,`File`.`FileName`,`File`.`FileSize`,`Component`.`ComponentId`,"
-                   L"`Component`.`KeyPath` FROM `File`,`Component` WHERE `File`.`Component_`=`Component`.`Component`";
+                   L"`Component`.`KeyPath`,`Component`.`Condition` FROM `File`,`Component` WHERE `File`.`Component_`=`Component`.`Component`";
     if (!rows(sql,[&](MSIHANDLE row) {
         const auto guid=recordText(row,4);
         if (guid.empty())
@@ -1400,8 +1400,19 @@ int installedMsiComponent(const wchar_t *source)
         const auto dot=filename.rfind(L'.');
         const auto extension=dot==filename.npos?L"":filename.c_str()+dot;
         for (const auto *runnable : {L".exe",L".com",L".bat",L".cmd",L".lnk"})
-            if (!_wcsicmp(extension,runnable))
-                return false;
+            if (!_wcsicmp(extension,runnable)) {
+                // A disabled directory-key component can resolve to C:\ even though its EXE was never installed.
+                const auto condition=recordText(row,6);
+                if (!recordText(row,5).empty() || (condition!=L"FALSE" && condition!=L"0")
+                        || _wcsnicmp(path,L"C:\\",3)!=0 || filename.find_first_of(L"/\\:")!=filename.npos)
+                    return false;
+                const auto attributes=GetFileAttributesW(path);
+                if (attributes==INVALID_FILE_ATTRIBUTES || !(attributes&FILE_ATTRIBUTE_DIRECTORY)
+                        || (attributes&FILE_ATTRIBUTE_REPARSE_POINT))
+                    return false;
+                const auto target=std::wstring(path)+L"\\"+filename;
+                return GetFileAttributesW(target.c_str())==INVALID_FILE_ATTRIBUTES && GetLastError()==ERROR_FILE_NOT_FOUND;
+            }
         if (recordText(row,1)!=recordText(row,5) || length<4 || _wcsnicmp(path,L"C:\\",3)!=0)
             return true;
         const auto leaf=std::wcsrchr(path,L'\\');

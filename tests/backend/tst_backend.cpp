@@ -96,6 +96,11 @@ private slots:
         for (const auto &caption : {"Disclaimer - App","Welcome","Please wait while the application opens"})
             QCOMPARE(blockingWindowReason({{"title",caption},{"editable",0}}),QStringLiteral("introductory_window_only"));
         QVERIFY(blockingWindowReason({{"title","Markdown Viewer - Welcome"}}).isEmpty());
+        const QString question="Always show tabs for Microsoft Office?";
+        QCOMPARE(blockingWindowReason({{"title",question},{"fixed_dialog",true},{"editable",0}}),
+                 QStringLiteral("first_run_review_required"));
+        QVERIFY(blockingWindowReason({{"title",question},{"fixed_dialog",false},{"editable",0}}).isEmpty());
+        QVERIFY(blockingWindowReason({{"title",question},{"fixed_dialog",true},{"editable",1}}).isEmpty());
         QVERIFY(blockingWindowReason({{"title","Error Lookup"}}).isEmpty());
     }
 
@@ -104,6 +109,8 @@ private slots:
         QVERIFY(bundledHelperEntry("C:/Program Files/Docman/7za.exe","Docman Migration Agent"));
         QVERIFY(bundledHelperEntry("WSRegWizard.exe","Gadwin WebSnapshot"));
         QVERIFY(bundledHelperEntry("KmdUtil.exe","Sandboxie Classic"));
+        QVERIFY(bundledHelperEntry("KeystoreCleaner.exe","Safeguard PDF Writer"));
+        QVERIFY(!bundledHelperEntry("KeystoreCleaner.exe","PDC Keystore Cleaner"));
         QVERIFY(!bundledHelperEntry("7za.exe","7-Zip"));
         QVERIFY(!bundledHelperEntry("KmdUtil.exe","KmdUtil"));
         QVERIFY(!bundledHelperEntry("PCTI.DM10.Migration.Console.exe","Docman Migration Agent"));
@@ -421,6 +428,12 @@ private slots:
     {
         const QString hash="5ebe8ffa3e2a78b521ec3502e8f07df344c48fb04f00ce492e9319aef16c84f6";
         QCOMPARE(silentArguments("manifest-exe",hash),QStringLiteral("/S"));
+        QCOMPARE(installerLogFamily("manifest-exe","1516f906dbf858491f83375300691b50c7b7d9e47ec4a4f8921baaeaa153c2d4"),QStringLiteral("inno"));
+        QCOMPARE(installerLogFamily("manifest-exe","9def9cb60000bcc9dc22c040a8a2553b36b98bac215cd1c2039f785cd6d5ed17"),QStringLiteral("wix"));
+        QVERIFY(installerLogFamily("manifest-exe",QString(64,'0')).isEmpty());
+        QCOMPARE(bundledComponentMsi("c5e273a4a16ab4d5471e91c7477719a2f45ddadb76c7f98a38fa5074a6838654")["member"].toString(),QStringLiteral("vc_red.msi"));
+        QVERIFY(bundledComponentMsi(QString(64,'0')).isEmpty());
+        QCOMPARE(installerLogFamily("msi",{}),QStringLiteral("msi"));
         QVERIFY(silentArguments("manifest-exe",QString(64,'0')).isEmpty());
         const auto cache=bootstrapCacheFor("f48d3f3e4eddcaf39c4665e7953e177589006e8ed86772ce782f2b1c4ffb4c0f");
         QVERIFY(!cache.isEmpty());
@@ -482,6 +495,7 @@ private slots:
         for (char c : QByteArray("Developer mode is not enabled.\r\nFailed to initialize: 0x80004005"))
             mixed.append(c).append('\0');
         QCOMPARE(launchFailure(mixed)["reason"],QJsonValue("windows_developer_mode_required"));
+        QCOMPARE(offlineStartupRepairs(launchFailure(mixed),"x86"),QStringList{"windows-developer-mode"});
         QVERIFY(launchFailure("Failed to initialize: 0x80004005").isEmpty());
         QVERIFY(startupError("wine: Unhandled exception in thread 123"));
         QVERIFY(startupError("err:module:import_dll Library named.dll not found"));

@@ -469,6 +469,21 @@ QString silentArguments(const QString &installer, const QString &sha256)
         .value(installer);
 }
 
+QJsonObject bundledComponentMsi(const QString &sha256)
+{
+    return installerProfiles().value(sha256).toObject()["component_msi"].toObject();
+}
+
+QString installerLogFamily(const QString &installer, const QString &sha256)
+{
+    const auto family = installer == "manifest-exe"
+        ? value(installerProfiles().value(sha256).toObject(), "log_family")
+        : installer;
+    if (family == "wix" || family == "inno" || (family == "msi" && installer == "msi"))
+        return family;
+    return {};
+}
+
 QStringList installerArguments(const QJsonObject &plan)
 {
     if (plan["installer"]=="manifest-exe")
@@ -478,7 +493,7 @@ QStringList installerArguments(const QJsonObject &plan)
 
 QSet<QString> allowedRuntimes()
 {
-    QSet<QString> runtimes{"dotnet40","dotnet48","wine-mono",PowerShellRuntime,LocalPackagesFolder,"corefonts"};
+    QSet<QString> runtimes{"dotnet40","dotnet48","wine-mono",PowerShellRuntime,LocalPackagesFolder,DeveloperMode,"corefonts"};
     for (const auto &verb : offlineRuntimeCatalog().keys())
         if (offlineRuntimeCatalog().value(verb).toObject()["kind"]!="user-bootstrap-cache")
             runtimes.insert(verb);
@@ -546,6 +561,7 @@ QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch
         }
     }
     if (reason=="managed_pipe_enumeration_failed" && cachedDotnet48()) return {"dotnet48"};
+    if (reason=="windows_developer_mode_required") return {DeveloperMode};
     if (reason=="local_packages_directory_missing") return {LocalPackagesFolder};
     if ((reason=="webview2_runtime_candidate" || reason=="webview2_runtime_missing") && (arch=="x64" || (arch=="x86" && wineRuntimeWow64()))
             && !cachedOfflineRuntime(WebView2Runtime).isEmpty())
