@@ -203,10 +203,23 @@ QJsonObject dependency(const QString &name, const QString &source, const QString
             {"silent_args",source == "winetricks" ? QStringLiteral("-q") : QString{}}};
 }
 
+const QJsonObject &installerProfiles()
+{
+    static const auto profiles=parseJson(readFile(":/exeharbor/installer-profiles.json")).toObject();
+    return profiles;
+}
+
+bool installBuilderMarkers(const QString &blob)
+{
+    return blob.contains("bitrock-lzma-") && blob.contains("::bitrock::sha2::");
+}
+
 QString installerType(const QString &suffix, const QString &blob)
 {
     if (suffix == "msi")
         return "msi";
+    if (installBuilderMarkers(blob))
+        return "installbuilder";
     if (blob.contains("<description>sse sfx</description>") && blob.contains("ssesetup.com"))
         return "sse-setup";
     if (blob.contains("wextract.exe") && blob.contains("win32 cabinet self-extractor"))
@@ -449,10 +462,9 @@ void enrich(const Paths &paths, const QString &path, Analysis &result, bool useM
 QString silentArguments(const QString &installer, const QString &sha256)
 {
     if (installer=="manifest-exe") {
-        static const auto profiles=parseJson(readFile(":/exeharbor/installer-profiles.json")).toObject();
-        return value(profiles.value(sha256).toObject(),"silent");
+        return value(installerProfiles().value(sha256).toObject(),"silent");
     }
-    return QHash<QString,QString>{{"nsis","/S"},{"iexpress","/Q"},{"cabinet-setup","/quiet"},{"sse-setup","/SILENT"},{"7zip","/S"},{"inno","/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-"},
+    return QHash<QString,QString>{{"installbuilder","--mode unattended --unattendedmodeui none"},{"nsis","/S"},{"iexpress","/Q"},{"cabinet-setup","/quiet"},{"sse-setup","/SILENT"},{"7zip","/S"},{"inno","/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-"},
         {"installshield","/s /v\"/qn\""},{"msi","/qn /norestart"},{"wix","/quiet"},{"squirrel","--silent"}}
         .value(installer);
 }
@@ -486,7 +498,7 @@ QStringList runtimeHints(const QStringList &imports)
     return names;
 }
 
-QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch)
+QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch,const QString &sha256)
 {
     const auto reason=value(failure,"reason");
     if (reason=="missing_runtime" || reason=="missing_font_family") {
@@ -523,6 +535,17 @@ QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch
         }
         return found;
     }
+    if (reason=="first_run_executable_required") {
+        const auto &catalog=offlineRuntimeCatalog();
+        for (auto it=catalog.begin();it!=catalog.end();++it) {
+            const auto item=it.value().toObject();
+            if (item["kind"]=="portable-companion" && item["consumers"].toObject().contains(sha256)
+                    && value(item,"executable").compare(value(failure,"required_executable"),Qt::CaseInsensitive)==0
+                    && !cachedOfflineRuntime(it.key()).isEmpty())
+                return {it.key()};
+        }
+    }
+    if (reason=="managed_pipe_enumeration_failed" && cachedDotnet48()) return {"dotnet48"};
     if (reason=="local_packages_directory_missing") return {LocalPackagesFolder};
     if ((reason=="webview2_runtime_candidate" || reason=="webview2_runtime_missing") && (arch=="x64" || (arch=="x86" && wineRuntimeWow64()))
             && !cachedOfflineRuntime(WebView2Runtime).isEmpty())
@@ -637,15 +660,22 @@ void addRuntimeRepairs(QJsonObject &plan, const QStringList &verbs)
     auto present=runtimeVerbs(plan);
     auto dependencies=plan["dependencies"].toArray();
     const auto allowed=allowedRuntimes();
-    if (verbs.contains("wine-mono")) {
-        for (qsizetype index=dependencies.size();index>0;--index) {
-            const auto item=dependencies[index-1].toObject();
-            if (item["source"]=="winetricks" && item["name"]=="dotnet48")
-                dependencies.removeAt(index-1);
-        }
-        present.removeAll("dotnet48");
+    auto selected=verbs;
+    const int mono=verbs.lastIndexOf("wine-mono");
+    const int native=qMax(verbs.lastIndexOf("dotnet40"),verbs.lastIndexOf("dotnet48"));
+    QStringList replaced;
+    if (mono>native) replaced={"dotnet40","dotnet48"};
+    else if (native>mono) replaced={"wine-mono"};
+    for (const auto &verb : replaced) {
+        selected.removeAll(verb);
+        present.removeAll(verb);
     }
-    for (const auto &verb : verbs) {
+    for (qsizetype index=dependencies.size();index>0;--index) {
+        const auto item=dependencies[index-1].toObject();
+        if ((item["source"]=="winetricks" || item["source"]=="wine-addon") && replaced.contains(value(item,"name")))
+            dependencies.removeAt(index-1);
+    }
+    for (const auto &verb : selected) {
         if (!allowed.contains(verb))
             throw Error(QStringLiteral("修复使用的运行库不在白名单内。"));
         if (present.contains(verb))
@@ -674,6 +704,12 @@ void addHint(QJsonObject &plan, const QString &name, const QString &reason, cons
     deps.append(dependency(name, "manual", {}, reason, kind, false));
     plan.insert("dependencies", deps);
     plan.insert("needs_manual", true);
+}
+
+bool isInstallBuilderInstaller(const QString &path)
+{
+    const Image image(path);
+    return image.header() && installBuilderMarkers(featureStrings(image));
 }
 
 bool isSevenZipInstaller(const QString &path)
@@ -910,7 +946,8 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
     const auto detectedInstaller=installer;
     if (pe && !silentArguments("manifest-exe",hash).isEmpty()) {
         installer="manifest-exe";
-        evidence.append("winget:sha256");
+        const auto profile=installerProfiles().value(hash).toObject();
+        evidence.append(value(profile,"source")=="installer-help" ? "installer-help:sha256" : "winget:sha256");
     }
     if (installer != "none")
         evidence.append("installer:" + installer);
@@ -925,7 +962,7 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         {"kind",kind},{"installer",installer},{"framework",runtime},{"silent_args",silentArguments(installer,hash)},
         {"dependencies",deps},{"imports",jsonArray(libraries)},{"notes",notes},{"evidence",evidence},
         {"confidence",pe ? (libraries.isEmpty() ? .6 : .85) : .4},
-        {"backend","rules"},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
+        {"backend","rules"},{"installer_rules_revision",2},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
     if (installer=="manifest-exe")
         plan["detected_installer"]=detectedInstaller;
     if (importsComplete)

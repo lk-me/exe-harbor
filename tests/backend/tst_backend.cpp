@@ -386,6 +386,7 @@ private slots:
         writeFile(temp.filePath("user.reg"),
             R"reg([Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Program] 0
 "DisplayName"="Sample Program"
+"DisplayIcon"="C:\\Program Files\\Sample\\Program.exe,0"
 "UninstallString"="C:\\Program Files\\Sample\\uninstall.exe"
 [Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Incomplete] 0
 "DisplayName"="Missing uninstall command"
@@ -393,7 +394,9 @@ private slots:
 "DisplayName"="Ordinary registry value"
 "UninstallString"="not an uninstall record"
 )reg");
-        QCOMPARE(installationRecords(temp.path()),QStringList{digest(QByteArray("sample program"))});
+        QMap<QString,QString> icons;
+        QCOMPARE(installationRecords(temp.path(),&icons),QStringList{digest(QByteArray("sample program"))});
+        QCOMPARE(icons.value("drive_c/program files/sample/program.exe"),QStringLiteral("Sample Program"));
     }
 
     void msiExitRetainsFullWindowsStatus()
@@ -667,6 +670,39 @@ private slots:
         QCOMPARE(requiredMsiFramework(QJsonArray{R"(MsiNetAssemblySupport >= "4.0" OR Installed)"}),QStringLiteral("4.0"));
         QVERIFY(requiredMsiFramework(QJsonArray{R"(MsiNetAssemblySupport >= "2" AND PROPERTY)"}).isEmpty());
         QVERIFY(requiredMsiFramework(QJsonArray{R"(MsiNetAssemblySupport < "2")"}).isEmpty());
+    }
+
+    void recognizesExplicitInstallerAndWebViewFailures()
+    {
+        QCOMPARE(blockingWindowReason({{"title","Language"}}),QStringLiteral("first_run_language"));
+        QCOMPARE(blockingWindowReason({{"title","Editor - Free Trial"},{"fixed_dialog",true}}),QStringLiteral("first_run_trial_notice"));
+        QVERIFY(blockingWindowReason({{"title","Editor - Free Trial"},{"fixed_dialog",false}}).isEmpty());
+        QCOMPARE(blockingWindowReason({{"title","Product Options"},{"required_executable","vendor.exe"}}),QStringLiteral("first_run_executable_required"));
+        QVERIFY(blockingWindowReason({{"title","Client Options"},{"required_executable",""}}).isEmpty());
+        QCOMPARE(launchFailure("Runtime(CreateWebview(WebView2Error(WindowsError: 0x80070002")["reason"],
+                 QJsonValue("webview2_runtime_candidate"));
+        QVERIFY(launchFailure("File not found: 0x80070002").isEmpty());
+        QCOMPARE(installerExecutionFailure(true, 1, {}, "mbox : Product is not supported on this Windows version")["reason"],
+                 QJsonValue("installer_windows_version_rejected"));
+        QCOMPARE(silentArguments("installbuilder"),QStringLiteral("--mode unattended --unattendedmodeui none"));
+    }
+
+    void diagnoseManagedLaunchFailures()
+    {
+        QVERIFY(launchFailure("00ac:err:mscoree:CLRRuntimeInfo_GetRuntimeHost Wine Mono is not installed")["wine_mono_missing"].toBool());
+        QCOMPARE(launchFailure(R"(Unhandled Exception: System.IO.IOException: Bad device type : '\\.\pipe\'
+at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_pipe_enumeration_failed"));
+        const QByteArray loaderError="0034:err:module:import_dll Library MFC42u.DLL (which is needed by L\"test.tmp\") not found";
+        QCOMPARE(installerExecutionFailure(false,67,{},loaderError)["reason"],QJsonValue("missing_runtime"));
+        QCOMPARE(installerExecutionFailure(true,-1,{},loaderError)["reason"],QJsonValue("installer_timeout"));
+        const auto assembly=launchFailure("Unhandled Exception: Could not load file or assembly 'Vendor.Library, Version=1.2.3.4, Culture=neutral'");
+        QCOMPARE(assembly["assembly"],QJsonValue("Vendor.Library"));
+        QJsonObject plan;
+        addRuntimeRepairs(plan,{"wine-mono","vb6run"});
+        addRuntimeRepairs(plan,{"wine-mono","dotnet48"});
+        QVERIFY(runtimeVerbs(plan).contains("vb6run"));
+        QVERIFY(runtimeVerbs(plan).contains("dotnet48"));
+        QVERIFY(!runtimeVerbs(plan).contains("wine-mono"));
     }
 
     void validatedMonoRecoveryReplacesOnlyTheNativeFramework()

@@ -71,9 +71,9 @@ def repair_dependencies(args, row, login, scratch, result, repair, detail):
             record = json.loads(audit["detail"])
             candidate = record.get("startup_evidence", {}) if audit["action"]=="app.install" else record
             if audit["action"] in ("app.install","app.launch_verify") and candidate.get("reason") in (
-                    "local_packages_directory_missing","webview2_runtime_candidate","webview2_runtime_missing","missing_runtime","missing_font_family","dotnet_host_missing","managed_entry_framework_required","installer_framework_missing",
-                    "installer_msi_framework_required","installer_msi_windows_required","installer_msi_dependency_required"):
-                failure = {k:candidate[k] for k in ("reason","missing_dlls","font_runtime_hints","dotnet_host",
+                    "first_run_executable_required","managed_pipe_enumeration_failed","local_packages_directory_missing","webview2_runtime_candidate","webview2_runtime_missing","missing_runtime","missing_font_family","dotnet_host_missing","managed_entry_framework_required","installer_framework_missing",
+                    "installer_msi_framework_required","installer_msi_windows_required","installer_windows_version_rejected","installer_msi_dependency_required"):
+                failure = {k:candidate[k] for k in ("reason","missing_dlls","required_executable","wine_mono_missing","font_runtime_hints","dotnet_host",
                                                      "installer_log_evidence") if k in candidate}
                 break
         if not failure or failure in history:
@@ -95,7 +95,7 @@ def repair_dependencies(args, row, login, scratch, result, repair, detail):
     return result
 
 
-def measure(args, row, scratch):
+def measure(args, row, scratch, prior_webview=None):
     name = row["name"]
     if Path(name).name != name:
         raise ValueError("invalid sample basename")
@@ -106,9 +106,17 @@ def measure(args, row, scratch):
     detail = dict(wine="wine-11.16", wow64=True, required_login=row["login"], attempts={})
     login = row["login"]
     repair = {}
+    if prior_webview:
+        repair["repair_history"] = [{"reason":prior_webview}]
+        detail["repair_evidence"] = dict(repair)
     for stage in ("trial", "formal"):
         with tempfile.TemporaryDirectory(prefix=stage+"-", dir=scratch) as folder:
             result = sandbox(args, row, login, folder, repair)
+        if stage=="trial" and prior_webview and not result["ok"] and "未找到与本次启动错误匹配" in result.get("reason",""):
+            repair.clear()
+            detail.pop("repair_evidence",None)
+            with tempfile.TemporaryDirectory(prefix="without-cache-",dir=scratch) as folder:
+                result=sandbox(args,row,login,folder)
         if stage=="trial" and not result["ok"]:
             result=repair_dependencies(args,row,login,scratch,result,repair,detail)
         if stage=="trial" and not result["ok"]:
@@ -170,6 +178,8 @@ def classify(result, stage, reason, detail):
             continue
         evidence = item.get("startup_evidence") or item
         cause = evidence.get("reason")
+        if cause in ("first_run_executable_required","managed_assembly_binding_failed","managed_pipe_enumeration_failed"):
+            return cause
         if cause=="wine_unimplemented_api" and evidence.get("wine_missing_api"):
             return "wine_unimplemented_api"
         if cause in ("local_packages_directory_missing","webview2_runtime_candidate","startup_access_violation","windows_developer_mode_required","introductory_window_only","product_activation_required"):
@@ -225,7 +235,7 @@ def attribution(category):
         return "vendor_package"
     if category in ("container_windows_version","windows_developer_mode_required","local_packages_directory_missing"):
         return "container_configuration"
-    if category in ("powershell_engine_unavailable","installer_host_application_required","container_dependency"):
+    if category in ("first_run_executable_required","managed_assembly_binding_failed","powershell_engine_unavailable","installer_host_application_required","container_dependency"):
         return "dependency"
     if category in ("network_name_resolution","startup_download_dns_failed"):
         return "network"
@@ -265,14 +275,23 @@ def retest(db, args, rows):
             raise ValueError("ambiguous sample: "+key)
         row=matches[0]
         previous=db.execute("select task_id,outcome,stage,reason,detail_json,created_at from batch_test_results "
-                            "where run_id=? and path=?",(args.run,row["name"])).fetchone()
+                            "where run_id=? and path=? and sha256=?",(args.run,row["name"],row["sha"])).fetchone()
         if not previous or (previous[1]!="failed" and not args.recheck):
             continue
         if json.loads(previous[4]).get("disposition")=="license_blocked_user_confirmed" and not args.recheck:
             continue
-        targets[row["name"]]=(row,previous)
+        detail=json.loads(previous[4])
+        history=(detail.get("repair_evidence") or {}).get("repair_history",[])
+        prior_webview=None
+        phase=detail.get("attempts",{}).get(previous[2],{})
+        if (args.reuse_webview and detail.get("wine")=="wine-11.16" and detail.get("wow64") is True
+                and phase.get("launch_context",{}).get("installed_payload") and len(history)==1
+                and history[0].get("reason") in ("webview2_runtime_missing","webview2_runtime_candidate")
+                and not detail.get("unavailable_repair")):
+            prior_webview=history[0]["reason"]
+        targets[row["name"]]=(row,previous,prior_webview)
     with tempfile.TemporaryDirectory(prefix="exeharbor-retest-",dir=CACHE) as scratch, ThreadPoolExecutor(args.jobs) as pool:
-        jobs={pool.submit(measure,args,row,scratch):(row,previous) for row,previous in targets.values()}
+        jobs={pool.submit(measure,args,row,scratch,prior):(row,previous) for row,previous,prior in targets.values()}
         try:
             for future in as_completed(jobs):
                 row,previous=jobs[future]
@@ -373,6 +392,7 @@ if __name__=="__main__":
     operation.add_argument("--retest", nargs="+", metavar="SAMPLE_ID")
     operation.add_argument("--classify-existing",action="store_true",help="refresh classifications using stored evidence")
     parser.add_argument("--recheck", action="store_true", help="also reverify explicitly named successful samples")
+    parser.add_argument("--reuse-webview",action="store_true",help="replay same-input offline runtime evidence in fresh prefixes")
     args = parser.parse_args()
     if args.recheck and not args.retest:
         parser.error("--recheck requires explicit sample IDs in --retest")

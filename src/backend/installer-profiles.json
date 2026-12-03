@@ -223,5 +223,12 @@
     "architecture": "x64",
     "silent": "self install --yes",
     "source": "https://github.com/microsoft/winget-pkgs/blob/master/manifests/r/Rye/Rye/0.44.0/Rye.Rye.installer.yaml"
+  },
+  "a918515492592e1404a2d5a82da5725d968ad1f6d78d384e788dcf33bd7e3392": {
+    "package": "PawelSalawa.SQLiteStudio",
+    "version": "3.4.21",
+    "architecture": "x64",
+    "source": "installer-help",
+    "silent": "--mode unattended --unattendedmodeui none --install_for local"
   }
 }

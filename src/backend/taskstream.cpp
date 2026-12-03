@@ -20,7 +20,7 @@ namespace ExeHarbor {
 namespace {
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 20;
+constexpr int RulesVersion = 21;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -133,9 +133,11 @@ QString trialFailureMessage(const QString &reason)
         {"installer_cache_entry",QStringLiteral("记录中的入口指向安装器缓存，需重新验收实际应用。")},
         {"window_title_mismatch",QStringLiteral("找到了程序窗口，但标题与目标不一致。请核对实际的登录窗口标题。")},
         {"webview2_runtime_missing",QStringLiteral("应用错误对话框明确报告找不到 WebView2 Runtime。")},
-        {"webview2_runtime_candidate",QStringLiteral("Tauri 安装器中止且未检测到 WebView2，可在新前缀中使用已校验的离线运行库复验。")},
+        {"webview2_runtime_candidate",QStringLiteral("检测到 WebView2 初始化或安装引导失败，可在新前缀中使用已校验的离线运行库复验。")},
         {"missing_runtime",QStringLiteral("Wine 报告缺少 DLL。请按诊断中列出的名称核对或补充受支持的运行库。")},
         {"coreclr_gc_os_initialization_failed",QStringLiteral("CoreCLR 垃圾回收器无法初始化操作系统接口。请核对容器的 CPU 和 NUMA 拓扑。")},
+        {"managed_assembly_binding_failed",QStringLiteral("托管入口无法加载声明的程序集。")},
+        {"managed_pipe_enumeration_failed",QStringLiteral("托管入口枚举命名管道时失败，可用离线原生 .NET 重新验收。")},
         {"managed_entry_framework_required",QStringLiteral("安装入口声明的 .NET Framework 版本高于该前缀已注册的版本。")},
         {"dotnet_host_missing",QStringLiteral("程序报告缺少新版 .NET 运行库。")},
         {"wine_unimplemented_api",QStringLiteral("当前 Wine 运行时缺少程序调用的 Windows 接口。")},
@@ -166,6 +168,9 @@ QString trialFailureMessage(const QString &reason)
         {"installer_msi_dependency_required",QStringLiteral("MSI 前置条件检查失败，安装包声明需要 Windows PowerShell 或 Visual C++ 运行库。")},
         {"installer_host_application_required",QStringLiteral("安装器查询 Outlook 的安装路径与 MAPI 配置失败。请先核实宿主应用。")},
         {"installer_license_required",QStringLiteral("原 MSI 要求确认许可条款，请在交互安装向导中查看并决定。")},
+        {"first_run_executable_required",QStringLiteral("首次配置窗口要求提供外部程序路径，请核对所需程序及文件来源。")},
+        {"first_run_language",QStringLiteral("仅观察到首次语言选择，继续等待产品主窗口。")},
+        {"installer_windows_version_rejected",QStringLiteral("安装器明确拒绝当前 Windows 版本，可在新的 Windows 10 前缀复验。")},
         {"installer_msi_windows_required",QStringLiteral("MSI 声明需要比 Windows 7 更新的系统版本，可在 Windows 10 前缀复验。")},
         {"installer_msi_summary_invalid",QStringLiteral("x64 MSI 声明的最低 Windows Installer 版本低于格式要求 200。")},
         {"prefix_setup",QStringLiteral("无法初始化试装 Wine 前缀。")},
@@ -640,7 +645,7 @@ private:
             const auto current=runtimeVerbs(plan);
             QStringList offlineRepairs;
             if (attempt<MaxAttempts) {
-                for (const auto &verb : offlineStartupRepairs(evidence,value(plan,"arch")))
+                for (const auto &verb : offlineStartupRepairs(evidence,value(plan,"arch"),value(plan,"sha256")))
                     if (!current.contains(verb))
                         offlineRepairs.append(verb);
             }
@@ -668,7 +673,7 @@ private:
             const auto owner=reason=="installer_msi_summary_invalid"?QStringLiteral("vendor_package"):
                 (reason=="missing_runtime" || reason=="missing_font_family" || reason=="installer_msi_framework_required"
                     || reason=="installer_msi_dependency_required" || reason=="local_packages_directory_missing"
-                    || reason=="webview2_runtime_candidate" || reason=="webview2_runtime_missing" || reason=="installer_framework_missing" || reason=="dotnet_host_missing")
+                    || reason=="first_run_executable_required" || reason=="webview2_runtime_candidate" || reason=="webview2_runtime_missing" || reason=="installer_framework_missing" || reason=="dotnet_host_missing")
                     ?QStringLiteral("container_dependency"):QStringLiteral("unknown");
             const auto appDb=attempt<MaxAttempts && appliedAppDb.isEmpty()?appDbRepair(*audit,plan,wine,reason):QJsonObject{};
             if (!appDb.isEmpty())
@@ -690,7 +695,7 @@ private:
                     actions.append("confirm_window_title");
                 const bool previousFrameworkRepair=reason=="installer_msi_framework_required" && current.contains("wine-mono");
                 if (plan["win_version"]=="win7" && (previousFrameworkRepair
-                        || QStringList{"installer_failed","installer_msi_windows_required","no_program_entry","window_timeout","application_error_window",
+                        || QStringList{"installer_failed","installer_msi_windows_required","installer_windows_version_rejected","no_program_entry","window_timeout","application_error_window",
                                        "application_exited","launch_error_log","blank_window"}.contains(reason)))
                     actions.append("retry_win10");
             }

@@ -57,5 +57,23 @@
       "ruff": "0.9.6"
     },
     "source": "https://github.com/astral-sh/rye/tree/0.44.0/rye/src"
+  },
+  "putty-0.83-x86": {
+    "kind": "portable-companion",
+    "filename": "putty-0.83-x86.exe",
+    "version": "0.83",
+    "arch": "x86",
+    "bytes": 1518696,
+    "sha512": "9b6be0accdc92c849f19056a1e352384686da8ae66f260f0ca2fd5bcc80cf8a7fda9166663fad76d8c471377475cc7c515c9efab7ee24bf0d824f953fd151a7f",
+    "source": "https://the.earth.li/~sgtatham/putty/0.83/w32/putty.exe",
+    "executable": "putty.exe",
+    "consumers": {
+      "883aaa1520a58be53cc253a3936b2a8d54bea08fa07cdabc35272c92aa730163": {
+        "settings_name": "SuperPuTTY.settings",
+        "xml_root": "Settings",
+        "path_element": "PuttyExe",
+        "source": "https://github.com/jimradford/superputty/blob/1.5.0.0/SuperPutty/Utils/PortableSettingsProvider.cs"
+      }
+    }
   }
 }

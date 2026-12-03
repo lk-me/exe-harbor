@@ -10,7 +10,7 @@ inline bool detectsWindow(const QString &mode) { return mode==DetectWindow || mo
 
 QString windowProbePath(const QString &arch);
 QString windowsEntry(const QString &prefix, const QString &entry);
-QJsonObject inspectReadiness(const QString &entry, const QString &arch, const QProcessEnvironment &environment);
+QJsonObject inspectReadiness(const QString &entry, const QString &arch, const QProcessEnvironment &environment, QSet<QString> *attemptedPages=nullptr);
 QString blockingWindowReason(const QJsonObject &window,const QString &entry = {});
 bool installerWindow(const QJsonObject &window);
 bool informationWindow(const QJsonObject &window);
@@ -36,6 +36,6 @@ QJsonObject launchFailure(const QByteArray &log, const QString &entry = {}, cons
 QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObject &installerLog,
                                       const QByteArray &diagnostics);
 bool startupError(const QByteArray &log);
-QStringList installationRecords(const QString &prefix);
+QStringList installationRecords(const QString &prefix,QMap<QString,QString> *productIcons=nullptr);
 
 }

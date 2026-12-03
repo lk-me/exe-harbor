@@ -22,6 +22,8 @@
 namespace {
 
 struct Controls {
+    bool settings=false;
+    std::wstring requiredExecutable;
     bool missingRuntime=false;
     bool missingWebView=false;
     bool account = false;
@@ -84,6 +86,13 @@ BOOL CALLBACK nativeControl(HWND window, LPARAM argument)
         return TRUE;
     wchar_t name[64]{};
     GetClassNameW(window,name,64);
+    if (controls.settings && controls.requiredExecutable.empty() && !contains(name,{L"edit",L"textbox"})) {
+        static const std::wregex required(LR"(^\s*([a-zA-Z0-9_.+-]{1,70}\.exe)\s+(?:location|path)\s*\(required\)\s*$)",std::regex_constants::icase);
+        const auto label=labelText(window);
+        std::wsmatch match;
+        if (std::regex_match(label,match,required))
+            controls.requiredExecutable=match[1];
+    }
     if (!_wcsicmp(name,L"Static") || !_wcsicmp(name,L"SysLink")) {
         const auto label=labelText(window);
         controls.missingWebView |= contains(label,{L"could not find the webview2 runtime",L"找不到 webview2 运行时"});
@@ -582,6 +591,7 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
 
     const auto title=text(window);
     Controls controls;
+    controls.settings=contains(title,{L"options",L"preferences",L"settings",L"设置"});
     controls.login=loginLabel(title);
     EnumChildWindows(window,nativeControl,reinterpret_cast<LPARAM>(&controls));
     inspectAccessible(search.automation,window,controls);
@@ -599,6 +609,11 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
         std::putchar(',');
     std::printf("{\"observation_window\":\"%p\",\"title\":",static_cast<void *>(window));
     jsonText(title);
+    const auto style=GetWindowLongPtrW(window,GWL_STYLE);
+    const bool fixedDialog=!(style&WS_MAXIMIZEBOX) && !GetMenu(window) && rect.right-rect.left<=640 && rect.bottom-rect.top<=500;
+    std::printf(",\"fixed_dialog\":%s",fixedDialog?"true":"false");
+    std::printf(",\"required_executable\":");
+    jsonText(controls.requiredExecutable);
     std::printf(",\"editable\":%u,\"account\":%s,\"password\":%s,\"server\":%s,\"login_hint\":%s,"
                 "\"accessible\":%s,\"error\":%s,\"missing_webview2\":%s,\"blank\":%s,\"loading\":%s,\"setup\":%s",controls.edits,controls.account?"true":"false",
                 controls.password?"true":"false",controls.server?"true":"false",controls.login?"true":"false",
@@ -1396,8 +1411,111 @@ int installedMsiComponent(const wchar_t *source)
 
 }
 
+static int productDescriptions(int argc,wchar_t **argv)
+{
+    std::putchar('[');
+    for (int i=2;i<argc;++i) {
+        if (i>2) std::putchar(',');
+        DWORD handle=0;
+        DWORD size=GetFileVersionInfoSizeW(argv[i],&handle);
+        std::wstring description;
+        if (size && size<=1024*1024) {
+            std::vector<BYTE> data(size);
+            WORD *translation=nullptr;
+            UINT bytes=0;
+            if (GetFileVersionInfoW(argv[i],0,size,data.data())
+                    && VerQueryValueW(data.data(),L"\\VarFileInfo\\Translation",reinterpret_cast<void **>(&translation),&bytes)
+                    && bytes>=2*sizeof(WORD)) {
+                wchar_t key[64];
+                swprintf(key,64,L"\\StringFileInfo\\%04x%04x\\FileDescription",translation[0],translation[1]);
+                wchar_t *value=nullptr;
+                UINT length=0;
+                if (VerQueryValueW(data.data(),key,reinterpret_cast<void **>(&value),&length) && length>0 && length<=256)
+                    description.assign(value,wcsnlen(value,length));
+            }
+        }
+        jsonText(description);
+    }
+    std::puts("]");
+    return 0;
+}
+
+struct FirstRunDialog { const wchar_t *entry; bool trialNotice; bool advanced=false; };
+
+static BOOL CALLBACK advanceFirstRun(HWND window,LPARAM param)
+{
+    auto &dialog=*reinterpret_cast<FirstRunDialog *>(param);
+    wchar_t title[80]={};
+    if (!IsWindowVisible(window) || !IsWindowEnabled(window) || !GetWindowTextW(window,title,80)
+
+            || (GetWindowLongPtrW(window,GWL_STYLE)&WS_MAXIMIZEBOX))
+        return TRUE;
+    if (dialog.trialNotice) {
+        const std::wstring label=title;
+        constexpr std::wstring_view suffix=L" - Free Trial";
+        RECT rect{};
+        if (label.size()<=suffix.size() || _wcsicmp(label.c_str()+label.size()-suffix.size(),suffix.data())
+                || GetMenu(window) || !GetWindowRect(window,&rect) || rect.right-rect.left>640 || rect.bottom-rect.top>500)
+            return TRUE;
+    } else if (_wcsicmp(title,L"Language") && _wcsicmp(title,L"Select language") && wcscmp(title,L"选择语言")) {
+        return TRUE;
+    }
+    DWORD pid=0,size=MAX_PATH;
+    GetWindowThreadProcessId(window,&pid);
+    auto process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+    if (!process) return TRUE;
+    wchar_t name[MAX_PATH]={};
+    const bool owned=QueryFullProcessImageNameW(process,0,name,&size) && !_wcsicmp(name,dialog.entry);
+    CloseHandle(process);
+    if (!owned) return TRUE;
+    if (PostMessageW(window,WM_KEYDOWN,VK_RETURN,0x001c0001)) {
+        PostMessageW(window,WM_KEYUP,VK_RETURN,0xc01c0001);
+        dialog.advanced=true;
+    }
+    return FALSE;
+}
+
+static BOOL CALLBACK openWineCrashDetails(HWND window,LPARAM found)
+{
+    // WineDbg 11.x uses command 201 for Show Details in its crash dialog.
+    constexpr int details=201;
+    if (!IsWindowVisible(window))
+        return TRUE;
+    const auto button=GetDlgItem(window,details);
+    wchar_t cls[40]={};
+    if (!button || !GetClassNameW(button,cls,40) || _wcsicmp(cls,L"Button"))
+        return TRUE;
+    DWORD pid=0;
+    GetWindowThreadProcessId(window,&pid);
+    const auto process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+    if (!process)
+        return TRUE;
+    wchar_t name[MAX_PATH]={}, system[MAX_PATH]={};
+    DWORD size=MAX_PATH;
+    const bool debugger=GetSystemDirectoryW(system,MAX_PATH) && QueryFullProcessImageNameW(process,0,name,&size)
+            && !_wcsicmp(name,(std::wstring(system)+L"\\winedbg.exe").c_str());
+    CloseHandle(process);
+    if (debugger && PostMessageW(window,WM_COMMAND,MAKEWPARAM(details,BN_CLICKED),reinterpret_cast<LPARAM>(button))) {
+        *reinterpret_cast<bool *>(found)=true;
+        return FALSE;
+    }
+    return TRUE;
+}
+
 int wmain(int argc,wchar_t **argv)
 {
+    if (argc==3 && (!std::wcscmp(argv[1],L"--confirm-default-language") || !std::wcscmp(argv[1],L"--acknowledge-trial-notice"))) {
+        FirstRunDialog dialog{argv[2],!std::wcscmp(argv[1],L"--acknowledge-trial-notice")};
+        EnumWindows(advanceFirstRun,reinterpret_cast<LPARAM>(&dialog));
+        return dialog.advanced?0:1;
+    }
+    if (argc>=4 && argc<=18 && !std::wcscmp(argv[1],L"--product-descriptions"))
+        return productDescriptions(argc,argv);
+    if (argc==2 && !std::wcscmp(argv[1],L"--wine-crash-details")) {
+        bool found=false;
+        EnumWindows(openWineCrashDetails,reinterpret_cast<LPARAM>(&found));
+        return found?0:1;
+    }
     if (argc>=3 && !std::wcscmp(argv[1],L"--run-msi-with-license")) return runSetup(argc,argv,true,true);
     if (argc==3 && std::wcscmp(argv[1],L"--installed-msi-product")==0) {
         wchar_t package[4096]{};

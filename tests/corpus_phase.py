@@ -2,10 +2,12 @@
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+import time
 
 
 def execute(args, timeout, data=None):
@@ -25,6 +27,36 @@ def license_authorized(expected_hash):
     # This read-only file belongs to the run coordinator; installers cannot add an approval.
     approval=Path("/stage/installer-license-consent.json")
     return approval.is_file() and expected_hash in json.loads(approval.read_text())["approved_sha256"]
+
+
+def wine_crash_location(prefix):
+    # WineDbg creates its crash report under the prefix's Temp directory.
+    # Retain the module and image-relative offset for symbol lookup in this Wine build.
+    drive = prefix / "drive_c"
+    folders = [drive / "windows/temp", drive / "users/harbor/Temp", drive / "users/harbor/AppData/Local/Temp"]
+    for folder in folders:
+        if not folder.resolve().is_relative_to(drive):
+            continue
+        for report in sorted(folder.glob("wdb*.tmp"))[:12]:
+            if report.is_symlink() or not report.is_file():
+                continue
+            try:
+                with report.open("rb") as stream:
+                    raw = stream.read(128 * 1024)
+            except OSError:
+                continue
+            text = raw.decode("utf-8", errors="replace")
+            match = re.search(r"(?im)^\s*=>\s*0\s+[^\r\n]{0,320}?\bin ([a-z0-9_.+-]{1,90})(?:\s|$)", text)
+            if match:
+                location={"fault_module":match.group(1).lower()}
+                symbol=re.match(r"\s*=>\s*0\s+(?:0x)?[0-9a-f]+\s+([A-Za-z_][\w:.$@-]{0,100})(?:\+0x[0-9a-f]+)?\(",match.group(0),re.I)
+                if symbol:
+                    location["fault_symbol"]=symbol.group(1)
+                offset=re.match(r"\(\+0x([0-9a-f]{1,12})\)",text[match.end():],re.I)
+                if offset:
+                    location["fault_offset"]="0x"+offset.group(1).lower()
+                return location
+    return None
 
 
 def phase(source, expected_hash, login, repair):
@@ -76,6 +108,24 @@ def phase(source, expected_hash, login, repair):
         _, tree, _ = execute(["xwininfo", "-root", "-tree"], 5)
         info=dict(entry=entry.name,entry_sha256=digest,installed_payload=digest!=expected_hash,
                   windows=[line.strip()[:250] for line in tree.splitlines() if '"' in line][:24])
+        prefix=Path(result["container_path"])
+        location = wine_crash_location(prefix)
+        if not location and '"winedbg.exe"' in tree.lower():
+            env=dict(os.environ,WINEPREFIX=str(prefix))
+            probe="/stage/probes/window-probe-x64.exe" if result["plan"].get("arch")!="x86" else "/stage/probes/window-probe-x86.exe"
+            try:
+                debugger=subprocess.run(["/opt/wine/bin/wine",probe,"--wine-crash-details"],
+                                        env=env,capture_output=True,timeout=10)
+                if debugger.returncode==0:
+                    for _ in range(12):
+                        time.sleep(.5)
+                        location=wine_crash_location(prefix)
+                        if location:
+                            break
+            except subprocess.TimeoutExpired:
+                pass
+        if location:
+            info.update(location)
         (Path("/work")/"failure-context.json").write_text(json.dumps(info))
         raise
     mode = ready.get("mode")
