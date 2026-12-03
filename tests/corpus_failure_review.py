@@ -70,7 +70,7 @@ def public_detail(detail):
                 phase["installation"] = context
             phase["diagnostics"] = []
             for record in receipts(attempt):
-                facts = select(record, "reason missing_dlls wine_mono_missing assembly assembly_version wine_missing_api window_observations")
+                facts = select(record, "reason exception_code exception_kind network_evidence font_evidence missing_dlls wine_mono_missing assembly assembly_version wine_missing_api window_observations")
                 msi = select(record.get("installer_log_evidence") or {}, "msi_failed_action msi_last_action msi_action_result msi_service_result msi_required_framework msi_required_windows")
                 if msi:
                     facts["installer_log_evidence"] = msi

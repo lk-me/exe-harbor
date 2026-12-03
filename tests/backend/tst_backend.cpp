@@ -497,6 +497,17 @@ private slots:
         QCOMPARE(launchFailure(mixed)["reason"],QJsonValue("windows_developer_mode_required"));
         QCOMPARE(offlineStartupRepairs(launchFailure(mixed),"x86"),QStringList{"windows-developer-mode"});
         QVERIFY(launchFailure("Failed to initialize: 0x80004005").isEmpty());
+        QCOMPARE(launchFailure("sample: no usable UI font\n")["reason"],QJsonValue("missing_font_family"));
+        QVERIFY(launchFailure("no usable UI font in theme, fallback loaded").isEmpty());
+        const auto crash=launchFailure("wine: Unhandled exception 0x0eedfade in thread 164 at address 7B57AB96 (thread 0164), starting debugger...\n");
+        QCOMPARE(crash["reason"],QJsonValue("launch_error_log"));
+        QCOMPARE(crash["exception_code"],QJsonValue("0x0eedfade"));
+        QVERIFY(launchFailure("warn:seh:dispatch_exception code=0eedfade").isEmpty());
+        QCOMPARE(launchFailure("thread 'main' (712) panicked at src/main.rs:10:4:\nerror")["exception_kind"],QJsonValue("rust_main_panic"));
+        QVERIFY(launchFailure("thread 'worker' (712) panicked at src/main.rs:10:4:\nretry").isEmpty());
+        const QByteArray dns="socket.gaierror: [Errno 11002] getaddrinfo failed\r\n";
+        QVERIFY(launchFailure(dns).isEmpty());
+        QCOMPARE(launchFailure(dns+"Failed to execute script 'main' due to unhandled exception!")["reason"],QJsonValue("startup_download_dns_failed"));
         QVERIFY(startupError("wine: Unhandled exception in thread 123"));
         QVERIFY(startupError("err:module:import_dll Library named.dll not found"));
         QVERIFY(!startupError("fixme:ntdll:Win32 routine note\nerr:service:sample"));

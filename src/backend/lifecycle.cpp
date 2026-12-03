@@ -1607,7 +1607,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                     observation["attempted_entry"]=relative;
                     if (isManagedExecutable(entry))
                         observation["entry_managed"]=true;
-                    if (observation["reason"]=="missing_font_family")
+                    if (observation["reason"]=="missing_font_family" && !observation.contains("font_runtime_hints"))
                         observation["font_runtime_hints"]=jsonArray(fontRuntimeHints(entry));
                     attempts.append(QJsonObject{{"entry",relative},{"reason",observation["reason"]},
                         {"window_observed",observation["window_observed"]},{"mode",observation["mode"]}});

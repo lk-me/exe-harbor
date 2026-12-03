@@ -51,7 +51,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 28;
+constexpr int RulesVersion = 29;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -801,6 +801,8 @@ private:
                 {"installer_exit_code",evidence["exit_code"]},{"installer_native_exit_code",evidence["installer_native_exit_code"]},
                 {"launch_exit_code",evidence["launch_exit_code"]},
                 {"installer_log_evidence",installerLog},
+                {"exception_code",evidence["exception_code"]},{"exception_kind",evidence["exception_kind"]},
+                {"network_evidence",evidence["network_evidence"]},{"font_evidence",evidence["font_evidence"]},
                 {"dotnet_host",evidence["dotnet_host"]},
                 {"windows_target",plan["win_version"]},
                 {"visible_window_count",titles.size()},{"missing_dlls",missing},{"wine_missing_api",evidence["wine_missing_api"]},
@@ -834,6 +836,8 @@ private:
                 {"installer_native_exit_code",evidence["installer_native_exit_code"]},
                 {"observed_window_titles",titles},{"missing_dlls",missing},{"wine_missing_api",evidence["wine_missing_api"]},
                 {"installer_log_evidence",installerLog},
+                {"exception_code",evidence["exception_code"]},{"exception_kind",evidence["exception_kind"]},
+                {"network_evidence",evidence["network_evidence"]},{"font_evidence",evidence["font_evidence"]},
                 {"dotnet_host",evidence["dotnet_host"]},
                 {"runtime_hints",jsonArray(hints)},{"available_cached_runtimes",jsonArray(offlineRepairs)}});
             if (action=="retry_x64") {

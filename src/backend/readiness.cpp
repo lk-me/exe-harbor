@@ -772,6 +772,11 @@ QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QStri
     static const QRegularExpression missingSystemFont(QStringLiteral(
         R"rx(no usable system font found \(tried [^\r\n)]{0,440}C:\\Windows\\Fonts\\(?:arial|verdana)\.ttf(?:,|\)))rx"),
         QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression noUiFont(
+        QStringLiteral(R"rx(^(?:[\w.+-]{1,80}:\s*)?no usable UI font[.!]?[ \t]*\r?$)rx"),
+        QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
+    if (noUiFont.match(text).hasMatch())
+        return {{"reason","missing_font_family"},{"font_evidence","no_usable_ui_font"}};
     if (missingSystemFont.match(text).hasMatch())
         return {{"reason","missing_font_family"},{"font_evidence","missing_system_font_file"},
                 {"font_runtime_hints",QJsonArray{"corefonts"}}};
@@ -801,6 +806,12 @@ QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QStri
     if ((text.contains("download failed",Qt::CaseInsensitive) || text.contains("error sending request",Qt::CaseInsensitive))
             && (text.contains("dns error",Qt::CaseInsensitive) || text.contains("host not found",Qt::CaseInsensitive)))
         return {{"reason","startup_download_dns_failed"}};
+    static const QRegularExpression resolverError(
+        QStringLiteral(R"rx(^socket\.gaierror: \[(?:Errno|WinError) 1100[12]\] getaddrinfo failed\r?$)rx"),
+        QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
+    if (resolverError.match(text).hasMatch() && text.contains("Failed to execute script")
+            && text.contains("due to unhandled exception"))
+        return {{"reason","startup_download_dns_failed"},{"network_evidence","fatal_python_name_resolution"}};
     static const QRegularExpression dotnetHost(
         R"rea(\bYou must install \.NET to run this application\.[\s\S]{0,560}?(?:\r?\n|\\n)Architecture:[ \t]+(x64|x86|arm64)(?:\r?\n|\\[nr]|[ \t])+App host version:[ \t]+([0-9]{1,2}\.[0-9]{1,2}\.[0-9]{1,4})(?:\r?\n|\\[nr]|[ \t])+\.NET location:[ \t]+Not found\b)rea",
         QRegularExpression::CaseInsensitiveOption);
@@ -826,6 +837,17 @@ QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QStri
         return {{"reason","missing_runtime"},{"missing_dlls",jsonArray(dlls)}};
     if (text.contains("Wine Mono is not installed",Qt::CaseInsensitive))
         return {{"reason","missing_runtime"},{"wine_mono_missing",true},{"missing_dlls",QJsonArray{"mscoree.dll"}}};
+    static const QRegularExpression exception(
+        QStringLiteral(R"rx(^wine: Unhandled exception (0x[0-9a-f]{8}) in thread [0-9a-f]+ at address [0-9a-f]+ \(thread [0-9a-f]+\), starting debugger\.\.\.)rx"),
+        QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
+    const auto crash=exception.match(text);
+    if (crash.hasMatch())
+        return {{"reason","launch_error_log"},{"exception_code",crash.captured(1).toLower()}};
+    static const QRegularExpression mainPanic(
+        QStringLiteral(R"rx(^thread 'main'(?: \([0-9]+\))? panicked at [^\r\n]{1,600}:[0-9]+:[0-9]+:\r?$)rx"),
+        QRegularExpression::MultilineOption);
+    if (mainPanic.match(text).hasMatch())
+        return {{"reason","launch_error_log"},{"exception_kind","rust_main_panic"}};
     static const QRegularExpression fatal(QStringLiteral(
         R"rea((?:err:module:import_dll[^\r\n]*\bnot found\b|Unhandled exception(?: in thread|:)|A JavaScript error occurred in the main process|An unhandled exception occurred at))rea"),
         QRegularExpression::CaseInsensitiveOption);
