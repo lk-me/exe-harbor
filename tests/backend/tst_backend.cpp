@@ -194,6 +194,48 @@ private slots:
         QVERIFY(msiDiagnosisCode(fields).isEmpty());
     }
 
+    void appDbRoundClassificationsPreserveAndResolveEvidence()
+    {
+        QTemporaryDir directory;
+        const auto paths=Paths::under(directory.path());
+        paths.ensure();
+        Database db(paths.database(),":/exeharbor/manager.sql");
+        QJsonObject item{{"product","Example"},{"rating","silver"},{"source_url","https://appdb.winehq.org/objectManager.php?sClass=version&iId=2&iTestingId=3"},
+                         {"installs","Sometimes"},{"runs","Yes"},{"used_workaround","yes"}};
+        const auto classify=[&] {
+            db.query("BEGIN IMMEDIATE");
+            const auto result=classifyAppDbReports(db);
+            db.query("COMMIT");
+            return result;
+        };
+        storeAppDbReports(db,{item},AppDbReportOrigin::Catalog);
+        QCOMPARE(classify()["newly_classified"].toInt(),1);
+        QCOMPARE(value(db.one("SELECT * FROM appdb_report_classifications"),"install_code"),QStringLiteral("appdb_install_unknown"));
+        QCOMPARE(db.one("SELECT count(*) AS n FROM appdb_review_evidence WHERE active=1")["n"].toInt(),2);
+        QCOMPARE(classify()["classified"].toInt(),0);
+        item["workaround_detail_checked"]=true;
+        storeAppDbReports(db,{item},AppDbReportOrigin::Catalog);
+        classify();
+        QCOMPARE(db.one("SELECT count(*) AS n FROM appdb_review_evidence WHERE active=1 AND kind='detail_without_recipe'")["n"].toInt(),1);
+        item["installs"]="Yes";
+        item["source_workaround"]="A setting without a mapped action";
+        storeAppDbReports(db,{item},AppDbReportOrigin::Catalog);
+        const auto repeated=classify();
+        QCOMPARE(repeated["newly_classified"].toInt(),0);
+        QCOMPARE(repeated["classified"].toInt(),1);
+        QCOMPARE(db.one("SELECT count(*) AS n FROM appdb_review_evidence WHERE active=0")["n"].toInt(),3);
+        QCOMPARE(value(db.one("SELECT kind FROM appdb_review_evidence WHERE active=1"),"kind"),QStringLiteral("unmapped_workaround"));
+        item["runtime_candidates"]=QJsonArray{"dotnet48"};
+        storeAppDbReports(db,{item},AppDbReportOrigin::Catalog);
+        classify();
+        QCOMPARE(value(db.one("SELECT kind FROM appdb_review_evidence WHERE active=1"),"kind"),QStringLiteral("workaround_candidate_review"));
+        item["rating"]="garbage";
+        storeAppDbReports(db,{item},AppDbReportOrigin::Catalog);
+        classify();
+        QCOMPARE(db.one("SELECT count(*) AS n FROM appdb_report_classifications")["n"].toInt(),0);
+        QCOMPARE(db.one("SELECT count(*) AS n FROM appdb_review_evidence WHERE active=1")["n"].toInt(),0);
+    }
+
     void appDbCatalogResumesAndPreservesInstallerBindings()
     {
         QTemporaryDir directory;
@@ -226,7 +268,7 @@ private slots:
                 content=R"(<table class="whq-table-full"><thead><tr><td>Version</td><td>Test results</td></tr></thead>
                     <tr><td><a href="?sClass=version&amp;iId=11">1.0</a></td><td>3</td></tr></table>)";
             } else {
-                calls.append(test.isEmpty()?"version/"+query.queryItemValue("bShowAll"):"report");
+                calls.append((test.isEmpty()?"version/":"report/")+query.queryItemValue("bShowAll"));
                 content=R"(<div id="collapse-tests"><div><p><b>Workarounds</b></p>
                     <p>Install d3dcompiler_43 and select Windows 10.</p><p><b>What was not tested</b></p></div></div>
                     <table class="whq-table"><thead><tr><td></td><td>Operating system</td><td>Test date</td>
@@ -244,7 +286,7 @@ private slots:
         QCOMPARE(first["last_round"].toObject()["processed"].toInt(),2);
         QCOMPARE(first["queue"].toObject()["version"].toObject()["completed"].toInt(),0);
         const auto second=syncAppDb(paths,4,fetch);
-        QCOMPARE(calls,QStringList({"list","application","version/true","report"}));
+        QCOMPARE(calls,QStringList({"list","application","version/true","report/true"}));
         QVERIFY(second["completed_at"].toDouble()==0);
         QCOMPARE(second["reports"].toInt(),1);
         QCOMPARE(second["verified_bindings"].toInt(),0);

@@ -98,7 +98,7 @@ qint64 idValue(const QUrlQuery &query,const QString &key)
     return id.match(text).hasMatch()?text.toLongLong():0;
 }
 
-QUrl jobUrl(const Job &job)
+QUrl jobUrl(const Job &job,bool fullHistory=false)
 {
     QUrl url(Origin);
     QUrlQuery query;
@@ -116,7 +116,7 @@ QUrl jobUrl(const Job &job)
         query.addQueryItem("iId",QString::number(job.kind=="report"?job.version:job.id));
         if (job.kind=="report")
             query.addQueryItem("iTestingId",QString::number(job.id));
-        if (job.kind=="version")
+        if (job.kind=="version" || (job.kind=="report" && fullHistory))
             query.addQueryItem("bShowAll","true");
     }
     url.setQuery(query);
@@ -173,9 +173,12 @@ QString workaround(const HtmlPage &page)
 
 void addWorkaround(QJsonObject &report,const QString &description)
 {
+    report["workaround_detail_checked"]=true;
+    report["source_workaround"]=description;
+    report["runtime_candidates"]=QJsonArray{};
+    report["windows_candidate"]=QStringLiteral("");
     if (description.isEmpty())
         return;
-    report["source_workaround"]=description;
     QStringList candidates;
     for (const auto &verb : allowedRuntimes()) {
         const QRegularExpression mention(QStringLiteral("(?<![\\w.-])%1(?![\\w.-])").arg(QRegularExpression::escape(verb)),
@@ -403,9 +406,9 @@ QJsonObject syncAppDb(const Paths &paths,int limit,const AppDbFetcher &fetch)
     while (requests<limit && timer.elapsed()<RunBudgetMs
             && db.one("SELECT not_before FROM appdb_sync_state WHERE id=1")["not_before"].toDouble()<=now()) {
         const auto row=db.one("SELECT * FROM appdb_sync_queue WHERE done=0 AND next_at<=? "
-                              "ORDER BY CASE WHEN kind='list' AND ? THEN -1 WHEN kind='version' THEN 0 "
+                              "ORDER BY CASE WHEN kind='list' AND ? THEN -1 WHEN kind='report' AND ? THEN -1 WHEN kind='version' THEN 0 "
                               "WHEN kind='application' THEN 1 WHEN kind='list' THEN 2 ELSE 3 END,"
-                              "object_id LIMIT 1",{now(),requests==0});
+                              "object_id LIMIT 1",{now(),requests==0,requests==1});
         if (row.isEmpty())
             break;
         const Job job{value(row,"kind"),row["object_id"].toInteger(),row["version_id"].toInteger(),
@@ -415,7 +418,8 @@ QJsonObject syncAppDb(const Paths &paths,int limit,const AppDbFetcher &fetch)
         ++requests;
         HttpReply reply;
         try {
-            reply=fetch?fetch(jobUrl(job)):http(jobUrl(job),"GET",{},
+            const auto requestUrl=jobUrl(job,true);
+            reply=fetch?fetch(requestUrl):http(requestUrl,"GET",{},
                 {{"Accept","text/html"},{"User-Agent","ExeHarbor-AppDB/1.0 (+https://github.com/lk-me/exe-harbor)"}},
                 job.expectedReports>100?180000:65000,10*1024*1024);
         } catch (const Error &) {
@@ -469,7 +473,9 @@ QJsonObject syncAppDb(const Paths &paths,int limit,const AppDbFetcher &fetch)
     }
     if (db.one("SELECT 1 FROM appdb_sync_queue WHERE done=0 LIMIT 1").isEmpty())
         db.query("UPDATE appdb_sync_state SET completed_at=? WHERE id=1 AND completed_at=0",{now()});
-    const QJsonObject round{{"requests",requests},{"processed",completedJobs},{"imported",imported},
+    db.query("BEGIN IMMEDIATE");
+    const auto classification=classifyAppDbReports(db);
+    const QJsonObject round{{"classification",classification},{"requests",requests},{"processed",completedJobs},{"imported",imported},
         {"filtered",filtered},{"deferred",deferred}};
     db.query("UPDATE appdb_sync_state SET last_run=?,last_run_json=? WHERE id=1",{now(),compact(round)});
     const auto status=syncStatus(db);
@@ -477,6 +483,7 @@ QJsonObject syncAppDb(const Paths &paths,int limit,const AppDbFetcher &fetch)
         db.audit("appdb.sync","winehq",{{"round",round},{"queue",status["queue"]},{"reports",status["reports"]},
                                        {"source_pages",status["source_pages"]},{"coverage",status["report_coverage"]},
                                        {"recent_errors",status["recent_errors"]}},deferred?"partial":"ok");
+    db.query("COMMIT");
     return status;
 }
 

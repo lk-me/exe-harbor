@@ -4,6 +4,7 @@
 
 namespace ExeHarbor {
 
+QJsonObject classifyAppDbReports(Database &db);
 QJsonObject importAppDb(const Paths &paths, const QString &file);
 QJsonObject exportAppDb(const Paths &paths, const QString &file, bool overwrite);
 QJsonObject matchAppDb(const Paths &paths, const QString &sample, const QString &wine);

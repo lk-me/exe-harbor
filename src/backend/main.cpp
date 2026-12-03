@@ -125,7 +125,7 @@ void setupParser(QCommandLineParser &parser)
     parser.addPositionalArgument("command", "analyze, prepare, inspect-dependencies, install, list, run, uninstall, processes, terminate, stop, "
         "open, key, mime, gui, audit, export-logs, setup-analysis, doctor, analysis-provider, serve-analysis, "
         "remote-artifact, publish-fingerprint, ai-profile, wine-runtime, task-stream, export-task, export-data, import-data, "
-        "import-appdb, export-appdb, appdb-match, appdb-bind, appdb-sync, appdb-status, repair-shortcuts");
+        "import-appdb, export-appdb, appdb-match, appdb-bind, appdb-sync, appdb-classify, appdb-status, repair-shortcuts");
     parser.addPositionalArgument("arguments",QStringLiteral("命令的文件、应用 ID 或其他位置参数。"),"[arguments...]");
     const QStringList switches{"json","no-rea","offer-remote","no-deps","local-dependencies-stdin","retry-offline-stdin",
         "no-run-installer","interactive","force-installer","auto-wizard","accept-installer-license","require-login","preinstall","no-launch","status","exact","purge","all",
@@ -214,6 +214,17 @@ int dispatch(const QCommandLineParser &parser)
         const auto wine=wineVersion();
         print(operation=="appdb-match"?matchAppDb(paths,file,wine)
             :bindAppDb(paths,file,wine,absolutePath(args[1])),true);
+        return 0;
+    }
+    if (operation=="appdb-classify") {
+        require(0);
+        paths.ensure();
+        FileLock lock(paths.root+"/locks/appdb-sync.lock",false);
+        Database db(paths.database(),":/exeharbor/manager.sql");
+        db.query("BEGIN IMMEDIATE");
+        const auto report=classifyAppDbReports(db);
+        db.query("COMMIT");
+        print(report,true);
         return 0;
     }
     if (operation=="appdb-sync" || operation=="appdb-status") {

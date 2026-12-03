@@ -228,3 +228,24 @@ CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT
 );
+
+CREATE TABLE IF NOT EXISTS appdb_report_classifications (
+  source_url TEXT PRIMARY KEY REFERENCES compatibility_hints(source_url) ON DELETE CASCADE,
+  install_code TEXT NOT NULL,
+  run_code TEXT NOT NULL,
+  workaround_code TEXT NOT NULL,
+  source_imported_at REAL NOT NULL,
+  rules_digest TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS appdb_review_evidence (
+  source_url TEXT NOT NULL,
+  field TEXT NOT NULL,
+  raw_value TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  first_seen REAL NOT NULL,
+  last_seen REAL NOT NULL,
+  active INTEGER NOT NULL,
+  PRIMARY KEY(source_url,field,kind,raw_value)
+);
+CREATE INDEX IF NOT EXISTS idx_appdb_review_active ON appdb_review_evidence(active,kind);

@@ -102,6 +102,68 @@ bool publicArtifactUrl(const QString &text)
 
 }
 
+QJsonObject classifyAppDbReports(Database &db)
+{
+    // Callers hold a write transaction. Materialize the input before changing classification rows.
+    const auto rules=digest(reportCodeSelect().toUtf8()+"/review-v2");
+    db.query("CREATE TEMP TABLE appdb_pending_codes AS WITH report_fields AS ("
+             "SELECT h.source_url,h.imported_at,c.source_url IS NULL AS is_new,"
+             "json_extract(h.metadata_json,'$.installs') AS installs,json_extract(h.metadata_json,'$.runs') AS runs,"
+             "json_extract(h.metadata_json,'$.used_workaround') AS used_workaround,"
+             "coalesce(json_extract(h.metadata_json,'$.source_workaround'),'') AS description,"
+             "coalesce(json_extract(h.metadata_json,'$.workaround_detail_checked'),0) AS detail_checked,"
+             "coalesce(json_array_length(h.metadata_json,'$.runtime_candidates'),0) AS candidates,"
+             "coalesce(json_extract(h.metadata_json,'$.windows_candidate'),'') AS windows_candidate "
+             "FROM compatibility_hints h LEFT JOIN appdb_report_classifications c USING(source_url) "
+             "WHERE c.source_url IS NULL OR h.imported_at<>c.source_imported_at OR c.rules_digest<>?), "
+             "codes AS ("+reportCodeSelect()+") SELECT report_fields.*,install_code,run_code,workaround_code "
+             "FROM report_fields JOIN codes USING(source_url)",{rules});
+    auto result=db.one("SELECT count(*) AS classified,coalesce(sum(is_new),0) AS newly_classified FROM appdb_pending_codes");
+    db.query("INSERT OR REPLACE INTO appdb_report_classifications "
+             "(source_url,install_code,run_code,workaround_code,source_imported_at,rules_digest) "
+             "SELECT source_url,install_code,run_code,workaround_code,imported_at,? FROM appdb_pending_codes",{rules});
+    db.query("UPDATE appdb_review_evidence SET active=0 WHERE active=1 AND "
+             "(source_url IN (SELECT source_url FROM appdb_pending_codes) OR "
+             "NOT EXISTS(SELECT 1 FROM compatibility_hints h WHERE h.source_url=appdb_review_evidence.source_url))");
+    const auto seen=now();
+    const auto record=[&](const QString &field,const QString &raw,const QString &kind,const QString &condition) {
+        db.query("INSERT INTO appdb_review_evidence(source_url,field,raw_value,kind,first_seen,last_seen,active) "
+                 "SELECT source_url,?,"+raw+","+kind+",?,?,1 FROM appdb_pending_codes WHERE "+condition+
+                 " ON CONFLICT(source_url,field,kind,raw_value) DO UPDATE SET "
+                 "last_seen=excluded.last_seen,active=1",{field,seen,seen});
+    };
+    for (const auto &field : {QStringLiteral("installs"),QStringLiteral("runs"),QStringLiteral("used_workaround")}) {
+        const auto code=field=="installs"?"install_code":field=="runs"?"run_code":"workaround_code";
+        record(field,"coalesce("+field+",'')","CASE WHEN trim(coalesce("+field+",''))='' THEN 'missing_field' ELSE 'unmapped_value' END",
+               QStringLiteral("substr(%1,-8)='_unknown'").arg(code));
+    }
+    record("source_workaround","description","'unmapped_workaround'",
+           "trim(description)<>'' AND candidates=0 AND windows_candidate=''");
+    record("source_workaround","description","'workaround_candidate_review'",
+           "trim(description)<>'' AND (candidates>0 OR windows_candidate<>'')");
+    record("source_workaround","''","CASE WHEN detail_checked=1 THEN 'detail_without_recipe' ELSE 'missing_detail' END",
+           "trim(description)='' AND candidates=0 AND windows_candidate='' AND "
+           "(install_code='appdb_install_workaround' OR run_code='appdb_run_workaround' OR workaround_code='appdb_workaround_used')");
+    // A report may say installation required a workaround even when its author did not use it.
+    // Enqueue the report detail once, keeping completed jobs and backoff intact.
+    const auto missingDetails=db.all("SELECT p.source_url,h.product,h.product_version FROM appdb_pending_codes p "
+        "JOIN compatibility_hints h USING(source_url) JOIN appdb_review_evidence e USING(source_url) "
+        "WHERE e.active=1 AND e.kind='missing_detail' AND EXISTS(SELECT 1 FROM appdb_sync_state WHERE id=1)");
+    for (const auto &item : missingDetails) {
+        const auto row=item.toObject();
+        const QUrlQuery query(QUrl(value(row,"source_url")));
+        const auto test=query.queryItemValue("iTestingId").toLongLong();
+        const auto version=query.queryItemValue("iId").toLongLong();
+        if (test>0 && version>0)
+            db.query("INSERT INTO appdb_sync_queue(kind,object_id,version_id,product,product_version) "
+                     "VALUES('report',?,?,?,?) ON CONFLICT DO NOTHING",{test,version,value(row,"product"),value(row,"product_version")});
+    }
+    result["open_evidence"]=db.all("SELECT kind,count(*) AS items,count(DISTINCT source_url) AS reports FROM appdb_review_evidence "
+                                   "WHERE active=1 GROUP BY kind ORDER BY kind");
+    db.query("DROP TABLE appdb_pending_codes");
+    return result;
+}
+
 QJsonObject importAppDb(const Paths &paths,const QString &file)
 {
     constexpr qint64 limit=64*1024*1024;
@@ -285,6 +347,8 @@ QJsonObject storeAppDbReports(Database &db,const QJsonArray &reports,AppDbReport
                                 "source_workaround","windows_candidate","reported_wine_version"})
             if (report[key].isString())
                 metadata[key]=value(report,key).left(QString(key)=="source_workaround"?4000:256);
+        if (catalog && report["workaround_detail_checked"]==true)
+            metadata["workaround_detail_checked"]=true;
         if (publicArtifactUrl(value(report,"artifact_url")))
             metadata["artifact_url"]=report["artifact_url"];
         if (report["runtime_candidates"].isArray())
@@ -298,6 +362,8 @@ QJsonObject storeAppDbReports(Database &db,const QJsonArray &reports,AppDbReport
                   value(report,"wine_version").left(128),windows=="win7" || windows=="win10"?windows:QString{},
                   compact(QJsonObject{{"verbs",jsonArray(verbs)}}),value(report,"notes").left(4000),
                   compact(metadata),now()});
+        // A second import can occur in the same clock tick as the previous classification.
+        db.query("UPDATE appdb_report_classifications SET source_imported_at=-1 WHERE source_url=?",{url});
         ++imported;
     }
     return {{"imported",imported},{"filtered",filtered},
