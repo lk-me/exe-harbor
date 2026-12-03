@@ -1,0 +1,66 @@
+{
+  "workflow": {
+    "handling": "Check the task input, model connection or invalid decision. Preserve the stage and retry only through the supported workflow.",
+    "reasons": ["model_invalid_action", "model_request_failed", "invalid_start", "source_missing", "unsupported_input", "approval_mismatch", "invalid_frame", "model_configuration", "task_reply_mismatch", "retry_limit"]
+  },
+  "analysis": {
+    "handling": "Check availability of the analysis tools and the evidence returned for this package. Repeat analysis when available.",
+    "reasons": ["analysis_tool_unavailable", "analysis_evidence_missing"]
+  },
+  "environment": {
+    "handling": "Identify the unavailable Wine runtime, sandbox, display, probe, prefix or required Windows configuration. Repeat the original task after correction.",
+    "reasons": ["wine_unavailable", "prefix_setup", "container_windows_version", "sandbox_unavailable", "isolated_trial_failed", "display_unavailable", "window_probe_unavailable", "coreclr_gc_os_initialization_failed", "local_packages_directory_missing", "windows_developer_mode_required", "installer_msi_windows_required", "installer_windows_version_rejected"]
+  },
+  "package": {
+    "handling": "Check original package identity, platform, MSI metadata and installed payload. Preserve package evidence before proposing an alternative.",
+    "reasons": ["installer_or_environment_mismatch", "installer_msi_summary_invalid", "installer_package_metadata", "installer_payload_unverified"]
+  },
+  "dependency": {
+    "handling": "Identify the exact missing dependency, host, font or companion and its architecture. Use an offered verified repair and retest.",
+    "reasons": ["runtime_setup", "missing_runtime", "missing_font_family", "dotnet_host_missing", "managed_assembly_binding_failed", "managed_pipe_enumeration_failed", "managed_entry_framework_required", "webview2_runtime_missing", "webview2_runtime_candidate", "installer_msi_dependency_required", "installer_msi_framework_required", "installer_framework_missing", "powershell_engine_unavailable", "installer_host_application_required", "first_run_executable_required", "container_dependency"]
+  },
+  "artifact_access": {
+    "handling": "Identify which artifact or service the failing stage needed. Use a verified local artifact only when it matches that requirement.",
+    "reasons": ["installer_network_unresolved", "startup_download_dns_failed", "network_name_resolution"]
+  },
+  "installer_execution": {
+    "handling": "Inspect the native exit status, last installer action, restart completion and specific errors. Select the supported intervention from that evidence.",
+    "reasons": ["installer_failed", "installer_exit_nonzero", "installer_error_log", "installer_restart_failed"]
+  },
+  "timeout": {
+    "handling": "Distinguish installer timeout from startup timeout. Check last progress and whether the target process or window was observed.",
+    "reasons": ["installer_timeout", "window_timeout", "launch_window_timeout", "isolated_trial_timeout", "dependency_timeout", "timeout_unattributed"]
+  },
+  "wizard": {
+    "handling": "Identify the blocking page or required user input. Use supported interaction or handoff with the same acceptance target.",
+    "reasons": ["no_silent_arguments", "interactive_installer_window", "installer_user_input_required", "manual_input", "first_run_language", "first_run_review_required", "first_run_trial_notice", "introductory_window_only", "information_window_only"]
+  },
+  "license": {
+    "handling": "Separate installer consent, a product activation request and verified expiry. Preserve consent scope and request real vendor credentials when required.",
+    "reasons": ["installer_license_required", "product_activation_required", "application_license_expired"]
+  },
+  "entry": {
+    "handling": "Locate the actual installed product using shortcuts, registered entries and product metadata. Repeat startup using that entry.",
+    "reasons": ["no_program_entry", "no_installed_entry", "bundled_helper_entry", "installer_cache_entry", "launch_unavailable"]
+  },
+  "startup": {
+    "handling": "Inspect product logs, process, service and window observations. Keep ownership unresolved until direct evidence identifies the cause.",
+    "reasons": ["application_exited", "startup_access_violation", "application_error_window", "launch_error_log", "blank_window", "service_not_running"]
+  },
+  "acceptance": {
+    "handling": "Reinspect product identity and the required controls or receipt. Inherit the target across retries and handoff.",
+    "reasons": ["window_stability_unverified", "login_controls_unverified", "login_required_main_window", "window_title_mismatch", "acceptance_rejected", "startup_unverified", "matching_trial_required", "dependencies_not_trialed"]
+  },
+  "manual_review": {
+    "handling": "Preserve the observed changes and leave the decision to the user when review is required.",
+    "reasons": ["risk_review", "trial_risk_flags"]
+  },
+  "wine_implementation": {
+    "handling": "Preserve the verified failing operation and API or implementation evidence. Stop automatic repairs for the verified gap.",
+    "reasons": ["wine_unimplemented_api"]
+  },
+  "unclassified": {
+    "handling": "Preserve the raw reason, stage, task and available evidence. Keep ownership unresolved. Use only an offered evidence-backed action or stop for review.",
+    "reasons": ["needs_diagnosis", "unverified"]
+  }
+}

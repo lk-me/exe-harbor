@@ -17,10 +17,22 @@
 #include <optional>
 
 namespace ExeHarbor {
+
+QJsonObject installationCase(const QString &reason)
+{
+    static const auto cases=parseJson(readFile(":/exeharbor/prompts/installer-cases.json")).toObject();
+    for (auto it=cases.begin();it!=cases.end();++it) {
+        const auto policy=it.value().toObject();
+        if (policy["reasons"].toArray().contains(reason))
+            return {{"category",it.key()},{"handling",policy["handling"]}};
+    }
+    return {{"category","unclassified"},{"handling",cases["unclassified"].toObject()["handling"]}};
+}
+
 namespace {
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 21;
+constexpr int RulesVersion = 22;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -29,10 +41,10 @@ QJsonObject frame(QIODevice &input)
     if (line.isEmpty())
         return {};
     if (line.size()>FrameLimit || !line.endsWith('\n'))
-        throw Error(QStringLiteral("任务输入须为一行完整的 JSON，且小于 32 KiB。"));
+        throw Error(QStringLiteral("任务输入须为一行完整的 JSON，且小于 32 KiB。"),1,{{"reason","invalid_frame"}});
     const auto parsed=parseJson(line);
     if (!parsed.isObject() || parsed.toObject().isEmpty() || parsed.toObject()["schema_version"]!=1)
-        throw Error(QStringLiteral("任务消息的协议版本无效。"));
+        throw Error(QStringLiteral("任务消息的协议版本无效。"),1,{{"reason","invalid_frame"}});
     return parsed.toObject();
 }
 
@@ -47,19 +59,19 @@ TaskModel providerModel(const Paths &paths, const QJsonObject &config)
         deepseek=true;
         static const QRegularExpression validKey(QStringLiteral("\\A[A-Za-z0-9._-]{1,512}\\z"));
         if (!validKey.match(key).hasMatch() || config["allow_external_summary"]!=true)
-            throw Error(QStringLiteral("使用 DeepSeek 前，请填入模型 API Key 并授权发送分析摘要。"));
+            throw Error(QStringLiteral("使用 DeepSeek 前，请填入模型 API Key 并授权发送分析摘要。"),1,{{"reason","model_configuration"}});
         address=QUrl(QStringLiteral("https://api.deepseek.com/chat/completions"));
     } else if (providerName=="ollama") {
         const int port=qEnvironmentVariableIsSet("EXEHARBOR_OLLAMA_PORT")?qEnvironmentVariableIntValue("EXEHARBOR_OLLAMA_PORT"):
             readObject(paths.config+"/ollama.json")["port"].toInt(11434);
         if (port<1 || port>65535)
-            throw Error(QStringLiteral("本机 Ollama 端口无效。"));
+            throw Error(QStringLiteral("本机 Ollama 端口无效。"),1,{{"reason","model_configuration"}});
         address=QUrl(QStringLiteral("http://127.0.0.1:%1/api/chat").arg(port));
     } else {
-        throw Error(QStringLiteral("请选择 DeepSeek 或本机 Ollama。"));
+        throw Error(QStringLiteral("请选择 DeepSeek 或本机 Ollama。"),1,{{"reason","model_configuration"}});
     }
     if (model.isEmpty() || model.size()>100)
-        throw Error(QStringLiteral("模型名无效，请配置服务端已提供的模型。"));
+        throw Error(QStringLiteral("模型名无效，请配置服务端已提供的模型。"),1,{{"reason","model_configuration"}});
 
     return [=](const QJsonArray &conversation) {
         QJsonObject request{{"model",model},{"stream",false},{"messages",conversation}};
@@ -76,7 +88,7 @@ TaskModel providerModel(const Paths &paths, const QJsonObject &config)
         }
         const auto reply=http(address,"POST",compact(request).toUtf8(),headers,45000,65536);
         if (reply.status!=200)
-            throw Error(QStringLiteral("AI 模型请求失败（HTTP %1）。").arg(reply.status));
+            throw Error(QStringLiteral("AI 模型请求失败（HTTP %1）。").arg(reply.status),1,{{"reason","model_request_failed"}});
         const auto payload=parseJson(reply.body).toObject();
         const auto choices=payload["choices"].toArray();
         const auto message=deepseek?(choices.isEmpty()?QJsonObject{}:choices.first().toObject()["message"].toObject())
@@ -89,7 +101,7 @@ QString requestedTitle(const QJsonValue &title)
 {
     const auto name=title.toString().trimmed();
     if (name.size()>160 || std::any_of(name.begin(),name.end(),[](QChar character) { return !character.isPrint(); }))
-        throw Error(QStringLiteral("目标窗口标题无效。"));
+        throw Error(QStringLiteral("目标窗口标题无效。"),1,{{"reason","window_title_mismatch"}});
     return name;
 }
 
@@ -216,14 +228,14 @@ public:
         try {
             const auto request=frame(input);
             if (request["type"]!="start" || request["operation"]!="install" || !request["payload"].isObject())
-                throw Error(QStringLiteral("首条任务消息须启动 install 操作。"));
+                throw Error(QStringLiteral("首条任务消息须启动 install 操作。"),1,{{"reason","invalid_start"}});
             job=randomHex().left(32);
             paths.ensure();
             audit.emplace(paths.database(),":/exeharbor/manager.sql");
             const auto payload=request["payload"].toObject();
             const auto path=value(payload,"file");
             if (!QFileInfo(path).isAbsolute() || !QFileInfo(path).isFile())
-                throw Error(QStringLiteral("请选择本机已有的安装文件。"));
+                throw Error(QStringLiteral("请选择本机已有的安装文件。"),1,{{"reason","source_missing"}});
             const auto file=absolutePath(path);
             const auto requested=payload["model"].toObject();
             const auto configuration=resolveAiModel(paths,requested);
@@ -237,6 +249,8 @@ public:
                 window=QLatin1String(DetectLogin);
             else if (window.isEmpty())
                 window=QLatin1String(DetectWindow);
+            acceptanceTarget=window==DetectLogin?QStringLiteral("login"):
+                window==DetectWindow?QStringLiteral("automatic"):QStringLiteral("named_window");
             publish("accepted","start",{{"file",file},{"rules_version",RulesVersion},{"require_login",requireLogin},
                                           {"provider",configuration["provider"]},{"model",configuration["model"]}});
             dialogue("start","system",QString::fromUtf8(
@@ -283,7 +297,7 @@ public:
             if (plan["kind"]=="installer" && installerArguments(plan).isEmpty())
                 throw interactiveHandoff(plan,window,QStringLiteral("no_silent_arguments"));
             if (plan["kind"]!="installer" && plan["kind"]!="executable")
-                throw Error(QStringLiteral("请先解压文件，再选择其中的 Windows 安装器或程序。"));
+                throw Error(QStringLiteral("请先解压文件，再选择其中的 Windows 安装器或程序。"),1,{{"reason","unsupported_input"}});
             if (!reused) {
                 QJsonArray names;
                 for (const auto &item : plan["dependencies"].toArray()) {
@@ -301,12 +315,12 @@ public:
 
             const auto wine=wineVersion();
             if (wine.isEmpty())
-                throw Error(QStringLiteral("找不到可用于试装的 Wine。"));
+                throw Error(QStringLiteral("找不到可用于试装的 Wine。"),1,{{"reason","wine_unavailable"}});
             const auto evidence=verifyTrial(file,scan.expectedSha,plan,wine,window);
             const auto token=randomHex();
             publish("approval_required","review",{{"plan",plan},{"plan_token",token}});
             if (!constantTimeEqual(value(receive("approve")["payload"].toObject(),"plan_token").toLatin1(),token.toLatin1()))
-                throw Error(QStringLiteral("安装确认与当前计划不匹配。"));
+                throw Error(QStringLiteral("安装确认与当前计划不匹配。"),1,{{"reason","approval_mismatch"}});
             publish("input_received","review",{{"approved",true}});
             choose("install",{{"window_observed",evidence["window_observed"]==true},
                               {"component_verified",componentProof(evidence)},{"background_verified",backgroundProof(evidence)},{"console_verified",consoleProof(evidence)},{"user_approved",true}});
@@ -356,7 +370,7 @@ public:
                 throw;
             }
             if (result["status"]=="installed" && result["launch_verified"]!=true)
-                throw Error(QStringLiteral("正式安装未通过启动验证。"));
+                throw Error(QStringLiteral("正式安装未通过启动验证。"),1,{{"reason","startup_unverified"}});
             const bool formalComponent=result["status"]=="installed-component" && result["component_verified"]==true;
             if (!verifiedTrialEnvironment.isEmpty() && (formalComponent || (result["status"]=="installed" && result["launch_verified"]==true))) {
                 auto proof=evidence;
@@ -388,7 +402,7 @@ public:
                         {failureSha,failureEnvironment,job,stage,message,now()});
                 } catch (const Error &) {}
             }
-            publish("error",stage,{{"message",message}});
+            publish("error",stage,{{"message",message},{"reason",error.evidence["reason"]}});
             return 1;
         }
     }
@@ -403,6 +417,7 @@ private:
     QString stage="start";
     int sequence=0;
     QJsonArray conversation;
+    QString acceptanceTarget;
     QJsonObject pendingProfile;
     QString failureSha;
     QString failureEnvironment;
@@ -412,7 +427,7 @@ private:
     {
         QString decisionSource="model";
         try {
-            choose("diagnose_formal",{{"failed_stage",failed},{"status","verification_failed"},{"startup_evidence",error.evidence}},
+            choose("diagnose_formal",{{"failed_stage",failed},{"reason",error.evidence["reason"]},{"status","verification_failed"},{"startup_evidence",error.evidence}},
                    QJsonArray{"stop_install"});
         } catch (const Error &) {
             decisionSource="model_unavailable";
@@ -420,7 +435,7 @@ private:
             decisionSource="cancelled";
         }
         publish("diagnosis","diagnose_formal",{{"message",QString::fromUtf8(error.what())},
-                {"action","stop_install"},{"failed_stage",failed},{"startup_evidence",error.evidence},
+                {"action","stop_install"},{"failed_stage",failed},{"reason",error.evidence["reason"]},{"startup_evidence",error.evidence},
                 {"decision_source",decisionSource}});
         stage=failed;
     }
@@ -435,14 +450,16 @@ private:
     void verifyReadiness(const QString &phase,const QJsonObject &report)
     {
         const auto facts=verificationFacts(report);
+        if (acceptanceTarget=="login" && !loginProof(report))
+            throw Error(QStringLiteral("缺少本任务要求的登录控件证据。"),1,{{"reason","login_controls_unverified"}});
         if (!loginProof(report) && report["mode"]!="main" && !consoleProof(report) && !backgroundProof(report) && !componentProof(report))
-            throw Error(QStringLiteral("启动证据不足。"));
+            throw Error(QStringLiteral("启动证据不足。"),1,{{"reason","startup_unverified"}});
         const auto action=report["mode"]=="login"?QStringLiteral("verify_login"):
             consoleProof(report)?QStringLiteral("verify_console"):
             backgroundProof(report)?QStringLiteral("verify_background"):
             componentProof(report)?QStringLiteral("verify_component"):QStringLiteral("verify_main");
         if (choose(phase,facts,QJsonArray{action,"reject_install"})["action"]!=action)
-            throw Error(QStringLiteral("AI 未通过安装证据验收。"));
+            throw Error(QStringLiteral("AI 未通过安装证据验收。"),1,{{"reason","acceptance_rejected"}});
         publish("readiness",phase,facts);
     }
 
@@ -626,7 +643,7 @@ private:
                     {"wine_missing_api",api},{"installer_log_evidence",evidence["installer_log_evidence"]}};
                 dialogue("diagnose_trial","user",compact(decision));
                 publish("diagnosis","diagnose_trial",decision);
-                throw Error(message);
+                throw Error(message,1,{{"reason",reason}});
             }
             auto titles=evidence["observed_window_titles"].toArray();
             for (const auto &item : evidence["windows"].toArray()) {
@@ -684,14 +701,15 @@ private:
                 actions.append("retry_timeout");
             // NSIS uses exit code 2 for script aborts, including choices unavailable in silent mode.
             const bool abortedNsis=reason=="installer_failed" && plan["installer"]=="nsis" && evidence["exit_code"]==2;
-            const bool offerWizard=reason=="interactive_installer_window" || reason=="installer_license_required" || abortedNsis
+            const bool offerWizard=reason=="interactive_installer_window" || reason=="installer_license_required"
+                || reason=="installer_user_input_required" || abortedNsis
                 || (reason=="installer_timeout" && plan["kind"]=="installer" && !canExtend);
             if (offerWizard)
                 actions.append("open_interactive");
             if (attempt<MaxAttempts) {
                 if (reason=="no_program_entry" && canTryX64 && plan["arch"]=="x86" && !wineRuntimeWow64())
                     actions.append("retry_x64");
-                if (reason=="window_title_mismatch" && !titles.isEmpty())
+                if (reason=="window_title_mismatch" && acceptanceTarget=="named_window" && !titles.isEmpty())
                     actions.append("confirm_window_title");
                 const bool previousFrameworkRepair=reason=="installer_msi_framework_required" && current.contains("wine-mono");
                 if (plan["win_version"]=="win7" && (previousFrameworkRepair
@@ -745,10 +763,12 @@ private:
                 const auto safe=actions.first().toString();
                 if (!QStringList{"retry_cached_runtime","retry_cached_mono","retry_timeout","open_interactive"}.contains(safe)) {
                     publish("diagnosis","diagnose_trial",{{"reason",reason},{"message",message},{"action","model_unavailable"}});
-                    throw Error(message+QStringLiteral(" AI 未能给出有效的处理决定。"));
+                    throw Error(message+QStringLiteral(" AI 未能给出有效的处理决定。"),1,{{"reason",reason}});
                 }
                 action=safe;
                 decisionSource="local_evidence";
+                dialogue("diagnose_trial","user",compact(QJsonObject{{"decision_source",decisionSource},
+                    {"action",action},{"attempt",attempt},{"reason",reason}}));
                 publish("tool","diagnose_trial",{{"action",action},{"decision_source",decisionSource}});
             }
             publish("diagnosis","diagnose_trial",{{"reason",reason},{"failure_stage",evidence["failure_stage"]},{"failure_owner",owner},
@@ -782,8 +802,8 @@ private:
                 publish("input_required","trial",{{"field","ready_window"},{"observed_window_titles",titles},
                     {"message",QStringLiteral("请从观察到的窗口中确认实际的登录窗口标题。")}});
                 const auto corrected=requestedTitle(receive("input")["payload"].toObject()["ready_window"]);
-                if (corrected.isEmpty() || corrected==window)
-                    throw Error(QStringLiteral("请填写与本次失败标题不同的有效窗口标题，然后重试。"));
+                if (corrected.isEmpty() || detectsWindow(corrected) || corrected==window || !titles.contains(corrected))
+                    throw Error(QStringLiteral("请从本次观察到的窗口中选择新的目标标题，然后重试。"),1,{{"reason","window_title_mismatch"}});
                 window=corrected;
                 publish("input_received","trial",{{"ready_window",window}});
             } else if (action=="retry_timeout") {
@@ -791,15 +811,17 @@ private:
             } else if (action=="open_interactive") {
                 throw interactiveHandoff(plan,window,reason,appliedRepairs);
             } else {
-                throw Error(message);
+                throw Error(message,1,{{"reason",reason}});
             }
         }
-        throw Error(QStringLiteral("已达到隔离试装次数上限。"));
+        throw Error(QStringLiteral("已达到隔离试装次数上限。"),1,{{"reason","retry_limit"}});
     }
 
-    void publish(const QString &type, const QString &current, const QJsonObject &payload = {})
+    void publish(const QString &type, const QString &current, QJsonObject payload = {})
     {
         stage=current;
+        if (type=="diagnosis" || type=="error" || (type=="result" && payload["status"]=="interactive-required"))
+            payload["case_category"]=installationCase(value(payload,"reason"))["category"];
         QJsonObject event{{"schema_version",1},{"task_id",job},{"seq",++sequence},
                           {"type",type},{"stage",current},{"payload",payload}};
         if (audit) {
@@ -824,7 +846,7 @@ private:
         if (response.isEmpty() || (response["type"]=="cancel" && response["task_id"]==job))
             throw Cancelled{};
         if (response["type"]!=type || response["task_id"]!=job || !response["payload"].isObject())
-            throw Error(QStringLiteral("任务回复类型或任务编号不匹配。"));
+            throw Error(QStringLiteral("任务回复类型或任务编号不匹配。"),1,{{"reason","task_reply_mismatch"}});
         return response;
     }
 
@@ -834,8 +856,10 @@ private:
             allowed.append(tool);
         allowed.append("cancel");
         publish("progress",tool,{{"status","awaiting_model"}});
-        dialogue(tool,"user",compact(QJsonObject{{"stage",tool},{"allowed_actions",allowed},
-                                                {"evidence",facts}}));
+        QJsonObject turn{{"stage",tool},{"acceptance_target",acceptanceTarget},{"allowed_actions",allowed},{"evidence",facts}};
+        if (tool=="diagnose_trial" || tool=="diagnose_formal")
+            turn["case_policy"]=installationCase(value(facts,"reason"));
+        dialogue(tool,"user",compact(turn));
         const auto decision=model(conversation);
         if (decision["action"]=="cancel") {
             dialogue(tool,"assistant",compact(QJsonObject{{"action","cancel"}}));
@@ -843,7 +867,7 @@ private:
         }
         if (!decision["action"].isString() || !allowed.contains(decision["action"])) {
             dialogue(tool,"assistant",compact(QJsonObject{{"result","invalid_action"}}));
-            throw Error(QStringLiteral("AI 返回了当前阶段不可用的工具。"));
+            throw Error(QStringLiteral("AI 返回了当前阶段不可用的工具。"),1,{{"reason","model_invalid_action"}});
         }
         QJsonObject accepted{{"action",decision["action"]}};
         if (decision["review"].isArray() && tool=="review_dependencies") {

@@ -1088,7 +1088,7 @@ QJsonObject setupAnalysis(const Paths &paths, const QString &ghidra, const QStri
         const int minorPatch = nodeVersion.captured(2).toInt()*1000 + nodeVersion.captured(3).toInt();
         if (javaVersion.captured(1).toInt() < 25 || !((major == 22 && minorPatch >= 23004)
                 || (major == 24 && minorPatch >= 22001) || (major == 26 && minorPatch >= 12001) || major > 26))
-            throw Error(QStringLiteral("Node.js 或 JDK 版本不符合 REA/Ghidra 要求。"));
+            throw Error(QStringLiteral("Node.js 或 JDK 版本不符合 REA/Ghidra 要求。"),1,{{"reason","analysis_tool_unavailable"}});
         if (java.isEmpty())
             java = QFileInfo(QFileInfo(javac).canonicalFilePath()).absoluteDir().absoluteFilePath("..");
         QTemporaryDir temporary(paths.root + "/.analysis-setup-XXXXXX");

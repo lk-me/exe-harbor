@@ -25,6 +25,9 @@ class Model(BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         history = request["messages"]
         message = json.loads(history[-1]["content"])
+        assert message["acceptance_target"] in {"login", "automatic", "named_window"}
+        if message["stage"] in {"diagnose_trial", "diagnose_formal"}:
+            assert message["case_policy"]["category"] and message["case_policy"]["handling"]
         self.server.requests.append((request["model"], history))
         invalid = request["model"] == "invalid-tool" or (
             request["model"] == "invalid-diagnosis" and message["stage"] == "diagnose_trial"
@@ -193,6 +196,9 @@ def verify_failure_recovery(work, cli, slow, aborted):
             assert first_diagnosis["action"] == "retry_win10", first_diagnosis
         diagnosis = until("diagnosis")
         assert diagnosis["reason"] == "installer_failed" and diagnosis["failure_stage"] == "installer", diagnosis
+        assert diagnosis["case_category"] == "installer_execution"
+        assert any(json.loads(e["payload"]["content"]).get("decision_source") == "local_evidence"
+                   for e in events if e["type"] == "dialogue" and e["payload"]["role"] == "user")
         assert diagnosis["action"] == "open_interactive" and diagnosis["decision_source"] == "local_evidence", diagnosis
         handoff = until("result")
         assert handoff["status"] == "interactive-required" and handoff["require_login"] is True, handoff
@@ -252,11 +258,14 @@ esac
     try:
         no_rea = dict(os.environ, EXE_MANAGER_REA=str(work / "absent"))
         with task(cli, sample, work / "missing-rea", "missing-rea", title, no_rea) as (_, until, events, process):
-            assert "部署 REA 和 Ghidra" in until("error")["message"]
+            error = until("error")
+            assert "部署 REA 和 Ghidra" in error["message"] and error["case_category"] == "analysis"
             assert all(event["stage"] != "trial" for event in events)
             assert process.wait(timeout=5) == 1
         with task(cli, sample, work / "invalid-model", "invalid-tool", title) as (_, until, events, process):
-            assert "不可用" in until("error")["message"]
+            error = until("error")
+            assert "不可用" in error["message"] and error["case_category"] == "workflow"
+            assert error["reason"] == "model_invalid_action"
             assert all(event["type"] != "tool" for event in events)
             assert process.wait(timeout=5) == 1
         handoff = work / "interactive-handoff"
@@ -325,7 +334,7 @@ esac
         cancelled_export = work / "cancelled AI task.json"
         subprocess.run([cli, "--home", home, "export-task", first_id, cancelled_export], check=True, timeout=10)
         transcript = json.loads(cancelled_export.read_text())
-        assert transcript["rules_version"] == 21 and transcript["task_id"] == first_id
+        assert transcript["rules_version"] == 22 and transcript["task_id"] == first_id
         assert transcript["messages"][0]["role"] == "system"
         assert transcript["events"][-1]["payload"]["status"] == "cancelled"
         assert approval["plan_token"] not in cancelled_export.read_text()
@@ -337,6 +346,7 @@ esac
             assert "plan_token" not in json.loads(log)["payload"]
         first = [history for model, history in server.requests if model == "task-model"]
         assert [len(history) for history in first] == [2, 4, 6, 8, 10, 12], first
+        assert all(json.loads(history[-1]["content"])["acceptance_target"] == "automatic" for history in first)
         for earlier, later in zip(first, first[1:]):
             assert later[:len(earlier)] == earlier
         assert all(str(work) not in json.dumps(history) for history in first)
@@ -381,7 +391,7 @@ esac
             subprocess.run(["xdotool", "key", "Return"], check=True)
             wait_window("^AI 对话已导出$", process)
             exported = json.loads(destination.read_text())
-            assert exported["task_id"] != first_id and exported["rules_version"] == 21
+            assert exported["task_id"] != first_id and exported["rules_version"] == 22
             assert exported["messages"][0]["content"] == transcript["messages"][0]["content"]
             assert exported["events"][-1]["payload"]["window_verified"] is True
 

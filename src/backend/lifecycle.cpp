@@ -1835,12 +1835,12 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
         const bool requireRea = options.modelOperated
             && QFileInfo(path).suffix().compare("exe",Qt::CaseInsensitive) == 0;
         if (requireRea && findRea(paths).isEmpty())
-            throw Error(QStringLiteral("此 EXE 没有可复用的分析证据。请先部署 REA 和 Ghidra，再重试 AI 安装。"));
+            throw Error(QStringLiteral("此 EXE 没有可复用的分析证据。请先部署 REA 和 Ghidra，再重试 AI 安装。"),1,{{"reason","analysis_tool_unavailable"}});
         analysis = analyze(paths,path,!approved && (options.modelOperated || mode != "offline"),!options.modelOperated);
         const auto evidence = analysis.plan["evidence"].toArray();
         if (requireRea && !evidence.contains("rea:json") && !evidence.contains("rea:structure")
             && !evidence.contains("rea:pe-imports"))
-            throw Error(QStringLiteral("REA 未返回此 EXE 的逆向证据，请检查 REA 和 Ghidra 的运行状态。"));
+            throw Error(QStringLiteral("REA 未返回此 EXE 的逆向证据，请检查 REA 和 Ghidra 的运行状态。"),1,{{"reason","analysis_evidence_missing"}});
         if (approved && value(analysis.plan,"sha256") == hash) {
             try {
                 const auto remote = remoteAnalyze(paths,settings,analysis,wine);

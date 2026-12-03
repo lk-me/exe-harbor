@@ -5,6 +5,7 @@
 #include "lifecycle.h"
 #include "remote.h"
 #include "readiness.h"
+#include "taskstream.h"
 #include <QStringConverter>
 #include "wineruntime.h"
 
@@ -105,6 +106,29 @@ private slots:
         QVERIFY(stableWindowProof(proof));
     }
     void initTestCase() { Q_INIT_RESOURCE(backend); }
+
+    void installationCaseRouting()
+    {
+        const auto cases=parseJson(readFile(":/exeharbor/prompts/installer-cases.json")).toObject();
+        QVERIFY(cases.contains("unclassified"));
+        QSet<QString> reasons;
+        for (auto it=cases.begin();it!=cases.end();++it) {
+            const auto policy=it.value().toObject();
+            QVERIFY(!policy["handling"].toString().isEmpty());
+            QVERIFY(!policy["reasons"].toArray().isEmpty());
+            for (const auto &item : policy["reasons"].toArray()) {
+                const auto reason=item.toString();
+                QVERIFY(!reason.isEmpty());
+                QVERIFY2(!reasons.contains(reason),qPrintable(reason));
+                reasons.insert(reason);
+                QCOMPARE(installationCase(reason)["category"].toString(),it.key());
+            }
+        }
+        QCOMPARE(installationCase("blank_window")["category"].toString(),QStringLiteral("startup"));
+        QCOMPARE(installationCase("wine_unimplemented_api")["category"].toString(),QStringLiteral("wine_implementation"));
+        QCOMPARE(installationCase("new_vendor_error")["category"].toString(),QStringLiteral("unclassified"));
+        QCOMPARE(installationCase({}),installationCase("new_vendor_error"));
+    }
 
     void appDbImportsBronzeAndRequiresExactFileAndWineForRecovery()
     {
