@@ -61,7 +61,7 @@ def public_detail(detail):
                       "installed_files registry_view restart_completed registered_process registration service registrations")
             phase["evidence"] = public = select(receipt, fields)
             if receipt.get("window"):
-                public["controls"] = select(receipt["window"], "account password server editable blank stable_samples stable_ms label_source")
+                public["controls"] = select(receipt["window"], "account password server editable blank compact_render_verified stable_samples stable_ms label_source")
             if receipt.get("console"):
                 public["console"] = select(receipt["console"], "argument evidence exit_code")
         else:

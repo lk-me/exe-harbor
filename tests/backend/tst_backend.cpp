@@ -68,6 +68,24 @@ class BackendTest : public QObject
     Q_OBJECT
 
 private slots:
+    void wow64DispatcherRequiresInstalledNativeGuiAndDeclaredRelativePath()
+    {
+        QTemporaryDir work;
+        QVERIFY(work.isValid() && QDir(work.path()).mkdir("x64"));
+        const auto launcher=work.filePath("Viewer.exe"),native=work.filePath("x64/Viewer.exe");
+        auto x86=minimalPe(1),x64=minimalPe(2,0x8664);
+        qToLittleEndian<quint16>(2,x86.data()+156);
+        qToLittleEndian<quint16>(2,x64.data()+156);
+        x86.append(QByteArrayLiteral("IsWow64Process\0ShellExecuteExW\0"));
+        writeFile(native,x64);
+        writeFile(launcher,x86+QByteArrayLiteral("backup/x64\\Viewer.exe\0"));
+        QVERIFY(!declaresWow64Entry(launcher,native));
+        writeFile(launcher,x86+QByteArrayLiteral("x64\\Viewer.exe\0"));
+        QVERIFY(declaresWow64Entry(launcher,native));
+        writeFile(native,x86);
+        QVERIFY(!declaresWow64Entry(launcher,native));
+    }
+
     void blockingProductWindows()
     {
         for (const auto &caption : {"Error running pdflatex","cx_Freeze: Python error in main script"})

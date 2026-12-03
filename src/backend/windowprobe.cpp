@@ -289,19 +289,24 @@ struct Search {
     unsigned windows = 0;
 };
 
-bool whiteClient(HWND window)
+enum class ClientRender { Unknown, White, Uniform, Painted };
+
+ClientRender clientRender(HWND window,bool compact)
 {
     RECT area{};
     POINT origin{};
-    if (!GetClientRect(window,&area) || area.right<240 || area.bottom<150 || !ClientToScreen(window,&origin))
-        return false;
+    if (!GetClientRect(window,&area) || (compact ? area.right<64 || area.bottom<20 : area.right<240 || area.bottom<150)
+            || !ClientToScreen(window,&origin))
+        return ClientRender::Unknown;
     HDC screen=GetDC(nullptr);
     if (!screen)
-        return false;
-    unsigned sampled=0, white=0;
-    for (int row=1;row<=9;++row) {
-        for (int col=1;col<=11;++col) {
-            const POINT at{origin.x+area.right*col/12,origin.y+area.bottom*row/10};
+        return ClientRender::Unknown;
+    constexpr int columns=19, rows=13;
+    unsigned sampled=0, white=0, similar=0, contrast=0;
+    COLORREF first=CLR_INVALID;
+    for (int row=1;row<=rows;++row) {
+        for (int col=1;col<=columns;++col) {
+            const POINT at{origin.x+area.right*col/(columns+1),origin.y+area.bottom*row/(rows+1)};
             if (GetAncestor(WindowFromPoint(at),GA_ROOT)!=window)
                 continue;
             const auto color=GetPixel(screen,at.x,at.y);
@@ -310,10 +315,18 @@ bool whiteClient(HWND window)
             ++sampled;
             if (GetRValue(color)>=247 && GetGValue(color)>=247 && GetBValue(color)>=247)
                 ++white;
+            if (first==CLR_INVALID) first=color;
+            const auto delta=std::max({std::abs(GetRValue(color)-GetRValue(first)),
+                                       std::abs(GetGValue(color)-GetGValue(first)),
+                                       std::abs(GetBValue(color)-GetBValue(first))});
+            if (delta<=16) ++similar;
+            if (delta>=64) ++contrast;
         }
     }
     ReleaseDC(nullptr,screen);
-    return sampled>=78 && white*100>=sampled*98;
+    if (sampled*100<columns*rows*78) return ClientRender::Unknown;
+    if (white*100>=sampled*98) return ClientRender::White;
+    return similar>=4 && contrast>=4 ? ClientRender::Painted : ClientRender::Uniform;
 }
 
 void registrations()
@@ -575,7 +588,7 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
     auto &search=*reinterpret_cast<Search *>(argument);
     RECT rect{};
     if (!IsWindowVisible(window) || IsIconic(window) || !GetWindowRect(window,&rect)
-            || rect.right-rect.left<64 || rect.bottom-rect.top<40)
+            || rect.right-rect.left<64 || rect.bottom-rect.top<20)
         return TRUE;
     DWORD pid=0;
     GetWindowThreadProcessId(window,&pid);
@@ -590,6 +603,12 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
         return TRUE;
 
     const auto title=text(window);
+    const bool compact=rect.bottom-rect.top<40;
+    if (compact && (title.empty() || GetWindow(window,GW_OWNER)))
+        return TRUE;
+    const auto render=clientRender(window,compact);
+    if (compact && render!=ClientRender::Painted)
+        return TRUE;
     Controls controls;
     controls.settings=contains(title,{L"options",L"preferences",L"settings",L"设置"});
     controls.login=loginLabel(title);
@@ -601,7 +620,7 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
     const bool missingWebView=controls.missingWebView && !_wcsicmp(windowClass,L"#32770");
     const bool namedError=title.size()>6 && !_wcsicmp(title.c_str()+title.size()-6,L" Error");
     const bool error=runtimeDialog || missingWebView || namedError || !_wcsicmp(title.c_str(),L"Error") || contains(title,{L"fatal error",L"application error",L"错误",L"安装失败"});
-    const bool blank=!controls.edits && !controls.editorReady && whiteClient(window);
+    const bool blank=!controls.edits && !controls.editorReady && render==ClientRender::White;
     const bool loading=contains(title,{L"splash",L"loading",L"正在启动",L"加载中"});
     const bool setup=contains(title,{L"installation wizard",L"setup wizard",L"install wizard",L"安装向导"})
         || (controls.installButton && contains(L' '+title,{L" setup",L" installer",L"安装程序"}));
@@ -610,6 +629,7 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
     std::printf("{\"observation_window\":\"%p\",\"title\":",static_cast<void *>(window));
     jsonText(title);
     const auto style=GetWindowLongPtrW(window,GWL_STYLE);
+    if (compact) std::printf(",\"compact_render_verified\":true");
     const bool fixedDialog=!(style&WS_MAXIMIZEBOX) && !GetMenu(window) && rect.right-rect.left<=640 && rect.bottom-rect.top<=500;
     std::printf(",\"fixed_dialog\":%s",fixedDialog?"true":"false");
     std::printf(",\"required_executable\":");

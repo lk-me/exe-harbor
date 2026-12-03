@@ -818,11 +818,26 @@ QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const 
             if (best>0) ranked.move(best,0);
         }
     }
+    // A WoW64 dispatcher can exit after handing off to its installed native GUI.
+    if (previous && !ranked.isEmpty() && wineRuntimeWow64(prefix)) {
+        const auto launcher=ranked.first().second;
+        const QFileInfo info(launcher);
+        const auto relative=QDir(prefix).relativeFilePath(info.dir().filePath("x64/"+info.fileName()));
+        for (auto it=files.cbegin();it!=files.cend();++it) {
+            if (it.key().compare(relative,Qt::CaseInsensitive)!=0 || previous->value(it.key())==it.value())
+                continue;
+            const auto native=prefix+'/'+it.key();
+            if (declaresWow64Entry(launcher,native))
+                ranked.prepend(qMakePair(ranked.first().first,native));
+            break;
+        }
+    }
     QStringList entries;
     for (const auto &item : ranked) {
         if (entries.size()==3)
             break;
-        entries.append(item.second);
+        if (!entries.contains(item.second))
+            entries.append(item.second);
     }
     return entries;
 }

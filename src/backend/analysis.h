@@ -14,6 +14,7 @@ struct Analysis {
 Analysis analyze(const Paths &paths, const QString &path, bool enriched = true, bool useModel = true);
 bool isInstallBuilderInstaller(const QString &path);
 bool isSevenZipInstaller(const QString &path);
+bool declaresWow64Entry(const QString &launcher,const QString &candidate);
 bool isConsoleExecutable(const QString &path);
 bool isManagedExecutable(const QString &path);
 QString findRea(const Paths &paths);

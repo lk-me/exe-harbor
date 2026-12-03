@@ -51,7 +51,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 25;
+constexpr int RulesVersion = 26;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -224,7 +224,7 @@ QJsonObject verificationFacts(const QJsonObject &report)
 {
     const auto window=report["window"].toObject();
     return {{"mode",report["mode"]},{"editable",window["editable"]},{"account",window["account"]},
-        {"password",window["password"]},{"server",window["server"]},{"accessible",window["accessible"]},
+        {"password",window["password"]},{"server",window["server"]},{"accessible",window["accessible"]},{"compact_render_verified",window["compact_render_verified"]},
         {"stable_samples",window["stable_samples"]},{"stable_ms",window["stable_ms"]},
         {"window_count",report["windows"].toArray().size()},{"console_probe",report["console_probe"]},{"registered_process",backgroundProof(report)},
         {"component_verified",componentProof(report)},{"component_files",report["installed_files"].toArray().size()},

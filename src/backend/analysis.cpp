@@ -737,6 +737,35 @@ bool isManagedExecutable(const QString &path)
     }
 }
 
+bool declaresWow64Entry(const QString &launcher,const QString &candidate)
+{
+    const QFileInfo source(launcher),target(candidate);
+    const auto relative=source.dir().relativeFilePath(target.absoluteFilePath());
+    if (relative.compare("x64/"+source.fileName(),Qt::CaseInsensitive)!=0
+            || target.canonicalFilePath()!=target.absoluteFilePath() || source.canonicalFilePath()!=source.absoluteFilePath())
+        return false;
+    try {
+        const Image wrapper(launcher),native(candidate);
+        const auto executable=[](const Image &image,quint16 cpu,quint16 magic) {
+            const auto h=image.header();
+            return h && image.has(h+24,70) && image.number<quint16>(h+4)==cpu
+                && (image.number<quint16>(h+22)&0x2002)==2 && image.number<quint16>(h+24)==magic
+                && image.number<quint16>(h+24+68)==2;
+        };
+        if (!executable(wrapper,0x14c,0x10b) || !executable(native,0x8664,0x20b))
+            return false;
+        const auto data=wrapper.slice(0,qMin<quint64>(wrapper.size(),4*1024*1024));
+        const auto path=QString(relative).replace('/','\\');
+        const QByteArray wide(reinterpret_cast<const char *>(path.utf16()),path.size()*2);
+        const auto folded=data.toLower();
+        return data.contains("IsWow64Process") && (data.contains("ShellExecute") || data.contains("CreateProcess"))
+            && (folded.contains('\0'+path.toLatin1().toLower()+'\0')
+                || folded.contains(QByteArray(2,'\0')+wide.toLower()+QByteArray(2,'\0')));
+    } catch (const Error &) {
+        return false;
+    }
+}
+
 bool isConsoleExecutable(const QString &path)
 {
     try {
