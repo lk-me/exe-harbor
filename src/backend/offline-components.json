@@ -86,5 +86,18 @@
     "sha256": "e9d98518d8ac2817782a9a382430463a2e0793ea68350b695bb727d9a830ee1c",
     "windows_filename": "segoeui.ttf",
     "source": "https://github.com/microsoft/Selawik/releases/download/1.01/Selawik_Release.zip"
+  },
+  "temurin-jre17-win64": {
+    "kind": "msi",
+    "filename": "temurin-jre17-win64.msi",
+    "arch": "x64",
+    "version": "17.0.21.1+2",
+    "bytes": 31694848,
+    "sha256": "89a157f3e24fc4ef1e0783460a54d24669e2d779c6dc0f3b12b6ea1c7662dc9c",
+    "sha512": "22b4afe11607069dc6e09d6c180b7d14b5d38454f78db82822bb998db0483ff4ec84a82384d07800bf44e7e7b82df108834d8164b433b4e25e5c0a20672198c3",
+    "source": "https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.21.1%2B2/OpenJDK17U-jre_x64_windows_hotspot_17.0.21.1_2.msi",
+    "installed_files": {
+      "Program Files/Eclipse Adoptium/jre-17.0.21.10002-hotspot/bin/java.exe": "5fb34863f076d9478f4b0e0c0501296323d07dca7f3181c579a95fea1f8408e6"
+    }
   }
 }

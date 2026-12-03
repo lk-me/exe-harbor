@@ -567,6 +567,34 @@ private slots:
         QCOMPARE(nativeInstallerExit({194,"exeharbor msiexec exit=3010\ninvalid\n",{},false}),-1);
     }
 
+    void javaLaunchRequiresLocalDeclaredClasspath()
+    {
+        QTemporaryDir prefix;
+        QVERIFY(prefix.isValid());
+        const auto root=prefix.path()+"/drive_c/Program Files (x86)/Example";
+        QVERIFY(QDir().mkpath(root+"/bin"));
+        QVERIFY(QDir().mkpath(root+"/lib"));
+        const auto entry=root+"/bin/example.bat";
+        QFile script(entry);
+        QVERIFY(script.open(QIODevice::WriteOnly));
+        script.write("set \"APP_MAIN_CLASS=org.example.Main\"\r\n"
+                     "set \"APP_CLASSPATH=%APP_LIB_DIR%\\product.jar\"\r\n"
+                     "\"%_JAVACMD%\" -cp \"%APP_CLASSPATH%\" %MAIN_CLASS%\r\n");
+        script.close();
+        QVERIFY(!javaConsoleLauncher(entry));
+        QFile jar(root+"/lib/product.jar");
+        QVERIFY(jar.open(QIODevice::WriteOnly));
+        jar.write("test");
+        jar.close();
+        QVERIFY(javaConsoleLauncher(entry));
+        QCOMPARE(entryArguments(prefix.path(),entry,{"--version"}).last(),QString("--version"));
+        QVERIFY_EXCEPTION_THROWN(entryArguments(prefix.path(),entry,{"one&two"}),Error);
+        QVERIFY_EXCEPTION_THROWN(entryArguments(prefix.path(),entry,{"%PATH%"}),Error);
+        QVERIFY(jar.remove());
+        QVERIFY(QFile::link(entry,jar.fileName()));
+        QVERIFY(!javaConsoleLauncher(entry));
+    }
+
     void nonWindowTargetsRequireProductEvidence()
     {
         const QJsonObject service{{"mode","background"},{"registered_process",true},{"registration","service"},{"service","DemoSvc"}};

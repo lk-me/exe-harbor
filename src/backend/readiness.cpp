@@ -35,6 +35,54 @@ QString windowsEntry(const QString &prefix,const QString &entry)
     return "C:"+entry.mid(drive.size()).replace('/','\\');
 }
 
+// Recognize the installed sbt-native-packager launcher and its declared classpath.
+// Never consider examples, dependency JARs, or arbitrary batch files as a product entry.
+bool javaConsoleLauncher(const QString &entry)
+{
+    const QFileInfo script(entry);
+    static const QRegularExpression basename(QStringLiteral(R"(^[A-Za-z0-9][A-Za-z0-9_.-]{0,126}\.bat$)"),
+                                              QRegularExpression::CaseInsensitiveOption);
+    if (!basename.match(script.fileName()).hasMatch() || script.dir().dirName().compare("bin",Qt::CaseInsensitive)
+            || script.isSymLink() || script.size()<=0 || script.size()>128*1024)
+        return false;
+    QFile file(entry);
+    if (!file.open(QIODevice::ReadOnly)) return false;
+    const auto text=QString::fromLatin1(file.read(128*1024));
+    static const QRegularExpression mainClass(QStringLiteral(R"re(^set "APP_MAIN_CLASS=[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+"\r?$)re"),
+                                               QRegularExpression::MultilineOption);
+    static const QRegularExpression classPath(QStringLiteral(R"re(^set "APP_CLASSPATH=([^"\r\n]+)"\r?$)re"),
+                                               QRegularExpression::MultilineOption);
+    if (!mainClass.match(text).hasMatch() || !text.contains("-cp \"%APP_CLASSPATH%\" %MAIN_CLASS%"))
+        return false;
+    const auto list=classPath.match(text).captured(1).split(';');
+    if (list.size()>128) return false;
+    const auto root=script.dir().absoluteFilePath("../lib");
+    static const QRegularExpression member(QStringLiteral(R"(^%APP_LIB_DIR%\\([A-Za-z0-9_][A-Za-z0-9_.+-]{0,180}\.jar)$)"));
+    for (const auto &item : list) {
+        const auto name=member.match(item).captured(1);
+        const QFileInfo jar(root+'/'+name);
+        if (name.isEmpty() || jar.isSymLink() || !jar.isFile() || !jar.size()
+                || jar.canonicalPath()!=QFileInfo(script.dir().absoluteFilePath("..")).canonicalFilePath()+"/lib")
+            return false;
+    }
+    return true;
+}
+
+QStringList entryArguments(const QString &prefix,const QString &entry,const QStringList &args)
+{
+    const auto path=windowsEntry(prefix,entry);
+    if (!entry.endsWith(".bat",Qt::CaseInsensitive)) return QStringList{path}+args;
+    if (!javaConsoleLauncher(entry))
+        throw Error(QStringLiteral("未识别已安装的 Java 命令行启动脚本。"));
+    // cmd runs in the installed bin directory. Only the literal basename and plain arguments
+    // enter its command line; paths with parentheses in the installation directory stay out.
+    static const QRegularExpression unsafe(QStringLiteral(R"re([\x00-\x1f"&|<>^%!()])re"));
+    for (const auto &arg : args)
+        if (unsafe.match(arg).hasMatch())
+            throw Error(QStringLiteral("此批处理入口不支持包含命令解释符的参数。"));
+    return QStringList{R"(C:\windows\system32\cmd.exe)","/d","/v:off","/c",QStringLiteral(".\\")+QFileInfo(entry).fileName()}+args;
+}
+
 QString blockingWindowReason(const QJsonObject &window,const QString &entry)
 {
     const auto caption=value(window,"title").trimmed();

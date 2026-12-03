@@ -276,7 +276,10 @@ void installVerbs(const Paths &paths, const QString &prefix, const QString &arch
                 if (receipt.simplified().section(' ',-1)!=value(profile,"version"))
                     throw Error(QStringLiteral("未核实 WebView2 的 EdgeUpdate 注册版本。"));
             } else {
-                checkedCommand(tool,{"msiexec","/i",package,"/qn","/norestart"},timeout*1000,environment);
+                QStringList arguments{"msiexec","/i",package,"/qn","/norestart"};
+                if (verb=="temurin-jre17-win64")
+                    arguments.append("ADDLOCAL=FeatureMain,FeatureEnvironment,FeatureJavaHome");
+                checkedCommand(tool,arguments,timeout*1000,environment);
             }
             const auto expected=profile["installed_files"].toObject();
             for (auto file=expected.begin();file!=expected.end();++file) {
@@ -871,6 +874,18 @@ QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const 
         if (!entries.contains(item.second))
             entries.append(item.second);
     }
+    if (entries.isEmpty() && previous && !servicesFirst) {
+        static const QRegularExpression programRoot(QStringLiteral(R"(^drive_c/(?:program files(?: \(x86\))?/|users/[^/]+/appdata/local/programs/))"));
+        for (auto file=files.cbegin();file!=files.cend();++file) {
+            const auto path=file.key().toLower();
+            if (!path.endsWith(".bat") || !programRoot.match(path).hasMatch()
+                    || previous->value(file.key())==file.value() || installerCachePath(path))
+                continue;
+            const auto candidate=prefix+'/'+file.key();
+            if (javaConsoleLauncher(candidate)) entries.append(candidate);
+        }
+        if (entries.size()>1) entries.clear();
+    }
     return entries;
 }
 
@@ -1129,7 +1144,8 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
 QJsonObject observeConsole(const QString &entry,QProcessEnvironment env,
                            const QString &verifiedArgument = {},QByteArray *diagnostics = nullptr)
 {
-    if (!isConsoleExecutable(entry))
+    const bool script=javaConsoleLauncher(entry);
+    if (!script && !isConsoleExecutable(entry))
         return {};
     const auto prefix=env.value("WINEPREFIX");
     env.insert("LC_ALL","C.UTF-8");
@@ -1144,7 +1160,7 @@ QJsonObject observeConsole(const QString &entry,QProcessEnvironment env,
         arguments={verifiedArgument};
     }
     for (const auto &arg : arguments) {
-        const auto result=command(wineTool("wine",prefix),{windowsEntry(prefix,entry),arg},15000,env,
+        const auto result=command(wineTool("wine",prefix),entryArguments(prefix,entry,{arg}),15000,env,
                                   QFileInfo(entry).absolutePath());
         const auto output=result.output.left(32*1024)+'\n'+result.error.left(8192);
         if (arg=="--list-runtimes" && result.exitCode==0 && !result.timedOut) {
@@ -1170,6 +1186,12 @@ QJsonObject observeConsole(const QString &entry,QProcessEnvironment env,
                       {"frameworks",jsonArray(frameworks)},{"exit_code",0}}}};
             }
             continue;
+        }
+        if (script) {
+            const auto message=output.toLower();
+            if (message.contains("your environment variables to see if") && message.contains("java.exe"))
+                return {{"reason","windows_java_runtime_missing"}};
+            if (!message.contains(executable.completeBaseName().toLower().toUtf8())) continue;
         }
         const auto type=consoleProbeOutput(arg,output);
         if (result.exitCode==0 && !type.isEmpty() && !startupError(output))
@@ -1199,7 +1221,7 @@ void verifyInstalledWindow(const Paths &paths, const QString &entry, const QStri
     const auto env=wineEnv(prefix,arch);
     if (visibleApplicationWindow(entry,title,env,true))
         return;
-    detached(paths,wineTool("wine",prefix),{entry},"launch.log",env,QFileInfo(entry).absolutePath());
+    detached(paths,wineTool("wine",prefix),entryArguments(prefix,entry),"launch.log",env,QFileInfo(entry).absolutePath());
     QElapsedTimer wait;
     wait.start();
     while (wait.elapsed()<45000) {
@@ -2314,7 +2336,8 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             entry=portableDestination(prefix,plan,path,shared || requiresWindow);
             verifiedCopy(path,entry,hash);
         } else if (options.runInstaller) {
-            const auto previous = custom.isEmpty() && !shared && !options.forceInstaller?QMap<QString,QString>{}:snapshot(prefix);
+            const bool compareInstallFiles=!existed || shared || options.forceInstaller || !custom.isEmpty();
+            const auto previous=compareInstallFiles?snapshot(prefix):QMap<QString,QString>{};
             const QString temp=prefix+"/drive_c/windows/temp";
             std::unique_ptr<QTemporaryDir> diagnostic;
             QString logPath;
@@ -2378,7 +2401,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                             {"component_verified",true},{"launch_verified",false},{"readiness",component}};
                 }
             }
-            entry=waitForInstalledEntries(prefix,plan,custom.isEmpty() && !shared && !options.forceInstaller?nullptr:&previous,serviceOnly).value(0);
+            entry=waitForInstalledEntries(prefix,plan,compareInstallFiles?&previous:nullptr,serviceOnly).value(0);
         } else {
             return outcome("prepared",plan,plan,prefix,false,notes,trial,dependencyResult);
         }
@@ -2534,7 +2557,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     bool launched = requiresWindow;
     if (options.launch && !requiresWindow) {
         try {
-            detached(paths,wineTool("wine",prefix),{entry},"launch.log",wineEnv(prefix,arch),QFileInfo(entry).absolutePath());
+            detached(paths,wineTool("wine",prefix),entryArguments(prefix,entry),"launch.log",wineEnv(prefix,arch),QFileInfo(entry).absolutePath());
             db.audit("app.launch",entry);
             launched = true;
         } catch (const Error &error) {
@@ -2614,6 +2637,8 @@ QJsonObject Lifecycle::verifyLaunch(const QString &appid,bool requireLogin,bool 
             evidence=observeConsole(entry,wineEnv(prefix,arch),{},&diagnostics);
             if (evidence.isEmpty() && !diagnostics.isEmpty())
                 appendLog(paths,"launch.log",diagnostics);
+            if (evidence["reason"]=="windows_java_runtime_missing")
+                throw Error(QStringLiteral("Java 产品启动脚本报告找不到 Windows Java 运行时。"),1,evidence);
             if (consoleProof(detail["readiness"].toObject()) && !consoleProof(evidence))
                 throw Error(QStringLiteral("命令行程序未通过启动验证。"));
         }
@@ -2647,13 +2672,13 @@ int Lifecycle::runConsole(const QString &appid,const QStringList &arguments)
             throw Error(QStringLiteral("程序记录发生变化，请刷新列表。"));
         const auto prefix=validatedPrefix(paths,container);
         entry=drivePath(prefix,value(app,"entry"));
-        if (!isConsoleExecutable(entry))
+        if (!isConsoleExecutable(entry) && !javaConsoleLauncher(entry))
             throw Error(QStringLiteral("命令行程序入口已丢失或无效。"));
         process.setProcessEnvironment(wineEnv(prefix,value(container,"arch")));
         process.setWorkingDirectory(QFileInfo(entry).absolutePath());
         process.setInputChannelMode(QProcess::ForwardedInputChannel);
         process.setProcessChannelMode(QProcess::ForwardedChannels);
-        process.start(wineTool("wine",prefix),QStringList{windowsEntry(prefix,entry)}+arguments);
+        process.start(wineTool("wine",prefix),entryArguments(prefix,entry,arguments));
         if (!process.waitForStarted(5000))
             throw Error(QStringLiteral("无法启动命令行程序。%1").arg(process.errorString()));
         db.audit("app.launch",entry,{{"mode","console"}});
@@ -2779,7 +2804,7 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
                     if (!backgroundProof(current) || current["registration"]!="service" || current["service"]!=proof["service"])
                         throw Error(QStringLiteral("已安装的 Windows 服务未通过启动验证。"));
                 } else {
-                    detached(paths,wineTool("wine",prefix),{program},"launch.log",wineEnv(prefix,arch),QFileInfo(program).absolutePath());
+                    detached(paths,wineTool("wine",prefix),entryArguments(prefix,program),"launch.log",wineEnv(prefix,arch),QFileInfo(program).absolutePath());
                 }
             } catch (const Error &error) {
                 db.audit("app.launch",program,{{"error",QString::fromUtf8(error.what())}},"failed");

@@ -516,6 +516,9 @@ QStringList runtimeHints(const QStringList &imports)
 QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch,const QString &sha256)
 {
     const auto reason=value(failure,"reason");
+    if (reason=="windows_java_runtime_missing" && (arch=="x64" || wineRuntimeWow64())
+            && !cachedOfflineRuntime("temurin-jre17-win64").isEmpty())
+        return {"temurin-jre17-win64"};
     if (reason=="missing_runtime" || reason=="missing_font_family") {
         const auto cache=winetricksCache();
         const auto missing=strings(failure["missing_dlls"].toArray());
