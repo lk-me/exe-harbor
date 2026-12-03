@@ -948,8 +948,8 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
             result["detail"]=value(outcome,"log_tail").right(1200);
         for (const auto *key : {"verified_entry","profile_entry","entry_sha256","reason","observed_window_titles",
                                "missing_dlls","wine_missing_api","dotnet_host","launch_exit_code","launch_log_tail","attempted_entry","entry_attempts",
-                               "mode","window","windows","registered_process","registration","service","product_code","product_name","installed_files","console_probe","entry_managed","font_runtime_hints",
-                               "registry_install_records","installer_error_log","failure_stage",
+                               "mode","window","windows","registered_process","registration","service","product_code","product_name","installed_files","verified_key_files","verified_payload_files","console_probe","entry_managed","font_runtime_hints",
+                               "registry_install_records","install_observation","installer_error_log","failure_stage",
                                "installer_log_evidence"})
             if (outcome.contains(key))
                 result[key]=outcome[key];

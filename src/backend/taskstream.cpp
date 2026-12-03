@@ -51,7 +51,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 27;
+constexpr int RulesVersion = 28;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -160,6 +160,9 @@ QString trialFailureMessage(const QString &reason)
 {
     return QHash<QString,QString>{
         {"no_program_entry",QStringLiteral("安装器退出成功，但没有找到可启动的程序。请核对安装包是否包含完整应用。")},
+        {"service_evidence_missing",QStringLiteral("未找到与安装入口对应的运行服务。")},
+        {"component_evidence_missing",QStringLiteral("未核实原 MSI 产品及组件文件。")},
+        {"expected_state_unverified",QStringLiteral("现有证据未满足安装前选定的预期状态。")},
         {"bundled_helper_entry",QStringLiteral("已启动随包工具，仍需验收目标程序本身。")},
         {"installer_cache_entry",QStringLiteral("记录中的入口指向安装器缓存，需重新验收实际应用。")},
         {"window_title_mismatch",QStringLiteral("找到了程序窗口，但标题与目标不一致。请核对实际的登录窗口标题。")},
@@ -226,7 +229,7 @@ QJsonObject verificationFacts(const QJsonObject &report)
     return {{"mode",report["mode"]},{"editable",window["editable"]},{"account",window["account"]},
         {"password",window["password"]},{"server",window["server"]},{"accessible",window["accessible"]},{"compact_render_verified",window["compact_render_verified"]},
         {"stable_samples",window["stable_samples"]},{"stable_ms",window["stable_ms"]},
-        {"window_count",report["windows"].toArray().size()},{"console_probe",report["console_probe"]},{"registered_process",backgroundProof(report)},
+        {"install_observation",report["install_observation"]},{"window_count",report["windows"].toArray().size()},{"console_probe",report["console_probe"]},{"registered_process",backgroundProof(report)},{"registration",report["registration"]},{"verified_key_files",report["verified_key_files"]},{"verified_payload_files",report["verified_payload_files"]},
         {"component_verified",componentProof(report)},{"component_files",report["installed_files"].toArray().size()},
         {"uninstall_registry_records",report["registry_install_records"].toArray().size()},
         {"registry_files_changed",report["diff"].toObject()["registry_changed"].toArray().size()},
@@ -264,13 +267,20 @@ public:
                                 {"api_key",requested["api_key"]}};
             QString window=requestedTitle(payload["ready_window"]);
             requireLogin=payload["require_login"]==true;
-            if (requireLogin)
+            const auto expected=value(payload,"expected_state");
+            if (payload.contains("expected_state") && (!payload["expected_state"].isString()
+                    || !QStringList{"automatic","component","service"}.contains(expected)
+                    || (expected!="automatic" && (requireLogin || !window.isEmpty()))))
+                throw Error(QStringLiteral("预期状态无效，或与登录要求、指定窗口冲突。"),1,{{"reason","invalid_start"}});
+            if (expected=="service") window=QLatin1String(DetectService);
+            else if (expected=="component") window=QLatin1String(DetectComponent);
+            else if (requireLogin)
                 window=QLatin1String(DetectLogin);
             else if (window.isEmpty())
                 window=QLatin1String(DetectWindow);
-            acceptanceTarget=window==DetectLogin?QStringLiteral("login"):
+            acceptanceTarget=window==DetectService?QStringLiteral("service"):window==DetectComponent?QStringLiteral("component"):window==DetectLogin?QStringLiteral("login"):
                 window==DetectWindow?QStringLiteral("automatic"):QStringLiteral("named_window");
-            publish("accepted","start",{{"file",file},{"rules_version",RulesVersion},{"require_login",requireLogin},
+            publish("accepted","start",{{"file",file},{"rules_version",RulesVersion},{"require_login",requireLogin},{"expected_state",acceptanceTarget},
                                           {"provider",configuration["provider"]},{"model",configuration["model"]}});
             dialogue("start","system",QString::fromUtf8(
                 readFile(":/exeharbor/prompts/installer-system.en.txt")).trimmed());
@@ -287,12 +297,14 @@ public:
             scan.expectedSha=value(probe,"sha256");
             publish("evidence","fingerprint",{{"sha256",scan.expectedSha},{"hit",probe["hit"]}});
             if (probe["hit"]=="installed") {
+                if (window==DetectComponent)
+                    throw Error(QStringLiteral("已有记录属于可运行应用，未核实独立组件文件。"),1,{{"reason","component_evidence_missing"}});
                 const auto appid=value(probe["app"].toObject(),"appid");
                 auto proof=detectsWindow(window)?backend.installedProof(appid,requireLogin):QJsonObject{};
-                if (proof.isEmpty() && detectsWindow(window)) {
+                if ((proof.isEmpty() || window==DetectService || !targetProof(window,proof)) && detectsWindow(window)) {
                     choose("reuse_installed",{{"installed",true}});
                     try {
-                        proof=backend.verifyLaunch(appid,requireLogin);
+                        proof=backend.verifyLaunch(appid,requireLogin,window==DetectService);
                         verifyReadiness("verify_formal",proof);
                     } catch (const Error &error) {
                         diagnoseFormalFailure(error,"formal_verification");
@@ -327,7 +339,7 @@ public:
                         names.append(name);
                 }
                 const QJsonObject facts{{"architecture",plan["arch"]},{"installer",plan["installer"]},
-                    {"framework",plan["framework"]},{"dependency_candidates",names}};
+                    {"framework",plan["framework"]},{"readiness_hint",plan["readiness_hint"]},{"dependency_candidates",names}};
                 const auto dependencyDecision=choose("review_dependencies",facts);
                 publish("evidence","review_dependencies",{{"user_review",dependencyDecision["review"].toArray()}});
             }
@@ -356,7 +368,10 @@ public:
                 {"runtime_repairs",evidence["runtime_repairs"]}};
             if (detectsWindow(window)) {
                 installation.verifiedWindow["mode"]=evidence["mode"];
+                installation.verifiedWindow["expected_state"]=acceptanceTarget;
                 if (componentProof(evidence)) {
+                    installation.verifiedWindow["verified_key_files"]=evidence["verified_key_files"];
+                    installation.verifiedWindow["verified_payload_files"]=evidence["verified_payload_files"];
                     installation.verifiedWindow["product_code"]=evidence["product_code"];
                     installation.verifiedWindow["installed_files"]=evidence["installed_files"];
                 }
@@ -409,6 +424,7 @@ public:
             auto result=handoff.context;
             result["status"]="interactive-required";
             result["require_login"]=requireLogin;
+            result["expected_state"]=acceptanceTarget;
             publish("result","complete",result);
             return 0;
         } catch (const Error &error) {
@@ -469,6 +485,9 @@ private:
     void verifyReadiness(const QString &phase,const QJsonObject &report)
     {
         const auto facts=verificationFacts(report);
+        if ((acceptanceTarget=="component" && !targetProof(DetectComponent,report))
+                || (acceptanceTarget=="service" && !targetProof(DetectService,report)))
+            throw Error(QStringLiteral("验收证据与安装前选定的预期状态不符。"),1,{{"reason","expected_state_unverified"}});
         if (acceptanceTarget=="login" && !loginProof(report))
             throw Error(QStringLiteral("缺少本任务要求的登录控件证据。"),1,{{"reason","login_controls_unverified"}});
         if (!loginProof(report) && report["mode"]!="main" && !consoleProof(report) && !backgroundProof(report) && !componentProof(report))
@@ -487,7 +506,7 @@ private:
     {
         const auto previous=audit->one("SELECT task,stage,message,created_at FROM installation_failures "
                                       "WHERE sha256=? AND environment=?",{sha,environment});
-        if (!previous.isEmpty() || hasProof || !detectsWindow(window))
+        if (!previous.isEmpty() || hasProof || !detectsWindow(window) || window==DetectService || window==DetectComponent)
             return previous;
 
         // Earlier versions logged failures without the Wine environment digest. Use them only to ask the user.
@@ -529,8 +548,8 @@ private:
             if (row.isEmpty())
                 return QJsonObject{};
             const auto proof=parseJson(value(row,"result_json").toUtf8()).toObject();
-            return (window!=DetectLogin || proof["mode"]=="login") && trialFailure(proof,value(plan,"name")).isEmpty() && (proof["formal_launch_verified"]==true
-                    || (window==DetectWindow && componentProof(proof) && proof["formal_component_verified"]==true))
+            return targetProof(window,proof) && trialFailure(proof,value(plan,"name")).isEmpty() && (proof["formal_launch_verified"]==true
+                    || ((window==DetectWindow || window==DetectComponent) && componentProof(proof) && proof["formal_component_verified"]==true))
                 ?proof:QJsonObject{};
         };
         const auto requested=signatureFor(plan);
@@ -570,11 +589,11 @@ private:
                 const auto verbs=strings(proof["runtime_repairs"].toArray());
                 const auto arch=proof["verified_arch"];
                 const auto windows=proof["verified_windows"];
-                if ((window==DetectLogin && proof["mode"]!="login") || verbs.isEmpty() || verbs.size()!=proof["runtime_repairs"].toArray().size()
+                if (!targetProof(window,proof) || verbs.isEmpty() || verbs.size()!=proof["runtime_repairs"].toArray().size()
                         || std::any_of(verbs.cbegin(),verbs.cend(),[&](const auto &verb) { return !allowed.contains(verb); })
                         || (arch!=plan["arch"] && !(canTryX64 && arch=="x64"))
                         || (windows!=plan["win_version"] && !(plan["win_version"]=="win7" && windows=="win10"))
-                        || (proof["formal_launch_verified"]!=true && !(window==DetectWindow && componentProof(proof) && proof["formal_component_verified"]==true))
+                        || (proof["formal_launch_verified"]!=true && !((window==DetectWindow || window==DetectComponent) && componentProof(proof) && proof["formal_component_verified"]==true))
                         || !trialFailure(proof,value(plan,"name")).isEmpty())
                     continue;
                 auto alternative=plan;
@@ -635,7 +654,7 @@ private:
             if (!evidence.isEmpty())
                 return reuse(evidence,attempt);
             QJsonObject attemptContext{{"architecture",plan["arch"]},{"installer",plan["installer"]},
-                {"windows_target",plan["win_version"]},{"attempt",attempt},{"wine_version",wine},
+                {"windows_target",plan["win_version"]},{"attempt",attempt},{"wine_version",wine},{"readiness_hint",plan["readiness_hint"]},
                 {"plan_source",appliedAppDb.isEmpty()?"builtin":"appdb"},{"runtime_verbs",jsonArray(runtimeVerbs(plan))}};
             if (!appliedAppDb.isEmpty())
                 attemptContext["reported_codes"]=appliedAppDb["reported_codes"];
@@ -658,6 +677,8 @@ private:
                 evidence["appdb_repair"]=appliedAppDb;
             publish("evidence","trial",{{"reused",false},{"attempt",attempt},{"arch",plan["arch"]},{"report",evidence}});
             auto reason=trialFailure(evidence,value(plan,"name"));
+            if (reason.isEmpty() && !targetProof(window,evidence) && (window==DetectService || window==DetectComponent))
+                reason=QStringLiteral("expected_state_unverified");
             if (reason.isEmpty() && window==DetectLogin && evidence["mode"]!="login")
                 reason=QStringLiteral("login_controls_unverified");
             if (reason.isEmpty()) {
@@ -775,6 +796,7 @@ private:
             QJsonObject facts{{"reason",reason},{"failure_stage",evidence["failure_stage"]},{"failure_owner",owner},
                 {"architecture",plan["arch"]},{"installer",plan["installer"]},
                 {"attempt",attempt},{"attempt_limit",MaxAttempts},{"installer_execution",evidence["installer_execution"]},
+                {"install_observation",evidence["install_observation"]},
                 {"installer_timeout_seconds",evidence["installer_timeout_seconds"]},{"startup_timeout_seconds",evidence["startup_timeout_seconds"]},
                 {"installer_exit_code",evidence["exit_code"]},{"installer_native_exit_code",evidence["installer_native_exit_code"]},
                 {"launch_exit_code",evidence["launch_exit_code"]},

@@ -1008,6 +1008,13 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         {"dependencies",deps},{"imports",jsonArray(libraries)},{"notes",notes},{"evidence",evidence},
         {"confidence",pe ? (libraries.isEmpty() ? .6 : .85) : .4},
         {"backend","rules"},{"installer_rules_revision",2},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
+    if (!bundledComponentMsi(hash).isEmpty())
+        plan["readiness_hint"]="pinned_component_msi";
+    else if (kind=="executable" && (signatures.contains("advapi32.dll!startservicectrldispatcherw")
+            || signatures.contains("advapi32.dll!startservicectrldispatchera")))
+        plan["readiness_hint"]="pe_service_dispatcher";
+    else if (kind=="executable" && subsystem=="console")
+        plan["readiness_hint"]="pe_console_subsystem";
     if (installer=="manifest-exe")
         plan["detected_installer"]=detectedInstaller;
     if (importsComplete)

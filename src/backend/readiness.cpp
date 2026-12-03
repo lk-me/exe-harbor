@@ -256,13 +256,24 @@ bool backgroundProof(const QJsonObject &proof)
     return proof["mode"]=="background" && proof["registered_process"]==true;
 }
 
-QJsonObject inspectBackground(const QString &entry,const QString &arch,const QProcessEnvironment &environment)
+bool targetProof(const QString &target,const QJsonObject &proof)
+{
+    if (target==DetectLogin) return loginProof(proof);
+    if (target==DetectService)
+        return backgroundProof(proof) && proof["registration"]=="service" && !value(proof,"service").isEmpty();
+    if (target==DetectComponent)
+        return componentProof(proof) && proof["verified_key_files"].toInt()>0
+            && proof["verified_payload_files"].toInt()>=proof["verified_key_files"].toInt();
+    return true;
+}
+
+QJsonObject inspectBackground(const QString &entry,const QString &arch,const QProcessEnvironment &environment,bool serviceOnly)
 {
     const auto prefix=environment.value("WINEPREFIX");
     const auto probe=windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?"x86":"x64");
     if (probe.isEmpty())
         return {};
-    const auto result=command(wineTool("wine",prefix),{probe,windowsEntry(prefix,entry),"--launch-background"},15000,environment);
+    const auto result=command(wineTool("wine",prefix),{probe,windowsEntry(prefix,entry),serviceOnly?"--verify-service":"--launch-background"},15000,environment);
     auto report=QJsonDocument::fromJson(result.output).object();
     if (result.exitCode==0 && report["reason"]=="service_not_running")
         return report;

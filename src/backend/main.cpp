@@ -133,7 +133,7 @@ void setupParser(QCommandLineParser &parser)
     for (const auto &name : switches)
         parser.addOption(QCommandLineOption(name,name));
     parser.addOption(QCommandLineOption(QStringList{"y","yes"},QStringLiteral("确认执行命令")));
-    const QStringList values{"home","remote-url","expected-sha","reviewed-plan","remote-trial-url","recovery-task",
+    const QStringList values{"home","remote-url","expected-state","expected-sha","reviewed-plan","remote-trial-url","recovery-task",
        "expected-url","ghidra-dir","ghidra-archive","gui"};
     for (const auto &name : values)
         parser.addOption(QCommandLineOption(name,name,QStringLiteral("值")));
@@ -407,6 +407,7 @@ int dispatch(const QCommandLineParser &parser)
         if (options.acceptInstallerLicense && (!parser.isSet("yes") || !isSha(options.reviewed.expectedSha)))
             throw Error(QStringLiteral("确认安装许可须指定原包 SHA-256 并使用 --yes。"),2);
         options.requireLogin=parser.isSet("require-login");
+        options.expectedState=parser.value("expected-state");
         options.launch=!parser.isSet("no-launch");
         options.runInstaller=!parser.isSet("no-run-installer");
         options.timeout=number(parser,"timeout",1,86400);

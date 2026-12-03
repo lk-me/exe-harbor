@@ -31,6 +31,7 @@ struct InstallOptions {
     QJsonArray custom;
     QString remoteTrialUrl;
     QString recoveryTask;
+    QString expectedState;
     QJsonArray offlineRetry;
     QJsonObject verifiedWindow;
     std::function<void(const QString &)> reportStage;
@@ -44,7 +45,7 @@ public:
     QJsonObject prepare(const QString &source, const PrepareOptions &options = {});
     QJsonObject install(const QString &source, const InstallOptions &options);
     QJsonArray list(bool status);
-    QJsonObject verifyLaunch(const QString &appid,bool requireLogin=false);
+    QJsonObject verifyLaunch(const QString &appid,bool requireLogin=false,bool serviceOnly=false);
     int runConsole(const QString &appid, const QStringList &arguments);
     QJsonObject installedProof(const QString &appid,bool requireLogin);
     int repairShortcuts();

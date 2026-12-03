@@ -547,6 +547,26 @@ private slots:
         QCOMPARE(nativeInstallerExit({194,"exeharbor msiexec exit=3010\ninvalid\n",{},false}),-1);
     }
 
+    void nonWindowTargetsRequireProductEvidence()
+    {
+        const QJsonObject service{{"mode","background"},{"registered_process",true},{"registration","service"},{"service","DemoSvc"}};
+        QVERIFY(targetProof(DetectService,service));
+        auto tray=service;
+        tray["registration"]="tray";
+        QVERIFY(!targetProof(DetectService,tray));
+        QVERIFY(!targetProof(DetectLogin,service));
+        QJsonObject component{{"mode","component_registry"},{"declared_entry_scan",true},{"product_code","{11111111-2222-3333-4444-555555555555}"},
+            {"product_name","Test runtime"},{"installed_files",QJsonArray{"C:/Runtime/lib.dll"}}};
+        QVERIFY(!targetProof(DetectComponent,component));
+        component["verified_key_files"]=1;
+        QVERIFY(!targetProof(DetectComponent,component));
+        component["verified_payload_files"]=2;
+        QVERIFY(targetProof(DetectComponent,component));
+        QVERIFY(!targetProof(DetectService,component));
+        component.remove("installed_files");
+        QVERIFY(!targetProof(DetectComponent,component));
+    }
+
     void installerDiagnosticsRetainCodesAndRejectGenericMessages()
     {
         QVERIFY(installerCachePath(QStringLiteral("drive_c\\ProgramData\\Package Cache\\app.exe")));

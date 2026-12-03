@@ -92,7 +92,18 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
     allowSummary=new QCheckBox(tr("允许向 DeepSeek 发送脱敏后的分析摘要"),this);
     form->addRow(allowSummary);
     requireLogin=new QCheckBox(tr("必须验证登录输入框"),this);
+    expectedState=new QComboBox(this);
+    expectedState->setAccessibleName(tr("安装后预期状态"));
+    expectedState->addItem(tr("自动判断"),"automatic");
+    expectedState->addItem(tr("Windows 服务持续运行"),"service");
+    expectedState->addItem(tr("无界面组件已注册并写入文件"),"component");
+    form->addRow(tr("安装后预期状态"),expectedState);
     form->addRow(requireLogin);
+    connect(expectedState,&QComboBox::currentIndexChanged,this,[this] {
+        const bool automatic=expectedState->currentData()=="automatic";
+        if (!automatic) requireLogin->setChecked(false);
+        requireLogin->setEnabled(automatic);
+    });
     layout->addLayout(form);
 
     conversation=new QPlainTextEdit(this);
@@ -180,6 +191,18 @@ void AiTaskDialog::updateModelFields()
     forgetKey->setEnabled(savedKey);
 }
 
+bool AiTaskDialog::requiresLoginAfterHandoff() const
+{
+    return handoff.isEmpty()?requireLogin->isChecked():handoff["require_login"]==true;
+}
+
+QJsonObject AiTaskDialog::recoveryContext() const
+{
+    if (!handoff.isEmpty() || expectedState->currentData()=="automatic")
+        return handoff;
+    return {{"expected_state",expectedState->currentData().toString()}};
+}
+
 void AiTaskDialog::acceptInput()
 {
     if (!planToken.isEmpty()) {
@@ -200,9 +223,9 @@ void AiTaskDialog::acceptInput()
             configuration["allow_external_summary"]=true;
         }
         process.start(backend,{"task-stream"});
-        writeFrame("start",{{"file",file},{"model",configuration},{"require_login",requireLogin->isChecked()}});
+        writeFrame("start",{{"file",file},{"model",configuration},{"require_login",requireLogin->isChecked()},{"expected_state",expectedState->currentData().toString()}});
         key->clear();
-        for (auto *field : QList<QWidget *>{provider,model,key,allowSummary,requireLogin,rememberProfile,forgetKey})
+        for (auto *field : QList<QWidget *>{provider,model,key,allowSummary,requireLogin,expectedState,rememberProfile,forgetKey})
             field->setEnabled(false);
     }
     submit->setEnabled(false);
@@ -267,6 +290,13 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
     } else if (type=="evidence" && stage=="analyze") {
         const auto plan=payload["plan"].toObject();
         const auto evidence=plan["evidence"].toArray();
+        const auto hint=plan["readiness_hint"].toString();
+        if (hint=="pinned_component_msi")
+            conversation->appendPlainText(tr("原包匹配已核对的组件 MSI，可核对产品注册和组件文件。"));
+        else if (hint=="pe_service_dispatcher")
+            conversation->appendPlainText(tr("程序导入了 Windows 服务调度接口，可检查产品服务是否运行。"));
+        else if (hint=="pe_console_subsystem")
+            conversation->appendPlainText(tr("程序声明了控制台子系统，可检查命令行启动结果。"));
         if (payload["hit"]=="sha256" || payload["hit"]=="signature") {
             conversation->appendPlainText(payload["hit"]=="sha256"
                 ? tr("文件内容相同，已跳过重新分析。")
@@ -285,12 +315,20 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
             conversation->appendPlainText(tr("AI 建议复核依赖 · %1").arg(candidate.toString()));
     } else if (type=="evidence" && stage=="trial") {
         const auto report=payload["report"].toObject();
+        const auto writes=report["install_observation"].toObject();
+        if (writes["installer_completed"]==true)
+            conversation->appendPlainText(tr("安装器已完成。新产品注册记录 %1 条，新增文件 %2 个，修改文件 %3 个。")
+                .arg(writes["new_product_registrations"].toInt()).arg(writes["files_added"].toInt()).arg(writes["files_modified"].toInt()));
         if (payload["reused"]==true)
             conversation->appendPlainText(tr("已返回上次成功的试装结果。"));
         else if (report["installer_execution"]=="timeout")
             conversation->appendPlainText(tr("安装器在 %1 秒内未完成。").arg(report["installer_timeout_seconds"].toInt()));
         else if (report["installer_execution"]=="error" || report["failure_stage"]=="installer")
             conversation->appendPlainText(tr("安装器执行失败，退出码 %1。").arg(report["exit_code"].toInt()));
+        else if (report["mode"]=="component_registry")
+            conversation->appendPlainText(tr("试装已核实 MSI 产品登记和已安装组件文件。"));
+        else if (report["mode"]=="background" && report["registered_process"]==true)
+            conversation->appendPlainText(report["registration"]=="service"?tr("试装已核实产品服务正在运行。"):tr("试装已核实注册的后台进程。"));
         else if (report["console_probe"].isObject())
             conversation->appendPlainText(tr("试装已观察到命令行启动证据。"));
         else if (report["installer_execution"]=="exited_zero" && report["window_observed"]!=true)
@@ -368,6 +406,10 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
         conversation->appendPlainText(payload["mode"]=="login"
             ?(payload["server"]==true?tr("已验证登录界面的服务器地址输入框。"):tr("已验证登录界面的账号和密码输入框。"))
             :payload["mode"]=="console"?tr("已验证命令行程序能正常显示帮助、版本或交互菜单。")
+            :payload["mode"]=="component_registry"?(payload["verified_payload_files"].toInt()>0
+                ?tr("已验证产品登记和原包清单中的 %1 个文件。").arg(payload["verified_payload_files"].toInt())
+                :tr("已验证产品登记和组件关键文件。"))
+            :payload["mode"]=="background"?(payload["registration"]=="service"?tr("已验证产品服务正在运行。"):tr("已验证注册的后台进程。"))
             :tr("已验证程序主窗口。"));
         const auto records=payload["uninstall_registry_records"].toInt();
         conversation->appendPlainText(records>0?tr("检查到 %1 条卸载注册记录。").arg(records)

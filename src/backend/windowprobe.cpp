@@ -1384,16 +1384,22 @@ int installedMsiComponent(const wchar_t *source)
     }))
         return 1;
     std::set<std::wstring> files;
+    bool completePayload=true;
+    unsigned verifiedFiles=0;
     const auto sql=L"SELECT `File`.`File`,`File`.`FileName`,`File`.`FileSize`,`Component`.`ComponentId`,"
-                   L"`Component`.`KeyPath`,`Component`.`Condition` FROM `File`,`Component` WHERE `File`.`Component_`=`Component`.`Component`";
+                   L"`Component`.`KeyPath`,`Component`.`Condition`,`Component`.`Attributes` FROM `File`,`Component` WHERE `File`.`Component_`=`Component`.`Component`";
     if (!rows(sql,[&](MSIHANDLE row) {
         const auto guid=recordText(row,4);
-        if (guid.empty())
+        if (guid.empty()) {
+            completePayload=false;
             return true;
+        }
         wchar_t path[4096]{};
         DWORD length=std::size(path);
-        if (MsiGetComponentPathW(product.c_str(),guid.c_str(),path,&length)!=INSTALLSTATE_LOCAL)
+        if (MsiGetComponentPathW(product.c_str(),guid.c_str(),path,&length)!=INSTALLSTATE_LOCAL) {
+            completePayload=false;
             return true;
+        }
         auto filename=recordText(row,2);
         const auto bar=filename.find(L'|');
         if (bar!=filename.npos) filename.erase(0,bar+1);
@@ -1413,20 +1419,36 @@ int installedMsiComponent(const wchar_t *source)
                 const auto target=std::wstring(path)+L"\\"+filename;
                 return GetFileAttributesW(target.c_str())==INVALID_FILE_ATTRIBUTES && GetLastError()==ERROR_FILE_NOT_FOUND;
             }
-        if (recordText(row,1)!=recordText(row,5) || length<4 || _wcsnicmp(path,L"C:\\",3)!=0)
-            return true;
+        const auto key=recordText(row,5);
+        const bool keyFile=recordText(row,1)==key;
+        const int componentAttributes=MsiRecordGetInteger(row,7);
         const auto leaf=std::wcsrchr(path,L'\\');
+        if (!leaf || length<4 || _wcsnicmp(path,L"C:\\",3)!=0 || filename.empty()
+                || filename==L"." || filename==L".." || filename.find_first_of(L"/\\:")!=filename.npos
+                || key.empty() || componentAttributes<0 || (componentAttributes & (4|32))) {
+            completePayload=false;
+            return !keyFile;
+        }
+        // All file rows of a file-keyed MSI component share the key file's directory.
+        const auto target=std::wstring(path,static_cast<size_t>(leaf-path+1))+filename;
         WIN32_FILE_ATTRIBUTE_DATA data{};
         const int expected=MsiRecordGetInteger(row,3);
-        if (leaf && !_wcsicmp(leaf+1,filename.c_str()) && expected>0 && GetFileAttributesExW(path,GetFileExInfoStandard,&data)
-                && !(data.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))
-                && !data.nFileSizeHigh && data.nFileSizeLow==static_cast<DWORD>(expected))
-            files.insert(path);
+        if ((keyFile && _wcsicmp(leaf+1,filename.c_str())) || expected<0
+                || !GetFileAttributesExW(target.c_str(),GetFileExInfoStandard,&data)
+                || (data.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))
+                || data.nFileSizeHigh || data.nFileSizeLow!=static_cast<DWORD>(expected)) {
+            completePayload=false;
+            return !keyFile;
+        }
+        ++verifiedFiles;
+        if (keyFile && expected>0) files.insert(target);
         return true;
     }) || files.empty())
         return 1;
-    std::printf("{\"mode\":\"component_registry\",\"product_code\":");
+    std::printf("{\"mode\":\"component_registry\",\"verified_key_files\":%u,\"product_code\":",static_cast<unsigned>(files.size()));
     jsonText(product);
+    if (completePayload && verifiedFiles)
+        std::printf(",\"verified_payload_files\":%u",verifiedFiles);
     std::printf(",\"product_name\":");
     jsonText(name);
     std::printf(",\"installed_files\":[");
@@ -1574,11 +1596,12 @@ int wmain(int argc,wchar_t **argv)
             return 2;
         return driveInstaller(argv[2],argc>=4,std::wcscmp(argv[1],L"--drive-wizard-with-license")==0,argc==5?argv[4]:L"");
     }
-    if (argc==3 && (!std::wcscmp(argv[2],L"--background") || !std::wcscmp(argv[2],L"--launch-background"))) {
-        const bool run=activeBackgroundEntry(argv[1]);
-        const int tray=run?-1:registeredTrayIcon(argv[1]);
+    const bool serviceOnly=argc==3 && !std::wcscmp(argv[2],L"--verify-service");
+    if (argc==3 && (serviceOnly || !std::wcscmp(argv[2],L"--background") || !std::wcscmp(argv[2],L"--launch-background"))) {
+        const bool run=!serviceOnly && activeBackgroundEntry(argv[1]);
+        const int tray=(serviceOnly || run)?-1:registeredTrayIcon(argv[1]);
         ServiceAttempt attempt;
-        const auto service=(run || tray>=0)?std::wstring{}:runningOwnService(argv[1],!std::wcscmp(argv[2],L"--launch-background"),attempt);
+        const auto service=(run || tray>=0)?std::wstring{}:runningOwnService(argv[1],serviceOnly || !std::wcscmp(argv[2],L"--launch-background"),attempt);
         std::printf("{\"registered_process\":%s,\"registration\":",run || tray>=0 || !service.empty()?"true":"false");
         jsonText(run?L"run":tray>=0?L"tray":service.empty()?L"":L"service");
         if (tray>=0)

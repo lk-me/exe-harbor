@@ -45,7 +45,7 @@
   },
   "startup": {
     "handling": "Inspect product logs, process, service and window observations. Keep ownership unresolved until direct evidence identifies the cause.",
-    "reasons": ["application_exited", "startup_access_violation", "application_error_window", "launch_error_log", "blank_window", "service_not_running"]
+    "reasons": ["application_exited", "startup_access_violation", "application_error_window", "launch_error_log", "blank_window", "service_not_running", "service_evidence_missing", "component_evidence_missing", "expected_state_unverified"]
   },
   "acceptance": {
     "handling": "Reinspect product identity and the required controls or receipt. Inherit the target across retries and handoff.",

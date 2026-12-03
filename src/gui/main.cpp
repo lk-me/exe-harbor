@@ -623,7 +623,7 @@ private:
             remoteTrial->setChecked(false);
         remoteTrial->setVisible(supportsRemoteTrial && trialAvailable);
         remoteTrial->setEnabled(!busy && canRunRemote);
-        launch->setEnabled(!busy && !requireLogin && recoveryTask.isEmpty());
+        launch->setEnabled(!busy && !requireLogin && recoveryTask.isEmpty() && !recoveryContext.contains("expected_state"));
     }
 
     static QString argumentText(const QJsonObject &entry)
@@ -900,7 +900,8 @@ private:
 
     void install()
     {
-        if (value(prepared, "hit") == QStringLiteral("installed")) {
+        if (value(prepared, "hit") == QStringLiteral("installed") && recoveryTask.isEmpty()
+                && !recoveryContext.contains("expected_state")) {
             setBusy(true, QStringLiteral("正在启动…"));
             QStringList args{QStringLiteral("run"),value(prepared,"appid")};
             if (requireLogin)
@@ -939,6 +940,9 @@ private:
         }
         if (!dependencies->isChecked())
             args << QStringLiteral("--no-deps");
+        const auto expected=value(recoveryContext,"expected_state");
+        if (expected=="service" || expected=="component")
+            args << QStringLiteral("--expected-state") << expected;
         if (!recoveryTask.isEmpty())
             args << QStringLiteral("--recovery-task") << recoveryTask;
         const bool automate = autoWizard->isVisible() && autoWizard->isChecked();

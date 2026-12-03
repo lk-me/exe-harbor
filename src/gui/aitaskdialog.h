@@ -19,8 +19,8 @@ public:
     AiTaskDialog(const QString &file, const QString &backend, QWidget *parent);
     bool useRules() const { return useBuiltinRules; }
     bool needsInteractiveInstaller() const { return interactiveInstaller; }
-    bool requiresLoginAfterHandoff() const { return handoff["require_login"]==true; }
-    QJsonObject recoveryContext() const { return handoff; }
+    bool requiresLoginAfterHandoff() const;
+    QJsonObject recoveryContext() const;
     QString recoveryTask() const { return handoff.isEmpty()?QString{}:taskId; }
 
     void reject() override;
@@ -46,6 +46,7 @@ private:
     QCheckBox *allowSummary;
     QCheckBox *rememberProfile;
     QCheckBox *requireLogin;
+    QComboBox *expectedState;
     QPlainTextEdit *conversation;
     QPushButton *submit;
     QPushButton *cancel;

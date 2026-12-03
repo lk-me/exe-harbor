@@ -6,7 +6,9 @@ namespace ExeHarbor {
 
 inline constexpr auto DetectWindow = "<detect-window>";
 inline constexpr auto DetectLogin = "<detect-login>";
-inline bool detectsWindow(const QString &mode) { return mode==DetectWindow || mode==DetectLogin; }
+inline constexpr auto DetectService = "<detect-service>";
+inline constexpr auto DetectComponent = "<detect-component>";
+inline bool detectsWindow(const QString &mode) { return mode==DetectWindow || mode==DetectLogin || mode==DetectService || mode==DetectComponent; }
 
 QString windowProbePath(const QString &arch);
 QString windowsEntry(const QString &prefix, const QString &entry);
@@ -18,8 +20,9 @@ bool bundledHelperEntry(const QString &path,const QString &product);
 bool installerCachePath(const QString &relative);
 bool componentProof(const QJsonObject &proof);
 QJsonObject inspectInstallerComponent(const QString &source,const QString &installer,const QString &arch,const QProcessEnvironment &environment,const QString &sourceSha);
+bool targetProof(const QString &target,const QJsonObject &proof);
 bool backgroundProof(const QJsonObject &proof);
-QJsonObject inspectBackground(const QString &entry,const QString &arch,const QProcessEnvironment &environment);
+QJsonObject inspectBackground(const QString &entry,const QString &arch,const QProcessEnvironment &environment,bool serviceOnly=false);
 const QJsonObject &consoleContracts();
 bool stableWindowProof(const QJsonObject &proof);
 bool loginProof(const QJsonObject &proof);
