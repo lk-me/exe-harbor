@@ -33,6 +33,22 @@ static int login(void) {
 #elif defined(LOGIN_SERVER_FIELD)
     CreateWindowW(L"Static",L"Server IP address",WS_CHILD|WS_VISIBLE,20,15,150,22,window,NULL,instance,NULL);
     CreateWindowExW(WS_EX_CLIENTEDGE,L"Edit",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP,20,38,240,26,window,NULL,instance,NULL);
+#elif defined(LOGIN_COMBO_FIELDS)
+    WNDCLASSW caption={0};
+    if (!GetClassInfoW(NULL,L"Static",&caption)) return 9;
+    caption.hInstance=instance;
+    caption.lpszClassName=L"HarborStaticText";
+    if (!RegisterClassW(&caption)) return 10;
+#ifdef UNRELATED_CAPTION
+    const wchar_t *label=L"Workspace:";
+#else
+    const wchar_t *label=L"Username:";
+#endif
+    CreateWindowW(caption.lpszClassName,label,WS_CHILD|WS_VISIBLE,20,15,196,16,window,NULL,instance,NULL);
+    CreateWindowW(L"ComboBox",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|CBS_DROPDOWN,20,33,175,80,window,NULL,instance,NULL);
+    CreateWindowExW(WS_EX_CLIENTEDGE,L"Edit",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|ES_PASSWORD,
+        20,85,175,21,window,NULL,instance,NULL);
+    CreateWindowW(L"Button",L"Sign In",WS_CHILD|WS_VISIBLE|WS_DISABLED,20,121,80,24,window,NULL,instance,NULL);
 #else
     CreateWindowW(L"Static",L"Username",WS_CHILD|WS_VISIBLE,20,15,150,22,window,NULL,instance,NULL);
     CreateWindowExW(WS_EX_CLIENTEDGE,L"Edit",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP,20,38,240,26,window,NULL,instance,NULL);

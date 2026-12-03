@@ -391,7 +391,7 @@ esac
         cancelled_export = work / "cancelled AI task.json"
         subprocess.run([cli, "--home", home, "export-task", first_id, cancelled_export], check=True, timeout=10)
         transcript = json.loads(cancelled_export.read_text())
-        assert transcript["rules_version"] == 36 and transcript["task_id"] == first_id
+        assert transcript["rules_version"] == 37 and transcript["task_id"] == first_id
         assert transcript["messages"][0]["role"] == "system"
         assert transcript["events"][-1]["payload"]["status"] == "cancelled"
         assert approval["plan_token"] not in cancelled_export.read_text()
@@ -448,7 +448,7 @@ esac
             subprocess.run(["xdotool", "key", "Return"], check=True)
             wait_window("^AI 对话已导出$", process)
             exported = json.loads(destination.read_text())
-            assert exported["task_id"] != first_id and exported["rules_version"] == 36
+            assert exported["task_id"] != first_id and exported["rules_version"] == 37
             assert exported["messages"][0]["content"] == transcript["messages"][0]["content"]
             assert exported["events"][-1]["payload"]["window_verified"] is True
 
@@ -492,6 +492,21 @@ esac
             send("cancel")
             assert until("result")["status"] == "cancelled"
             assert process.wait(timeout=5) == 0
+
+        for name, extra in (("combo-login", ()), ("combo-unrelated", ("-DUNRELATED_CAPTION",))):
+            fixture_work = work / name
+            fixture_work.mkdir()
+            form = build_fixture(fixture_work, (), ("-DLOGIN_FIELDS", "-DLOGIN_COMBO_FIELDS", *extra))
+            with task(cli, form, work / (name+"-state"), require_login=True) as (send, until, events, process):
+                if extra:
+                    assert until("diagnosis")["reason"] == "login_controls_unverified"
+                    assert not any(e["type"] == "approval_required" for e in events)
+                else:
+                    receipt = until("readiness")
+                    assert receipt["mode"] == "login" and receipt["account"] and receipt["password"]
+                    until("approval_required")
+                    send("cancel")
+                    assert until("result")["status"] == "cancelled"
 
         title_work = work / "login-title-only"
         title_work.mkdir()

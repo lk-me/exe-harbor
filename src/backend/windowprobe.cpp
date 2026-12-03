@@ -34,6 +34,9 @@ struct Controls {
     bool login = false;
     bool accessible = false;
     bool installButton = false;
+    std::vector<HWND> signInButtons;
+    std::vector<HWND> passwordEdits;
+    bool accountCaption = false;
     bool editorReady = false;
     HWND previousLabel = nullptr;
     unsigned edits = 0;
@@ -84,10 +87,16 @@ std::wstring buttonLabel(std::wstring label);
 BOOL CALLBACK nativeControl(HWND window, LPARAM argument)
 {
     auto &controls=*reinterpret_cast<Controls *>(argument);
-    if (!IsWindowVisible(window) || !IsWindowEnabled(window) || controls.edits>=64)
+    if (!IsWindowVisible(window) || controls.edits>=64)
         return TRUE;
     wchar_t name[64]{};
     GetClassNameW(window,name,64);
+    const bool button=!_wcsicmp(name,L"Button");
+    const auto caption=button?buttonLabel(labelText(window)):std::wstring{};
+    if (button && controls.signInButtons.size()<8
+            && (caption==L"sign in" || caption==L"log in" || caption==L"login" || caption==L"登录" || caption==L"登陆"))
+        controls.signInButtons.push_back(window);
+    if (!IsWindowEnabled(window)) return TRUE;
     if (controls.settings && controls.requiredExecutable.empty() && !contains(name,{L"edit",L"textbox"})) {
         static const std::wregex required(LR"(^\s*([a-zA-Z0-9_.+-]{1,70}\.exe)\s+(?:location|path)\s*\(required\)\s*$)",std::regex_constants::icase);
         const auto label=labelText(window);
@@ -105,10 +114,9 @@ BOOL CALLBACK nativeControl(HWND window, LPARAM argument)
         controls.login |= loginLabel(label);
         controls.missingRuntime |= contains(label,{L"you must install .net to run this application",
             L"you must install or update .net to run this application"});
-    } else if (!_wcsicmp(name,L"Button")) {
-        const auto label=buttonLabel(labelText(window));
-        controls.login |= loginLabel(label);
-        controls.installButton |= label==L"install" || label==L"安装";
+    } else if (button) {
+        controls.login |= loginLabel(caption);
+        controls.installButton |= caption==L"install" || caption==L"安装";
         controls.previousLabel=nullptr;
     } else if (!_wcsicmp(name,L"Scintilla")) {
         // An empty document can fill the client area with white pixels. Query the editor without reading its text.
@@ -125,12 +133,60 @@ BOOL CALLBACK nativeControl(HWND window, LPARAM argument)
             const auto label=controls.previousLabel && GetParent(controls.previousLabel)==GetParent(window)
                 ?labelText(controls.previousLabel):std::wstring{};
             field(controls,label,(style & ES_PASSWORD)!=0);
-            if (!(style&ES_PASSWORD) && controls.plainEdits.size()<8) controls.plainEdits.push_back(window);
+            if (style&ES_PASSWORD) {
+                if (controls.passwordEdits.size()<8) controls.passwordEdits.push_back(window);
+            } else if (controls.plainEdits.size()<8) controls.plainEdits.push_back(window);
             controls.accessible=true;
         }
         controls.previousLabel=nullptr;
     }
     return TRUE;
+}
+
+// The editable portion of a combo box is a child. Its caption belongs to the outer field.
+HWND upperFieldCaption(HWND edit)
+{
+    auto anchor=edit;
+    auto parent=GetParent(edit);
+    wchar_t cls[80]{};
+    GetClassNameW(parent,cls,80);
+    if (!_wcsicmp(cls,L"ComboBox")) {
+        if (FindWindowExW(parent,nullptr,L"Edit",nullptr)!=edit
+                || FindWindowExW(parent,edit,L"Edit",nullptr)) return nullptr;
+        anchor=parent;
+        parent=GetParent(anchor);
+    }
+    RECT field{};
+    if (!GetWindowRect(anchor,&field)) return nullptr;
+    HWND candidate=nullptr;
+    unsigned count=0;
+    for (auto label=GetWindow(parent,GW_CHILD);label && count++<128;label=GetWindow(label,GW_HWNDNEXT)) {
+        RECT r{};
+        if (!IsWindowVisible(label) || GetWindow(label,GW_CHILD) || !GetWindowRect(label,&r)) continue;
+        const auto gap=field.top-r.bottom, width=r.right-r.left, height=r.bottom-r.top;
+        if (gap<0 || gap>6 || std::abs(r.left-field.left)>5 || width<8 || width>224 || height<8 || height>30) continue;
+        GetClassNameW(label,cls,80);
+        const size_t length=std::wcslen(cls);
+        if (_wcsicmp(cls,L"Static") && (length<10 || _wcsicmp(cls+length-10,L"StaticText"))) continue;
+        if (GetWindowLongPtrW(label,GWL_STYLE)&WS_TABSTOP) continue;
+        if (candidate) return nullptr;
+        candidate=label;
+    }
+    return candidate;
+}
+
+bool hasUpperAccountCaption(const Controls &controls)
+{
+    if (controls.signInButtons.empty() || controls.passwordEdits.size()!=1 || controls.plainEdits.size()!=1) return false;
+    const auto caption=upperFieldCaption(controls.plainEdits.front());
+    if (!caption || GetParent(controls.passwordEdits.front())!=GetParent(caption)) return false;
+    const auto sameForm=[caption](HWND button){return GetParent(button)==GetParent(caption);};
+    if (std::none_of(controls.signInButtons.begin(),controls.signInButtons.end(),sameForm)) return false;
+    auto label=buttonLabel(labelText(caption));
+    while (!label.empty() && (iswspace(label.back()) || label.back()==L':' || label.back()==L'：')) label.pop_back();
+    static const std::set<std::wstring> accounts{L"user",L"username",L"user name",L"account",L"account name",
+        L"email",L"email address",L"e-mail",L"e-mail address",L"账号",L"帐号",L"账户",L"用户名",L"邮箱",L"电子邮件"};
+    return accounts.count(label)!=0;
 }
 
 // Custom-drawn captions can be separate sibling windows. Never capture an edit control.
@@ -644,6 +700,8 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
     controls.login=loginLabel(title);
     EnumChildWindows(window,nativeControl,reinterpret_cast<LPARAM>(&controls));
     inspectAccessible(search.automation,window,controls);
+    controls.accountCaption=hasUpperAccountCaption(controls);
+    controls.account|=controls.accountCaption;
     wchar_t windowClass[64]{};
     GetClassNameW(window,windowClass,64);
     const bool runtimeDialog=controls.missingRuntime && !_wcsicmp(windowClass,L"#32770");
@@ -659,6 +717,7 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
     std::printf("{\"observation_window\":\"%p\",\"title\":",static_cast<void *>(window));
     jsonText(title);
     const auto style=GetWindowLongPtrW(window,GWL_STYLE);
+    if (controls.accountCaption) std::printf(",\"label_source\":\"upper_static_caption\"");
     if (compact) std::printf(",\"compact_render_verified\":true");
     const bool fixedDialog=!(style&WS_MAXIMIZEBOX) && !GetMenu(window) && rect.right-rect.left<=640 && rect.bottom-rect.top<=500;
     std::printf(",\"fixed_dialog\":%s",fixedDialog?"true":"false");
