@@ -33,7 +33,7 @@
   },
   "wizard": {
     "handling": "Identify the blocking page or required user input. Use supported interaction or handoff with the same acceptance target.",
-    "reasons": ["no_silent_arguments", "interactive_installer_window", "installer_user_input_required", "manual_input", "first_run_language", "first_run_review_required", "first_run_trial_notice", "introductory_window_only", "information_window_only"]
+    "reasons": ["no_silent_arguments", "interactive_installer_window", "installer_user_input_required", "manual_input", "first_run_vault_creation", "first_run_language", "first_run_review_required", "first_run_trial_notice", "introductory_window_only", "information_window_only"]
   },
   "license": {
     "handling": "Separate installer consent, a product activation request and verified expiry. Preserve consent scope and request real vendor credentials when required.",

@@ -122,6 +122,7 @@ QString blockingWindowReason(const QJsonObject &window,const QString &entry)
         R"(^(?:welcome|please wait while (?:the |this )?application opens[. …]*|disclaimer(?:\s+[-–—]\s+.*)?)$)",
         QRegularExpression::CaseInsensitiveOption);
     if (window["error"]==true || failure.match(caption).hasMatch()) return QStringLiteral("application_error_window");
+    if (window["vault_creation"]==true) return QStringLiteral("first_run_vault_creation");
     if (QStringList{"language","select language",QStringLiteral("选择语言")}.contains(caption.toCaseFolded()))
         return QStringLiteral("first_run_language");
     if (caption.endsWith(" - Free Trial",Qt::CaseInsensitive) && window["fixed_dialog"]!=false)
@@ -483,7 +484,13 @@ QString consoleProbeOutput(const QString &argument,const QByteArray &output)
     static const auto menuOptions=QRegularExpression(
         R"((?:^|\n)[ \t]*(?:\[\d{1,3}\]|\d{1,3}[.)])[ \t]+([^\r\n]{1,100}))");
     static const QRegularExpression prompt(R"((?:^|\n)[^\r\n]{0,100}>{1,2}[ \t]*(?:\r?\n|[A-Za-z\p{L}]|$))");
+    static const QRegularExpression bilingualHeading(QStringLiteral(
+        R"((?m)^[ \t]*[\p{L}\p{M}]{1,24}(?:[ \t]+[\p{L}\p{M}]{1,20}){0,2}[ \t]*/[ \t]*(?:usage|options)[ \t]*[:：][ \t]*$)"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression optionLine(R"((?m)^[ \t]+(?:[-\w.]+[ \t]+)?--[a-zA-Z][a-zA-Z0-9-]*(?:[ \t]|$))");
     const bool help=argument=="--help" || argument=="/?";
+    if (help && bilingualHeading.match(text).hasMatch() && optionLine.match(text).hasMatch())
+        return QStringLiteral("help");
     if (help && (usage.match(text).hasMatch()
             || (argument=="/?" && parameters.match(text).hasMatch() && windowsOption.match(text).hasMatch())))
         return QStringLiteral("help");
@@ -511,7 +518,7 @@ bool loginProof(const QJsonObject &proof)
 {
     const auto w=proof["window"].toObject();
     return proof["mode"]=="login" && w["editable"].toInt()>0 && w["error"]!=true && w["setup"]!=true
-        && w["blank"]!=true && (w["server"]==true || (w["account"]==true && w["password"]==true));
+        && w["blank"]!=true && w["vault_creation"]!=true && (w["server"]==true || (w["account"]==true && w["password"]==true));
 }
 
 // Only short label images next to non-password controls reach the local OCR process.
@@ -553,7 +560,7 @@ static QJsonObject readCaptionLabels(const QJsonArray &strips)
         for (auto line:QString::fromUtf8(result.output.left(2048)).split('\n')) {
             line=line.simplified().toLower();
             if (line.endsWith(':')) line.chop(1);
-            if (QStringList{"server","server address","ip address","host name","hostname"}.contains(line.trimmed()))
+            if (QStringList{"server","server address","ip address","host name","hostname","remote host","remote host address","manager ip"}.contains(line.trimmed()))
                 fields["server"]=true;
             if (QStringList{"user","user name","username","account","email","e-mail"}.contains(line.trimmed()))
                 fields["account"]=true;
@@ -673,6 +680,11 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
             const auto fields=readCaptionLabels(strips);
             for (auto it=fields.begin();it!=fields.end();++it) window[it.key()]=it.value();
             if (!fields.isEmpty()) window["label_source"]="adjacent_caption_ocr";
+        }
+        const auto endpointStrips=window.take("endpoint_caption_strips").toArray();
+        if (!endpointStrips.isEmpty() && readCaptionLabels(endpointStrips).value("server")==true) {
+            window["server"]=true;
+            window["label_source"]="painted_endpoint_caption_ocr";
         }
         windows.append(window);
     }

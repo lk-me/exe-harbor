@@ -19,6 +19,7 @@ LABELS = {
     "network_name_resolution": "安装时域名解析失败", "startup_download_dns_failed": "启动时域名解析失败",
     "container_dependency": "前缀依赖不足", "windows_developer_mode_required": "程序要求开发者模式",
     "login_controls_unverified": "未验证登录控件", "introductory_window_only": "只观察到欢迎、声明或等待页",
+    "first_run_vault_creation": "首次运行等待用户创建密码库",
     "product_activation_required": "产品注册或激活页", "manual_input": "向导等待输入",
     "application_license_expired": "许可证过期", "launch_error_log": "产品启动输出报错",
     "first_run_executable_required":"首次配置要求外部可执行文件", "managed_assembly_binding_failed": "CLR 程序集加载失败", "managed_pipe_enumeration_failed": "托管运行库枚举命名管道失败",

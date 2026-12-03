@@ -37,6 +37,10 @@ struct Controls {
     std::vector<HWND> signInButtons;
     std::vector<HWND> passwordEdits;
     bool accountCaption = false;
+    bool endpointCaption = false;
+    HWND createVault = nullptr;
+    HWND newPasswordEdit = nullptr;
+    HWND confirmPasswordEdit = nullptr;
     bool editorReady = false;
     HWND previousLabel = nullptr;
     unsigned edits = 0;
@@ -84,6 +88,20 @@ std::wstring labelText(HWND window)
 
 std::wstring buttonLabel(std::wstring label);
 
+std::wstring normalizedCaption(std::wstring text)
+{
+    auto label=buttonLabel(std::move(text));
+    while (!label.empty() && (std::iswspace(label.back()) || label.back()==L':' || label.back()==L'：')) label.pop_back();
+    return label;
+}
+
+bool leftAlignedCaption(HWND label,HWND edit)
+{
+    RECT l{},e{};
+    return label && GetWindowRect(label,&l) && GetWindowRect(edit,&e) && GetParent(label)==GetParent(edit)
+        && e.left>=l.right && e.left-l.right<=24 && std::abs((e.top+e.bottom)-(l.top+l.bottom))<=12;
+}
+
 BOOL CALLBACK nativeControl(HWND window, LPARAM argument)
 {
     auto &controls=*reinterpret_cast<Controls *>(argument);
@@ -96,6 +114,8 @@ BOOL CALLBACK nativeControl(HWND window, LPARAM argument)
     if (button && controls.signInButtons.size()<8
             && (caption==L"sign in" || caption==L"log in" || caption==L"login" || caption==L"登录" || caption==L"登陆"))
         controls.signInButtons.push_back(window);
+    if (button && (caption==L"create vault" || caption==L"criar cofre" || caption==L"创建密码库"))
+        controls.createVault=window;
     if (!IsWindowEnabled(window)) return TRUE;
     if (controls.settings && controls.requiredExecutable.empty() && !contains(name,{L"edit",L"textbox"})) {
         static const std::wregex required(LR"(^\s*([a-zA-Z0-9_.+-]{1,70}\.exe)\s+(?:location|path)\s*\(required\)\s*$)",std::regex_constants::icase);
@@ -133,6 +153,16 @@ BOOL CALLBACK nativeControl(HWND window, LPARAM argument)
             const auto label=controls.previousLabel && GetParent(controls.previousLabel)==GetParent(window)
                 ?labelText(controls.previousLabel):std::wstring{};
             field(controls,label,(style & ES_PASSWORD)!=0);
+            const auto normalized=normalizedCaption(label);
+            if (style&ES_PASSWORD) {
+                if (normalized==L"new password" || normalized==L"senha nova" || normalized==L"新密码")
+                    controls.newPasswordEdit=window;
+                if (normalized==L"confirm password" || normalized==L"confirme a senha" || normalized==L"确认密码")
+                    controls.confirmPasswordEdit=window;
+            } else if ((normalized==L"manager ip" || normalized==L"management server ip" || normalized==L"remote host")
+                       && leftAlignedCaption(controls.previousLabel,window)) {
+                controls.server=controls.endpointCaption=true;
+            }
             if (style&ES_PASSWORD) {
                 if (controls.passwordEdits.size()<8) controls.passwordEdits.push_back(window);
             } else if (controls.plainEdits.size()<8) controls.plainEdits.push_back(window);
@@ -214,14 +244,43 @@ HWND adjacentCaption(HWND edit)
     return nearest;
 }
 
-void printCaptionPixels(const Controls &controls)
+// Owner-drawn captions have no HWND of their own. Only sample exposed client
+// pixels beside an enabled non-password edit on a connection form.
+bool paintedCaptionRect(HWND edit,RECT &row)
 {
-    std::printf(",\"caption_strips\":[");
+    const HWND parent=GetParent(edit);
+    RECT r{},client{};
+    if (!parent || !GetClientRect(parent,&client) || !GetWindowRect(edit,&r)) return false;
+    MapWindowPoints(nullptr,parent,reinterpret_cast<POINT *>(&r),2);
+    row={std::max(0L,r.left-180),r.top,r.left-2,r.bottom};
+    if (row.right-row.left<32 || row.bottom-row.top<8 || row.bottom-row.top>30
+            || row.top<0 || row.bottom>client.bottom || row.right>client.right) return false;
+    RECT screen=row;
+    MapWindowPoints(parent,nullptr,reinterpret_cast<POINT *>(&screen),2);
+    unsigned scanned=0;
+    for (auto child=GetWindow(parent,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT)) {
+        if (++scanned>128) return false;
+        RECT other{},overlap{};
+        if (IsWindowVisible(child) && GetWindowRect(child,&other) && IntersectRect(&overlap,&screen,&other))
+            return false;
+    }
+    for (LONG x : {screen.left,screen.right-1})
+        for (LONG y : {screen.top,screen.bottom-1})
+            if (WindowFromPoint({x,y})!=parent) return false;
+    return true;
+}
+
+void printCaptionPixels(const Controls &controls,bool paintedEndpoint=false)
+{
+    std::printf(paintedEndpoint?",\"endpoint_caption_strips\":[":",\"caption_strips\":[");
     bool first=true;
     for (const auto edit : controls.plainEdits) {
-        const auto label=adjacentCaption(edit);
+        const auto label=paintedEndpoint?GetParent(edit):adjacentCaption(edit);
         RECT r{};
-        if (!label || !GetClientRect(label,&r) || r.right<8 || r.bottom<8 || r.right>180 || r.bottom>30) continue;
+        if (!label || (paintedEndpoint?!paintedCaptionRect(edit,r):!GetClientRect(label,&r))) continue;
+        const auto x=r.left,y=r.top;
+        OffsetRect(&r,-x,-y);
+        if (r.right<8 || r.bottom<8 || r.right>180 || r.bottom>30) continue;
         HDC dc=GetDC(label);
         if (!dc) continue;
         BITMAPINFO info{};
@@ -235,7 +294,7 @@ void printCaptionPixels(const Controls &controls)
         HBITMAP bitmap=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&data,nullptr,0);
         if (memory && bitmap) {
             const auto old=SelectObject(memory,bitmap);
-            if (BitBlt(memory,0,0,r.right,r.bottom,dc,0,0,SRCCOPY)) {
+            if (BitBlt(memory,0,0,r.right,r.bottom,dc,x,y,SRCCOPY)) {
                 GdiFlush();
                 std::printf("%s{\"w\":%ld,\"h\":%ld,\"gray\":\"",first?"":",",r.right,r.bottom);
                 static const char digits[]="0123456789abcdef";
@@ -717,7 +776,12 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
     std::printf("{\"observation_window\":\"%p\",\"title\":",static_cast<void *>(window));
     jsonText(title);
     const auto style=GetWindowLongPtrW(window,GWL_STYLE);
-    if (controls.accountCaption) std::printf(",\"label_source\":\"upper_static_caption\"");
+    if (controls.createVault && controls.newPasswordEdit && controls.confirmPasswordEdit
+            && GetParent(controls.newPasswordEdit)==GetParent(controls.createVault)
+            && GetParent(controls.confirmPasswordEdit)==GetParent(controls.createVault))
+        std::printf(",\"vault_creation\":true");
+    if (controls.endpointCaption) std::printf(",\"label_source\":\"adjacent_endpoint_caption\"");
+    else if (controls.accountCaption) std::printf(",\"label_source\":\"upper_static_caption\"");
     if (compact) std::printf(",\"compact_render_verified\":true");
     const bool fixedDialog=!(style&WS_MAXIMIZEBOX) && !GetMenu(window) && rect.right-rect.left<=640 && rect.bottom-rect.top<=500;
     std::printf(",\"fixed_dialog\":%s",fixedDialog?"true":"false");
@@ -730,6 +794,9 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
                 setup?"true":"false");
     if (controls.password && controls.edits>=2 && !controls.account && !controls.server && !setup && !error)
         printCaptionPixels(controls);
+    if (!setup && !error && !controls.server && controls.login && !controls.plainEdits.empty()
+            && contains(title,{L"new connection",L"connect to",L"连接到",L"新建连接"}))
+        printCaptionPixels(controls,true);
     std::putchar('}');
     return search.windows<8;
 }

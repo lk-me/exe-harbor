@@ -51,7 +51,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 37;
+constexpr int RulesVersion = 38;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -204,6 +204,7 @@ QString trialFailureMessage(const QString &reason)
         {"installer_host_application_required",QStringLiteral("安装器查询 Outlook 的安装路径与 MAPI 配置失败。请先核实宿主应用。")},
         {"installer_license_required",QStringLiteral("原 MSI 要求确认许可条款，请在交互安装向导中查看并决定。")},
         {"first_run_executable_required",QStringLiteral("首次配置窗口要求提供外部程序路径，请核对所需程序及文件来源。")},
+        {"first_run_vault_creation",QStringLiteral("首次运行需要用户创建本地密码库。请在产品界面设置凭据后重新验证。")},
         {"first_run_language",QStringLiteral("仅观察到首次语言选择，继续等待产品主窗口。")},
         {"installer_windows_version_rejected",QStringLiteral("安装器明确拒绝当前 Windows 版本，可在新的 Windows 10 前缀复验。")},
         {"installer_msi_windows_required",QStringLiteral("MSI 声明需要比 Windows 7 更新的系统版本，可在 Windows 10 前缀复验。")},
@@ -751,7 +752,8 @@ private:
                 actions.append("retry_cached_mono");
             const bool canSatisfyAssemblySupport=offlineMono && reason=="installer_msi_framework_required"
                 && (framework=="2.0" || framework=="4.0");
-            const auto owner=reason=="windows_developer_mode_required"?QStringLiteral("container_configuration"):
+            const auto owner=reason=="first_run_vault_creation"?QStringLiteral("user_configuration"):
+                reason=="windows_developer_mode_required"?QStringLiteral("container_configuration"):
                 reason=="installer_msi_summary_invalid"?QStringLiteral("vendor_package"):
                 (reason=="missing_runtime" || reason=="windows_java_runtime_missing" || reason=="missing_font_family" || reason=="installer_msi_framework_required"
                     || reason=="installer_msi_dependency_required" || reason=="local_packages_directory_missing"

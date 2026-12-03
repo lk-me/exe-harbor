@@ -1094,7 +1094,7 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
             readiness=inspectReadiness(entry,arch,env,&attemptedPages);
             observation.observe(readiness,wait.elapsed());
             observed=(title!=DetectLogin || readiness["mode"]=="login") && observation.stable(readiness,wait.elapsed());
-            if (readiness["reason"]=="application_error_window" || readiness["reason"]=="managed_entry_framework_required" || readiness["reason"]=="webview2_runtime_missing")
+            if (readiness["reason"]=="application_error_window" || readiness["reason"]=="managed_entry_framework_required" || readiness["reason"]=="webview2_runtime_missing" || readiness["reason"]=="first_run_vault_creation")
                 break;
         } else {
             observed=visibleApplicationWindow(entry,title,env,false,&titles);
@@ -1211,7 +1211,7 @@ QJsonObject observeConsole(const QString &entry,QProcessEnvironment env,
             if (!message.contains(executable.completeBaseName().toLower().toUtf8())) continue;
         }
         const auto type=consoleProbeOutput(arg,output);
-        if (result.exitCode==0 && !type.isEmpty() && !startupError(output))
+        if (!result.timedOut && result.exitCode==0 && !type.isEmpty() && !startupError(output))
             return {{"mode","console"},{"console_probe",QJsonObject{{"argument",arg},{"evidence",type},{"exit_code",0}}}};
         // Some publishers deliberately use a nonzero status for an exact version query.
         if (arg=="--version" && !result.timedOut && result.exitCode>0 && result.error.trimmed().isEmpty() && type=="version") {
@@ -1293,6 +1293,8 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
             }
             throw Error(message,1,failure);
         }
+        if (evidence["reason"]=="first_run_vault_creation")
+            throw Error(QStringLiteral("程序等待用户创建本地密码库，尚未到达登录或解锁界面。"),1,{{"reason",evidence["reason"]}});
         const auto observed=value(evidence,"mode");
         const bool titleMatches=expectedTitle.isEmpty() || evidence["window"].toObject()["title"]==expectedTitle;
         if (titleMatches && !observed.isEmpty() && (observed==mode || mode.isEmpty())
@@ -1323,7 +1325,7 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
     auto reason=value(evidence,"reason");
     if (reason.isEmpty())
         reason=mode=="login"?QStringLiteral("login_controls_unverified"):QStringLiteral("window_timeout");
-    throw Error(mode=="login"?QStringLiteral("正式启动未验证登录所需的输入控件。"):
+    throw Error((mode=="login" || reason=="login_controls_unverified")?QStringLiteral("正式启动未验证登录所需的输入控件。"):
                               QStringLiteral("正式启动未验证应用主窗口。"),1,{{"reason",reason},{"window_observations",observation.counts}});
 }
 

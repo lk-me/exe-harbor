@@ -183,7 +183,7 @@ def classify(result, stage, reason, detail):
             return cause
         if cause=="wine_unimplemented_api" and evidence.get("wine_missing_api"):
             return "wine_unimplemented_api"
-        if cause in ("local_packages_directory_missing","webview2_runtime_candidate","startup_access_violation","windows_developer_mode_required","introductory_window_only","product_activation_required"):
+        if cause in ("local_packages_directory_missing","webview2_runtime_candidate","startup_access_violation","windows_developer_mode_required","introductory_window_only","product_activation_required","first_run_vault_creation"):
             return cause
         if cause in ("webview2_runtime_missing","missing_runtime","dotnet_host_missing","missing_font_family","managed_entry_framework_required","installer_framework_missing",
                      "installer_msi_framework_required","installer_msi_dependency_required"):
@@ -240,6 +240,8 @@ def attribution(category):
         return "dependency"
     if category in ("network_name_resolution","startup_download_dns_failed"):
         return "network"
+    if category=="first_run_vault_creation":
+        return "user_configuration"
     if category=="manual_input":
         return "installer_input"
     return "verified" if category=="verified" else "undetermined"

@@ -171,6 +171,7 @@ private slots:
         }
         QCOMPARE(installationCase("startup_verification")["category"].toString(),QStringLiteral("startup"));
         QCOMPARE(installationCase("windows_java_runtime_missing")["category"].toString(),QStringLiteral("dependency"));
+        QCOMPARE(installationCase("first_run_vault_creation")["category"].toString(),QStringLiteral("wizard"));
         QCOMPARE(installationCase("blank_window")["category"].toString(),QStringLiteral("startup"));
         QCOMPARE(installationCase("wine_unimplemented_api")["category"].toString(),QStringLiteral("wine_implementation"));
         QCOMPARE(installationCase("new_vendor_error")["category"].toString(),QStringLiteral("unclassified"));
@@ -846,6 +847,10 @@ private slots:
         QVERIFY(loginProof(form));
         form["window"]=QJsonObject{{"editable",1},{"server",true}};
         QVERIFY(loginProof(form));
+        QVERIFY(!targetProof(DetectService,form));
+        form["window"]=QJsonObject{{"editable",4},{"password",true},{"account",true},{"vault_creation",true}};
+        QVERIFY(!loginProof(form));
+        QCOMPARE(blockingWindowReason(form["window"].toObject()),QStringLiteral("first_run_vault_creation"));
         QJsonObject vendor{{"argument","--version"},{"evidence","publisher_version"},{"output","quicreach 1.3.0.0"},
             {"entry_sha256","df18a737009bb417a9efae26d057c9a3eb1eb82f51b41d09a976bf05dde95880"},{"exit_code",1}};
         QVERIFY(consoleProof({{"mode","console"},{"console_probe",vendor}}));
@@ -1010,6 +1015,9 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         writeFile(temp.filePath("gui.exe"),minimalPe(42));
         QVERIFY(!isConsoleExecutable(temp.filePath("gui.exe")));
         QCOMPARE(consoleProbeOutput("--help","Usage: sample <file>\n"),QStringLiteral("help"));
+        QCOMPARE(consoleProbeOutput("--help",QStringLiteral("사용법 / Usage:\r\n  tool --search query\r\n").toUtf8()),QStringLiteral("help"));
+        QVERIFY(consoleProbeOutput("--help","Guide / Options:\nSee the documentation for --search\n").isEmpty());
+        QVERIFY(consoleProbeOutput("--version","Guide / Options:\n  tool --search text\n").isEmpty());
         QCOMPARE(consoleProbeOutput("/?","Tool help\r\nREQUIRED PARAMETERS:\r\n    /List /ListOption:Installed\r\n"),
                  QStringLiteral("help"));
         QVERIFY(consoleProbeOutput("/?","REQUIRED PARAMETERS:\nSee documentation.\n").isEmpty());
