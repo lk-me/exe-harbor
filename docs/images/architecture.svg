@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="300" viewBox="0 0 800 300" role="img" aria-labelledby="title description">
+  <title id="title">ExeHarbor architecture</title>
+  <desc id="description">The Qt desktop, command line and optional HTTP interface share the C++ backend. The backend integrates binary analysis tools, model providers, Wine and SQLite.</desc>
+  <style>
+    text { font-family: "DejaVu Sans", Arial, sans-serif; fill: #172d42; text-anchor: middle; }
+    .name { font-size: 16px; font-weight: 600; }
+    .detail { font-size: 13px; fill: #384e60; }
+    .line { fill: none; stroke: #708599; stroke-width: 1.6; }
+    .port { fill: #f5f8fa; stroke: #aabac6; }
+    .adapter { fill: #ffffff; stroke: #aabac6; }
+  </style>
+  <rect width="800" height="300" rx="10" fill="#ffffff"/>
+  <g class="line">
+    <path d="M140 62v28 M400 62v28 M660 62v28"/>
+    <path d="M400 182v24 M110 223v-17h580v17 M303 206v17 M497 206v17"/>
+  </g>
+  <g class="port">
+    <rect x="20" y="10" width="240" height="52" rx="6"/>
+    <rect x="280" y="10" width="240" height="52" rx="6"/>
+    <rect x="540" y="10" width="240" height="52" rx="6"/>
+  </g>
+  <g class="name">
+    <text x="140" y="32">Qt Widgets</text>
+    <text x="400" y="32">CLI</text>
+    <text x="660" y="32">HTTP API</text>
+  </g>
+  <g class="detail">
+    <text x="140" y="52">exeharbor</text>
+    <text x="400" y="52">exe-manager</text>
+    <text x="660" y="52">/v1 · optional</text>
+  </g>
+  <rect x="20" y="90" width="760" height="92" rx="7" fill="#e7f3f2" stroke="#538982" stroke-width="1.6"/>
+  <text x="400" y="118" class="name">ExeHarbor backend · C++ / Qt</text>
+  <g fill="#f7fcfb" stroke="#a0c1bd">
+    <rect x="38" y="133" width="230" height="34" rx="4"/>
+    <rect x="285" y="133" width="230" height="34" rx="4"/>
+    <rect x="532" y="133" width="230" height="34" rx="4"/>
+  </g>
+  <g class="detail">
+    <text x="153" y="155">Fingerprints &amp; dependencies</text>
+    <text x="400" y="155">AI task orchestration</text>
+    <text x="647" y="155">Installation &amp; verification</text>
+  </g>
+  <g class="adapter">
+    <rect x="20" y="223" width="180" height="62" rx="6"/>
+    <rect x="213" y="223" width="180" height="62" rx="6"/>
+    <rect x="407" y="223" width="180" height="62" rx="6"/>
+    <rect x="600" y="223" width="180" height="62" rx="6"/>
+  </g>
+  <g class="name">
+    <text x="110" y="249">REA / Ghidra</text>
+    <text x="303" y="249">Ollama / DeepSeek</text>
+    <text x="497" y="249">Wine</text>
+    <text x="690" y="249">SQLite</text>
+  </g>
+  <g class="detail">
+    <text x="110" y="270">Binary analysis</text>
+    <text x="303" y="270">Model providers</text>
+    <text x="497" y="270">Prefixes &amp; processes</text>
+    <text x="690" y="270">Local records &amp; AppDB</text>
+  </g>
+</svg>
