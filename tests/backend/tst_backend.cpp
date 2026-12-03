@@ -156,7 +156,7 @@ private slots:
         QCOMPARE(importAppDb(paths,file)["total"].toInt(),1);
         Database db(paths.database(),":/exeharbor/manager.sql");
         const QJsonObject plan{{"sha256",hash},{"arch","x86"},{"win_version","win7"},{"dependencies",QJsonArray{}}};
-        const auto repair=appDbRepair(db,plan,"wine-11.16","installer_failed");
+        const auto repair=appDbTrialOption(db,plan,"wine-11.16");
         QCOMPARE(repair["win_version"],QJsonValue("win10"));
         const auto codes=repair["reported_codes"].toObject();
         QCOMPARE(codes["install_code"],QJsonValue("appdb_install_workaround"));
@@ -166,11 +166,12 @@ private slots:
         exportAppDb(paths,snapshot,false);
         Database publicDb(snapshot,{},true);
         QCOMPARE(publicDb.one("SELECT install_code,run_code,workaround_code FROM appdb_report_codes"),codes);
-        QVERIFY(appDbRepair(db,plan,"wine-11.15","installer_failed").isEmpty());
-        QVERIFY(appDbRepair(db,plan,"wine-11.16","login_controls_unverified").isEmpty());
+        QVERIFY(appDbTrialOption(db,plan,"wine-11.15").isEmpty());
+        QCOMPARE(repair["wine_version"],QJsonValue("wine-11.16"));
+        QCOMPARE(repair["product"],QJsonValue("Test application"));
         auto different=plan;
         different["sha256"]=QString(64,'b');
-        QVERIFY(appDbRepair(db,different,"wine-11.16","installer_failed").isEmpty());
+        QVERIFY(appDbTrialOption(db,different,"wine-11.16").isEmpty());
         QCOMPARE(db.one("SELECT count(*) AS total FROM verified_installations")["total"].toInt(),0);
         garbage["source_url"]=url;
         writeReports({garbage});

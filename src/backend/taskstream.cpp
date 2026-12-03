@@ -51,7 +51,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 24;
+constexpr int RulesVersion = 25;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -598,8 +598,6 @@ private:
             if (!decision)
                 throw Cancelled{};
         }
-        failureSha=sha;
-        failureEnvironment=requested;
         const auto reuse = [&](const QJsonObject &evidence,int attempt) {
             publish("tool","reuse_trial",{{"architecture",plan["arch"]},{"attempt",attempt}});
             publish("evidence","trial",{{"reused",true},{"attempt",attempt},{"arch",plan["arch"]},{"report",evidence}});
@@ -612,13 +610,35 @@ private:
         auto extension=TrialExtension::None;
         QStringList appliedRepairs;
         QJsonObject appliedAppDb;
+        const auto option=appDbTrialOption(*audit,plan,wine);
+        if (!option.isEmpty()) {
+            const QJsonObject builtin{{"wine_version",wine},{"win_version",plan["win_version"]},
+                                      {"runtime_verbs",jsonArray(runtimeVerbs(plan))}};
+            publish("input_required","trial_source",{{"field","plan_source"},{"builtin",builtin},{"appdb",option}});
+            const auto source=value(receive("input")["payload"].toObject(),"plan_source");
+            if (source!="builtin" && source!="appdb")
+                throw Error(QStringLiteral("请选择当前任务提供的试装方案。"),1,{{"reason","task_reply_mismatch"}});
+            publish("input_received","trial_source",{{"plan_source",source},{"source_url",option["source_url"]}});
+            if (source=="appdb") {
+                appliedAppDb=option;
+                appliedRepairs=strings(option["runtime_verbs"].toArray());
+                addRuntimeRepairs(plan,appliedRepairs);
+                plan["win_version"]=option["win_version"];
+                publish("evidence","appdb_repair",option);
+            }
+        }
+        failureSha=sha;
+        failureEnvironment=requested;
         for (int attempt=1;attempt<=MaxAttempts;++attempt) {
             const auto signature=signatureFor(plan);
-            auto evidence=retryTrial?QJsonObject{}:findProof(signature);
+            auto evidence=retryTrial || !appliedAppDb.isEmpty()?QJsonObject{}:findProof(signature);
             if (!evidence.isEmpty())
                 return reuse(evidence,attempt);
-            const QJsonObject attemptContext{{"architecture",plan["arch"]},{"installer",plan["installer"]},
-                {"windows_target",plan["win_version"]},{"attempt",attempt}};
+            QJsonObject attemptContext{{"architecture",plan["arch"]},{"installer",plan["installer"]},
+                {"windows_target",plan["win_version"]},{"attempt",attempt},{"wine_version",wine},
+                {"plan_source",appliedAppDb.isEmpty()?"builtin":"appdb"},{"runtime_verbs",jsonArray(runtimeVerbs(plan))}};
+            if (!appliedAppDb.isEmpty())
+                attemptContext["reported_codes"]=appliedAppDb["reported_codes"];
             if (attempt==1)
                 choose("trial",attemptContext);
             else
@@ -711,9 +731,6 @@ private:
                     || reason=="installer_msi_dependency_required" || reason=="local_packages_directory_missing"
                     || reason=="first_run_executable_required" || reason=="webview2_runtime_candidate" || reason=="webview2_runtime_missing" || reason=="installer_framework_missing" || reason=="dotnet_host_missing")
                     ?QStringLiteral("container_dependency"):QStringLiteral("unknown");
-            const auto appDb=attempt<MaxAttempts && appliedAppDb.isEmpty()?appDbRepair(*audit,plan,wine,reason):QJsonObject{};
-            if (!appDb.isEmpty())
-                actions.append("retry_appdb");
             const bool timedOut=reason=="window_timeout" || reason=="installer_timeout";
             const bool canExtend=timedOut && extension==TrialExtension::None && attempt<MaxAttempts;
             if (canExtend)
@@ -770,9 +787,6 @@ private:
                 facts["verification_target"]=window==DetectLogin?"login":"main_or_login";
                 facts["verification"]=verificationFacts(evidence);
             }
-            if (!appDb.isEmpty())
-                facts["appdb"]=QJsonObject{{"rating",appDb["rating"]},{"win_version",appDb["win_version"]},
-                                            {"runtime_verbs",appDb["runtime_verbs"]},{"reported_codes",appDb["reported_codes"]}};
             QString action;
             QString decisionSource="model";
             try {
@@ -803,13 +817,6 @@ private:
                 plan["arch"]="x64";
             } else if (action=="retry_win10") {
                 plan["win_version"]="win10";
-            } else if (action=="retry_appdb") {
-                appliedAppDb=appDb;
-                const auto verbs=strings(appDb["runtime_verbs"].toArray());
-                addRuntimeRepairs(plan,verbs);
-                appliedRepairs.append(verbs);
-                plan["win_version"]=appDb["win_version"];
-                publish("evidence","appdb_repair",appDb);
             } else if (action=="retry_cached_runtime") {
                 addRuntimeRepairs(plan,offlineRepairs);
                 appliedRepairs.append(offlineRepairs);

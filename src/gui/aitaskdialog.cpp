@@ -298,6 +298,39 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
         else
             conversation->appendPlainText(report["window_observed"]==true
                 ? tr("试装已验证应用窗口。") : tr("试装未通过窗口验证。"));
+    } else if (type=="input_required" && payload["field"]=="plan_source") {
+        const auto builtin=payload["builtin"].toObject();
+        const auto report=payload["appdb"].toObject();
+        const auto runtimes=[this](const QJsonValue &items) {
+            QStringList names;
+            for (const auto &item : items.toArray())
+                names.append(item.toString());
+            return names.isEmpty()?tr("无"):names.join(tr("、"));
+        };
+        QMessageBox choice(QMessageBox::Question,tr("选择试装方案"),
+            tr("ExeHarbor 推荐方案\nWine：%1 · Windows 配置：%2\n运行库：%3")
+                .arg(builtin["wine_version"].toString(),builtin["win_version"].toString(),runtimes(builtin["runtime_verbs"]))
+            +tr("\n\nWineHQ AppDB 方案 · %1 %2（%3）\n报告使用的 Wine：%4 · Windows 配置：%5\n"
+                "在原有依赖上增加：%6\n报告来源：%7")
+                .arg(report["product"].toString(),report["product_version"].toString(),report["rating"].toString(),
+                     report["wine_version"].toString(),report["win_version"].toString(),runtimes(report["runtime_verbs"]),
+                     report["source_url"].toString()),QMessageBox::NoButton,this);
+        choice.setTextFormat(Qt::PlainText);
+        choice.setTextInteractionFlags(Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard);
+        auto *local=choice.addButton(tr("使用 ExeHarbor 方案"),QMessageBox::AcceptRole);
+        auto *external=choice.addButton(tr("使用 AppDB 方案"),QMessageBox::ActionRole);
+        auto *stop=choice.addButton(QMessageBox::Cancel);
+        choice.setDefaultButton(local);
+        choice.setEscapeButton(stop);
+        choice.exec();
+        if (choice.clickedButton()==local || choice.clickedButton()==external)
+            writeFrame("input",{{"plan_source",choice.clickedButton()==external?"appdb":"builtin"}});
+        else
+            writeFrame("cancel");
+    } else if (type=="input_received" && stage=="trial_source") {
+        conversation->appendPlainText(payload["plan_source"]=="appdb"
+            ?tr("已选择 WineHQ AppDB 方案。报告来源：%1").arg(payload["source_url"].toString())
+            :tr("已选择 ExeHarbor 推荐方案。"));
     } else if (type=="input_required" && payload["field"]=="retry") {
         const auto previous=payload["previous"].toObject();
         QMessageBox retry(QMessageBox::Question,tr("是否重试安装"),
@@ -317,8 +350,6 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
             conversation->appendPlainText(tr("AI 选择使用 64 位 Wine 前缀重新试装。"));
         else if (action=="retry_win10")
             conversation->appendPlainText(tr("AI 选择改用 Windows 10 兼容配置进行隔离复验。"));
-        else if (action=="retry_appdb")
-            conversation->appendPlainText(tr("AI 选择用匹配的 WineHQ AppDB 建议进行隔离复验。"));
         else if (action=="retry_cached_runtime")
             conversation->appendPlainText(tr("AI 选择使用已缓存的运行库重新试装。"));
         else if (action=="retry_cached_mono")

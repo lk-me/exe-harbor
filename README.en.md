@@ -15,7 +15,7 @@ ExeHarbor helps you install and manage Windows programs on Debian. It analyzes `
 - Installs and launches programs, opens application directories, and removes installed programs from the GUI or CLI. It creates desktop entries when it locates the installed executable.
 - Enables trial installation by default in the GUI for installers with known silent arguments. It records file changes, changed registry files, and DLLs loaded during the trial.
 - Guides recognized installer steps and asks the user to confirm licenses and installation options. The interactive wizard preserves any login-field requirement from the AI task.
-- Synchronizes WineHQ AppDB reports rated Bronze or higher into a separate SQLite table and resumes from saved progress. Exact matches can inform trials. Reuse requires verified startup after final installation.
+- Synchronizes WineHQ AppDB reports rated Bronze or higher into a separate SQLite table and resumes from saved progress. When a verified report matches the package and Wine runtime, the AI wizard shows the report URL, Wine version, Windows target and dependencies. The user chooses the ExeHarbor or AppDB trial plan. Built-in plans proceed directly when no eligible report is available. Reuse requires verified startup after final installation.
 
 Extract archives before opening the enclosed installer. The deployment script can set up REA and Ghidra, and a local Ollama instance can provide model suggestions. Single-tenant analysis and controlled trials can be self-hosted. deb packaging remains on the roadmap.
 

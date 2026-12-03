@@ -34,6 +34,8 @@ class Model(BaseHTTPRequestHandler):
             and message["evidence"]["installer_exit_code"] == 2
         )
         choice = "run_command" if invalid else message["allowed_actions"][0]
+        if request["model"] == "inspect-trial-plan" and message["stage"] == "trial":
+            choice = "cancel"
         response = json.dumps({"message": {"content": json.dumps({"action": choice})}}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -90,6 +92,60 @@ def task(cli, source, home, model="task-model", title="", env=None, require_logi
             if process.poll() is None:
                 process.terminate()
                 process.wait(timeout=5)
+
+
+def verify_trial_source(work, cli, sample):
+    home = work / "trial-source"
+    cache = work / "source-choice-cache"
+    (cache / "tahoma").mkdir(parents=True)
+    (cache / "tahoma" / "fixture").write_bytes(b"plan-selection-only")
+    env = dict(os.environ, EXEHARBOR_RUNTIME_CACHE=str(cache))
+
+    def cli_json(*args):
+        return json.loads(subprocess.check_output([cli, "--home", home, *args], timeout=20))
+
+    plan = cli_json("--json", "prepare", "--", sample)["plan"]
+    wine = cli_json("wine-runtime", "status")["version"]
+    assert plan["win_version"] == "win7" and wine
+    url = "https://appdb.winehq.org/objectManager.php?sClass=version&iId=11&iTestingId=12"
+    report = dict(source_url=url, product="Source choice fixture", rating="silver",
+                  artifact_url="https://example.org/installer.exe", sha256=plan["sha256"],
+                  arch=plan["arch"], wine_version=wine, win_version="win10", runtime_verbs=["tahoma"])
+    bundle = work / "fixture-report.json"
+    for selection in (None, "cancel", "builtin", "appdb", "invalid"):
+        if selection == "cancel":
+            bundle.write_text(json.dumps(dict(format="exeharbor-winehq-appdb", schema_version=1, reports=[report])))
+            assert cli_json("import-appdb", bundle)["total"] == 1
+        with task(cli, sample, home, model="inspect-trial-plan", env=env) as (send, until, events, process):
+            if selection:
+                offer = until("input_required")
+                assert offer["field"] == "plan_source" and offer["appdb"]["source_url"] == url
+                assert offer["builtin"]["wine_version"] == offer["appdb"]["wine_version"] == wine
+                assert offer["appdb"]["runtime_verbs"] == ["tahoma"]
+                assert not any(e["stage"] == "trial" for e in events)
+                if selection == "cancel":
+                    send("cancel")
+                else:
+                    send("input", plan_source=selection, win_version="forged")
+            if selection == "invalid":
+                assert until("error")["reason"] == "task_reply_mismatch"
+                assert process.wait(timeout=5) == 1
+                continue
+            assert until("result")["status"] == "cancelled" and process.wait(timeout=5) == 0
+            trials = [json.loads(e["payload"]["content"])["evidence"] for e in events
+                      if e["stage"] == "trial" and e["type"] == "dialogue" and e["payload"]["role"] == "user"]
+            if selection == "cancel":
+                assert not trials
+            else:
+                assert len(trials) == 1
+                assert trials[0]["plan_source"] == (selection or "builtin")
+                assert ("tahoma" in trials[0]["runtime_verbs"]) == (selection == "appdb")
+                assert trials[0]["windows_target"] == ("win10" if selection == "appdb" else "win7")
+            if selection is None:
+                assert not any(e["type"] == "input_required" for e in events)
+    with sqlite3.connect(home / "manager.db") as db:
+        assert db.execute("SELECT count(*) FROM verified_installations").fetchone()[0] == 0
+        assert db.execute("SELECT count(*) FROM installation_failures").fetchone()[0] == 0
 
 
 def verify_cached_results(work, cli, app, sample):
@@ -256,6 +312,7 @@ esac
     os.environ["EXEHARBOR_OLLAMA_PORT"] = str(server.server_port)
     home = work / "task-profile"
     try:
+        verify_trial_source(work, cli, sample)
         no_rea = dict(os.environ, EXE_MANAGER_REA=str(work / "absent"))
         with task(cli, sample, work / "missing-rea", "missing-rea", title, no_rea) as (_, until, events, process):
             error = until("error")
@@ -334,7 +391,7 @@ esac
         cancelled_export = work / "cancelled AI task.json"
         subprocess.run([cli, "--home", home, "export-task", first_id, cancelled_export], check=True, timeout=10)
         transcript = json.loads(cancelled_export.read_text())
-        assert transcript["rules_version"] == 24 and transcript["task_id"] == first_id
+        assert transcript["rules_version"] == 25 and transcript["task_id"] == first_id
         assert transcript["messages"][0]["role"] == "system"
         assert transcript["events"][-1]["payload"]["status"] == "cancelled"
         assert approval["plan_token"] not in cancelled_export.read_text()
@@ -391,7 +448,7 @@ esac
             subprocess.run(["xdotool", "key", "Return"], check=True)
             wait_window("^AI 对话已导出$", process)
             exported = json.loads(destination.read_text())
-            assert exported["task_id"] != first_id and exported["rules_version"] == 24
+            assert exported["task_id"] != first_id and exported["rules_version"] == 25
             assert exported["messages"][0]["content"] == transcript["messages"][0]["content"]
             assert exported["events"][-1]["payload"]["window_verified"] is True
 

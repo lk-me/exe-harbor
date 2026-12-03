@@ -370,12 +370,8 @@ QJsonObject storeAppDbReports(Database &db,const QJsonArray &reports,AppDbReport
         {"total",db.one("SELECT count(*) AS total FROM compatibility_hints")["total"]}};
 }
 
-QJsonObject appDbRepair(Database &db,const QJsonObject &plan,const QString &wine,const QString &reason)
+QJsonObject appDbTrialOption(Database &db,const QJsonObject &plan,const QString &wine)
 {
-    if (!QStringList{"installer_failed","missing_runtime","missing_font_family","installer_framework_missing",
-                    "installer_msi_framework_required","installer_msi_windows_required","no_program_entry","window_timeout","application_exited",
-                    "application_error_window","launch_error_log","blank_window"}.contains(reason))
-        return {};
     const auto current=value(plan,"win_version");
     const auto installed=runtimeVerbs(plan);
     const auto cache=winetricksCache();
@@ -384,7 +380,7 @@ QJsonObject appDbRepair(Database &db,const QJsonObject &plan,const QString &wine
     if (!isSha(value(plan,"sha256")) || wine.trimmed().isEmpty()
             || !QStringList{"x86","x64","arm","arm64","armv7"}.contains(arch))
         return {};
-    auto reports=db.query("SELECT source_url,rating,win_version,runtime_verbs FROM compatibility_hints "
+    auto reports=db.query("SELECT source_url,rating,win_version,runtime_verbs,product,product_version FROM compatibility_hints "
                           "WHERE sha256=? AND arch=? AND wine_version=? AND "
                           "coalesce(json_extract(metadata_json,'$.reported_wine_version'),wine_version)=wine_version "
                           "AND instr(source_url,'&iTestingId=')>0 AND json_type(metadata_json,'$.artifact_url')='text' "
@@ -393,7 +389,7 @@ QJsonObject appDbRepair(Database &db,const QJsonObject &plan,const QString &wine
     QJsonObject repair;
     while (reports.next()) {
         const auto windows=reports.value(2).toString();
-        if (windows!=current && !(current=="win7" && windows=="win10"))
+        if ((windows!="win7" && windows!="win10") || (windows!=current && !(current=="win7" && windows=="win10")))
             continue;
         const auto verbs=strings(parseJson(reports.value(3).toByteArray()).toObject()["verbs"].toArray());
         QStringList missing;
@@ -411,7 +407,7 @@ QJsonObject appDbRepair(Database &db,const QJsonObject &plan,const QString &wine
             }
             missing.append(verb);
         }
-        if (!available || (missing.isEmpty() && windows==current))
+        if (!available)
             continue;
         const auto runtimes=jsonArray(missing);
         if (!repair.isEmpty()) {
@@ -420,7 +416,8 @@ QJsonObject appDbRepair(Database &db,const QJsonObject &plan,const QString &wine
             continue;
         }
         repair={{"source_url",reports.value(0).toString()},{"rating",reports.value(1).toString()},
-                {"win_version",windows},{"runtime_verbs",runtimes},
+                {"product",reports.value(4).toString()},{"product_version",reports.value(5).toString()},
+                {"wine_version",wine},{"win_version",windows},{"runtime_verbs",runtimes},
                 {"reported_codes",reportedCodes(db,reports.value(0).toString())}};
     }
     return repair;
