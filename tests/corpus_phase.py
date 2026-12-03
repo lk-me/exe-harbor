@@ -87,7 +87,9 @@ def phase(source, expected_hash, login, repair):
                 or not evidence.get("product_code") or not evidence.get("installed_files")):
             raise ValueError("component evidence does not satisfy this acceptance target")
         return dict(mode="component_registry",product_code=evidence["product_code"],product_name=evidence["product_name"],
-                    installed_files=evidence["installed_files"],installer_exit=evidence.get("installer_native_exit_code"),
+                    installed_files=evidence["installed_files"],
+                    verified_key_files=evidence.get("verified_key_files"),verified_registry_files=evidence.get("verified_registry_files"),
+                    verified_payload_files=evidence.get("verified_payload_files"),installer_exit=evidence.get("installer_native_exit_code"),
                     restart_completed=evidence.get("installer_execution")=="restart_completed",
                     installer_path="exeharbor",win_version=result["plan"]["win_version"])
     if result.get("status") != "installed":

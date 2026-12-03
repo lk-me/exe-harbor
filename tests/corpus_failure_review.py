@@ -58,7 +58,7 @@ def public_detail(detail):
         if attempt.get("ok"):
             receipt = attempt["evidence"]
             fields = ("mode entry entry_sha256 installer installer_exit win_version product_code product_name "
-                      "installed_files registry_view restart_completed registered_process registration service registrations")
+                      "installed_files verified_key_files verified_registry_files verified_payload_files registry_view restart_completed registered_process registration service registrations")
             phase["evidence"] = public = select(receipt, fields)
             if receipt.get("window"):
                 public["controls"] = select(receipt["window"], "account password server editable blank compact_render_verified stable_samples stable_ms label_source")

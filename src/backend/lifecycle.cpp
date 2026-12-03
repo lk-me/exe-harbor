@@ -2358,6 +2358,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                     throw Error(QStringLiteral("未核实原包的 MSI 产品登记及已安装组件的关键文件。"),1,{{"reason","component_evidence_missing"}});
                 if (readinessMode=="component_registry" && (!componentProof(component)
                         || (componentOnly && (component["verified_key_files"]!=options.verifiedWindow["verified_key_files"]
+                            || component["verified_registry_files"]!=options.verifiedWindow["verified_registry_files"]
                             || component["verified_payload_files"]!=options.verifiedWindow["verified_payload_files"]))
                         || component["product_code"]!=options.verifiedWindow["product_code"]
                         || component["installed_files"]!=options.verifiedWindow["installed_files"]))

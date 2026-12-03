@@ -583,6 +583,12 @@ private slots:
         component["verified_payload_files"]=2;
         QVERIFY(targetProof(DetectComponent,component));
         QVERIFY(!targetProof(DetectService,component));
+        component["verified_key_files"]=0;
+        component["verified_registry_files"]=1;
+        QVERIFY(!targetProof(DetectComponent,component));
+        component["verified_registry_files"]=2;
+        QVERIFY(targetProof(DetectComponent,component));
+        QVERIFY(!targetProof(DetectLogin,component));
         component.remove("installed_files");
         QVERIFY(!targetProof(DetectComponent,component));
     }

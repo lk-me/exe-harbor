@@ -8,6 +8,8 @@
 #include <oleauto.h>
 
 #include <algorithm>
+#include <array>
+#include <msidefs.h>
 #include <cstdio>
 #include <cwchar>
 #include <cwctype>
@@ -1331,6 +1333,112 @@ std::wstring recordText(MSIHANDLE record,unsigned field)
     return std::wstring(buffer,size);
 }
 
+std::wstring msiPayloadDirectory(MSIHANDLE installed,const std::wstring &id)
+{
+    wchar_t path[4096]{};
+    DWORD length=std::size(path);
+    if (id.empty() || MsiGetTargetPathW(installed,id.c_str(),path,&length)!=ERROR_SUCCESS
+            || length<=3 || _wcsnicmp(path,L"C:\\",3)!=0)
+        return {};
+    std::wstring directory(path,length);
+    if (directory.back()==L'\\') directory.pop_back();
+    for (size_t pos=3; pos<directory.size();) {
+        const auto end=directory.find(L'\\',pos);
+        const auto part=directory.substr(pos,end==directory.npos?end:end-pos);
+        if (part.empty() || part.back()==L'.' || part.back()==L' ' || part.find_first_of(L":/*?\"<>|")!=part.npos)
+            return {};
+        const auto attributes=GetFileAttributesW(directory.substr(0,end).c_str());
+        if (attributes==INVALID_FILE_ATTRIBUTES || !(attributes&FILE_ATTRIBUTE_DIRECTORY)
+                || (attributes&FILE_ATTRIBUTE_REPARSE_POINT))
+            return {};
+        if (end==directory.npos) break;
+        pos=end+1;
+    }
+    return directory+L"\\";
+}
+
+// Per-user add-ins can register every component by registry key, with no file key path.
+template <typename Query>
+bool registryKeyedPayload(MSIHANDLE database,const std::wstring &product,const Query &rows,std::set<std::wstring> &files)
+{
+    PMSIHANDLE installed;
+    if (MsiOpenProductW(product.c_str(),&installed)!=ERROR_SUCCESS
+            || MsiDoActionW(installed,L"CostInitialize")!=ERROR_SUCCESS)
+        return false;
+    std::map<std::wstring,std::wstring> directories;
+    std::map<std::wstring,std::array<DWORD,4>> hashes;
+    if (MsiDatabaseIsTablePersistentW(database,L"MsiFileHash")==MSICONDITION_TRUE
+            && !rows(L"SELECT `File_`,`HashPart1`,`HashPart2`,`HashPart3`,`HashPart4` FROM `MsiFileHash`",[&](MSIHANDLE row) {
+        auto &hash=hashes[recordText(row,1)];
+        for (unsigned i=0;i<hash.size();++i) hash[i]=static_cast<DWORD>(MsiRecordGetInteger(row,i+2));
+        return true;
+    })) return false;
+    for (const auto *table : {L"Shortcut",L"ServiceInstall"}) {
+        if (MsiDatabaseIsTablePersistentW(database,table)!=MSICONDITION_TRUE) continue;
+        const auto query=std::wstring(L"SELECT * FROM `")+table+L"`";
+        if (!rows(query.c_str(),[](MSIHANDLE) { return false; })) return false;
+    }
+    struct LiteralRegistration { HKEY root; std::wstring component,key,name,value; };
+    std::map<std::wstring,LiteralRegistration> registrations;
+    if (!rows(L"SELECT `Registry`,`Component_`,`Root`,`Key`,`Name`,`Value` FROM `Registry`",[&](MSIHANDLE row) {
+        const int root=MsiRecordGetInteger(row,3);
+        if (root!=1 && root!=2) return true;
+        LiteralRegistration reg{root==1?HKEY_CURRENT_USER:HKEY_LOCAL_MACHINE,recordText(row,2),
+                                recordText(row,4),recordText(row,5),recordText(row,6)};
+        if (reg.key.empty() || reg.value.empty() || reg.value.front()==L'#' || reg.name==L"*"
+                || reg.name==L"+" || reg.name==L"-" || (reg.key+reg.name+reg.value).find_first_of(L"[]")!=reg.key.npos)
+            return true;
+        registrations.emplace(recordText(row,1),reg);
+        return true;
+    })) return false;
+    bool nonempty=false;
+    const auto sql=L"SELECT `File`.`File`,`File`.`FileName`,`File`.`FileSize`,`Component`.`ComponentId`,"
+                   L"`Component`.`Attributes`,`Component`.`Directory_`,`Component`.`KeyPath`,`Component`.`Component` FROM `File`,`Component` WHERE `File`.`Component_`=`Component`.`Component`";
+    return rows(sql,[&](MSIHANDLE row) {
+        const int attributes=MsiRecordGetInteger(row,5);
+        if (attributes<0 || !(attributes&msidbComponentAttributesRegistryKeyPath) || recordText(row,7).empty())
+            return false;
+        const auto registration=registrations.find(recordText(row,7));
+        if (recordText(row,4).empty() || registration==registrations.end()
+                || registration->second.component!=recordText(row,8)) return false;
+        const auto &reg=registration->second;
+        const DWORD view=(attributes&msidbComponentAttributes64bit)?RRF_SUBKEY_WOW6464KEY:RRF_SUBKEY_WOW6432KEY;
+        wchar_t value[4096]{};
+        DWORD size=sizeof(value);
+        if (RegGetValueW(reg.root,reg.key.c_str(),reg.name.c_str(),RRF_RT_REG_SZ|view,nullptr,value,&size)!=ERROR_SUCCESS
+                || size!=(reg.value.size()+1)*sizeof(wchar_t) || reg.value!=value) return false;
+        auto filename=recordText(row,2);
+        const auto bar=filename.find(L'|');
+        if (bar!=filename.npos) filename.erase(0,bar+1);
+        if (filename.empty() || filename.back()==L'.' || filename.back()==L' ' || filename.find_first_of(L"\\/:*?\"<>|")!=filename.npos)
+            return false;
+        const auto dot=filename.rfind(L'.');
+        for (const auto *ext : {L".exe",L".com",L".bat",L".cmd",L".lnk"})
+            if (dot!=filename.npos && !_wcsicmp(filename.c_str()+dot,ext)) return false;
+        const auto id=recordText(row,6);
+        auto [it,added]=directories.emplace(id,L"");
+        if (added) it->second=msiPayloadDirectory(installed,id);
+        if (it->second.empty()) return false;
+        const auto target=it->second+filename;
+        WIN32_FILE_ATTRIBUTE_DATA data{};
+        const int expected=MsiRecordGetInteger(row,3);
+        if (expected<0 || !GetFileAttributesExW(target.c_str(),GetFileExInfoStandard,&data)
+                || (data.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))
+                || data.nFileSizeHigh || data.nFileSizeLow!=static_cast<DWORD>(expected))
+            return false;
+        const auto hash=hashes.find(recordText(row,1));
+        if (hash!=hashes.end()) {
+            MSIFILEHASHINFO info{};
+            info.dwFileHashInfoSize=sizeof(info);
+            if (MsiGetFileHashW(target.c_str(),0,&info)!=ERROR_SUCCESS
+                    || !std::equal(hash->second.begin(),hash->second.end(),info.dwData))
+                return false;
+        }
+        nonempty|=expected>0;
+        return files.insert(target).second;
+    }) && nonempty;
+}
+
 int installedMsiComponent(const wchar_t *source)
 {
     MSIHANDLE raw=0;
@@ -1443,9 +1551,17 @@ int installedMsiComponent(const wchar_t *source)
         ++verifiedFiles;
         if (keyFile && expected>0) files.insert(target);
         return true;
-    }) || files.empty())
+    }))
         return 1;
-    std::printf("{\"mode\":\"component_registry\",\"verified_key_files\":%u,\"product_code\":",static_cast<unsigned>(files.size()));
+    const auto keyFiles=static_cast<unsigned>(files.size());
+    if (files.empty()) {
+        if (!registryKeyedPayload(database,product,rows,files)) return 1;
+        verifiedFiles=static_cast<unsigned>(files.size());
+        completePayload=true;
+    }
+    std::printf("{\"mode\":\"component_registry\",\"verified_key_files\":%u,",keyFiles);
+    if (!keyFiles) std::printf("\"verified_registry_files\":%u,",verifiedFiles);
+    std::printf("\"product_code\":");
     jsonText(product);
     if (completePayload && verifiedFiles)
         std::printf(",\"verified_payload_files\":%u",verifiedFiles);

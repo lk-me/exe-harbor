@@ -261,9 +261,13 @@ bool targetProof(const QString &target,const QJsonObject &proof)
     if (target==DetectLogin) return loginProof(proof);
     if (target==DetectService)
         return backgroundProof(proof) && proof["registration"]=="service" && !value(proof,"service").isEmpty();
-    if (target==DetectComponent)
-        return componentProof(proof) && proof["verified_key_files"].toInt()>0
-            && proof["verified_payload_files"].toInt()>=proof["verified_key_files"].toInt();
+    if (target==DetectComponent) {
+        const int keys=proof["verified_key_files"].toInt();
+        const int registryFiles=proof["verified_registry_files"].toInt();
+        const int payload=proof["verified_payload_files"].toInt();
+        return componentProof(proof) && (registryFiles>0 ? keys==0 && registryFiles==payload
+                                                          : registryFiles==0 && keys>0 && payload>=keys);
+    }
     return true;
 }
 
