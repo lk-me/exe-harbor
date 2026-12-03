@@ -271,14 +271,15 @@ PageResult parsePage(const Job &job,const QByteArray &html)
             const auto parsedDate=QLocale::c().toDate(rawDate,"MMM d yyyy");
             const auto wineRelease=HtmlPage::content(cells[wine]);
             const auto reportedWine=wineRelease.isEmpty() || wineRelease.startsWith("wine-")?wineRelease:"wine-"+wineRelease;
-            const bool hasWorkaround=HtmlPage::content(cells[used]).compare("yes",Qt::CaseInsensitive)==0;
+            const auto workaroundFlag=HtmlPage::content(cells[used]).trimmed().toLower();
+            const bool hasWorkaround=workaroundFlag=="yes";
             const Job reportJob{"report",testId,versionId,job.product,productVersion};
             QJsonObject report{{"source_url",jobUrl(reportJob).toString()},{"product",job.product},
                 {"product_version",productVersion},{"rating",rating},{"distribution",HtmlPage::content(cells[system])},
                 {"tested_at",parsedDate.isValid()?parsedDate.toString(Qt::ISODate):rawDate},
                 {"wine_version",reportedWine},{"reported_wine_version",reportedWine},
                 {"installs",HtmlPage::content(cells[installs])},{"runs",HtmlPage::content(cells[runs])},
-                {"used_workaround",hasWorkaround?"yes":"no"}};
+                {"used_workaround",workaroundFlag.left(256)}};
             if (job.kind=="report") {
                 if (HtmlPage::content(cells.first())!="Current")
                     throw Error(QStringLiteral("AppDB 没有选中请求的测试报告。"));

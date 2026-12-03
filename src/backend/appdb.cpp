@@ -78,6 +78,21 @@ QJsonObject sampleIdentity(const Paths &paths,const QString &file,const QString 
             {"installer",package["installer"]}};
 }
 
+const QString &reportCodeSelect()
+{
+    static const auto sql=QString::fromUtf8(readFile(":/exeharbor/appdb-report-codes.sql"));
+    return sql;
+}
+
+QJsonObject reportedCodes(Database &db,const QString &source)
+{
+    auto codes=db.one("WITH report_fields AS (SELECT source_url,json_extract(metadata_json,'$.installs') AS installs,"
+                  "json_extract(metadata_json,'$.runs') AS runs,json_extract(metadata_json,'$.used_workaround') AS used_workaround "
+                  "FROM compatibility_hints WHERE source_url=?) "+reportCodeSelect(),{source});
+    codes.remove("source_url");
+    return codes;
+}
+
 bool publicArtifactUrl(const QString &text)
 {
     const QUrl url(text,QUrl::StrictMode);
@@ -137,6 +152,8 @@ QJsonObject exportAppDb(const Paths &paths,const QString &file,bool overwrite)
     {
         Database target(snapshotPath,":/exeharbor/appdb-snapshot.sql");
         target.query("BEGIN IMMEDIATE");
+        target.query("CREATE VIEW appdb_report_codes AS WITH report_fields AS "
+                     "(SELECT source_url,installs,runs,used_workaround FROM compatibility_hints) "+reportCodeSelect());
         auto rows=source.query(
             "SELECT source_url,product,product_version,rating,sha256,arch,wine_version,win_version,runtime_verbs,"
             "json_extract(metadata_json,'$.reported_wine_version'),json_extract(metadata_json,'$.tested_at'),"
@@ -298,6 +315,9 @@ QJsonObject appDbRepair(Database &db,const QJsonObject &plan,const QString &wine
     const auto cache=winetricksCache();
     const auto allowed=allowedRuntimes();
     const auto arch=packageArch(plan,value(plan,"source_exe"));
+    if (!isSha(value(plan,"sha256")) || wine.trimmed().isEmpty()
+            || !QStringList{"x86","x64","arm","arm64","armv7"}.contains(arch))
+        return {};
     auto reports=db.query("SELECT source_url,rating,win_version,runtime_verbs FROM compatibility_hints "
                           "WHERE sha256=? AND arch=? AND wine_version=? AND "
                           "coalesce(json_extract(metadata_json,'$.reported_wine_version'),wine_version)=wine_version "
@@ -334,7 +354,8 @@ QJsonObject appDbRepair(Database &db,const QJsonObject &plan,const QString &wine
             continue;
         }
         repair={{"source_url",reports.value(0).toString()},{"rating",reports.value(1).toString()},
-                {"win_version",windows},{"runtime_verbs",runtimes}};
+                {"win_version",windows},{"runtime_verbs",runtimes},
+                {"reported_codes",reportedCodes(db,reports.value(0).toString())}};
     }
     return repair;
 }

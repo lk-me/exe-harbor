@@ -29,10 +29,29 @@ QJsonObject installationCase(const QString &reason)
     return {{"category","unclassified"},{"handling",cases["unclassified"].toObject()["handling"]}};
 }
 
+QString msiDiagnosisCode(const QJsonObject &log)
+{
+    const auto action=value(log,"msi_failed_action");
+    const auto result=log["msi_action_result"].toInt();
+    if ((action=="LaunchConditions" || action=="VSDCA_VsdLaunchConditions") && result==1603)
+        return QStringLiteral("msi_launch_conditions_rejected");
+    if (action=="StartServices" && result==1627 && log["msi_service_result"].toInt()>0)
+        return QStringLiteral("msi_start_services_failed");
+    return {};
+}
+
 namespace {
 
+QString installerObservation(const QJsonObject &evidence)
+{
+    auto log=evidence["installer_log_evidence"].toObject();
+    if (log.isEmpty())
+        log=evidence["startup_evidence"].toObject()["installer_log_evidence"].toObject();
+    return msiDiagnosisCode(log);
+}
+
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 22;
+constexpr int RulesVersion = 23;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -753,7 +772,7 @@ private:
             }
             if (!appDb.isEmpty())
                 facts["appdb"]=QJsonObject{{"rating",appDb["rating"]},{"win_version",appDb["win_version"]},
-                                            {"runtime_verbs",appDb["runtime_verbs"]}};
+                                            {"runtime_verbs",appDb["runtime_verbs"]},{"reported_codes",appDb["reported_codes"]}};
             QString action;
             QString decisionSource="model";
             try {
@@ -762,7 +781,8 @@ private:
                 // Continue only with the recovery already justified by local evidence.
                 const auto safe=actions.first().toString();
                 if (!QStringList{"retry_cached_runtime","retry_cached_mono","retry_timeout","open_interactive"}.contains(safe)) {
-                    publish("diagnosis","diagnose_trial",{{"reason",reason},{"message",message},{"action","model_unavailable"}});
+                    publish("diagnosis","diagnose_trial",{{"reason",reason},{"message",message},{"action","model_unavailable"},
+                        {"failure_stage",evidence["failure_stage"]},{"installer_log_evidence",installerLog}});
                     throw Error(message+QStringLiteral(" AI 未能给出有效的处理决定。"),1,{{"reason",reason}});
                 }
                 action=safe;
@@ -822,6 +842,10 @@ private:
         stage=current;
         if (type=="diagnosis" || type=="error" || (type=="result" && payload["status"]=="interactive-required"))
             payload["case_category"]=installationCase(value(payload,"reason"))["category"];
+        if (type=="diagnosis") {
+            const auto code=installerObservation(payload);
+            if (!code.isEmpty()) payload["installer_observation_code"]=code;
+        }
         QJsonObject event{{"schema_version",1},{"task_id",job},{"seq",++sequence},
                           {"type",type},{"stage",current},{"payload",payload}};
         if (audit) {
@@ -857,8 +881,11 @@ private:
         allowed.append("cancel");
         publish("progress",tool,{{"status","awaiting_model"}});
         QJsonObject turn{{"stage",tool},{"acceptance_target",acceptanceTarget},{"allowed_actions",allowed},{"evidence",facts}};
-        if (tool=="diagnose_trial" || tool=="diagnose_formal")
+        if (tool=="diagnose_trial" || tool=="diagnose_formal") {
             turn["case_policy"]=installationCase(value(facts,"reason"));
+            const auto code=installerObservation(facts);
+            if (!code.isEmpty()) turn["installer_observation_code"]=code;
+        }
         dialogue(tool,"user",compact(turn));
         const auto decision=model(conversation);
         if (decision["action"]=="cancel") {

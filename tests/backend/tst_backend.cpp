@@ -139,6 +139,7 @@ private slots:
         const QString hash(64,'a');
         const QString url="https://appdb.winehq.org/objectManager.php?iId=11&sClass=version&iTestingId=12";
         const QJsonObject bronze{{"product","Test application"},{"rating","Bronze"},{"source_url",url},
+            {"installs","No, but has workaround"},{"runs","Yes"},{"used_workaround","No"},
             {"artifact_url","https://example.org/releases/setup.exe"},
             {"sha256",hash},{"arch","x86"},{"wine_version","wine-11.16"},{"win_version","win10"}};
         auto garbage=bronze;
@@ -155,7 +156,16 @@ private slots:
         QCOMPARE(importAppDb(paths,file)["total"].toInt(),1);
         Database db(paths.database(),":/exeharbor/manager.sql");
         const QJsonObject plan{{"sha256",hash},{"arch","x86"},{"win_version","win7"},{"dependencies",QJsonArray{}}};
-        QCOMPARE(appDbRepair(db,plan,"wine-11.16","installer_failed")["win_version"],QJsonValue("win10"));
+        const auto repair=appDbRepair(db,plan,"wine-11.16","installer_failed");
+        QCOMPARE(repair["win_version"],QJsonValue("win10"));
+        const auto codes=repair["reported_codes"].toObject();
+        QCOMPARE(codes["install_code"],QJsonValue("appdb_install_workaround"));
+        QCOMPARE(codes["run_code"],QJsonValue("appdb_run_yes"));
+        QCOMPARE(codes["workaround_code"],QJsonValue("appdb_workaround_not_reported_used"));
+        const auto snapshot=directory.filePath("public.sqlite3");
+        exportAppDb(paths,snapshot,false);
+        Database publicDb(snapshot,{},true);
+        QCOMPARE(publicDb.one("SELECT install_code,run_code,workaround_code FROM appdb_report_codes"),codes);
         QVERIFY(appDbRepair(db,plan,"wine-11.15","installer_failed").isEmpty());
         QVERIFY(appDbRepair(db,plan,"wine-11.16","login_controls_unverified").isEmpty());
         auto different=plan;
@@ -165,6 +175,23 @@ private slots:
         garbage["source_url"]=url;
         writeReports({garbage});
         QCOMPARE(importAppDb(paths,file)["total"].toInt(),0);
+    }
+
+    void msiDialogueObservationsRequireFailedActionAndStatus()
+    {
+        const QJsonObject condition{{"msi_failed_action","LaunchConditions"},{"msi_action_result",1603}};
+        QCOMPARE(msiDiagnosisCode(condition),QStringLiteral("msi_launch_conditions_rejected"));
+        auto fields=condition;
+        fields["msi_failed_action"]="VSDCA_VsdLaunchConditions";
+        QCOMPARE(msiDiagnosisCode(fields),msiDiagnosisCode(condition));
+        fields["msi_failed_action"]="InstallFinalize";
+        QVERIFY(msiDiagnosisCode(fields).isEmpty());
+        fields={{"msi_failed_action","StartServices"},{"msi_action_result",1627}};
+        QVERIFY(msiDiagnosisCode(fields).isEmpty());
+        fields["msi_service_result"]=1053;
+        QCOMPARE(msiDiagnosisCode(fields),QStringLiteral("msi_start_services_failed"));
+        fields["msi_action_result"]=0;
+        QVERIFY(msiDiagnosisCode(fields).isEmpty());
     }
 
     void appDbCatalogResumesAndPreservesInstallerBindings()
@@ -283,6 +310,10 @@ private slots:
         QCOMPARE(exportAppDb(paths,snapshot,false)["reports"].toInt(),1);
         QVERIFY_EXCEPTION_THROWN(exportAppDb(paths,snapshot,false),Error);
         Database exported(snapshot,{},true);
+        const auto codes=exported.one("SELECT * FROM appdb_report_codes");
+        QCOMPARE(codes["install_code"],QJsonValue("appdb_install_unknown"));
+        QCOMPARE(codes["run_code"],QJsonValue("appdb_run_unknown"));
+        QCOMPARE(codes["workaround_code"],QJsonValue("appdb_workaround_unknown"));
         const auto portable=value(exported.one("SELECT bundle FROM appdb_report_bundle"),"bundle");
         QVERIFY(!portable.contains("private conversation"));
         QVERIFY(!portable.contains("unreviewed comment"));

@@ -25,7 +25,7 @@
   },
   "installer_execution": {
     "handling": "Inspect the native exit status, last installer action, restart completion and specific errors. Select the supported intervention from that evidence.",
-    "reasons": ["installer_failed", "installer_exit_nonzero", "installer_error_log", "installer_restart_failed"]
+    "reasons": ["installer_failed", "installer_exit_nonzero", "installer_error_log", "installer_restart_failed", "msi_launch_conditions_rejected", "msi_start_services_failed"]
   },
   "timeout": {
     "handling": "Distinguish installer timeout from startup timeout. Check last progress and whether the target process or window was observed.",

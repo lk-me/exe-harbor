@@ -6,6 +6,7 @@
     <file>offline-components.json</file>
     <file>manager.sql</file>
     <file>server.sql</file>
+    <file>appdb-report-codes.sql</file>
     <file>appdb-snapshot.sql</file>
     <file>prompts/installer-cases.json</file>
     <file>prompts/installer-system.en.txt</file>
