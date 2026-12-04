@@ -763,7 +763,7 @@ QString consoleProbeOutput(const QString &argument,const QByteArray &output)
     static const QRegularExpression parameters(R"((?:^|\n)[ \t]*(?:required|optional)[ \t]+parameters[ \t]*:)",
                                                QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression windowsOption(R"((?:^|\n)[ \t]+/[A-Za-z][A-Za-z0-9?-]*(?:[: \t\r\n]|$))");
-    static const QRegularExpression version(R"((?:^|\n)\s*(?:[^\n:]{1,70}\s+)?v?\d+\.\d+(?:[.\-]\w+)*\s*(?:\r?\n|$))",
+    static const QRegularExpression version(R"((?:^|\n)[ \t]*(?:[^\n:;]{1,70}[ \t]+)?v?\d+\.\d+(?:[.\-]\w+)*(?:[ \t]+;[ \t]+[^\r\n]{1,100})?[ \t]*(?:\r?\n|$))",
                                             QRegularExpression::CaseInsensitiveOption);
     static const auto menuOptions=QRegularExpression(
         R"((?:^|\n)[ \t]*(?:\[\d{1,3}\]|\d{1,3}[.)])[ \t]+([^\r\n]{1,100}))");

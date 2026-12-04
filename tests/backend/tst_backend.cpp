@@ -1481,6 +1481,9 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         auto mismatched=pairedHelp;
         QVERIFY(consoleProbeOutput("/?",mismatched.replace("Deploy /plan","Other /plan")).isEmpty());
         QCOMPARE(consoleProbeOutput("--version","sample 3.0.11\n"),QStringLiteral("version"));
+        QCOMPARE(consoleProbeOutput("--version","ag version 2.2.7 ; Windows port 2026-05-03 Win64 >= Server2003 amd64\n"),
+                 QStringLiteral("version"));
+        QVERIFY(consoleProbeOutput("--version","error: sample 2.2.7 ; unsupported platform\n").isEmpty());
         QCOMPARE(consoleProbeOutput("--help","\x1b[32m[1] Check\x1b[0m\n[2] Exit\nChoose >> "),
             QStringLiteral("menu"));
         const auto colors=QByteArray("\x1b[38;2;100;150;200m*").repeated(480);

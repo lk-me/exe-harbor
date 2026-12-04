@@ -496,6 +496,30 @@ QString cabinetToolDirectory(const QString &prefix,const QString &digest)
     return drivePath(prefix,prefix+"/drive_c/ExeHarbor-Tool-"+digest);
 }
 
+QString stageEmbeddedBatch(const QString &file, const QTemporaryDir &work, const QJsonObject &profile)
+{
+    const auto members=profile["files"].toObject();
+    const auto entry=value(profile,"member");
+    const auto reject=[] {
+        return Error(QStringLiteral("原包中的内置安装脚本或配套文件未通过摘要校验。"),1,
+                     {{"reason","installer_payload_unverified"}});
+    };
+    if (!members.contains(entry) || !entry.endsWith(".bat",Qt::CaseInsensitive)) throw reject();
+    for (auto it=members.begin();it!=members.end();++it) {
+        const auto parts=it.key().split('/');
+        if (std::any_of(parts.cbegin(),parts.cend(),[](const auto &part) {
+            return !safeComponent(part) || part.contains(':') || part.startsWith('-');
+        })) throw reject();
+        const auto extracted=command("7z",{"x","-so","-spd","--",file,it.key()},30000);
+        if (extracted.exitCode!=0 || extracted.timedOut || digest(extracted.output)!=it.value().toString())
+            throw reject();
+        const auto path=work.filePath(it.key());
+        makeDirectory(QFileInfo(path).absolutePath());
+        writeFile(path,extracted.output);
+    }
+    return work.filePath(entry);
+}
+
 InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QString &arch,
                           const QString &file, const QString &installer, const QStringList &args,
                           int timeout, bool trace = false, bool autoWizard = false,
@@ -507,7 +531,8 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
     if (!trace)
         environment.insert("WINEDEBUG","-all,err+module,err+msi,err+mscoree");
     const auto payloadArch=wineRuntimeWow64(prefix)?QStringLiteral("x64"):arch;
-    const auto embedded=installer=="nsis" && !autoWizard?embeddedInstaller(installerSha,payloadArch):QJsonObject{};
+    const auto embedded=!autoWizard?embeddedInstaller(installerSha,payloadArch):QJsonObject{};
+    const bool embeddedBatch=value(embedded,"kind")=="batch";
     auto installerFile=file;
     auto installerArgs=args;
     QJsonObject payloadReceipt;
@@ -516,25 +541,33 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
         embeddedWork=std::make_unique<QTemporaryDir>(drivePath(prefix,prefix+"/drive_c/.exeharbor-child-XXXXXX"));
         if (!embeddedWork->isValid() || sha256(file)!=installerSha)
             throw Error(QStringLiteral("无法校验内置安装器的原始安装包。"),1,{{"reason","installer_payload_unverified"}});
-        const auto member=value(embedded,"member");
-        installerFile=embeddedWork->filePath(QFileInfo(member).fileName());
-        const auto extracted=command("7z",{"e","-y","-spd","-o"+embeddedWork->path(),"--",file,member},30000);
-        const QFileInfo validated(installerFile);
-        if (extracted.exitCode!=0 || !validated.isFile() || validated.canonicalFilePath()!=installerFile
-                || sha256(installerFile)!=value(embedded,"sha256"))
-            throw Error(QStringLiteral("原包中的内置安装器未通过摘要校验。"),1,{{"reason","installer_payload_unverified"}});
+        if (embeddedBatch) {
+            installerFile=stageEmbeddedBatch(file,*embeddedWork,embedded);
+            const auto env=embedded["environment"].toObject();
+            for (auto it=env.begin();it!=env.end();++it) environment.insert(it.key(),it.value().toString());
+        } else {
+            const auto member=value(embedded,"member");
+            installerFile=embeddedWork->filePath(QFileInfo(member).fileName());
+            const auto extracted=command("7z",{"e","-y","-spd","-o"+embeddedWork->path(),"--",file,member},30000);
+            const QFileInfo validated(installerFile);
+            if (extracted.exitCode!=0 || !validated.isFile() || validated.canonicalFilePath()!=installerFile
+                    || sha256(installerFile)!=value(embedded,"sha256"))
+                throw Error(QStringLiteral("原包中的内置安装器未通过摘要校验。"),1,{{"reason","installer_payload_unverified"}});
+        }
         installerArgs=strings(embedded["arguments"].toArray());
-        payloadReceipt={{"profile","embedded-installer"},{"sha256",embedded["sha256"]},{"arch",payloadArch}};
+        payloadReceipt={{"profile",embeddedBatch?"embedded-batch-installer":"embedded-installer"},
+                        {"sha256",embeddedBatch?digest(embedded):value(embedded,"sha256")},{"arch",payloadArch}};
         appendLog(paths,"container.log","embedded installer verified against the original package\n");
     }
     const bool msi=installer=="msi";
-    const bool setupWrapper=installer=="manifest-exe" || installer=="installshield" || installer=="wix"
-        || installer=="sse-setup" || !embedded.isEmpty();
+    const bool setupWrapper=!embeddedBatch && (installer=="manifest-exe" || installer=="installshield" || installer=="wix"
+        || installer=="sse-setup" || !embedded.isEmpty());
     const auto probe=msi || setupWrapper || autoWizard
         ?windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?QStringLiteral("x86"):QStringLiteral("x64"))
         :QString{};
     const bool nativeSetup=(msi || setupWrapper) && !probe.isEmpty();
     QStringList commandLine=msi?QStringList{"msiexec","/i",installerFile}:QStringList{installerFile};
+    if (embeddedBatch) commandLine={"cmd.exe","/d","/c",windowsEntry(prefix,installerFile)};
     if (autoWizard || nativeSetup) {
         if (probe.isEmpty())
             throw Error(QStringLiteral("缺少自动操作安装向导所需的 Windows 窗口探针。"));
@@ -628,7 +661,8 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
     }
     const auto previousLog=boundedInstallerLog(userLog);
     const bool newEdgeLog=!QFileInfo::exists(edgeLogPath);
-    auto result=command(wine,commandLine,timeout * 1000,environment,hostDirectory.isEmpty()?QString{}:drivePath(prefix));
+    const auto workingDirectory=embeddedBatch?embeddedWork->path():(hostDirectory.isEmpty()?QString{}:drivePath(prefix));
+    auto result=command(wine,commandLine,timeout * 1000,environment,workingDirectory);
     bool webViewDnsFailure=false;
     if (newEdgeLog && (result.timedOut || result.exitCode!=0)) {
         const QFileInfo log(edgeLogPath);
