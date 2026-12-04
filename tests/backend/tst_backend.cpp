@@ -69,6 +69,28 @@ class BackendTest : public QObject
     Q_OBJECT
 
 private slots:
+    void vulkanComponentRequiresBothArchitectureResults()
+    {
+        const QString hash="3f03bda2522d1d10d05461ce8a47364f9af6f5dc8642b7c45e43943dba164303";
+        const auto contract=vulkanContract(hash);
+        QJsonObject receipt{{"mode","vulkan_runtime"},{"package_sha256",hash},{"product_name",contract["product"]},
+                            {"installed_files",contract["files"]},{"loader_api_version",contract["api_version"]},
+                            {"device_enumeration",QJsonArray{"x86","x64"}}};
+        QVERIFY(targetProof(DetectComponent,receipt));
+        QVERIFY(!targetProof(DetectLogin,receipt));
+        QVERIFY(!targetProof(DetectService,receipt));
+        for (const auto &key : receipt.keys()) {
+            auto copy=receipt;
+            copy.remove(key);
+            QVERIFY(!componentProof(copy));
+        }
+        auto partial=receipt;
+        partial["device_enumeration"]=QJsonArray{"x64"};
+        QVERIFY(!componentProof(partial));
+        receipt["loader_api_version"]="1.4.0";
+        QVERIFY(!componentProof(receipt));
+    }
+
     void shellReceiptBindsBothHandlersAndFixture()
     {
         const auto catalog=parseJson(readFile(":/exeharbor/shell-contracts.json")).toObject();

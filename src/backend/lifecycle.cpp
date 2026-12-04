@@ -2463,13 +2463,16 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                     && startupError(execution.process.output+execution.process.error))
                 throw Error(QStringLiteral("安装器退出后仍检测到错误。请检查 container.log。"));
             if (!options.requireLogin && !serviceOnly && (handoff.isEmpty() || componentOnly) && custom.isEmpty()
-                    && (options.verifiedWindow.isEmpty() || readinessMode=="component_registry" || readinessMode=="vfw_codec" || readinessMode=="winmerge_plugin" || readinessMode=="shell_extension")) {
+                    && (options.verifiedWindow.isEmpty() || readinessMode=="component_registry" || readinessMode=="vulkan_runtime" || readinessMode=="vfw_codec" || readinessMode=="winmerge_plugin" || readinessMode=="shell_extension")) {
                 auto component=inspectInstallerComponent(path,installer,arch,wineEnv(prefix,arch),hash,
                     installer=="wix"?readInstallerLog(logPath,{}):QByteArray{});
                 if (component.contains("reason"))
                     throw Error(QStringLiteral("未核实原包组件及其宿主功能。"),1,component);
                 if (componentOnly && !targetProof(DetectComponent,component))
                     throw Error(QStringLiteral("未核实原包对应的组件及其验收证据。"),1,{{"reason","component_evidence_missing"}});
+                if (readinessMode=="vulkan_runtime" && (!componentProof(component) || component["mode"]!=readinessMode
+                        || component!=options.verifiedWindow["runtime_receipt"].toObject()))
+                    throw Error(QStringLiteral("正式安装的 Vulkan 加载器或设备枚举结果与试装不一致。"),1,{{"reason","vulkan_runtime_unverified"}});
                 if ((readinessMode=="winmerge_plugin" || readinessMode=="shell_extension")
                         && (!componentProof(component) || component["mode"]!=readinessMode
                         || component!=options.verifiedWindow["plugin_receipt"].toObject()))
@@ -2497,6 +2500,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                     if (options.verifyFormal)
                         options.verifyFormal(component);
                     QString componentKey=value(component,"product_code");
+                    if (component["mode"]=="vulkan_runtime") componentKey="vulkan:"+hash;
                     if (component["mode"]=="vfw_codec") componentKey="vfw:"+hash;
                     if (component["mode"]=="winmerge_plugin") componentKey="winmerge:"+hash;
                     if (component["mode"]=="shell_extension") componentKey="shell:"+hash;

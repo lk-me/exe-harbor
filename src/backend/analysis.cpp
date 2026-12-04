@@ -475,6 +475,11 @@ QJsonObject bundledRuntimeFile(const QString &sha256)
     return installerProfiles().value(sha256).toObject()["runtime_file"].toObject();
 }
 
+QJsonObject vulkanContract(const QString &sha256)
+{
+    return installerProfiles().value(sha256).toObject()["vulkan_runtime"].toObject();
+}
+
 QJsonObject bundledComponentMsi(const QString &sha256)
 {
     return installerProfiles().value(sha256).toObject()["component_msi"].toObject();
@@ -1094,7 +1099,9 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         {"dependencies",deps},{"imports",jsonArray(libraries)},{"notes",notes},{"evidence",evidence},
         {"confidence",pe ? (libraries.isEmpty() ? .6 : .85) : .4},
         {"backend","rules"},{"installer_rules_revision",2},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
-    if (!shellExtensionContract(hash).isEmpty())
+    if (!vulkanContract(hash).isEmpty())
+        plan["readiness_hint"]="vulkan_runtime";
+    else if (!shellExtensionContract(hash).isEmpty())
         plan["readiness_hint"]="shell_extension";
     else if (!winMergeContract(hash).isEmpty())
         plan["readiness_hint"]="winmerge_plugin";

@@ -31,6 +31,7 @@ QString runtimeCacheSubdirectory(const QString &verb);
 QStringList runtimeVerbs(const QJsonObject &plan);
 void addRuntimeRepairs(QJsonObject &plan, const QStringList &verbs);
 QJsonObject bundledRuntimeFile(const QString &sha256);
+QJsonObject vulkanContract(const QString &sha256);
 QJsonObject bundledComponentMsi(const QString &sha256);
 QString installerLogFamily(const QString &installer, const QString &sha256);
 QStringList installerArguments(const QJsonObject &plan);

@@ -51,7 +51,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 45;
+constexpr int RulesVersion = 46;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -161,6 +161,7 @@ QString trialFailureMessage(const QString &reason)
     return QHash<QString,QString>{
         {"no_program_entry",QStringLiteral("安装器退出成功，但没有找到可启动的程序。请核对安装包是否包含完整应用。")},
         {"service_evidence_missing",QStringLiteral("未找到与安装入口对应的运行服务。")},
+        {"vulkan_runtime_unverified",QStringLiteral("未验证厂商 Vulkan 加载器版本、实例或物理设备枚举。")},
         {"shell_handler_unverified",QStringLiteral("未验证文件关联、产品 DLL 或缩略图及文档属性。")},
         {"plugin_host_unavailable",QStringLiteral("缺少可校验的插件宿主，或现有宿主与制品不一致。")},
         {"plugin_function_unverified",QStringLiteral("宿主未验证插件加载及约定的转换输出。")},
@@ -239,6 +240,7 @@ QJsonObject verificationFacts(const QJsonObject &report)
         {"stable_samples",window["stable_samples"]},{"stable_ms",window["stable_ms"]},
         {"install_observation",report["install_observation"]},{"window_count",report["windows"].toArray().size()},{"console_probe",report["console_probe"]},{"registered_process",backgroundProof(report)},{"registration",report["registration"]},{"verified_key_files",report["verified_key_files"]},{"verified_registry_files",report["verified_registry_files"]},{"verified_payload_files",report["verified_payload_files"]},
         {"runtime_file_repair",report["runtime_file_repair"]},{"component_verified",componentProof(report)},{"component_files",report["installed_files"].toArray().size()},
+        {"loader_api_version",report["loader_api_version"]},{"device_enumeration",report["device_enumeration"]},
         {"shell_handlers",report["shell_handlers"]},{"shell_fixture",report["shell_fixture"]},{"host_profile",report["host_profile"]},{"plugin_loaded",report["plugin_loaded"]},{"unpacked_markers",report["unpacked_markers"]},
         {"baseline_has_markers",report["baseline_has_markers"]},{"activated_handlers",report["activated_handlers"]},{"lossless_bgr24",report["lossless_bgr24"]},{"decoded_bytes",report["decoded_bytes"]},
         {"uninstall_registry_records",report["registry_install_records"].toArray().size()},
@@ -383,6 +385,12 @@ public:
                 installation.verifiedWindow["expected_state"]=acceptanceTarget;
                 if (evidence.contains("java_jar_sha256")) installation.verifiedWindow["java_jar_sha256"]=evidence["java_jar_sha256"];
                 if (componentProof(evidence)) {
+                    if (evidence["mode"]=="vulkan_runtime") {
+                        QJsonObject receipt;
+                        for (const auto key : {"mode","package_sha256","product_name","installed_files","loader_api_version","device_enumeration"})
+                            receipt[key]=evidence[key];
+                        installation.verifiedWindow["runtime_receipt"]=receipt;
+                    }
                     if (evidence["mode"]=="winmerge_plugin" || evidence["mode"]=="shell_extension") {
                         QJsonObject receipt;
                         for (const auto key : {"mode","package_sha256","product_name","installed_files","host_profile","host_sha256",

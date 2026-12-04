@@ -29,7 +29,7 @@ winetricks_available() {
     LC_ALL=C apt-cache policy winetricks |
         awk '$1 == "Candidate:" && $2 != "(none)" { found = 1 } END { exit !found }'
 }
-packages=(build-essential cmake qt6-base-dev libqt6sql6-sqlite zlib1g-dev libxml2-dev
+packages=(build-essential cmake qt6-base-dev libqt6sql6-sqlite zlib1g-dev libxml2-dev libvulkan-dev
           g++-mingw-w64-i686-posix g++-mingw-w64-x86-64-posix
           wine wine64 wine32:i386 desktop-file-utils shared-mime-info xdg-utils
           bubblewrap xvfb tesseract-ocr tesseract-ocr-eng x11-utils libnotify-bin msitools)

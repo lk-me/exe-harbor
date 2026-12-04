@@ -172,7 +172,7 @@ def measure(args, row, scratch, prior_repair=None):
             login = login or evidence["mode"]=="login"
             previous = evidence
         else:
-            for key in ("mode", "shell_fixture", "shell_handlers", "host_profile", "host_sha256", "unpacked_markers", "baseline_has_markers", "plugin_loaded", "package_sha256", "activated_handlers", "lossless_bgr24", "decoded_bytes", "installer_payload", "bootstrap_environment", "entry_sha256", "java_jar_sha256", "console", "registration", "service", "products", "architecture_exclusions", "product_code", "product_name", "declared_entry_scan", "installed_files",
+            for key in ("mode", "device_enumeration", "loader_api_version", "shell_fixture", "shell_handlers", "host_profile", "host_sha256", "unpacked_markers", "baseline_has_markers", "plugin_loaded", "package_sha256", "activated_handlers", "lossless_bgr24", "decoded_bytes", "installer_payload", "bootstrap_environment", "entry_sha256", "java_jar_sha256", "console", "registration", "service", "products", "architecture_exclusions", "product_code", "product_name", "declared_entry_scan", "installed_files",
                         "verified_key_files", "verified_registry_files", "verified_payload_files", "runtime_file_repair", "win_version"):
                 if previous.get(key) != evidence.get(key):
                     return "failed", stage, f"trial/formal {key} mismatch", detail
@@ -215,7 +215,7 @@ def classify(result, stage, reason, detail):
             return "container_dependency"
         if cause in ("installer_msi_windows_required","installer_windows_version_rejected"):
             return "container_windows_version"
-        if cause in ("installer_license_required","installer_host_application_required","plugin_host_unavailable","plugin_function_unverified","shell_handler_unverified"):
+        if cause in ("installer_license_required","installer_host_application_required","plugin_host_unavailable","plugin_function_unverified","shell_handler_unverified","vulkan_runtime_unverified"):
             return cause
         if cause=="installer_msi_summary_invalid":
             return "installer_package_metadata"

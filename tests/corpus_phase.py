@@ -91,6 +91,15 @@ def phase(source, expected_hash, login, repair):
                  "--no-launch", *repair_args, str(source), data=payload)
     if result.get("status")=="installed-component":
         evidence=result.get("readiness",{})
+        if evidence.get("mode")=="vulkan_runtime":
+            files=evidence.get("installed_files",[])
+            if (login or result.get("component_verified") is not True or evidence.get("package_sha256")!=expected_hash
+                    or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",evidence.get("loader_api_version",""))
+                    or evidence.get("device_enumeration")!=["x86","x64"]
+                    or {item.get("arch") for item in files}!={"x86","x64"}
+                    or not all(re.fullmatch(r"[0-9a-f]{64}",item.get("sha256","")) for item in files)):
+                raise ValueError("Vulkan loader or physical device verification incomplete")
+            return {**evidence,"win_version":result["plan"]["win_version"],"installer_path":"exeharbor"}
         if evidence.get("mode")=="shell_extension":
             fixture=evidence.get("shell_fixture",{}); handlers=evidence.get("shell_handlers",{})
             if (login or result.get("component_verified") is not True or evidence.get("package_sha256")!=expected_hash

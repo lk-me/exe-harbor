@@ -293,6 +293,8 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
         const auto hint=plan["readiness_hint"].toString();
         if (hint=="pinned_component_msi")
             conversation->appendPlainText(tr("原包匹配已核对的组件 MSI，可核对产品注册和组件文件。"));
+        else if (hint=="vulkan_runtime")
+            conversation->appendPlainText(tr("将核对运行库文件并在两个位宽下验证 Vulkan 版本和设备枚举。"));
         else if (hint=="shell_extension")
             conversation->appendPlainText(tr("此组件将用已登记的外壳处理器读取文档缩略图和属性。"));
         else if (hint=="winmerge_plugin")
@@ -331,6 +333,8 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
             conversation->appendPlainText(tr("安装器在 %1 秒内未完成。").arg(report["installer_timeout_seconds"].toInt()));
         else if (report["installer_execution"]=="error" || report["failure_stage"]=="installer")
             conversation->appendPlainText(tr("安装器执行失败，退出码 %1。").arg(report["exit_code"].toInt()));
+        else if (report["mode"]=="vulkan_runtime")
+            conversation->appendPlainText(tr("试装已验证 Vulkan 加载器 %1 和物理设备枚举。").arg(report["loader_api_version"].toString()));
         else if (report["mode"]=="shell_extension")
             conversation->appendPlainText(tr("试装已验证两个位宽的文件关联、缩略图像素和文档尺寸。"));
         else if (report["mode"]=="winmerge_plugin")
@@ -418,6 +422,7 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
         conversation->appendPlainText(payload["mode"]=="login"
             ?(payload["server"]==true?tr("已验证登录界面的服务器地址输入框。"):tr("已验证登录界面的账号和密码输入框。"))
             :payload["mode"]=="console"?tr("已验证命令行程序能正常显示帮助、版本或交互菜单。")
+            :payload["mode"]=="vulkan_runtime"?tr("已验证两个位宽的 Vulkan 实例和物理设备枚举。")
             :payload["mode"]=="shell_extension"?tr("已验证外壳处理器返回的缩略图和文档尺寸。")
             :payload["mode"]=="winmerge_plugin"?tr("已验证 WinMerge 加载插件并生成预期转换结果。")
             :payload["mode"]=="vfw_codec"?tr("已验证两个位宽的驱动，均通过无损编解码。")
@@ -451,7 +456,8 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
             QDialog::reject();
         } else if (status=="installed-component" && payload["component_verified"]==true) {
             const auto receipt=payload["readiness"].toObject();
-            const auto message=receipt["mode"]=="shell_extension"?tr("组件已安装，两个位宽的缩略图和文档属性已验证。\n%1")
+            const auto message=receipt["mode"]=="vulkan_runtime"?tr("运行库已安装，两个位宽的 Vulkan 加载器和设备枚举均通过验收。\n%1")
+                :receipt["mode"]=="shell_extension"?tr("组件已安装，两个位宽的缩略图和文档属性已验证。\n%1")
                 :receipt["mode"]=="winmerge_plugin"
                 ?tr("组件已安装，WinMerge 已加载插件并完成比较。\n%1")
                 :receipt["mode"]=="vfw_codec"

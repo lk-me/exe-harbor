@@ -276,12 +276,59 @@ static QJsonObject inspectShellExtension(const QString &digest,const QProcessEnv
     return receipt;
 }
 
+static QJsonObject vulkanReceipt(const QString &digest)
+{
+    const auto contract=vulkanContract(digest);
+    if (contract.isEmpty()) return {};
+    return {{"mode","vulkan_runtime"},{"package_sha256",digest},{"product_name",contract["product"]},
+            {"installed_files",contract["files"]},{"loader_api_version",contract["api_version"]},
+            {"device_enumeration",QJsonArray{"x86","x64"}}};
+}
+
+static QJsonObject inspectVulkanRuntime(const QString &digest,const QProcessEnvironment &env)
+{
+    const auto prefix=env.value("WINEPREFIX");
+    const auto drive=QFileInfo(prefix+"/drive_c").canonicalFilePath();
+    const auto receipt=vulkanReceipt(digest);
+    const QJsonObject incomplete{{"reason","component_evidence_missing"}};
+    if (receipt.isEmpty() || drive.isEmpty() || drive!=QFileInfo(prefix).canonicalFilePath()+"/drive_c") return incomplete;
+    QMap<QString,QString> utilities;
+    for (const auto &item : receipt["installed_files"].toArray()) {
+        const auto file=item.toObject();
+        const auto path=drive+'/'+value(file,"path");
+        const QFileInfo info(path);
+        if (!info.isFile() || info.canonicalFilePath()!=path || sha256(path)!=file["sha256"].toString()) return incomplete;
+        if (info.fileName()=="vulkaninfo.exe") utilities.insert(value(file,"arch"),path);
+    }
+    auto native=env;
+    const auto overrides=native.value("WINEDLLOVERRIDES");
+    native.insert("WINEDLLOVERRIDES",overrides+(overrides.isEmpty()?"":";")+"vulkan-1=n");
+    const auto wine=wineTool("wine",prefix);
+    const auto version=value(receipt,"loader_api_version");
+    static const QRegularExpression summaryVersion(R"((?:^|\n)Vulkan Instance Version\s*:\s*([0-9]+\.[0-9]+\.[0-9]+)[ \t\r]*(?:\n|$))");
+    static const QRegularExpression device(R"((?:^|\n)[ \t]*deviceName[ \t]*=[ \t]*\S)");
+    for (const auto &arch : {QStringLiteral("x86"),QStringLiteral("x64")}) {
+        const auto probe=windowProbePath(arch);
+        if (probe.isEmpty()) return {{"reason","window_probe_unavailable"},{"probe_arch",arch}};
+        if (!utilities.contains(arch)) return incomplete;
+        const auto checked=command(wine,{probe,"--verify-vulkan"},30000,native);
+        if (checked.timedOut || checked.exitCode!=0 || checked.output.trimmed()!=version.toLatin1())
+            return {{"reason","vulkan_runtime_unverified"},{"probe_arch",arch},{"probe_step","loader"},{"probe_exit",checked.exitCode}};
+        const auto report=command(wine,{utilities[arch],"--summary"},30000,env);
+        const auto output=QString::fromUtf8(report.output);
+        if (report.timedOut || report.exitCode!=0 || summaryVersion.match(output).captured(1)!=version || !device.match(output).hasMatch())
+            return {{"reason","vulkan_runtime_unverified"},{"probe_arch",arch},{"probe_step","publisher_tool"},{"probe_exit",report.exitCode}};
+    }
+    return receipt;
+}
+
 bool componentProof(const QJsonObject &proof)
 {
     if (proof["mode"]=="winmerge_plugin") return winMergeProof(proof);
-    if (proof["mode"]=="vfw_codec" || proof["mode"]=="shell_extension") {
+    if (proof["mode"]=="vulkan_runtime" || proof["mode"]=="vfw_codec" || proof["mode"]=="shell_extension") {
         const auto sha=value(proof,"package_sha256");
-        const auto expected=proof["mode"]=="shell_extension"?shellReceipt(sha):codecReceipt(sha);
+        const auto expected=proof["mode"]=="vulkan_runtime"?vulkanReceipt(sha):
+            proof["mode"]=="shell_extension"?shellReceipt(sha):codecReceipt(sha);
         if (expected.isEmpty()) return false;
         for (auto it=expected.begin();it!=expected.end();++it)
             if (proof.value(it.key())!=it.value()) return false;
@@ -422,6 +469,7 @@ QJsonObject inspectInstallerComponent(const QString &source,const QString &insta
                                       const QProcessEnvironment &environment,const QString &sourceSha,const QByteArray &bundleLog)
 {
     const auto prefix=environment.value("WINEPREFIX");
+    if (!vulkanContract(sourceSha).isEmpty()) return inspectVulkanRuntime(sourceSha,environment);
     if (!shellExtensionContract(sourceSha).isEmpty())
         return installer=="nsis"?inspectShellExtension(sourceSha,environment):QJsonObject{{"reason","component_evidence_missing"}};
     if (!winMergeContract(sourceSha).isEmpty())
@@ -532,7 +580,7 @@ bool targetProof(const QString &target,const QJsonObject &proof)
     if (target==DetectService)
         return backgroundProof(proof) && proof["registration"]=="service" && !value(proof,"service").isEmpty();
     if (target==DetectComponent) {
-        if (proof["mode"]=="vfw_codec" || proof["mode"]=="winmerge_plugin" || proof["mode"]=="shell_extension") return componentProof(proof);
+        if (proof["mode"]=="vulkan_runtime" || proof["mode"]=="vfw_codec" || proof["mode"]=="winmerge_plugin" || proof["mode"]=="shell_extension") return componentProof(proof);
         const int keys=proof["verified_key_files"].toInt();
         const int registryFiles=proof["verified_registry_files"].toInt();
         const int payload=proof["verified_payload_files"].toInt();

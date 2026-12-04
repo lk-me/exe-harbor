@@ -378,6 +378,20 @@
   "3f03bda2522d1d10d05461ce8a47364f9af6f5dc8642b7c45e43943dba164303": {
     "package": "KhronosGroup.VulkanRT",
     "version": "1.4.363.0",
+    "vulkan_runtime": {
+      "api_version": "1.4.363",
+      "product": "Khronos Vulkan Runtime 1.4.363.0",
+      "files": [
+        {"arch":"x86","path":"windows/syswow64/vulkan-1.dll","sha256":"70d8ee2377ccdab55ad1aa383c27ae0d98a5f0e1e3fcf5a8d4ae3867d729abad"},
+        {"arch":"x86","path":"windows/syswow64/vulkan-1-999-0-0-0.dll","sha256":"70d8ee2377ccdab55ad1aa383c27ae0d98a5f0e1e3fcf5a8d4ae3867d729abad"},
+        {"arch":"x86","path":"windows/syswow64/vulkaninfo.exe","sha256":"115b501632db82dd3f152617a42c992d39fc93a76cea0b3bb8f093829c2afa42"},
+        {"arch":"x86","path":"windows/syswow64/vulkaninfo-1-999-0-0-0.exe","sha256":"115b501632db82dd3f152617a42c992d39fc93a76cea0b3bb8f093829c2afa42"},
+        {"arch":"x64","path":"windows/system32/vulkan-1.dll","sha256":"e1fcfc9489beefa6a6d9d11d6c7517f6a2b7f16e0d3fb8f4103bee0210f314a3"},
+        {"arch":"x64","path":"windows/system32/vulkan-1-999-0-0-0.dll","sha256":"e1fcfc9489beefa6a6d9d11d6c7517f6a2b7f16e0d3fb8f4103bee0210f314a3"},
+        {"arch":"x64","path":"windows/system32/vulkaninfo.exe","sha256":"abbe62ab2bdee71b076125119557e26c22f07ed143c952696cd2f40db3fbbb6d"},
+        {"arch":"x64","path":"windows/system32/vulkaninfo-1-999-0-0-0.exe","sha256":"abbe62ab2bdee71b076125119557e26c22f07ed143c952696cd2f40db3fbbb6d"}
+      ]
+    },
     "architecture": "x64",
     "silent": "/S",
     "manifest": "manifests/k/KhronosGroup/VulkanRT/1.4.363.0/KhronosGroup.VulkanRT.installer.yaml"

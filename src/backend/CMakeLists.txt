@@ -6,14 +6,23 @@ find_program(MINGW_CXX_X64 x86_64-w64-mingw32-g++)
 if(NOT MINGW_CXX_X86 OR NOT MINGW_CXX_X64)
     message(FATAL_ERROR "The window probe requires the i686 and x86_64 MinGW C++ compilers.")
 endif()
+find_path(VULKAN_HEADERS vulkan/vulkan_core.h REQUIRED)
+# Keep native libc headers out of the MinGW search path.
+set(probe_headers "${PROJECT_BINARY_DIR}/probe-headers")
+file(MAKE_DIRECTORY "${probe_headers}")
+foreach(header_dir IN ITEMS vulkan vk_video)
+    if(IS_DIRECTORY "${VULKAN_HEADERS}/${header_dir}")
+        file(CREATE_LINK "${VULKAN_HEADERS}/${header_dir}" "${probe_headers}/${header_dir}" SYMBOLIC)
+    endif()
+endforeach()
 foreach(arch IN ITEMS X86 X64)
     string(TOLOWER "${arch}" name)
     set(probe "${PROJECT_BINARY_DIR}/probes/window-probe-${name}.exe")
     add_custom_command(OUTPUT "${probe}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${PROJECT_BINARY_DIR}/probes"
-        COMMAND "${MINGW_CXX_${arch}}" -std=c++17 -Os -static -municode
+        COMMAND "${MINGW_CXX_${arch}}" -std=c++17 -Os -static -municode "-I${probe_headers}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/windowprobe.cpp" -o "${probe}" -lole32 -loleaut32 -luuid -luser32 -lgdi32 -ladvapi32 -lshell32 -lmsi -lversion -lvfw32 -lshlwapi
-        DEPENDS windowprobe.cpp vfwprobe.h shellprobe.h
+        DEPENDS vulkanprobe.h "${VULKAN_HEADERS}/vulkan/vulkan_core.h" windowprobe.cpp vfwprobe.h shellprobe.h
         VERBATIM)
     list(APPEND window_probes "${probe}")
 endforeach()
