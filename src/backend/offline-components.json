@@ -1,4 +1,19 @@
 {
+  "gmetrix-smse-7.1.17-ia32": {
+    "kind": "installer-payload",
+    "filename": "sms-electron-7.1.17-ia32.nsis.7z",
+    "installer_sha256": "fc064eb66eaf7580e95bf89be8b84831b1b86fcea54bf4b3a85a997c836fe604",
+    "arch": "x86",
+    "compatible_prefix_arches": [
+      "x64"
+    ],
+    "argument": "--package-file=",
+    "bytes": 153892579,
+    "sha256": "c5345a9ef2c9bdecaff979672bee5f752cf35b7f0b5863795f19c33b70257960",
+    "sha512": "fdc8677937528826032546c293ff8d2ed6843572b31b6856b3285cc09c484f4eb7ba2a62c07b7872f50f6b3edf347694353e812bd81834ffce950045c3cc5a90",
+    "source": "https://releases.gmetrix.net/smse/latest/win/sms-electron-7.1.17-ia32.nsis.7z",
+    "manifest": "https://releases.gmetrix.net/smse/latest/win/latest.yml"
+  },
   "syncthing-windows-amd64-2.1.1": {
     "kind": "installer-payload",
     "filename": "syncthing-windows-amd64-v2.1.1.zip",

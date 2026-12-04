@@ -486,6 +486,13 @@ private slots:
         QVERIFY(installerCacheFor(setup,"installer-payload","x86").isEmpty());
         QVERIFY(installerCacheFor(hash,"installer-payload","x64").isEmpty());
         QVERIFY(!allowedRuntimes().contains(archive));
+        const QString webSetup="fc064eb66eaf7580e95bf89be8b84831b1b86fcea54bf4b3a85a997c836fe604";
+        const auto webArchive=installerCacheFor(webSetup,"installer-payload","x64");
+        QCOMPARE(webArchive,QStringLiteral("gmetrix-smse-7.1.17-ia32"));
+        QCOMPARE(installerCacheFor(webSetup,"installer-payload","x86"),webArchive);
+        QCOMPARE(offlineRuntimeCatalog().value(webArchive).toObject().value("arch").toString(),QStringLiteral("x86"));
+        QVERIFY(installerCacheFor(webSetup,"installer-payload","arm64").isEmpty());
+        QVERIFY(!allowedRuntimes().contains(webArchive));
         QCOMPARE(offlineRuntimeCatalog().value(cache).toObject()["requirements"].toObject().size(),17);
         QCOMPARE(installerArguments({{"installer","manifest-exe"},{"sha256","d750b1a8df45e61cbdad96a6b346781c90dc3dbaa24ec2df521f66648ced5e91"}}),
                  QStringList({"-s1","-sp/s /v/quiet /w"}));

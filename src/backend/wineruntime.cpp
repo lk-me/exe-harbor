@@ -242,7 +242,7 @@ QString installerCacheFor(const QString &installerSha, const QString &kind, cons
     for (auto it=catalog.begin();it!=catalog.end();++it) {
         const auto entry=it.value().toObject();
         if (entry["kind"]==kind && entry["installer_sha256"]==installerSha
-                && (arch.isEmpty() || entry["arch"]==arch))
+                && (arch.isEmpty() || entry["arch"]==arch || entry["compatible_prefix_arches"].toArray().contains(arch)))
             return it.key();
     }
     return {};
