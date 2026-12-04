@@ -677,6 +677,23 @@ QString consoleProbeOutput(const QString &argument,const QByteArray &output)
         QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression optionLine(R"((?m)^[ \t]+(?:[-\w.]+[ \t]+)?--[a-zA-Z][a-zA-Z0-9-]*(?:[ \t]|$))");
     const bool help=argument=="--help" || argument=="/?";
+    // Some command suites print separate invocation and description tables.
+    if (argument=="/?") {
+        static const QRegularExpression invocation(R"((?mi)^([a-z][a-z0-9_.-]*)[ \t]+/([a-z][a-z0-9-]*)(?:[ \t]+\[[^\r\n\]]+\])?[ \t]*$)");
+        static const QRegularExpression description(R"((?mi)^[ \t]+/([a-z][a-z0-9-]*)[ \t]+\S[^\r\n]+$)");
+        QSet<QString> documented;
+        auto descriptions=description.globalMatch(text);
+        while (descriptions.hasNext()) documented.insert(descriptions.next().captured(1).toLower());
+        QHash<QString,QSet<QString>> commands;
+        auto invocations=invocation.globalMatch(text);
+        while (invocations.hasNext()) {
+            const auto match=invocations.next();
+            const auto flag=match.captured(2).toLower();
+            if (documented.contains(flag)) commands[match.captured(1).toLower()].insert(flag);
+        }
+        for (const auto &options : std::as_const(commands))
+            if (options.contains("help") && options.size()>=3) return QStringLiteral("help");
+    }
     if (help && bilingualHeading.match(text).hasMatch() && optionLine.match(text).hasMatch())
         return QStringLiteral("help");
     if (help && (usage.match(text).hasMatch()

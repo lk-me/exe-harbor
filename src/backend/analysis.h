@@ -30,6 +30,7 @@ QStringList fontRuntimeHints(const QString &path);
 QString runtimeCacheSubdirectory(const QString &verb);
 QStringList runtimeVerbs(const QJsonObject &plan);
 void addRuntimeRepairs(QJsonObject &plan, const QStringList &verbs);
+QJsonObject cabinetTool(const QString &sha256);
 QJsonObject bundledRuntimeFile(const QString &sha256);
 QString reviewedObsDirectory(const QString &digest);
 QJsonObject vulkanContract(const QString &sha256);

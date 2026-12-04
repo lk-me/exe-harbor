@@ -1276,6 +1276,12 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
                  QStringLiteral("help"));
         QVERIFY(consoleProbeOutput("/?","REQUIRED PARAMETERS:\nSee documentation.\n").isEmpty());
         QVERIFY(consoleProof({{"mode","console"},{"console_probe",QJsonObject{{"argument","/?"},{"evidence","help"},{"exit_code",0}}}}));
+        const QByteArray pairedHelp="Deploy /install [path]\nDeploy /plan [path]\nDeploy /help\n"
+            " /install Installs the program\n /plan Reads configuration\n /help Displays this message\n";
+        QCOMPARE(consoleProbeOutput("/?",pairedHelp),QStringLiteral("help"));
+        QVERIFY(consoleProbeOutput("--version",pairedHelp).isEmpty());
+        auto mismatched=pairedHelp;
+        QVERIFY(consoleProbeOutput("/?",mismatched.replace("Deploy /plan","Other /plan")).isEmpty());
         QCOMPARE(consoleProbeOutput("--version","sample 3.0.11\n"),QStringLiteral("version"));
         QCOMPARE(consoleProbeOutput("--help","\x1b[32m[1] Check\x1b[0m\n[2] Exit\nChoose >> "),
             QStringLiteral("menu"));

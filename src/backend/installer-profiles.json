@@ -1,4 +1,13 @@
 {
+  "28bc762075c758b5ef841fe94487565168deeed59f78ded5d5dfdfb08a9e827a": {
+    "cabinet_tool": {
+      "entry": "setup.exe",
+      "files": {
+        "setup.exe": "daea2a1c2beef16e88dded58916b9c4d816ff247e76ee5ebb41c3810fee16be1",
+        "configuration-Office365-x64.xml": "0f8008fdf8d54085c0e49d8424f3aae8886400ec52b6755233c642311839eef1"
+      }
+    }
+  },
   "0dfe80eb32351cd96084e1ab9e0585e72806be8daf9a105770ae2f652a618c0a": {
     "inno_obs_directory": "Program Files/obs-studio"
   },

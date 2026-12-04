@@ -470,6 +470,11 @@ QString silentArguments(const QString &installer, const QString &sha256)
         .value(installer);
 }
 
+QJsonObject cabinetTool(const QString &sha256)
+{
+    return installerProfiles().value(sha256).toObject()["cabinet_tool"].toObject();
+}
+
 QJsonObject bundledRuntimeFile(const QString &sha256)
 {
     return installerProfiles().value(sha256).toObject()["runtime_file"].toObject();

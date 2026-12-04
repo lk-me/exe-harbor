@@ -461,6 +461,26 @@ struct InstallerRun {
     bool needsRestart() const { return nativeExit==3010 || nativeExit==1641; }
 };
 
+// Only review-pinned package members can be published as a runnable tool.
+bool matchesCabinetTool(const QString &root,const QJsonObject &tool)
+{
+    const QFileInfo dir(root);
+    if (!dir.isDir() || dir.canonicalFilePath()!=root) return false;
+    const auto files=tool["files"].toObject();
+    if (!files.contains(value(tool,"entry"))) return false;
+    for (auto it=files.begin();it!=files.end();++it) {
+        const auto path=root+'/'+it.key();
+        const QFileInfo file(path);
+        if (!file.isFile() || file.canonicalFilePath()!=path || sha256(path)!=it.value().toString()) return false;
+    }
+    return true;
+}
+
+QString cabinetToolDirectory(const QString &prefix,const QString &digest)
+{
+    return drivePath(prefix,prefix+"/drive_c/ExeHarbor-Tool-"+digest);
+}
+
 InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QString &arch,
                           const QString &file, const QString &installer, const QStringList &args,
                           int timeout, bool trace = false, bool autoWizard = false,
@@ -493,7 +513,14 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
     QString hostDirectory;
     if (!relative.isEmpty())
         hostDirectory=windowsEntry(prefix,drivePath(prefix,prefix+"/drive_c/"+relative));
+    const auto tool=installer=="cabinet-setup"?cabinetTool(installerSha):QJsonObject{};
+    std::unique_ptr<QTemporaryDir> extraction;
+    if (!tool.isEmpty()) {
+        extraction=std::make_unique<QTemporaryDir>(drivePath(prefix,prefix+"/drive_c/.exeharbor-cab-XXXXXX"));
+        if (!extraction->isValid()) throw Error(QStringLiteral("无法创建工具包解包目录。"));
+    }
     if (autoWizard) {
+        if (extraction) commandLine << "--extract-directory" << windowsEntry(prefix,extraction->path());
         if (!hostDirectory.isEmpty()) commandLine << "--inno-directory" << hostDirectory;
         if (msi) {
             commandLine << "--msi";
@@ -502,6 +529,7 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
         }
     } else {
         commandLine << args;
+        if (extraction) commandLine << "/extract:"+windowsEntry(prefix,extraction->path());
         if (!hostDirectory.isEmpty()) commandLine << "/DIR="+hostDirectory;
         if (msi && !args.contains("/norestart",Qt::CaseInsensitive))
             commandLine << "/norestart";
@@ -575,6 +603,17 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
     }
     QJsonObject runtimeFile;
     if (!result.timedOut && result.exitCode==0 && (nativeExit==0 || nativeExit==-1)) {
+        if (extraction) {
+            const auto target=cabinetToolDirectory(prefix,installerSha);
+            const QDir extracted(extraction->path());
+            const auto members=extracted.entryList(QDir::AllEntries|QDir::NoDotAndDotDot|QDir::Hidden|QDir::System);
+            if (members.size()!=tool["files"].toObject().size() || !matchesCabinetTool(extraction->path(),tool))
+                throw Error(QStringLiteral("解包结果与已核对的原始载荷不符。"),1,{{"reason","installer_payload_unverified"}});
+            if (!QFileInfo::exists(target) && QDir().rename(extraction->path(),target))
+                extraction->setAutoRemove(false);
+            if (!matchesCabinetTool(target,tool))
+                throw Error(QStringLiteral("目标目录已有不同的工具文件。"),1,{{"reason","installer_payload_unverified"}});
+        }
         runtimeFile=repairBundledRuntimeFile(installerSha,prefix,arch,environment);
         if (!runtimeFile.isEmpty()) appendLog(paths,"container.log",compact(runtimeFile).toUtf8()+'\n');
     }
@@ -835,6 +874,14 @@ QSet<QString> changedShortcutTargets(const QString &prefix,const QJsonObject &pl
 
 QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const QMap<QString,QString> *previous,bool servicesFirst=false)
 {
+    if (plan["installer"]=="cabinet-setup") {
+        const auto hash=value(plan,"sha256");
+        const auto tool=cabinetTool(hash);
+        if (!tool.isEmpty()) {
+            const auto root=cabinetToolDirectory(prefix,hash);
+            return matchesCabinetTool(root,tool)?QStringList{root+'/'+value(tool,"entry")}:QStringList{};
+        }
+    }
     // A reviewed OBS extension can ship a standalone controller. Starting the
     // controller cannot prove the OBS module loaded in its host.
     if (plan["installer"]=="inno" && !reviewedObsDirectory(value(plan,"sha256")).isEmpty()) return {};
@@ -1263,6 +1310,12 @@ QJsonObject observeConsole(const QString &entry,QProcessEnvironment env,
     QStringList arguments{"--version","--help","/?"};
     const QFileInfo executable(entry);
     const auto relative=QDir(prefix+"/drive_c").relativeFilePath(entry).toCaseFolded();
+    const auto directory=executable.dir().dirName();
+    if (directory.startsWith("ExeHarbor-Tool-")) {
+        const auto tool=cabinetTool(directory.mid(QStringLiteral("ExeHarbor-Tool-").size()));
+        if (!tool.isEmpty() && executable.fileName()==value(tool,"entry"))
+            arguments={"/?"};
+    }
     if (relative=="program files/dotnet/dotnet.exe" || relative=="program files (x86)/dotnet/dotnet.exe")
         arguments.prepend("--list-runtimes");
     if (!verifiedArgument.isEmpty()) {
