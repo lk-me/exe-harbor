@@ -79,7 +79,7 @@ def public_detail(detail):
                 phase["installation"] = context
             phase["diagnostics"] = []
             for record in receipts(attempt):
-                facts = select(record, "reason exception_code exception_kind network_evidence font_evidence missing_dlls wine_mono_missing assembly assembly_version assembly_public_key_token wine_missing_api window_observations")
+                facts = select(record, "reason required_host_application module_interface plugin_sha256 host_files_present probe_arch exception_code exception_kind network_evidence font_evidence missing_dlls wine_mono_missing assembly assembly_version assembly_public_key_token wine_missing_api window_observations")
                 state = record.get("state_type", "")
                 if (record.get("reason") == "application_state_uninitialized" and isinstance(state, str)
                         and len(state) <= 512 and re.fullmatch(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*){1,12}", state, re.ASCII)):
@@ -204,6 +204,8 @@ def inspect(row, initial, metadata, prior):
                 if facts.get(key) is not None: evidence.setdefault(key,facts[key])
             for key in ("assembly","assembly_version","assembly_public_key_token","required_executable","wine_missing_api","input_type","missing_dlls","wine_mono_missing"):
                 if record.get(key): evidence.setdefault(key,record[key])
+            if record.get("module_interface")=="obs_module":
+                evidence.update(select(record,"required_host_application module_interface host_files_present probe_arch plugin_sha256"))
             if record.get("reason")=="wine_unimplemented_api" and record.get("wine_missing_api"):
                 owner="wine";finding=LABELS["wine_unimplemented_api"]
         native=re.findall(r"(?m)^exeharbor (?:msiexec|installer) exit=(\d+)\s*$",log.get("container.log",""))

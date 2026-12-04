@@ -293,6 +293,8 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
         const auto hint=plan["readiness_hint"].toString();
         if (hint=="pinned_component_msi")
             conversation->appendPlainText(tr("原包匹配已核对的组件 MSI，可核对产品注册和组件文件。"));
+        else if (hint=="obs_module")
+            conversation->appendPlainText(tr("此包将安装到容器内的 OBS 插件目录，需要在对应位宽的 OBS Studio 中验证。"));
         else if (hint=="vulkan_runtime")
             conversation->appendPlainText(tr("将核对运行库文件并在两个位宽下验证 Vulkan 版本和设备枚举。"));
         else if (hint=="shell_extension")
@@ -333,6 +335,9 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
             conversation->appendPlainText(tr("安装器在 %1 秒内未完成。").arg(report["installer_timeout_seconds"].toInt()));
         else if (report["installer_execution"]=="error" || report["failure_stage"]=="installer")
             conversation->appendPlainText(tr("安装器执行失败，退出码 %1。").arg(report["exit_code"].toInt()));
+        else if (report["module_interface"]=="obs_module")
+            conversation->appendPlainText(report["host_files_present"].toBool()?tr("已找到 OBS 模块和宿主文件，仍需验证插件功能。")
+                :tr("已识别 %1 OBS 模块。插件目录对应的宿主文件不完整。").arg(report["probe_arch"].toString()));
         else if (report["mode"]=="vulkan_runtime")
             conversation->appendPlainText(tr("试装已验证 Vulkan 加载器 %1 和物理设备枚举。").arg(report["loader_api_version"].toString()));
         else if (report["mode"]=="shell_extension")

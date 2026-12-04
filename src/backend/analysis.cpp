@@ -475,6 +475,11 @@ QJsonObject bundledRuntimeFile(const QString &sha256)
     return installerProfiles().value(sha256).toObject()["runtime_file"].toObject();
 }
 
+QString reviewedObsDirectory(const QString &digest)
+{
+    return value(installerProfiles().value(digest).toObject(),"inno_obs_directory");
+}
+
 QJsonObject vulkanContract(const QString &sha256)
 {
     return installerProfiles().value(sha256).toObject()["vulkan_runtime"].toObject();
@@ -919,6 +924,7 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
     QJsonObject structure{{"sha256",hash}};
     QJsonObject binary;
     bool importsComplete = false;
+    bool obsModule=false;
     const auto blob=pe ? featureStrings(image) : QString{};
     QString installer = pe && sevenZipInstaller(image) ? QStringLiteral("7zip")
                       : archive.isEmpty() ? installerType(suffix,blob) : archive;
@@ -1035,6 +1041,19 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
             runtimeLibraries.append(delayedLibraries);
             runtimeLibraries.removeDuplicates();
         }
+        if ((image.number<quint16>(nt+22)&0x2000) && runtimeLibraries.contains("obs.dll")) {
+            const auto exports=locate(dataDirectory(0));
+            if (exports && image.has(exports,40)) {
+                const auto count=image.number<quint32>(exports+24);
+                const auto names=locate(image.number<quint32>(exports+32));
+                if (names && count<=8192 && image.has(names,quint64(count)*4)) {
+                    QSet<QString> needed{"obs_module_load","obs_module_ver","obs_module_set_pointer"};
+                    for (quint32 index=0;index<count && !needed.isEmpty();++index)
+                        needed.remove(image.cString(locate(image.number<quint32>(names+quint64(index)*4)),64));
+                    obsModule=needed.isEmpty();
+                }
+            }
+        }
         signatures.removeDuplicates();
         signatures.sort();
         sectionNames.sort();
@@ -1099,7 +1118,9 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         {"dependencies",deps},{"imports",jsonArray(libraries)},{"notes",notes},{"evidence",evidence},
         {"confidence",pe ? (libraries.isEmpty() ? .6 : .85) : .4},
         {"backend","rules"},{"installer_rules_revision",2},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
-    if (!vulkanContract(hash).isEmpty())
+    if (!reviewedObsDirectory(hash).isEmpty() && installer=="inno")
+        plan["readiness_hint"]="obs_module";
+    else if (!vulkanContract(hash).isEmpty())
         plan["readiness_hint"]="vulkan_runtime";
     else if (!shellExtensionContract(hash).isEmpty())
         plan["readiness_hint"]="shell_extension";
@@ -1116,6 +1137,7 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         plan["readiness_hint"]="pe_console_subsystem";
     if (installer=="manifest-exe")
         plan["detected_installer"]=detectedInstaller;
+    if (obsModule) plan["module_interface"]="obs_module";
     if (importsComplete)
         plan["delay_imports"] = jsonArray(delayedLibraries);
     binary.insert("key_hash", digest(structure));

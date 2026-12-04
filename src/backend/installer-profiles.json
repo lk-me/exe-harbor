@@ -1,4 +1,10 @@
 {
+  "0dfe80eb32351cd96084e1ab9e0585e72806be8daf9a105770ae2f652a618c0a": {
+    "inno_obs_directory": "Program Files/obs-studio"
+  },
+  "4440662160379af26623798a493a167276caa9703eb3b12041699d6b7d3df28d": {
+    "inno_obs_directory": "Program Files/obs-studio"
+  },
   "81e99c84d866c7f819ab3652712a9c2ae34246e5389a7300deca15ab6a32bd46": {
     "package": "SteveTheKiller.KillerShell",
     "version": "1.6.2",

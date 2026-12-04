@@ -69,6 +69,35 @@ class BackendTest : public QObject
     Q_OBJECT
 
 private slots:
+    void obsModuleRequiresImportsAndNamedExports()
+    {
+        QTemporaryDir temp;
+        const auto sample=temp.filePath("unrelated-name.dll");
+        const auto paths=Paths::under(temp.filePath("state"));
+        auto data=peWithImports(1,{"obs.dll"},{});
+        qToLittleEndian<quint16>(0x2002,data.data()+86);
+        qToLittleEndian<quint32>(0x1140,data.data()+184);
+        const auto exports=384+0x140;
+        qToLittleEndian<quint32>(3,data.data()+exports+24);
+        qToLittleEndian<quint32>(0x1180,data.data()+exports+32);
+        int offset=0x1e0;
+        int nameIndex=0;
+        for (const QByteArray name : {"obs_module_load","obs_module_set_pointer","obs_module_ver"}) {
+            qToLittleEndian<quint32>(0x1000+offset,data.data()+384+0x180+4*nameIndex++);
+            data.replace(384+offset,name.size(),name);
+            offset+=name.size()+1;
+        }
+        writeFile(sample,data);
+        QCOMPARE(analyze(paths,sample,false).plan["module_interface"].toString(),QString("obs_module"));
+        auto wrongImport=data;
+        wrongImport.replace(640,7,"abc.dll");
+        writeFile(sample,wrongImport);
+        QVERIFY(!analyze(paths,sample,false).plan.contains("module_interface"));
+        qToLittleEndian<quint32>(2,data.data()+exports+24);
+        writeFile(sample,data);
+        QVERIFY(!analyze(paths,sample,false).plan.contains("module_interface"));
+    }
+
     void vulkanComponentRequiresBothArchitectureResults()
     {
         const QString hash="3f03bda2522d1d10d05461ce8a47364f9af6f5dc8642b7c45e43943dba164303";

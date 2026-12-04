@@ -51,7 +51,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 46;
+constexpr int RulesVersion = 47;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -208,7 +208,7 @@ QString trialFailureMessage(const QString &reason)
         {"installer_framework_missing",QStringLiteral("安装器未找到所需的 .NET Framework。")},
         {"installer_msi_framework_required",QStringLiteral("MSI 前置条件检查失败，安装包声明需要 .NET Framework。")},
         {"installer_msi_dependency_required",QStringLiteral("MSI 前置条件检查失败，安装包声明需要 Windows PowerShell 或 Visual C++ 运行库。")},
-        {"installer_host_application_required",QStringLiteral("安装器查询 Outlook 的安装路径与 MAPI 配置失败。请先核实宿主应用。")},
+        {"installer_host_application_required",QStringLiteral("安装包需要配套的宿主程序。请核对宿主名称、位宽和已安装路径。")},
         {"installer_license_required",QStringLiteral("原 MSI 要求确认许可条款，请在交互安装向导中查看并决定。")},
         {"first_run_executable_required",QStringLiteral("首次配置窗口要求提供外部程序路径，请核对所需程序及文件来源。")},
         {"first_run_vault_creation",QStringLiteral("首次运行需要用户创建本地密码库。请在产品界面设置凭据后重新验证。")},
@@ -844,7 +844,7 @@ private:
                 {"assembly_public_key_token",evidence["assembly_public_key_token"]},
                 {"exception_code",evidence["exception_code"]},{"exception_kind",evidence["exception_kind"]},{"state_type",evidence["state_type"]},
                 {"network_evidence",evidence["network_evidence"]},{"font_evidence",evidence["font_evidence"]},
-                {"probe_arch",evidence["probe_arch"]},{"probe_exit",evidence["probe_exit"]},{"required_host_application",evidence["required_host_application"]},{"host_profile",evidence["host_profile"]},
+                {"probe_arch",evidence["probe_arch"]},{"probe_exit",evidence["probe_exit"]},{"required_host_application",evidence["required_host_application"]},{"module_interface",evidence["module_interface"]},{"host_files_present",evidence["host_files_present"]},{"plugin_sha256",evidence["plugin_sha256"]},{"host_profile",evidence["host_profile"]},
                 {"dotnet_host",evidence["dotnet_host"]},
                 {"windows_target",plan["win_version"]},
                 {"visible_window_count",titles.size()},{"missing_dlls",missing},{"wine_missing_api",evidence["wine_missing_api"]},
@@ -882,7 +882,7 @@ private:
                 {"assembly_public_key_token",evidence["assembly_public_key_token"]},
                 {"exception_code",evidence["exception_code"]},{"exception_kind",evidence["exception_kind"]},{"state_type",evidence["state_type"]},
                 {"network_evidence",evidence["network_evidence"]},{"font_evidence",evidence["font_evidence"]},
-                {"probe_arch",evidence["probe_arch"]},{"probe_exit",evidence["probe_exit"]},{"required_host_application",evidence["required_host_application"]},{"host_profile",evidence["host_profile"]},
+                {"probe_arch",evidence["probe_arch"]},{"probe_exit",evidence["probe_exit"]},{"required_host_application",evidence["required_host_application"]},{"module_interface",evidence["module_interface"]},{"host_files_present",evidence["host_files_present"]},{"plugin_sha256",evidence["plugin_sha256"]},{"host_profile",evidence["host_profile"]},
                 {"dotnet_host",evidence["dotnet_host"]},
                 {"runtime_hints",jsonArray(hints)},{"available_cached_runtimes",jsonArray(offlineRepairs)}});
             if (action=="retry_x64") {

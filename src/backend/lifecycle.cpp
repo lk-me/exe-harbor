@@ -489,7 +489,12 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
         else
             commandLine={probe,msi?(acceptLicense?"--run-msi-with-license":"--run-msi"):"--run-exe",target};
     }
+    const auto relative=installer=="inno"?reviewedObsDirectory(installerSha):QString{};
+    QString hostDirectory;
+    if (!relative.isEmpty())
+        hostDirectory=windowsEntry(prefix,drivePath(prefix,prefix+"/drive_c/"+relative));
     if (autoWizard) {
+        if (!hostDirectory.isEmpty()) commandLine << "--inno-directory" << hostDirectory;
         if (msi) {
             commandLine << "--msi";
             if (!diagnosticLog.isEmpty())
@@ -497,6 +502,7 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
         }
     } else {
         commandLine << args;
+        if (!hostDirectory.isEmpty()) commandLine << "/DIR="+hostDirectory;
         if (msi && !args.contains("/norestart",Qt::CaseInsensitive))
             commandLine << "/norestart";
     }
@@ -546,7 +552,7 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
     appendLog(paths, "container.log", ("wine " + commandLine.join(' ') + '\n').toUtf8());
     const auto edgeLogPath=prefix+"/drive_c/ProgramData/Microsoft/EdgeUpdate/Log/MicrosoftEdgeUpdate.log";
     const bool newEdgeLog=!QFileInfo::exists(edgeLogPath);
-    auto result=command(wine,commandLine,timeout * 1000,environment);
+    auto result=command(wine,commandLine,timeout * 1000,environment,hostDirectory.isEmpty()?QString{}:drivePath(prefix));
     bool webViewDnsFailure=false;
     if (newEdgeLog && (result.timedOut || result.exitCode!=0)) {
         const QFileInfo log(edgeLogPath);
@@ -717,6 +723,38 @@ QMap<QString, QString> snapshot(const QString &root, int limit = 50000)
     return result;
 }
 
+// Attribute an entryless installation only to a changed module in the OBS
+// binary layout. An existing plug-in in a shared prefix belongs to its owner.
+static QJsonObject obsModuleEvidence(const Paths &paths,const QString &prefix,const QMap<QString,QString> &before)
+{
+    if (before.isEmpty() || before.size()>=50000) return {};
+    const auto files=snapshot(prefix);
+    if (files.size()>=50000) return {};
+    static const QRegularExpression layout(
+        QStringLiteral(R"(^(drive_c/(?:Program Files|Program Files \(x86\))/[^/]+)/obs-plugins/(32|64)bit/[^/]+\.dll$)"),
+        QRegularExpression::CaseInsensitiveOption);
+    QJsonObject missing;
+    for (auto it=files.cbegin();it!=files.cend();++it) {
+        const auto match=layout.match(it.key());
+        if (!match.hasMatch() || before.value(it.key())==it.value()) continue;
+        const auto path=prefix+'/'+it.key();
+        if (QFileInfo(path).canonicalFilePath()!=path || QFileInfo(path).size()>32*1024*1024) continue;
+        QJsonObject plan;
+        try { plan=analyze(paths,path,false,false).plan; }
+        catch (const Error &) { continue; }
+        const auto bits=match.captured(2);
+        if (plan["module_interface"]!="obs_module" || plan["arch"]!=(bits=="64"?"x64":"x86")) continue;
+        const auto bin=prefix+'/'+match.captured(1)+"/bin/"+bits+"bit/";
+        const bool installed=QFileInfo(bin+"obs"+bits+".exe").isFile() && QFileInfo(bin+"obs.dll").isFile();
+        const QJsonObject evidence{{"reason",installed?"plugin_function_unverified":"installer_host_application_required"},
+                {"required_host_application","OBS Studio"},{"probe_arch",plan["arch"]},
+                {"plugin_sha256",plan["sha256"]},{"module_interface","obs_module"},{"host_files_present",installed}};
+        if (installed) return evidence;
+        if (missing.isEmpty()) missing=evidence;
+    }
+    return missing;
+}
+
 QMap<QString, QString> registry(const QString &prefix)
 {
     QMap<QString, QString> result;
@@ -797,6 +835,9 @@ QSet<QString> changedShortcutTargets(const QString &prefix,const QJsonObject &pl
 
 QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const QMap<QString,QString> *previous,bool servicesFirst=false)
 {
+    // A reviewed OBS extension can ship a standalone controller. Starting the
+    // controller cannot prove the OBS module loaded in its host.
+    if (plan["installer"]=="inno" && !reviewedObsDirectory(value(plan,"sha256")).isEmpty()) return {};
     const auto bootstrap=installerCacheFor(value(plan,"sha256"),"user-bootstrap-cache");
     if (!bootstrap.isEmpty()) {
         const auto profile=offlineRuntimeCatalog().value(bootstrap).toObject();
@@ -1710,6 +1751,10 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                     result.insert(it.key(),it.value());
             } else if (expectedWindow==DetectComponent || entries.isEmpty()) {
                 result["reason"]=expectedWindow==DetectComponent?"component_evidence_missing":"no_program_entry";
+                if (component.isEmpty() && (expectedWindow==DetectWindow || expectedWindow==DetectComponent)) {
+                    const auto host=obsModuleEvidence(paths,prefix,before);
+                    for (auto it=host.begin();it!=host.end();++it) result[it.key()]=it.value();
+                }
                 for (auto it=component.constBegin();it!=component.constEnd();++it)
                     result[it.key()]=it.value();
                 result["failure_stage"]="entry";
@@ -2468,8 +2513,12 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                     installer=="wix"?readInstallerLog(logPath,{}):QByteArray{});
                 if (component.contains("reason"))
                     throw Error(QStringLiteral("未核实原包组件及其宿主功能。"),1,component);
-                if (componentOnly && !targetProof(DetectComponent,component))
+                if (componentOnly && !targetProof(DetectComponent,component)) {
+                    const auto host=obsModuleEvidence(paths,prefix,previous);
+                    if (!host.isEmpty())
+                        throw Error(QStringLiteral("需要在 OBS Studio 中验证插件功能。"),1,host);
                     throw Error(QStringLiteral("未核实原包对应的组件及其验收证据。"),1,{{"reason","component_evidence_missing"}});
+                }
                 if (readinessMode=="vulkan_runtime" && (!componentProof(component) || component["mode"]!=readinessMode
                         || component!=options.verifiedWindow["runtime_receipt"].toObject()))
                     throw Error(QStringLiteral("正式安装的 Vulkan 加载器或设备枚举结果与试装不一致。"),1,{{"reason","vulkan_runtime_unverified"}});
@@ -2514,6 +2563,12 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                 }
             }
             entry=waitForInstalledEntries(prefix,plan,compareInstallFiles?&previous:nullptr,serviceOnly).value(0);
+            if (entry.isEmpty() && compareInstallFiles && !options.requireLogin && !serviceOnly
+                    && (handoff.isEmpty() || componentOnly)) {
+                const auto host=obsModuleEvidence(paths,prefix,previous);
+                if (!host.isEmpty())
+                    throw Error(QStringLiteral("已安装 OBS 插件，需要在匹配的 OBS Studio 宿主中验证加载和功能。"),1,host);
+            }
         } else {
             return outcome("prepared",plan,plan,prefix,false,notes,trial,dependencyResult);
         }

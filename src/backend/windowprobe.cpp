@@ -1130,7 +1130,7 @@ int runSetup(int argc,wchar_t **argv,bool msi,bool licenseConsent=false)
     return installerExitCode(process.hProcess,msi);
 }
 
-int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent,const std::wstring &log)
+int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent,const std::wstring &log,const std::wstring &directory)
 {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     if (file.empty() || file.find_first_of(L"\"\r\n")!=file.npos)
@@ -1143,6 +1143,12 @@ int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent,const s
     std::wstring arguments=L'"'+program+L'"';
     if (msi)
         arguments+=L" /i \""+file+L"\" /norestart";
+    if (!directory.empty()) {
+        if (msi || directory.rfind(L"C:\\",0)!=0 || directory.find_first_of(L"\"\r\n")!=directory.npos
+                || directory.find(L"..")!=directory.npos)
+            return 2;
+        arguments+=L" \"/DIR="+directory+L"\"";
+    }
     if (msi && !log.empty())
         arguments+=L" /L*V! \""+log+L"\"";
     const auto separator=file.find_last_of(L"\\/");
@@ -1930,9 +1936,11 @@ int wmain(int argc,wchar_t **argv)
     if (argc==3 && std::wcscmp(argv[1],L"--msi-launch-conditions")==0)
         return msiLaunchConditions(argv[2]);
     if (argc>=3 && argc<=5 && (std::wcscmp(argv[1],L"--drive-wizard")==0 || std::wcscmp(argv[1],L"--drive-wizard-with-license")==0)) {
-        if (argc>=4 && std::wcscmp(argv[3],L"--msi")!=0)
-            return 2;
-        return driveInstaller(argv[2],argc>=4,std::wcscmp(argv[1],L"--drive-wizard-with-license")==0,argc==5?argv[4]:L"");
+        const bool msi=argc>=4 && !std::wcscmp(argv[3],L"--msi");
+        const bool directory=argc==5 && !std::wcscmp(argv[3],L"--inno-directory");
+        if (argc>=4 && !msi && !directory) return 2;
+        return driveInstaller(argv[2],msi,!std::wcscmp(argv[1],L"--drive-wizard-with-license"),
+                             msi && argc==5?argv[4]:L"",directory?argv[4]:L"");
     }
     const bool serviceOnly=argc==3 && !std::wcscmp(argv[2],L"--verify-service");
     if (argc==3 && (serviceOnly || !std::wcscmp(argv[2],L"--background") || !std::wcscmp(argv[2],L"--launch-background"))) {
