@@ -1,4 +1,13 @@
 {
+  "f1516d44208b27c5fdd204022b80fdd7a56c2364f9da2602b79a60d126e55638": {
+    "embedded_installers": {
+      "x64": {
+        "member": "$TEMP/Installer/photosync_setup_x64.exe",
+        "sha256": "ae1ed96414154a7a21e6518a3d82ef989cafa5876ba29dd76745073aecf5c677",
+        "arguments": ["/S", "/CurrentUser"]
+      }
+    }
+  },
   "28bc762075c758b5ef841fe94487565168deeed59f78ded5d5dfdfb08a9e827a": {
     "cabinet_tool": {
       "entry": "setup.exe",

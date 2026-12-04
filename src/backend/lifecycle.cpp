@@ -505,17 +505,39 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
     auto environment = wineEnv(prefix,arch,trace);
     if (!trace)
         environment.insert("WINEDEBUG","-all,err+module,err+msi,err+mscoree");
+    const auto payloadArch=wineRuntimeWow64(prefix)?QStringLiteral("x64"):arch;
+    const auto embedded=installer=="nsis" && !autoWizard?embeddedInstaller(installerSha,payloadArch):QJsonObject{};
+    auto installerFile=file;
+    auto installerArgs=args;
+    QJsonObject payloadReceipt;
+    std::unique_ptr<QTemporaryDir> embeddedWork;
+    if (!embedded.isEmpty()) {
+        embeddedWork=std::make_unique<QTemporaryDir>(drivePath(prefix,prefix+"/drive_c/.exeharbor-child-XXXXXX"));
+        if (!embeddedWork->isValid() || sha256(file)!=installerSha)
+            throw Error(QStringLiteral("无法校验内置安装器的原始安装包。"),1,{{"reason","installer_payload_unverified"}});
+        const auto member=value(embedded,"member");
+        installerFile=embeddedWork->filePath(QFileInfo(member).fileName());
+        const auto extracted=command("7z",{"e","-y","-spd","-o"+embeddedWork->path(),"--",file,member},30000);
+        const QFileInfo validated(installerFile);
+        if (extracted.exitCode!=0 || !validated.isFile() || validated.canonicalFilePath()!=installerFile
+                || sha256(installerFile)!=value(embedded,"sha256"))
+            throw Error(QStringLiteral("原包中的内置安装器未通过摘要校验。"),1,{{"reason","installer_payload_unverified"}});
+        installerArgs=strings(embedded["arguments"].toArray());
+        payloadReceipt={{"profile","embedded-installer"},{"sha256",embedded["sha256"]},{"arch",payloadArch}};
+        appendLog(paths,"container.log","embedded installer verified against the original package\n");
+    }
     const bool msi=installer=="msi";
-    const bool setupWrapper=installer=="manifest-exe" || installer=="installshield" || installer=="wix" || installer=="sse-setup";
+    const bool setupWrapper=installer=="manifest-exe" || installer=="installshield" || installer=="wix"
+        || installer=="sse-setup" || !embedded.isEmpty();
     const auto probe=msi || setupWrapper || autoWizard
         ?windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?QStringLiteral("x86"):QStringLiteral("x64"))
         :QString{};
     const bool nativeSetup=(msi || setupWrapper) && !probe.isEmpty();
-    QStringList commandLine=msi?QStringList{"msiexec","/i",file}:QStringList{file};
+    QStringList commandLine=msi?QStringList{"msiexec","/i",installerFile}:QStringList{installerFile};
     if (autoWizard || nativeSetup) {
         if (probe.isEmpty())
             throw Error(QStringLiteral("缺少自动操作安装向导所需的 Windows 窗口探针。"));
-        const auto target=checkedCommand(wine,{"winepath.exe","-w",file},10000,environment);
+        const auto target=checkedCommand(wine,{"winepath.exe","-w",installerFile},10000,environment);
         if (target.isEmpty())
             throw Error(QStringLiteral("无法转换安装程序的 Wine 路径。"));
         if (autoWizard)
@@ -542,7 +564,7 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
                 commandLine << windowsEntry(prefix,diagnosticLog);
         }
     } else {
-        commandLine << args;
+        commandLine << installerArgs;
         if (extraction) commandLine << "/extract:"+windowsEntry(prefix,extraction->path());
         if (!hostDirectory.isEmpty()) commandLine << "/DIR="+hostDirectory;
         if (msi && !args.contains("/norestart",Qt::CaseInsensitive))
@@ -561,10 +583,9 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
             commandLine << (installer=="msi"?QStringLiteral("/L*V"):QStringLiteral("-l")) << log;
     }
     // The original package receives its publisher-documented offline argument in both phases.
-    QJsonObject payloadReceipt;
     std::unique_ptr<QTemporaryDir> payloadWork;
-    const auto payloadKey=installerCacheFor(installerSha,"installer-payload",wineRuntimeWow64(prefix)?QStringLiteral("x64"):arch);
-    if (!autoWizard && !payloadKey.isEmpty()) {
+    const auto payloadKey=installerCacheFor(installerSha,"installer-payload",payloadArch);
+    if (!autoWizard && embedded.isEmpty() && !payloadKey.isEmpty()) {
         const auto source=cachedOfflineRuntime(payloadKey);
         if (!source.isEmpty()) {
             const auto payload=offlineRuntimeCatalog().value(payloadKey).toObject();
@@ -1222,7 +1243,7 @@ bool visibleApplicationWindow(const QString &entry, const QString &title, const 
 
 struct WindowObservation {
     bool disqualifying=false;
-    qint64 emptySince=-1;
+    qint64 backgroundSince=-1;
     qint64 readySince=-1;
     int readySamples=0;
     QString lastReadyWindow;
@@ -1246,19 +1267,20 @@ struct WindowObservation {
             readySamples=0;
         }
         const auto windows=report["windows"].toArray();
-        // A timed-out UI Automation call provides no observation. Require a fresh continuous
-        // sequence of successful empty snapshots after it. A real blank or login window still vetoes.
+        // Require a continuous sequence of valid snapshots with no product window to accept.
+        // An informational page can coexist with a separately verified background registration.
+        const bool informationOnly=report["reason"]=="information_window_only";
         for (const auto &item : windows) {
             const auto w=item.toObject();
-            // A healthy settings window can briefly appear before the application minimizes to its tray icon.
-            if ((w["loading"]!=true && report["mode"]!="main") || w["error"]==true || w["blank"]==true || w["login_hint"]==true
+            if ((w["loading"]!=true && report["mode"]!="main" && !informationOnly)
+                    || w["error"]==true || w["blank"]==true || w["login_hint"]==true
                     || w["password"]==true || w["server"]==true || installerWindow(w))
                 disqualifying=true;
         }
-        if (report["reason"]=="window_timeout" && report["windows"].isArray() && windows.isEmpty()) {
-            if (emptySince<0) emptySince=elapsed;
+        if (report["windows"].isArray() && (informationOnly || (report["reason"]=="window_timeout" && windows.isEmpty()))) {
+            if (backgroundSince<0) backgroundSince=elapsed;
         } else {
-            emptySince=-1;
+            backgroundSince=-1;
         }
     }
 
@@ -1277,7 +1299,7 @@ struct WindowObservation {
 
     bool permitsBackground(qint64 elapsed) const
     {
-        return !disqualifying && emptySince>=0 && elapsed-emptySince>=5000;
+        return !disqualifying && backgroundSince>=0 && elapsed-backgroundSince>=5000;
     }
 };
 

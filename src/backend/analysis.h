@@ -31,6 +31,7 @@ QString runtimeCacheSubdirectory(const QString &verb);
 QStringList runtimeVerbs(const QJsonObject &plan);
 void addRuntimeRepairs(QJsonObject &plan, const QStringList &verbs);
 QJsonObject cabinetTool(const QString &sha256);
+QJsonObject embeddedInstaller(const QString &sha256, const QString &arch);
 QJsonObject bundledRuntimeFile(const QString &sha256);
 QString installerUserLog(const QString &digest);
 QString reviewedObsDirectory(const QString &digest);

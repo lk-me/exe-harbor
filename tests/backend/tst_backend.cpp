@@ -983,6 +983,8 @@ private slots:
         QVERIFY(installerCachePath("drive_c/users/service/AppData/Roaming/Microsoft/Installer/program.exe"));
         QVERIFY(!installerCachePath("drive_c/users/service/AppData/Local/Tools/overwatch-helper.exe"));
         QVERIFY(informationWindow({{"title"," Information "},{"editable",0}}));
+        QVERIFY(informationWindow({{"title","Quick Start Help"},{"editable",0}}));
+        QVERIFY(!informationWindow({{"title","Quick Start Help"},{"editable",1}}));
         QVERIFY(!informationWindow({{"title","Information"},{"editable",2}}));
         QVERIFY(!informationWindow({{"title","Document Manager"},{"editable",0}}));
         QVERIFY(!componentProof({{"mode","component_registry"},{"product_name","Dependency"}}));

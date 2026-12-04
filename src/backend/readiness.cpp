@@ -255,7 +255,7 @@ bool installerWindow(const QJsonObject &window)
 
 bool informationWindow(const QJsonObject &window)
 {
-    static const QStringList titles{"information","notice","message","notification","提示","信息","通知"};
+    static const QStringList titles{"information","notice","message","notification","quick start help","提示","信息","通知"};
     return window["editable"].toInt()==0 && titles.contains(value(window,"title").trimmed().toCaseFolded());
 }
 
@@ -1000,6 +1000,7 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
     for (const auto &record : report["registrations"].toArray())
         records.append(digest(record.toString().trimmed().toCaseFolded().toUtf8()));
     QJsonObject mainWindow;
+    QJsonObject untitledDialog;
     QJsonObject loginWindow;
     for (const auto &item : windows)
         if (item.toObject()["missing_webview2"]==true)
@@ -1033,9 +1034,15 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
         blank|=window["blank"]==true;
         if (informationWindow(window))
             information=true;
-        else if (window["blank"]!=true && window["loading"]!=true)
-            mainWindow=window;
+        else if (window["blank"]!=true && window["loading"]!=true) {
+            if (value(window,"title").isEmpty() && window["fixed_dialog"]==true && window["editable"].toInt()==0)
+                untitledDialog=window;
+            else
+                mainWindow=window;
+        }
     }
+    if (mainWindow.isEmpty() && !information)
+        mainWindow=untitledDialog;
     if (!loginWindow.isEmpty())
         return {{"mode","login"},{"window",loginWindow},{"windows",windows},{"installed_records",records}};
     if (blank && mainWindow.isEmpty())

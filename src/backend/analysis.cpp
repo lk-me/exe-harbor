@@ -475,6 +475,11 @@ QJsonObject cabinetTool(const QString &sha256)
     return installerProfiles().value(sha256).toObject()["cabinet_tool"].toObject();
 }
 
+QJsonObject embeddedInstaller(const QString &sha256, const QString &arch)
+{
+    return installerProfiles().value(sha256).toObject()["embedded_installers"].toObject()[arch].toObject();
+}
+
 QJsonObject bundledRuntimeFile(const QString &sha256)
 {
     return installerProfiles().value(sha256).toObject()["runtime_file"].toObject();
