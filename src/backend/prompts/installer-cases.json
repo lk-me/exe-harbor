@@ -17,7 +17,11 @@
   },
   "dependency": {
     "handling": "Identify the exact missing dependency, host, font or companion and its architecture. Use an offered verified repair and retest.",
-    "reasons": ["runtime_setup", "shader_compiler_resource_array", "missing_runtime", "missing_font_family", "windows_java_runtime_missing", "dotnet_host_missing", "managed_assembly_binding_failed", "managed_pipe_enumeration_failed", "managed_entry_framework_required", "webview2_runtime_missing", "webview2_runtime_candidate", "installer_msi_dependency_required", "installer_msi_framework_required", "installer_framework_missing", "powershell_engine_unavailable", "installer_host_application_required", "plugin_host_unavailable", "first_run_executable_required", "container_dependency"]
+    "reasons": ["runtime_setup", "shader_compiler_resource_array", "missing_runtime", "missing_font_family", "windows_java_runtime_missing", "dotnet_host_missing", "managed_assembly_binding_failed", "managed_pipe_enumeration_failed", "managed_entry_framework_required", "webview2_runtime_missing", "webview2_runtime_candidate", "installer_msi_dependency_required", "installer_msi_framework_required", "installer_framework_missing", "powershell_engine_unavailable", "first_run_executable_required", "container_dependency"]
+  },
+  "host_component": {
+    "handling": "Identify the required host, version and bitness from package evidence. When a verified host is available, compare its clean startup with its startup after installing the original package under the same configuration. Record an owned blocking dialog and its available choices. Use a documented continuation only if authorized and unambiguously identified. Associate a loader or driver error with the specific component and compare it with the baseline. Keep causation open when both runs stop at the same stage. For plug-ins, verify that the installed module initializes and exercise its advertised function. Record missing hardware or runtime prerequisites separately. A mapped library or a running host alone cannot establish acceptance. Repeat the functional check in the formal prefix before reuse.",
+    "reasons": ["installer_host_application_required", "plugin_host_unavailable", "plugin_function_unverified"]
   },
   "artifact_access": {
     "handling": "Identify which artifact or service the failing stage needed. Use a verified local artifact only when it matches that requirement.",
@@ -45,7 +49,7 @@
   },
   "startup": {
     "handling": "Inspect product logs, process, service and window observations. Keep ownership unresolved until direct evidence identifies the cause.",
-    "reasons": ["application_state_uninitialized", "startup_verification", "application_exited", "startup_access_violation", "application_error_window", "launch_error_log", "blank_window", "service_not_running", "service_evidence_missing", "component_evidence_missing", "plugin_function_unverified", "shell_handler_unverified", "vulkan_runtime_unverified", "expected_state_unverified"]
+    "reasons": ["application_state_uninitialized", "startup_verification", "application_exited", "startup_access_violation", "application_error_window", "launch_error_log", "blank_window", "service_not_running", "service_evidence_missing", "component_evidence_missing", "shell_handler_unverified", "vulkan_runtime_unverified", "expected_state_unverified"]
   },
   "acceptance": {
     "handling": "Reinspect product identity and the required controls or receipt. Inherit the target across retries and handoff.",

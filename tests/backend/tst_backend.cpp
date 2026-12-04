@@ -320,6 +320,8 @@ private slots:
         QCOMPARE(installationCase("startup_verification")["category"].toString(),QStringLiteral("startup"));
         QCOMPARE(installationCase("windows_java_runtime_missing")["category"].toString(),QStringLiteral("dependency"));
         QCOMPARE(installationCase("first_run_vault_creation")["category"].toString(),QStringLiteral("wizard"));
+        for (const auto reason : {"installer_host_application_required", "plugin_host_unavailable", "plugin_function_unverified"})
+            QCOMPARE(installationCase(reason)["category"].toString(),QStringLiteral("host_component"));
         QCOMPARE(installationCase("blank_window")["category"].toString(),QStringLiteral("startup"));
         QCOMPARE(installationCase("wine_unimplemented_api")["category"].toString(),QStringLiteral("wine_implementation"));
         QCOMPARE(installationCase("new_vendor_error")["category"].toString(),QStringLiteral("unclassified"));
