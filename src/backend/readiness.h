@@ -17,6 +17,7 @@ bool javaConsoleLauncher(const QString &entry);
 QStringList entryArguments(const QString &prefix,const QString &entry,const QStringList &arguments={});
 QJsonObject inspectReadiness(const QString &entry, const QString &arch, const QProcessEnvironment &environment, QSet<QString> *attemptedPages=nullptr);
 QString blockingWindowReason(const QJsonObject &window,const QString &entry = {});
+QString squirrelMachineRun(const QString &value);
 bool installerWindow(const QJsonObject &window);
 bool informationWindow(const QJsonObject &window);
 bool bundledHelperEntry(const QString &path,const QString &product);

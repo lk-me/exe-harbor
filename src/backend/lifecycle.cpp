@@ -1079,9 +1079,78 @@ QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const 
     return entries;
 }
 
+std::optional<QString> installRegisteredUserPayload(const QString &prefix,const QJsonObject &plan,
+                                                       const QMap<QString,QString> &before)
+{
+    if (plan["installer"]!="msi") return std::nullopt;
+    const auto current=snapshot(prefix);
+    const bool hasNewMachineEntry=std::any_of(current.keyBegin(),current.keyEnd(),[&](const QString &key) {
+        return key.contains(" Installer/",Qt::CaseInsensitive) && key.endsWith(".exe",Qt::CaseInsensitive)
+            && current[key]!=before.value(key);
+    });
+    if (!hasNewMachineEntry) return std::nullopt;
+    const auto arch=archFor(plan);
+    const auto wine=wineTool("wine",prefix);
+    const auto env=wineEnv(prefix,arch);
+    static const QRegularExpression row(R"([ \t]+REG_(?:EXPAND_)?SZ[ \t]+([^\r\n]+))");
+    QSet<QString> registered;
+    for (const auto *view : {"/reg:32","/reg:64"}) {
+        const auto output=command(wine,{"reg","query",R"(HKLM\Software\Microsoft\Windows\CurrentVersion\Run)",view},3500,env);
+        if (output.exitCode!=0 || output.timedOut || output.output.size()>32768) continue;
+        auto rows=row.globalMatch(QString::fromUtf8(output.output));
+        while (rows.hasNext()) {
+            const auto entry=squirrelMachineRun(rows.next().captured(1));
+            if (entry.isEmpty()) continue;
+            for (const auto *folder : {"Program Files (x86)","Program Files"}) {
+                const auto relative=QStringLiteral("drive_c/")+folder+'/'+entry;
+                const QFileInfo file(prefix+'/'+relative);
+                if (current.contains(relative) && current[relative]!=before.value(relative)
+                        && file.isFile() && file.canonicalFilePath()==file.absoluteFilePath())
+                    registered.insert(file.absoluteFilePath());
+            }
+        }
+    }
+    if (registered.size()!=1) return std::nullopt;
+    const QFileInfo machine(*registered.begin());
+    const auto started=command(wine,{windowsEntry(prefix,machine.absoluteFilePath()),"--checkInstall"},90000,env,machine.absolutePath());
+    if (started.timedOut || started.exitCode!=0) return QString{};
+    const auto user=userProfilePath(prefix,env,"AppData/Local");
+    static const QRegularExpression version(R"(^app-\d+\.\d+\.\d+(?:[.-][A-Za-z0-9.-]+)?$)");
+    QElapsedTimer deadline;
+    deadline.start();
+    // The original machine installer may return before the current user's application is published.
+    do {
+        QStringList products;
+        for (const auto &root : QDir(user).entryInfoList(QDir::Dirs|QDir::NoSymLinks|QDir::NoDotAndDotDot)) {
+            const QDir package(root.absoluteFilePath());
+            const QFileInfo updater(package.filePath("Update.exe"));
+            if (!updater.isFile() || updater.isSymLink()
+                    || QDir(package.filePath("packages")).entryList({"*-full.nupkg"},QDir::Files|QDir::NoSymLinks).isEmpty())
+                continue;
+            for (const auto &sub : package.entryInfoList({"app-*"},QDir::Dirs|QDir::NoSymLinks)) {
+                if (!version.match(sub.fileName()).hasMatch()) continue;
+                const QFileInfo entry(sub.absoluteFilePath()+'/'+machine.fileName());
+                const auto key=QDir(prefix).relativeFilePath(entry.absoluteFilePath());
+                const auto stamp=QString::number(entry.size())+':'+QString::number(entry.lastModified().toMSecsSinceEpoch());
+                if (entry.isFile() && entry.size()>0 && entry.canonicalFilePath()==entry.absoluteFilePath()
+                        && stamp!=before.value(key))
+                    products.append(entry.absoluteFilePath());
+            }
+        }
+        if (products.size()>1) return QString{};
+        if (products.size()==1) return products.first();
+        QThread::msleep(400);
+    } while (deadline.elapsed()<12000);
+    return QString{};
+}
+
 QStringList waitForInstalledEntries(const QString &prefix,const QJsonObject &plan,
                                     const QMap<QString,QString> *previous,bool servicesFirst=false)
 {
+    if (previous && !servicesFirst) {
+        const auto installed=installRegisteredUserPayload(prefix,plan,*previous);
+        if (installed.has_value()) return installed->isEmpty()?QStringList{}:QStringList{*installed};
+    }
     // A successful bootstrapper may delegate file installation to a second process.
     QElapsedTimer elapsed;
     elapsed.start();

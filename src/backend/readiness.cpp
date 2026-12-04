@@ -1077,6 +1077,19 @@ bool webViewBootstrapDnsFailure(const QByteArray &log)
     return false;
 }
 
+QString squirrelMachineRun(const QString &value)
+{
+    static const QRegularExpression quoted(
+        R"re(^"%ProgramFiles(?:\(x86\))?%\\([\p{L}\p{N} ._+-]{1,90} Installer)\\([\p{L}\p{N}][\p{L}\p{N} ._+-]{0,90}\.exe)"[ \t]+--checkInstall$)re",
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression plain(
+        R"(^%ProgramFiles(?:\(x86\))?%\\([\p{L}\p{N} ._+-]{1,90} Installer)\\([\p{L}\p{N}][\p{L}\p{N} ._+-]{0,90}\.exe)[ \t]+--checkInstall$)",
+        QRegularExpression::CaseInsensitiveOption);
+    auto path=quoted.match(value.trimmed());
+    if (!path.hasMatch()) path=plain.match(value.trimmed());
+    return path.hasMatch()?path.captured(1)+'/'+path.captured(2):QString{};
+}
+
 QJsonObject burnApplyFailure(const QByteArray &log)
 {
     QStringDecoder decode(QStringConverter::encodingForData(log).value_or(QStringConverter::Utf8));

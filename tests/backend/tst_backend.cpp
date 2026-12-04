@@ -876,6 +876,17 @@ private slots:
         QVERIFY(!consoleProof({{"mode","console"},{"console_probe",dispatch}}));
     }
 
+    void squirrelMachineInstallerUsesLiteralCommand()
+    {
+        QCOMPARE(squirrelMachineRun(R"(%ProgramFiles%\Example Installer\Example.exe --checkInstall)"),
+                 QStringLiteral("Example Installer/Example.exe"));
+        QCOMPARE(squirrelMachineRun(R"re("%ProgramFiles(x86)%\Example Installer\Example.exe" --checkInstall)re"),
+                 QStringLiteral("Example Installer/Example.exe"));
+        QVERIFY(squirrelMachineRun(R"(%ProgramFiles%\Example Installer\Example.exe --checkInstall & echo x)").isEmpty());
+        QVERIFY(squirrelMachineRun(R"(%ProgramFiles%\..\Example.exe --checkInstall)").isEmpty());
+        QVERIFY(squirrelMachineRun(R"(%TEMP%\Example Installer\Example.exe --checkInstall)").isEmpty());
+    }
+
     void burnApplyResultOverridesRestart()
     {
         const QByteArray failed="[0178:058C][2026-12-04T18:01:33]i319: Applied execute package: Dokan_x64.msi, result: 0x80070643, restart: None\r\n";
