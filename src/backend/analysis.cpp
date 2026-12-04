@@ -1094,7 +1094,9 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         {"dependencies",deps},{"imports",jsonArray(libraries)},{"notes",notes},{"evidence",evidence},
         {"confidence",pe ? (libraries.isEmpty() ? .6 : .85) : .4},
         {"backend","rules"},{"installer_rules_revision",2},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
-    if (!winMergeContract(hash).isEmpty())
+    if (!shellExtensionContract(hash).isEmpty())
+        plan["readiness_hint"]="shell_extension";
+    else if (!winMergeContract(hash).isEmpty())
         plan["readiness_hint"]="winmerge_plugin";
     else if (!codecContract(hash).isEmpty())
         plan["readiness_hint"]="vfw_codec";

@@ -44,3 +44,5 @@ During verify_trial and verify_formal choose the offered verification action onl
 For a VfW codec package, verify_component requires the original package digest, the installed driver digest for each contracted host architecture, activation of the declared FOURCC handlers, and a successful lossless frame round trip on each host. Repeat the proof in the formal prefix. A login target still requires login controls.
 
 For a reviewed WinMerge unpacker, verify the original installer, per-user plug-in DLL, pinned host and actual module load. Compare the same two inputs with and without the unpacker. Require all declared transformed values in the plug-in report and none in the baseline. Repeat in the formal prefix. Preserve explicit login and service targets.
+
+For a reviewed shell extension, require each contracted registry view to associate the document type with the product handlers. Verify the registered and loaded module, known fixture thumbnail pixels, and dimensions returned by the property store. Repeat in the formal prefix. Preserve explicit login and service targets.

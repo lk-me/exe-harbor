@@ -21,6 +21,7 @@ bool installerWindow(const QJsonObject &window);
 bool informationWindow(const QJsonObject &window);
 bool bundledHelperEntry(const QString &path,const QString &product);
 bool installerCachePath(const QString &relative);
+QJsonObject shellExtensionContract(const QString &digest);
 QJsonObject codecContract(const QString &digest);
 bool componentProof(const QJsonObject &proof);
 QJsonObject burnComponentChain(QIODevice &manifest,const QString &processor,const QByteArray &bundleLog);

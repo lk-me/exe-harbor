@@ -91,6 +91,16 @@ def phase(source, expected_hash, login, repair):
                  "--no-launch", *repair_args, str(source), data=payload)
     if result.get("status")=="installed-component":
         evidence=result.get("readiness",{})
+        if evidence.get("mode")=="shell_extension":
+            fixture=evidence.get("shell_fixture",{}); handlers=evidence.get("shell_handlers",{})
+            if (login or result.get("component_verified") is not True or evidence.get("package_sha256")!=expected_hash
+                    or not handlers.get("thumbnail") or not handlers.get("properties")
+                    or not re.fullmatch(r"[0-9a-f]{64}",fixture.get("sha256",""))
+                    or (fixture.get("width"),fixture.get("height"))!=(32,16)
+                    or (fixture.get("left_rgb"),fixture.get("right_rgb"))!=("c92a25","21af47")
+                    or [f.get("arch") for f in evidence.get("installed_files",[])]!=["x86","x64"]):
+                raise ValueError("shell handler registration or fixture evidence incomplete")
+            return {**evidence,"win_version":result["plan"]["win_version"],"installer_path":"exeharbor"}
         if evidence.get("mode")=="winmerge_plugin":
             if (login or result.get("component_verified") is not True or evidence.get("package_sha256")!=expected_hash
                     or evidence.get("plugin_loaded") is not True or evidence.get("baseline_has_markers") is not False

@@ -1,0 +1,11 @@
+{
+  "52bdd3b2efe7234394b100caa9168fd4f84eb40d226cfad27b9aa57165bfc3bb": {
+    "product": "Krita Shell Extension 1.2.4",
+    "thumbnail": "{C6806289-D605-4AFE-A778-BC584303DB9A}",
+    "properties": "{C8E5509D-6F68-480C-8A41-DB64AECE94C6}",
+    "files": [
+      {"arch":"x86","path":"Program Files/Krita Shell Extension/kritashellex32.dll","sha256":"6e5335e5f8b172935db92a6034313a1764f9d28b2d76f0cb3b77c6c14600c38b"},
+      {"arch":"x64","path":"Program Files/Krita Shell Extension/kritashellex64.dll","sha256":"cc8d482ec6b96acaff41cd306538e35293dc8943f19370eccffb7bb95fd8872b"}
+    ]
+  }
+}

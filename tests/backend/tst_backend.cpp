@@ -69,6 +69,31 @@ class BackendTest : public QObject
     Q_OBJECT
 
 private slots:
+    void shellReceiptBindsBothHandlersAndFixture()
+    {
+        const auto catalog=parseJson(readFile(":/exeharbor/shell-contracts.json")).toObject();
+        QVERIFY(!catalog.isEmpty());
+        for (auto it=catalog.begin();it!=catalog.end();++it) {
+            const auto item=it.value().toObject();
+            QJsonObject handlers{{"thumbnail",item["thumbnail"]},{"properties",item["properties"]}};
+            QJsonObject fixture{{"sha256",sha256(":/exeharbor/fixtures/shell-preview.ora")},{"width",32},{"height",16},
+                                {"left_rgb","c92a25"},{"right_rgb","21af47"}};
+            QJsonObject proof{{"mode","shell_extension"},{"package_sha256",it.key()},{"product_name",item["product"]},
+                              {"installed_files",item["files"]},{"shell_handlers",handlers},{"shell_fixture",fixture}};
+            QVERIFY(targetProof(DetectComponent,proof));
+            QVERIFY(!targetProof(DetectLogin,proof));
+            QVERIFY(!targetProof(DetectService,proof));
+            for (const auto &key : proof.keys()) {
+                auto incomplete=proof;
+                incomplete.remove(key);
+                QVERIFY(!componentProof(incomplete));
+            }
+            handlers["thumbnail"]=item["properties"];
+            proof["shell_handlers"]=handlers;
+            QVERIFY(!componentProof(proof));
+        }
+    }
+
     void winMergeProofRequiresAProductOwnedConversion()
     {
         const auto catalog=QJsonDocument::fromJson(readFile(":/exeharbor/winmerge-contracts.json")).object();

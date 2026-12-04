@@ -12,6 +12,7 @@
 #include <QRegularExpression>
 #include <QStringConverter>
 #include <QTemporaryFile>
+#include <QTemporaryDir>
 #include <QXmlStreamReader>
 #include <QUrl>
 
@@ -230,11 +231,57 @@ static QJsonObject inspectCodec(const QString &digest,const QProcessEnvironment 
     return receipt;
 }
 
+QJsonObject shellExtensionContract(const QString &digest)
+{
+    static const auto catalog=parseJson(readFile(":/exeharbor/shell-contracts.json")).toObject();
+    return catalog.value(digest).toObject();
+}
+
+static QJsonObject shellReceipt(const QString &digest)
+{
+    const auto contract=shellExtensionContract(digest);
+    if (contract.isEmpty()) return {};
+    static const auto fixtureSha=sha256(":/exeharbor/fixtures/shell-preview.ora");
+    const QJsonObject handlers{{"thumbnail",contract["thumbnail"]},{"properties",contract["properties"]}};
+    const QJsonObject sample{{"sha256",fixtureSha},{"width",32},{"height",16},{"left_rgb","c92a25"},{"right_rgb","21af47"}};
+    return {{"mode","shell_extension"},{"package_sha256",digest},{"product_name",contract["product"]},
+            {"installed_files",contract["files"]},{"shell_handlers",handlers},{"shell_fixture",sample}};
+}
+
+static QJsonObject inspectShellExtension(const QString &digest,const QProcessEnvironment &env)
+{
+    const auto receipt=shellReceipt(digest);
+    const auto prefix=env.value("WINEPREFIX");
+    const auto drive=QFileInfo(prefix+"/drive_c").canonicalFilePath();
+    const QJsonObject incomplete{{"reason","component_evidence_missing"}};
+    if (drive.isEmpty() || drive!=QFileInfo(prefix).canonicalFilePath()+"/drive_c") return incomplete;
+    QTemporaryDir work(drive+"/.exeharbor-shell-XXXXXX");
+    if (!work.isValid()) return incomplete;
+    const auto document=work.filePath("preview.ora");
+    if (!QFile::copy(":/exeharbor/fixtures/shell-preview.ora",document)) return incomplete;
+    const auto handlers=receipt["shell_handlers"].toObject();
+    for (const auto &item : receipt["installed_files"].toArray()) {
+        const auto file=item.toObject();
+        const auto path=drive+'/'+value(file,"path");
+        const QFileInfo module(path);
+        if (!module.isFile() || module.canonicalFilePath()!=path || sha256(path)!=value(file,"sha256")) return incomplete;
+        const auto arch=value(file,"arch");
+        const auto probe=windowProbePath(arch);
+        if (probe.isEmpty()) return {{"reason","window_probe_unavailable"}};
+        const auto checked=command(wineTool("wine",prefix),{probe,"--verify-shell",windowsEntry(prefix,document),
+            windowsEntry(prefix,path),value(handlers,"thumbnail"),value(handlers,"properties")},30000,env);
+        if (checked.timedOut || checked.exitCode!=0)
+            return {{"reason","shell_handler_unverified"},{"probe_arch",arch},{"probe_exit",checked.exitCode}};
+    }
+    return receipt;
+}
+
 bool componentProof(const QJsonObject &proof)
 {
     if (proof["mode"]=="winmerge_plugin") return winMergeProof(proof);
-    if (proof["mode"]=="vfw_codec") {
-        const auto expected=codecReceipt(value(proof,"package_sha256"));
+    if (proof["mode"]=="vfw_codec" || proof["mode"]=="shell_extension") {
+        const auto sha=value(proof,"package_sha256");
+        const auto expected=proof["mode"]=="shell_extension"?shellReceipt(sha):codecReceipt(sha);
         if (expected.isEmpty()) return false;
         for (auto it=expected.begin();it!=expected.end();++it)
             if (proof.value(it.key())!=it.value()) return false;
@@ -375,6 +422,8 @@ QJsonObject inspectInstallerComponent(const QString &source,const QString &insta
                                       const QProcessEnvironment &environment,const QString &sourceSha,const QByteArray &bundleLog)
 {
     const auto prefix=environment.value("WINEPREFIX");
+    if (!shellExtensionContract(sourceSha).isEmpty())
+        return installer=="nsis"?inspectShellExtension(sourceSha,environment):QJsonObject{{"reason","component_evidence_missing"}};
     if (!winMergeContract(sourceSha).isEmpty())
         return installer=="inno"?inspectWinMergePlugin(sourceSha,environment):QJsonObject{{"reason","component_evidence_missing"}};
     if (!codecContract(sourceSha).isEmpty()) {
@@ -483,7 +532,7 @@ bool targetProof(const QString &target,const QJsonObject &proof)
     if (target==DetectService)
         return backgroundProof(proof) && proof["registration"]=="service" && !value(proof,"service").isEmpty();
     if (target==DetectComponent) {
-        if (proof["mode"]=="vfw_codec" || proof["mode"]=="winmerge_plugin") return componentProof(proof);
+        if (proof["mode"]=="vfw_codec" || proof["mode"]=="winmerge_plugin" || proof["mode"]=="shell_extension") return componentProof(proof);
         const int keys=proof["verified_key_files"].toInt();
         const int registryFiles=proof["verified_registry_files"].toInt();
         const int payload=proof["verified_payload_files"].toInt();

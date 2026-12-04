@@ -1,6 +1,8 @@
 <RCC>
   <qresource prefix="/exeharbor">
     <file>winmerge-contracts.json</file>
+    <file>shell-contracts.json</file>
+    <file>fixtures/shell-preview.ora</file>
     <file>vfw-contracts.json</file>
     <file>console-contracts.json</file>
     <file>installer-profiles.json</file>

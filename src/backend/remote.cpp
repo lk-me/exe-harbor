@@ -955,6 +955,7 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
         for (const auto *key : {"verified_entry","profile_entry","entry_sha256","reason","observed_window_titles",
                                "assembly","assembly_version","assembly_public_key_token","installer_payload",
                                "missing_dlls","wine_missing_api","dotnet_host","launch_exit_code","launch_log_tail","attempted_entry","entry_attempts",
+                               "shell_handlers","shell_fixture","probe_arch","probe_exit",
                                "required_host_application","host_profile","host_sha256","unpacked_markers","baseline_has_markers","plugin_loaded",
                                "package_sha256","activated_handlers","lossless_bgr24","decoded_bytes",
                                "mode","window","windows","registered_process","registration","service","product_code","product_name","installed_files","verified_key_files","verified_payload_files","console_probe","entry_managed","font_runtime_hints",
