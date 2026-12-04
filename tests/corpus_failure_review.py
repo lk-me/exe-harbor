@@ -84,7 +84,7 @@ def public_detail(detail):
                 if (record.get("reason") == "application_state_uninitialized" and isinstance(state, str)
                         and len(state) <= 512 and re.fullmatch(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*){1,12}", state, re.ASCII)):
                     facts["state_type"] = state
-                msi = select(record.get("installer_log_evidence") or {}, "msi_failed_action msi_last_action msi_action_result msi_mono_certificate_store_unimplemented msi_service_result msi_required_framework msi_required_windows framework_version installshield_prerequisite_result msi_webview2_bootstrap webview2_bootstrap_dns_failure burn_min_windows burn_apply_hresult burn_failed_package inno_windows_rejected installer_required_windows burn_min_webview2_major inno_framework_wait framework_client_profile inno_prerequisite_abort inno_desktop_payload")
+                msi = select(record.get("installer_log_evidence") or {}, "msi_failed_action msi_last_action msi_action_result msi_mono_certificate_store_unimplemented msi_service_result required_host_application installer_host_minimum_version msi_required_framework msi_required_windows framework_version installshield_prerequisite_result msi_webview2_bootstrap webview2_bootstrap_dns_failure burn_min_windows burn_apply_hresult burn_failed_package inno_windows_rejected installer_required_windows burn_min_webview2_major inno_framework_wait framework_client_profile inno_prerequisite_abort inno_desktop_payload")
                 if msi:
                     facts["installer_log_evidence"] = msi
                 if facts and facts not in phase["diagnostics"]:

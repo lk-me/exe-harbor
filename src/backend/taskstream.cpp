@@ -51,7 +51,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 59;
+constexpr int RulesVersion = 60;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -832,6 +832,9 @@ private:
             if (reason=="installer_failed" && !msiAction.isEmpty())
                 message+=QStringLiteral("Windows Installer 操作 %1 返回 %2。").arg(msiAction)
                     .arg(installerLog["msi_action_result"].toInt());
+            if (reason=="installer_host_application_required" && installerLog["required_host_application"]=="Internet Explorer")
+                message+=QStringLiteral("安装器提示需 Internet Explorer %1 或更高版本。")
+                    .arg(installerLog["installer_host_minimum_version"].toInt());
             if (reason=="installer_failed" && installerLog.contains("burn_apply_hresult")) {
                 message+=QStringLiteral("引导器应用结果 %1。").arg(value(installerLog,"burn_apply_hresult"));
                 if (installerLog.contains("burn_failed_package"))

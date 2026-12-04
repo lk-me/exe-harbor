@@ -1325,6 +1325,13 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
         evidence["custom_action_clr_missing"]=true;
         evidence["framework_installer_missing"]=true;
     }
+    static const QRegularExpression ieDialog(
+        R"(^exeharbor wizard host=internet-explorer minimum=(6|7|8|9|10|11)\r?$)",
+        QRegularExpression::MultilineOption);
+    if (const auto ie=ieDialog.match(trace);ie.hasMatch()) {
+        evidence["required_host_application"]="Internet Explorer";
+        evidence["installer_host_minimum_version"]=ie.captured(1).toInt();
+    }
     if (text.contains("Failed to find path to MAPISVC.INF",Qt::CaseInsensitive)
             && text.contains("Cannot open Outlook path in registry",Qt::CaseInsensitive))
         evidence["required_host_application"]="Outlook";
@@ -1661,6 +1668,10 @@ bool installerRejectedWin7(const QByteArray &previous,const QByteArray &current)
 QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObject &installerLog,
                                       const QByteArray &diagnostics)
 {
+    if ((timedOut || exitCode!=0) && installerLog["required_host_application"]=="Internet Explorer"
+            && installerLog["installer_host_minimum_version"].toInt()>0)
+        return {{"reason","installer_host_application_required"},{"required_host_application","Internet Explorer"},
+            {"installer_host_minimum_version",installerLog["installer_host_minimum_version"]}};
     const auto paused=diagnostics.lastIndexOf("wizard paused=manual_input reason=");
     if (timedOut && paused>=0 && paused>diagnostics.lastIndexOf("wizard resumed")) {
         const auto kind=diagnostics.mid(paused+sizeof("wizard paused=manual_input reason=")-1).split('\n').value(0).trimmed();

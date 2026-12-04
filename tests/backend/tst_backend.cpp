@@ -887,6 +887,18 @@ private slots:
         QVERIFY(squirrelMachineRun(R"(%TEMP%\Example Installer\Example.exe --checkInstall)").isEmpty());
     }
 
+    void installedHostRequirementFromOwnedWizard()
+    {
+        const QByteArray marker="exeharbor wizard host=internet-explorer minimum=8\r\n";
+        const auto evidence=installerLogEvidence({},marker,true);
+        QCOMPARE(evidence["installer_host_minimum_version"].toInt(),8);
+        QCOMPARE(installerExecutionFailure(true,-1,evidence,{})["reason"].toString(),QStringLiteral("installer_host_application_required"));
+        QVERIFY(installerExecutionFailure(false,0,evidence,{})["reason"]!="installer_host_application_required");
+        QVERIFY(!installerLogEvidence(marker).contains("installer_host_minimum_version"));
+        QVERIFY(!installerLogEvidence({},"other text "+marker).contains("installer_host_minimum_version"));
+        QVERIFY(!installerLogEvidence({},QByteArray(marker).replace("minimum=8","minimum=99")).contains("installer_host_minimum_version"));
+    }
+
     void burnApplyResultOverridesRestart()
     {
         const QByteArray failed="[0178:058C][2026-12-04T18:01:33]i319: Applied execute package: Dokan_x64.msi, result: 0x80070643, restart: None\r\n";

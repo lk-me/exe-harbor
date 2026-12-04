@@ -959,12 +959,36 @@ BOOL CALLBACK wizardControl(HWND window,LPARAM argument)
     return TRUE;
 }
 
+unsigned minimumInternetExplorer(const std::wstring &contents)
+{
+    std::wstring text=contents;
+    std::transform(text.begin(),text.end(),text.begin(),[](wchar_t ch){return std::towlower(ch);});
+    for (const std::wstring prefix : {L" needs at least internet explorer ",L" requires internet explorer "}) {
+        const auto offset=text.find(prefix);
+        if (offset==text.npos) continue;
+        const auto start=offset+prefix.size();
+        auto end=start;
+        unsigned version=0;
+        while (end<text.size() && text[end]>=L'0' && text[end]<=L'9' && end-start<2)
+            version=10*version+unsigned(text[end++]-L'0');
+        if (version<6 || version>11) continue;
+        for (const std::wstring suffix : {L" or newer",L" or higher",L" or later"}) {
+            if (text.compare(end,suffix.size(),suffix)!=0) continue;
+            const auto after=end+suffix.size();
+            if (after==text.size() || text[after]==L'.' || std::iswspace(text[after]))
+                return version;
+        }
+    }
+    return 0;
+}
+
 struct InstallerWindows {
     const std::set<DWORD> &processes;
     HWND window = nullptr;
     DWORD owner = 0;
     unsigned count = 0;
     std::wstring frameworkDownload;
+    unsigned internetExplorerMinimum=0;
 };
 
 std::set<DWORD> installerProcesses(DWORD root)
@@ -1001,6 +1025,14 @@ BOOL CALLBACK installerWindow(HWND window,LPARAM argument)
         windows.owner=pid;
         ++windows.count;
         const auto title=text(window);
+        wchar_t kind[32]{};
+        GetClassNameW(window,kind,std::size(kind));
+        if (!_wcsicmp(kind,L"#32770")) {
+            WizardPage page;
+            EnumChildWindows(window,wizardControl,reinterpret_cast<LPARAM>(&page));
+            if (page.confirmDestination && !page.editable && !page.button && !page.navigation)
+                windows.internetExplorerMinimum=minimumInternetExplorer(page.contents);
+        }
         if (!_wcsicmp(title.c_str(),L"File Download")) {
             WizardPage page;
             EnumChildWindows(window,wizardControl,reinterpret_cast<LPARAM>(&page));
@@ -1167,10 +1199,17 @@ int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent,const s
     unsigned actions=0;
     bool paused=false;
     std::wstring reportedDownload;
+    unsigned reportedInternetExplorer=0;
     while (WaitForSingleObject(process.hProcess,300)==WAIT_TIMEOUT) {
         const auto processes=installerProcesses(process.dwProcessId);
         InstallerWindows windows{processes};
         EnumWindows(installerWindow,reinterpret_cast<LPARAM>(&windows));
+        if (windows.internetExplorerMinimum && windows.internetExplorerMinimum!=reportedInternetExplorer) {
+            reportedInternetExplorer=windows.internetExplorerMinimum;
+            std::printf("exeharbor wizard host=internet-explorer minimum=%u\n",reportedInternetExplorer);
+            std::fflush(stdout);
+        }
+        if (windows.internetExplorerMinimum) continue;
         if (!windows.frameworkDownload.empty() && windows.frameworkDownload!=reportedDownload) {
             reportedDownload=windows.frameworkDownload;
             std::printf("exeharbor framework download=NDP%ls\n",reportedDownload.c_str());

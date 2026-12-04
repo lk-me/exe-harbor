@@ -72,3 +72,5 @@ A registered Python Launcher can be verified as a console product using the back
 A Burn wrapper may report a pending restart after its bundle applied a rollback. Treat the final Apply result in the current main bundle log as installation evidence. Preserve the matching failed child package and HRESULT, and verify that package's real prerequisite before proposing another trial.
 
 When a machine-wide Squirrel MSI registers a matching --checkInstall command, execute the bound handoff in the current prefix. Require the newly installed versioned user payload and verify that application's own window before accepting either phase. Preserve login requirements and reject ambiguous product targets.
+
+If an owned installer dialog explicitly requires a minimum Internet Explorer version, record the actual host and version requirement. Check a compatible registered host and its required functionality before retry. Leave the prerequisite dialog intact and retain the original product acceptance criteria.
