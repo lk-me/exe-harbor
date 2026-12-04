@@ -36,7 +36,7 @@
     "reasons": ["installer_timeout", "window_timeout", "launch_window_timeout", "isolated_trial_timeout", "dependency_timeout", "timeout_unattributed"]
   },
   "wizard": {
-    "handling": "Identify the blocking page or required user input. Use supported interaction or handoff with the same acceptance target.",
+    "handling": "Identify the blocking page or required user input. The wizard can confirm an already selected language in a recognized installer language dialog. Check the next page independently and use supported interaction or handoff with the same acceptance target.",
     "reasons": ["no_silent_arguments", "interactive_installer_window", "installer_user_input_required", "manual_input", "first_run_vault_creation", "first_run_language", "first_run_review_required", "first_run_trial_notice", "introductory_window_only", "information_window_only"]
   },
   "license": {
@@ -44,7 +44,7 @@
     "reasons": ["installer_license_required", "product_activation_required", "application_license_expired"]
   },
   "entry": {
-    "handling": "Locate the installed product using shortcuts, registered entries and product metadata. For a reviewed codec package use the declared host and driver contract. Other host plug-ins need their own host acceptance.",
+    "handling": "Locate the installed product using shortcuts, registered entries and product metadata. If a bootstrapper exits successfully without an entry, inspect the child installer or observed artifact transfer. Require a publisher-verified offline payload for any offline alternative. For a reviewed codec package use the declared host and driver contract. Other host plug-ins need their own host acceptance.",
     "reasons": ["no_program_entry", "no_installed_entry", "bundled_helper_entry", "installer_cache_entry", "launch_unavailable"]
   },
   "startup": {

@@ -836,6 +836,46 @@ struct WizardPage {
     HWND confirmDestination = nullptr;
 };
 
+HWND defaultInstallerLanguage(HWND dialog)
+{
+    const auto title=buttonLabel(text(dialog));
+    if (title!=L"installer language" && title!=L"select setup language")
+        return nullptr;
+    HWND selection=nullptr, confirm=nullptr, cancel=nullptr;
+    bool prompt=false;
+    unsigned controls=0;
+    for (HWND child=GetWindow(dialog,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT)) {
+        if (++controls>16) return nullptr;
+        if (!IsWindowVisible(child)) continue;
+        wchar_t kind[32]{};
+        GetClassNameW(child,kind,std::size(kind));
+        const auto caption=buttonLabel(labelText(child));
+        if (!_wcsicmp(kind,L"Static")) {
+            if (caption.empty()) continue;
+            if (prompt || (caption!=L"please select a language." && caption!=L"please select a language"
+                    && caption!=L"please select the language of the installer"
+                    && caption!=L"please select the language of the installer."
+                    && caption!=L"select the language to use during the installation.")) return nullptr;
+            prompt=true;
+        } else if (!_wcsicmp(kind,L"ComboBox") && !selection && IsWindowEnabled(child)
+                   && (GetWindowLongPtrW(child,GWL_STYLE)&3)==CBS_DROPDOWNLIST) {
+            DWORD_PTR index=0;
+            if (!SendMessageTimeoutW(child,CB_GETCURSEL,0,0,SMTO_ABORTIFHUNG,100,&index)
+                    || index==static_cast<DWORD_PTR>(CB_ERR)) return nullptr;
+            selection=child;
+        } else if (!_wcsicmp(kind,L"Button") && IsWindowEnabled(child)) {
+            const auto type=GetWindowLongPtrW(child,GWL_STYLE)&BS_TYPEMASK;
+            if (type!=BS_PUSHBUTTON && type!=BS_DEFPUSHBUTTON) return nullptr;
+            if (GetDlgCtrlID(child)==IDOK && !confirm && caption==L"ok") confirm=child;
+            else if (GetDlgCtrlID(child)==IDCANCEL && !cancel && caption==L"cancel") cancel=child;
+            else return nullptr;
+        } else {
+            return nullptr;
+        }
+    }
+    return prompt && selection && cancel?confirm:nullptr;
+}
+
 bool defaultInstallDirectory(const WizardPage &page)
 {
     if (!page.editable || !contains(page.contents,{L"destination folder",L"destination location",L"install location",
@@ -1250,6 +1290,14 @@ int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent,const s
         if (page.agreement && terms) {
             page.button=page.agreement;
             page.action="accept_license";
+        }
+        if (page.manual && !license && !terms && !_wcsicmp(name,L"#32770")) {
+            if (const auto confirm=defaultInstallerLanguage(windows.window)) {
+                page.button=confirm;
+                page.action="confirm_default_language";
+                page.navigation=true;
+                page.manual=false;
+            }
         }
         if (page.manual!=paused) {
             if (page.manual) {
