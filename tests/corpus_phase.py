@@ -184,7 +184,7 @@ def phase(source, expected_hash, login, repair):
         raise ValueError("unexpected readiness evidence "+str(ready)[:1200])
     return dict(mode=mode, installer_payload=(result.get("deps") or {}).get("installer_payload"),
                 bootstrap_environment=(result.get("deps") or {}).get("bootstrap_environment"), entry=entry.name, entry_sha256=digest, java_jar_sha256=ready.get("java_jar_sha256"), window=ready.get("window"),
-                registered_process=ready.get("registered_process"), registration=ready.get("registration"), service=ready.get("service"), registrations=ready.get("installed_records", []), installer=info.get("plan", {}).get("installer"),
+                registered_process=ready.get("registered_process"), registration=ready.get("registration"), service=ready.get("service"), browser_route=ready.get("browser_route"), registrations=ready.get("installed_records", []), installer=info.get("plan", {}).get("installer"),
                 console=ready.get("console_probe"), installer_exit=0, win_version=result["plan"].get("win_version"))
 
 

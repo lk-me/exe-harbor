@@ -1,6 +1,7 @@
 #include "lifecycle.h"
 #include "remote.h"
 #include "readiness.h"
+#include "browserreadiness.h"
 #include "wineruntime.h"
 
 #include <QCryptographicHash>
@@ -1576,6 +1577,21 @@ void verifyInstalledWindow(const Paths &paths, const QString &entry, const QStri
         .arg(title));
 }
 
+QJsonObject publisherBrowser(const Paths &paths,const QString &package,const QString &entry,
+                             const QString &prefix,const QString &arch,int timeoutMs,bool render=true)
+{
+    const auto contract=browserContract(package,entry,prefix);
+    if (contract.isEmpty())
+        return {};
+    auto evidence=observeBrowserReadiness(contract,entry,[&] {
+        detached(paths,wineTool("wine",prefix),entryArguments(prefix,entry),"launch.log",
+                 wineEnv(prefix,arch),QFileInfo(entry).absolutePath());
+    },timeoutMs,render);
+    if (evidence["window_observed"]==true)
+        evidence["installed_records"]=jsonArray(installationRecords(prefix));
+    return evidence;
+}
+
 QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const QString &prefix,
                                  const QString &arch,const QString &mode,bool reuseRunning=false,
                                  const QString &expectedTitle = {})
@@ -2001,7 +2017,13 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                     const auto &entry=entries[index];
                     const auto relative=QDir(prefix).relativeFilePath(entry);
                     const auto entrySha=sha256(entry);
-                    observation=expectedWindow==DetectWindow?observeConsole(entry,env):QJsonObject{};
+                    if (expectedWindow==DetectWindow) {
+                        observation=publisherBrowser(paths,value(plan,"sha256"),entry,prefix,arch,limits.startupMilliseconds);
+                        if (observation.isEmpty())
+                            observation=observeConsole(entry,env);
+                    } else {
+                        observation={};
+                    }
                     if (expectedWindow==DetectService) {
                         observation=inspectBackground(entry,arch,env,true);
                         if (!targetProof(DetectService,observation) && !observation.contains("reason"))
@@ -2893,7 +2915,12 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                             throw Error(QStringLiteral("未核实该入口拥有持续运行的 Windows 服务。"),1,evidence);
                         }
                     } else {
-                        evidence=verifyDetectedWindow(paths,entry,prefix,arch,readinessMode,false,expectedTitle);
+                        if (expectedTitle.isEmpty() && (readinessMode=="main" || readinessMode.isEmpty()))
+                            evidence=publisherBrowser(paths,hash,entry,prefix,arch,45000);
+                        if (evidence.isEmpty())
+                            evidence=verifyDetectedWindow(paths,entry,prefix,arch,readinessMode,false,expectedTitle);
+                        if (evidence.contains("reason") || !sameBrowserRoute(options.verifiedWindow,evidence))
+                            throw Error(QStringLiteral("正式安装未核实试装时的浏览器界面。"),1,evidence);
                     }
                     if (!value(options.verifiedWindow,"registration").isEmpty()
                             && (evidence["registration"]!=options.verifiedWindow["registration"]
@@ -3046,7 +3073,7 @@ QJsonObject Lifecycle::installedProof(const QString &appid,bool requireLogin)
     return trial.isEmpty()?QJsonObject{}:proof;
 }
 
-QJsonObject Lifecycle::verifyLaunch(const QString &appid,bool requireLogin,bool serviceOnly)
+QJsonObject Lifecycle::verifyLaunch(const QString &appid,bool requireLogin,bool serviceOnly,bool presentBrowser)
 {
     const auto app=findApp(db,appid,true);
     if (app.isEmpty())
@@ -3071,8 +3098,33 @@ QJsonObject Lifecycle::verifyLaunch(const QString &appid,bool requireLogin,bool 
                 throw Error(QStringLiteral("未核实已安装入口拥有正在运行的服务。"),1,evidence);
             }
         } else if (!login) {
+            const auto hash=value(app,"exe_sha256");
+            if (presentBrowser) {
+                auto confirmed=detail["readiness"].toObject();
+                if (!confirmed.contains("browser_route")) {
+                    const auto observed=db.one("SELECT detail_json FROM audit WHERE action='app.launch_verify' "
+                        "AND target=? AND result='ok' AND created_at>=? AND json_extract(detail_json,'$.window_observed')=1 "
+                        "AND json_extract(detail_json,'$.browser_route.kind')='publisher_setup' ORDER BY id DESC LIMIT 1",
+                        {appid,field(app,"installed_at")});
+                    if (!observed.isEmpty())
+                        confirmed=parseJson(value(observed,"detail_json").toUtf8()).toObject();
+                }
+                if (confirmed.contains("browser_route") && stableWindowProof(confirmed)) {
+                    const auto route=publisherBrowser(paths,hash,entry,prefix,arch,20000,false);
+                    if (route.contains("reason"))
+                        throw Error(QStringLiteral("未核实本机产品服务。"),1,route);
+                    if (!route.isEmpty() && sameBrowserRoute(confirmed,route)) {
+                        db.audit("app.launch",appid,route);
+                        return route;
+                    }
+                }
+            }
+            evidence=publisherBrowser(paths,hash,entry,prefix,arch,45000);
+            if (evidence.contains("reason"))
+                throw Error(QStringLiteral("未核实产品的浏览器界面。"),1,evidence);
             QByteArray diagnostics;
-            evidence=observeConsole(entry,wineEnv(prefix,arch),{},&diagnostics);
+            if (evidence.isEmpty())
+                evidence=observeConsole(entry,wineEnv(prefix,arch),{},&diagnostics);
             if (evidence.isEmpty() && !diagnostics.isEmpty())
                 appendLog(paths,"launch.log",diagnostics);
             if (evidence.value("reason")=="windows_java_runtime_missing")

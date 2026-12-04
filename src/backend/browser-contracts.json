@@ -1,0 +1,11 @@
+{
+  "decfa3ca75f567432062d4705241cf40a055db3d690129b55ba8716d477d8d1d": {
+    "entry_sha256": "e592f2d0fde957d2129aa86ceb027ca0b7b239eb8377cfa3652744123f747573",
+    "service": "scryer.exe",
+    "service_sha256": "73a0ebb6ca882ff146d88bb2039730e90dc71e6491db6ad9c6f940815545f6dc",
+    "port": 8080,
+    "title": "Scryer",
+    "rendered_text": ["set up access to scryer", "password", "continue"],
+    "source": "https://github.com/scryer-media/scryer#-windows"
+  }
+}

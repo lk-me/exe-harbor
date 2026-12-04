@@ -73,6 +73,10 @@ def public_detail(detail):
                 public["controls"] = select(receipt["window"], "account password server editable blank compact_render_verified stable_samples stable_ms label_source editor_surface")
             if receipt.get("console"):
                 public["console"] = select(receipt["console"], "argument evidence exit_code registry_matches_entry")
+            route=receipt.get("browser_route") or {}
+            if (route.get("kind")=="publisher_setup"
+                    and re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}/",route.get("url",""))):
+                public["browser_route"]=select(route,"kind url package_sha256 entry_sha256 service_sha256")
         else:
             context = select(attempt.get("launch_context", {}), "installed_payload entry entry_sha256 fault_module fault_offset fault_symbol")
             if context:
@@ -152,7 +156,7 @@ def inspect(row, initial, metadata, prior):
         phases=detail["attempts"]
         assert phases["trial"]["ok"] and phases["formal"]["ok"]
         t,f=(phases[k]["evidence"] for k in ("trial","formal"))
-        assert all(t.get(k)==f.get(k) for k in ("entry_sha256","installer_payload","mode","product_code","installed_files","console","service"))
+        assert all(t.get(k)==f.get(k) for k in ("entry_sha256","installer_payload","mode","product_code","installed_files","console","service","browser_route"))
         if f["mode"]=="vulkan_runtime":
             assert f["package_sha256"]==row["sha256"] and f["device_enumeration"]==["x86","x64"]
             assert all(t.get(k)==f.get(k) for k in ("package_sha256","device_enumeration","loader_api_version"))

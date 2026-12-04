@@ -5,6 +5,7 @@
     <file>fixtures/shell-preview.ora</file>
     <file>vfw-contracts.json</file>
     <file>console-contracts.json</file>
+    <file>browser-contracts.json</file>
     <file>installer-profiles.json</file>
     <file>offline-dotnet.json</file>
     <file>offline-components.json</file>

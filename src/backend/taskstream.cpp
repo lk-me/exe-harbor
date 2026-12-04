@@ -161,6 +161,9 @@ QString trialFailureMessage(const QString &reason)
     return QHash<QString,QString>{
         {"no_program_entry",QStringLiteral("安装器退出成功，但没有找到可启动的程序。请核对安装包是否包含完整应用。")},
         {"service_evidence_missing",QStringLiteral("未找到与安装入口对应的运行服务。")},
+        {"browser_probe_unavailable",QStringLiteral("缺少独立浏览器验收所需的 Firefox 或窗口探针。")},
+        {"browser_listener_unverified",QStringLiteral("未核实回环端口由本次安装的产品服务监听。")},
+        {"browser_setup_unverified",QStringLiteral("浏览器未呈现已审阅的产品设置界面。")},
         {"vulkan_runtime_unverified",QStringLiteral("未验证厂商 Vulkan 加载器版本、实例或物理设备枚举。")},
         {"shell_handler_unverified",QStringLiteral("未验证文件关联、产品 DLL 或缩略图及文档属性。")},
         {"plugin_host_unavailable",QStringLiteral("缺少可校验的插件宿主，或现有宿主与制品不一致。")},
@@ -238,6 +241,7 @@ QJsonObject verificationFacts(const QJsonObject &report)
     return {{"mode",report["mode"]},{"editable",window["editable"]},{"account",window["account"]},
         {"password",window["password"]},{"server",window["server"]},{"accessible",window["accessible"]},{"compact_render_verified",window["compact_render_verified"]},
         {"stable_samples",window["stable_samples"]},{"stable_ms",window["stable_ms"]},
+        {"browser_route",report["browser_route"]},
         {"install_observation",report["install_observation"]},{"window_count",report["windows"].toArray().size()},{"console_probe",report["console_probe"]},{"registered_process",backgroundProof(report)},{"registration",report["registration"]},{"verified_key_files",report["verified_key_files"]},{"verified_registry_files",report["verified_registry_files"]},{"verified_payload_files",report["verified_payload_files"]},
         {"runtime_file_repair",report["runtime_file_repair"]},{"component_verified",componentProof(report)},{"component_files",report["installed_files"].toArray().size()},
         {"loader_api_version",report["loader_api_version"]},{"device_enumeration",report["device_enumeration"]},
@@ -384,6 +388,7 @@ public:
                 installation.verifiedWindow["mode"]=evidence["mode"];
                 installation.verifiedWindow["expected_state"]=acceptanceTarget;
                 if (evidence.contains("java_jar_sha256")) installation.verifiedWindow["java_jar_sha256"]=evidence["java_jar_sha256"];
+                if (evidence.contains("browser_route")) installation.verifiedWindow["browser_route"]=evidence["browser_route"];
                 if (componentProof(evidence)) {
                     if (evidence["mode"]=="vulkan_runtime") {
                         QJsonObject receipt;

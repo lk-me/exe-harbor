@@ -6,6 +6,7 @@
 #include "lifecycle.h"
 #include "remote.h"
 #include "readiness.h"
+#include "browserreadiness.h"
 #include "taskstream.h"
 #include <QStringConverter>
 #include "wineruntime.h"
@@ -668,6 +669,19 @@ private slots:
         QCOMPARE(installerExecutionFailure(false,67,log,{})["reason"],QJsonValue("installer_license_required"));
         log["msi_failed_action"]="StartServices";
         QCOMPARE(installerExecutionFailure(false,67,log,{})["reason"],QJsonValue("installer_failed"));
+    }
+
+    void browserSetupRequiresRenderedControlsAndMatchingRoute()
+    {
+        const QJsonObject spec{{"title","Local Application"},{"rendered_text",QJsonArray{"set up access","password","continue"}}};
+        QVERIFY(browserRenderMatches(spec,"Local Application","Set up access\n Password\t Continue"));
+        QVERIFY(!browserRenderMatches(spec,"Other Application","Set up access Password Continue"));
+        QVERIFY(!browserRenderMatches(spec,"Local Application","Set up access"));
+        QVERIFY(!browserRenderMatches(QJsonObject{},"Local Application","Set up access Password Continue"));
+        const QJsonObject proof{{"browser_route",QJsonObject{{"url","http://127.0.0.1:8080/"},{"kind","publisher_setup"}}}};
+        QVERIFY(sameBrowserRoute(proof,proof));
+        QVERIFY(!sameBrowserRoute(proof,{}));
+        QVERIFY(browserContract(QString(64,'0'),QStringLiteral("/tmp/program.exe"),QStringLiteral("/tmp")).isEmpty());
     }
 
     void startupVerificationDetectsErrorsAndRealUninstallRecords()

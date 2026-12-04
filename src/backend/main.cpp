@@ -11,6 +11,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QProcess>
 #include <QStandardPaths>
 #include <QTextStream>
 #include <unistd.h>
@@ -477,7 +478,11 @@ int dispatch(const QCommandLineParser &parser)
         require(1);
         if (operation=="run" && (parser.isSet("verify-window") || parser.isSet("require-login"))) {
             try {
-                print(lifecycle.verifyLaunch(target,parser.isSet("require-login")),true);
+                const auto evidence=lifecycle.verifyLaunch(target,parser.isSet("require-login"),false,!json);
+                const auto url=value(evidence["browser_route"].toObject(),"url");
+                if (!json && !url.isEmpty() && !QProcess::startDetached("xdg-open",{url}))
+                    throw Error(QStringLiteral("无法打开已验证的本地应用页面。"));
+                print(evidence,true);
             } catch (const Error &error) {
                 command("notify-send",{QStringLiteral("ExeHarbor 启动未通过"),QString::fromUtf8(error.what())},2000);
                 throw;
