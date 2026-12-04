@@ -1143,6 +1143,12 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
             static const QRegularExpression requiredAdvancedFramework(
                 R"rea(^Property\(S\): AI_REQUIRED_DOTNET_VERSION = (4\.\d{1,2}(?:\.\d{1,2})?)\s*$)rea",
                 QRegularExpression::MultilineOption);
+            static const QRegularExpression vsdVersion(
+                R"(^Property\(S\): VSDFrameworkVersion = v(4\.(?:0|5(?:\.[12])?|6(?:\.[12])?|7(?:\.[12])?|8))[ \t\r]*$)",
+                QRegularExpression::MultilineOption);
+            const auto declared=vsdVersion.match(text);
+            if (!timedOut && action.captured(2)=="1603" && declared.hasMatch())
+                evidence["vsd_framework_version"]=declared.captured(1);
             const auto advanced=requiredAdvancedFramework.match(text);
             if (advanced.hasMatch())
                 evidence["advanced_framework_version"]=advanced.captured(1);
@@ -1367,8 +1373,11 @@ QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QStri
     return fatal.match(text).hasMatch()?QJsonObject{{"reason","launch_error_log"}}:QJsonObject{};
 }
 
-QString requiredMsiFramework(const QJsonArray &conditions,const QJsonObject &observedReleases)
+QString requiredMsiFramework(const QJsonArray &conditions,const QJsonObject &observedReleases,const QString &vsdVersion)
 {
+    // The server log supplies the version. A second condition could be the one that failed.
+    if (conditions==QJsonArray{QStringLiteral("VSDFXAvailable")})
+        return vsdVersion;
     static const QRegularExpression frameworkProperty(
         R"rea(\A\s*(?:Installed\s+OR\s+)?(NETFRAMEWORK45|WIX_IS_NETFRAMEWORK_(4\d{1,2})_OR_LATER_INSTALLED)\s*\z)rea",
         QRegularExpression::CaseInsensitiveOption);

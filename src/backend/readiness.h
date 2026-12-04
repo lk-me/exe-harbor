@@ -39,7 +39,7 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
 bool installerRejectedWin7(const QByteArray &previous,const QByteArray &current);
 bool webViewBootstrapDnsFailure(const QByteArray &log);
 qint64 nativeInstallerExit(const CommandResult &result);
-QString requiredMsiFramework(const QJsonArray &conditions,const QJsonObject &observedReleases = {});
+QString requiredMsiFramework(const QJsonArray &conditions,const QJsonObject &observedReleases = {},const QString &vsdVersion = {});
 QStringList requiredMsiComponents(const QJsonArray &conditions);
 bool requiresNewerMsiWindows(const QJsonArray &conditions);
 QString classicFrameworkVersion(const QJsonObject &installerLog);

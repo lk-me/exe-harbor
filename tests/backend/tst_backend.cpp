@@ -1004,6 +1004,15 @@ private slots:
 
     void msiConditionsOfferOnlyExplicitFrameworkRequirements()
     {
+        const QByteArray vsdLog="Property(S): VSDFrameworkVersion = v4.5\r\n";
+        const QByteArray vsdStop="00f4:err:msi:ITERATE_Actions Execution halted, action L\"LaunchConditions\" returned 1603";
+        const auto vsd=installerLogEvidence(vsdLog,vsdStop);
+        QCOMPARE(requiredMsiFramework({"VSDFXAvailable"},{},vsd["vsd_framework_version"].toString()),QStringLiteral("4.5"));
+        QVERIFY(requiredMsiFramework({"VSDFXAvailable","Privileged"},{},"4.5").isEmpty());
+        QVERIFY(requiredMsiFramework({"VSDFXAvailable"}).isEmpty());
+        QVERIFY(!installerLogEvidence(vsdLog,vsdStop,true).contains("vsd_framework_version"));
+        QVERIFY(!installerLogEvidence(vsdLog,QByteArray(vsdStop).replace("LaunchConditions","InstallFinalize")).contains("vsd_framework_version"));
+        QVERIFY(!installerLogEvidence("Property(S): VSDNETMSG = This requires v4.5",vsdStop).contains("vsd_framework_version"));
         QCOMPARE(requiredMsiFramework(QJsonArray{"Installed OR NETFRAMEWORK45"}),QStringLiteral("4.5"));
         QCOMPARE(requiredMsiFramework(QJsonArray{"Installed OR WIX_IS_NETFRAMEWORK_472_OR_LATER_INSTALLED"}),
                  QStringLiteral("4.7.2"));

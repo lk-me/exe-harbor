@@ -733,7 +733,8 @@ void addMsiFailureEvidence(QJsonObject &installerEvidence,const QString &file,co
                         installerEvidence.insert(it.key(),it.value());
                 } else {
                     const auto conditions=package["conditions"].toArray();
-                    const auto framework=requiredMsiFramework(conditions,installerEvidence["msi_framework_releases"].toObject());
+                    const auto framework=requiredMsiFramework(conditions,installerEvidence["msi_framework_releases"].toObject(),
+                                                              value(installerEvidence,"vsd_framework_version"));
                     if (!framework.isEmpty())
                         installerEvidence["msi_required_framework"]=framework;
                     else if (conditions.contains("AI_DETECTED_DOTNET_VERSION >= AI_REQUIRED_DOTNET_VERSION")) {
