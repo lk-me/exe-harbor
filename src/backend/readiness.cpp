@@ -1458,6 +1458,17 @@ qint64 nativeInstallerExit(const CommandResult &result)
     return valid && code<=0xffffffffLL && matches?code:-1;
 }
 
+bool installerRejectedWin7(const QByteArray &previous,const QByteArray &current)
+{
+    if (current.isEmpty() || current==previous) return false;
+    static const QRegularExpression rejection(QStringLiteral(
+        R"rx((?:^|\n)(?:\[[0-9: -]+\] )?Detected Windows version: 6\.1 \(Build [0-9]+\)\r?\n(?:\[[0-9: -]+\] )?ERROR: Unsupported Windows version \(need 10 or 11\)[ \t\r\n]*\z)rx"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (current.startsWith(previous))
+        return rejection.match(QString::fromUtf8(current.mid(previous.size()))).hasMatch();
+    return !rejection.match(QString::fromUtf8(previous)).hasMatch() && rejection.match(QString::fromUtf8(current)).hasMatch();
+}
+
 QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObject &installerLog,
                                       const QByteArray &diagnostics)
 {
@@ -1475,7 +1486,8 @@ QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObje
         return {{"reason","webview2_runtime_missing"}};
     if (!timedOut && exitCode!=0 && installerLog.contains("inno_desktop_payload"))
         return {{"reason","installer_dotnet_download_failed"}};
-    if ((!timedOut && exitCode!=0 && (installerLog.contains("burn_min_windows") || installerLog["inno_windows_rejected"]==true))
+    if ((!timedOut && exitCode!=0 && (installerLog.contains("burn_min_windows") || installerLog["inno_windows_rejected"]==true
+            || installerLog["installer_required_windows"]=="win10"))
             || diagnostics.contains("is not supported on this Windows version"))
         return {{"reason","installer_windows_version_rejected"}};
     const auto failure=launchFailure(diagnostics);

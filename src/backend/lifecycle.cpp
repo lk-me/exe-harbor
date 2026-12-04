@@ -394,14 +394,14 @@ void installVerbs(const Paths &paths,const QString &prefix,const QString &arch,
         installVerbGroup(paths,prefix,arch,{WebView2Runtime},timeout,targetWindows,inputHash);
 }
 
-QString bootstrapRoot(const QString &prefix,const QProcessEnvironment &env,const QJsonObject &profile)
+QString userProfilePath(const QString &prefix,const QProcessEnvironment &env,const QString &relative)
 {
     const auto home=checkedCommand(wineTool("wine",prefix),{"cmd","/d","/c","echo","%USERPROFILE%"},10000,env).trimmed();
     static const QRegularExpression localUser(QStringLiteral(R"rx(^C:\\users\\([^\\/:\r\n]+)$)rx"),QRegularExpression::CaseInsensitiveOption);
     const auto user=localUser.match(home);
     if (!user.hasMatch() || !safeComponent(user.captured(1)))
         throw Error(QStringLiteral("无法识别当前前缀的用户目录。"));
-    return drivePath(prefix,prefix+"/drive_c/users/"+user.captured(1)+'/'+value(profile,"cache_root"));
+    return drivePath(prefix,prefix+"/drive_c/users/"+user.captured(1)+'/'+relative);
 }
 
 void prepareBootstrapCache(const QString &prefix,const QString &package,const QString &work,
@@ -449,6 +449,14 @@ void verifyBootstrap(const QString &prefix,const QString &root,const QJsonObject
         throw Error(QStringLiteral("安装器退出，但产品内部依赖未通过版本校验。"));
 }
 
+QByteArray boundedInstallerLog(const QString &path)
+{
+    const QFileInfo file(path);
+    if (path.isEmpty() || !file.isFile() || file.canonicalFilePath()!=path || file.size()>128*1024) return {};
+    QFile input(path);
+    return input.open(QIODevice::ReadOnly)?input.read(128*1024):QByteArray{};
+}
+
 struct InstallerRun {
     CommandResult process;
     qint64 nativeExit=-1;
@@ -457,6 +465,7 @@ struct InstallerRun {
     QJsonObject installerPayload;
 
     bool webViewDnsFailure=false;
+    bool windowsRejected=false;
 
     bool needsRestart() const { return nativeExit==3010 || nativeExit==1641; }
 };
@@ -568,7 +577,7 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
     QString cacheRoot;
     std::unique_ptr<QTemporaryDir> cacheWork;
     if (!profile.isEmpty()) {
-        cacheRoot=bootstrapRoot(prefix,environment,profile);
+        cacheRoot=userProfilePath(prefix,environment,value(profile,"cache_root"));
         const auto package=cachedOfflineRuntime(bootstrap);
         if (!package.isEmpty()) {
             cacheWork=std::make_unique<QTemporaryDir>(drivePath(prefix,prefix+"/drive_c/.exeharbor-cache-XXXXXX"));
@@ -579,6 +588,16 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
     }
     appendLog(paths, "container.log", ("wine " + commandLine.join(' ') + '\n').toUtf8());
     const auto edgeLogPath=prefix+"/drive_c/ProgramData/Microsoft/EdgeUpdate/Log/MicrosoftEdgeUpdate.log";
+    QString userLog;
+    const auto relativeLog=installerUserLog(installerSha);
+    if (!relativeLog.isEmpty()) {
+        try {
+            userLog=userProfilePath(prefix,environment,relativeLog);
+        } catch (const Error &) {
+            // An unavailable or redirected user directory is not diagnostic evidence.
+        }
+    }
+    const auto previousLog=boundedInstallerLog(userLog);
     const bool newEdgeLog=!QFileInfo::exists(edgeLogPath);
     auto result=command(wine,commandLine,timeout * 1000,environment,hostDirectory.isEmpty()?QString{}:drivePath(prefix));
     bool webViewDnsFailure=false;
@@ -617,7 +636,9 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
         runtimeFile=repairBundledRuntimeFile(installerSha,prefix,arch,environment);
         if (!runtimeFile.isEmpty()) appendLog(paths,"container.log",compact(runtimeFile).toUtf8()+'\n');
     }
-    return {std::move(result),nativeExit,bootstrapEvidence,runtimeFile,payloadReceipt,webViewDnsFailure};
+    const bool windowsRejected=!userLog.isEmpty() && !result.timedOut && result.exitCode!=0
+        && installerRejectedWin7(previousLog,boundedInstallerLog(userLog));
+    return {std::move(result),nativeExit,bootstrapEvidence,runtimeFile,payloadReceipt,webViewDnsFailure,windowsRejected};
 }
 
 void finishInstallerRestart(const Paths &paths,const QString &prefix,const QString &arch,const InstallerRun &run)
@@ -888,7 +909,7 @@ QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const 
     const auto bootstrap=installerCacheFor(value(plan,"sha256"),"user-bootstrap-cache");
     if (!bootstrap.isEmpty()) {
         const auto profile=offlineRuntimeCatalog().value(bootstrap).toObject();
-        const auto root=bootstrapRoot(prefix,wineEnv(prefix,archFor(plan)),profile);
+        const auto root=userProfilePath(prefix,wineEnv(prefix,archFor(plan)),value(profile,"cache_root"));
         const auto product=drivePath(prefix,root+'/'+value(profile,"entry"));
         return QFileInfo(product).isFile()?QStringList{product}:QStringList{};
     }
@@ -1754,6 +1775,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         QString copied;
         CommandResult execution;
         bool webViewDnsFailure=false;
+        bool windowsRejected=false;
         QTemporaryFile installerLog(prefix+"/drive_c/windows/temp/exeharbor-XXXXXX.log");
         if (portable) {
             copied=portableDestination(prefix,plan,file,true);
@@ -1774,6 +1796,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
             if (run.nativeExit>=0)
                 result["installer_native_exit_code"]=run.nativeExit;
             webViewDnsFailure=run.webViewDnsFailure;
+            windowsRejected=run.windowsRejected;
             execution=std::move(run.process);
             result["exit_code"]=execution.exitCode;
             result["installer_execution"]=execution.timedOut?"timeout":execution.exitCode==0?"exited_zero":"error";
@@ -1858,6 +1881,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         const auto installerLogData=readInstallerLog(logPath,logFamily);
         installerLog.remove();
         auto installerEvidence=installerLogEvidence(installerLogData,diagnostics,execution.timedOut);
+        if (windowsRejected) installerEvidence["installer_required_windows"]="win10";
         if (webViewDnsFailure) installerEvidence["webview2_bootstrap_dns_failure"]=true;
         if (!installCompleted && !execution.timedOut)
             addWebViewInstallerEvidence(installerEvidence,file,installer,prefix,execution.exitCode);
@@ -2547,6 +2571,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                 } catch (const Error &error) {
                     const auto output=execution.process.output+'\n'+execution.process.error;
                     auto log=installerLogEvidence(readInstallerLog(logPath,logFamily),output,execution.process.timedOut);
+                    if (execution.windowsRejected) log["installer_required_windows"]="win10";
                     if (execution.webViewDnsFailure) log["webview2_bootstrap_dns_failure"]=true;
                     if (!execution.process.timedOut)
                         addWebViewInstallerEvidence(log,path,installer,prefix,execution.process.exitCode);

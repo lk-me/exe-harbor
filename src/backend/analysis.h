@@ -32,6 +32,7 @@ QStringList runtimeVerbs(const QJsonObject &plan);
 void addRuntimeRepairs(QJsonObject &plan, const QStringList &verbs);
 QJsonObject cabinetTool(const QString &sha256);
 QJsonObject bundledRuntimeFile(const QString &sha256);
+QString installerUserLog(const QString &digest);
 QString reviewedObsDirectory(const QString &digest);
 QJsonObject vulkanContract(const QString &sha256);
 QJsonObject bundledComponentMsi(const QString &sha256);

@@ -1147,6 +1147,16 @@ private slots:
         const QByteArray windowsAbort="Defaulting to OK for suppressed message box (OK):\r\n"
             "   This program does not support the version of Windows your computer is running.\r\n"
             "2026-12-04 10:02:15.102   Caught EAbort exception.\r\n";
+        const QByteArray osLog="[2026-12-04 14:00:00] Detected Windows version: 6.1 (Build 7601)\r\n"
+            "[2026-12-04 14:00:00] ERROR: Unsupported Windows version (need 10 or 11)\r\n";
+        QVERIFY(installerRejectedWin7({},osLog));
+        QVERIFY(installerRejectedWin7("earlier\n","earlier\n"+osLog));
+        QVERIFY(!installerRejectedWin7(osLog,osLog));
+        QVERIFY(!installerRejectedWin7({},osLog+"Windows version check passed.\n"));
+        QVERIFY(!installerRejectedWin7({},QByteArray(osLog).replace("6.1","10.0")));
+        const QJsonObject required{{"installer_required_windows","win10"}};
+        QCOMPARE(installerExecutionFailure(false,1,required,{})["reason"].toString(),QStringLiteral("installer_windows_version_rejected"));
+        QVERIFY(installerExecutionFailure(true,1,required,{})["reason"]!="installer_windows_version_rejected");
         const auto rejected=installerLogEvidence(windowsAbort);
         QCOMPARE(installerExecutionFailure(false,1,rejected,{})["reason"],QJsonValue("installer_windows_version_rejected"));
         QVERIFY(!installerLogEvidence(QByteArray(windowsAbort).replace("EAbort","Optional")).contains("inno_windows_rejected"));

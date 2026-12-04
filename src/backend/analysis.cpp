@@ -480,6 +480,11 @@ QJsonObject bundledRuntimeFile(const QString &sha256)
     return installerProfiles().value(sha256).toObject()["runtime_file"].toObject();
 }
 
+QString installerUserLog(const QString &digest)
+{
+    return value(installerProfiles().value(digest).toObject(),"installer_user_log");
+}
+
 QString reviewedObsDirectory(const QString &digest)
 {
     return value(installerProfiles().value(digest).toObject(),"inno_obs_directory");

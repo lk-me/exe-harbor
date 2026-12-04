@@ -40,6 +40,7 @@
   },
   "5ebe8ffa3e2a78b521ec3502e8f07df344c48fb04f00ce492e9319aef16c84f6": {
     "package": "MarkWesker.PyPad",
+    "installer_user_log": "Desktop/PYPAD_Shortcut/logs.txt",
     "version": "1.0.0.0",
     "architecture": "x64",
     "silent": "/S"

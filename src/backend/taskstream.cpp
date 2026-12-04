@@ -51,7 +51,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 49;
+constexpr int RulesVersion = 50;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -786,7 +786,8 @@ private:
             const bool canSatisfyAssemblySupport=offlineMono && reason=="installer_msi_framework_required"
                 && (framework=="2.0" || framework=="4.0");
             const auto owner=reason=="first_run_vault_creation"?QStringLiteral("user_configuration"):
-                reason=="windows_developer_mode_required"?QStringLiteral("container_configuration"):
+                (reason=="windows_developer_mode_required" || (reason=="installer_windows_version_rejected"
+                    && installerLog["installer_required_windows"]=="win10"))?QStringLiteral("container_configuration"):
                 reason=="installer_msi_summary_invalid"?QStringLiteral("vendor_package"):
                 (reason=="missing_runtime" || reason=="windows_java_runtime_missing" || reason=="missing_font_family" || reason=="installer_msi_framework_required"
                     || reason=="installer_msi_dependency_required" || reason=="local_packages_directory_missing"
@@ -861,7 +862,9 @@ private:
             } catch (const Error &) {
                 // Continue only with the recovery already justified by local evidence.
                 const auto safe=actions.first().toString();
-                if (!QStringList{"retry_cached_runtime","retry_cached_mono","retry_timeout","open_interactive"}.contains(safe)) {
+                const bool confirmedWin10=safe=="retry_win10" && reason=="installer_windows_version_rejected"
+                    && installerLog["installer_required_windows"]=="win10";
+                if (!confirmedWin10 && !QStringList{"retry_cached_runtime","retry_cached_mono","retry_timeout","open_interactive"}.contains(safe)) {
                     publish("diagnosis","diagnose_trial",{{"reason",reason},{"message",message},{"action","model_unavailable"},
                         {"failure_stage",evidence["failure_stage"]},{"installer_log_evidence",installerLog}});
                     throw Error(message+QStringLiteral(" AI 未能给出有效的处理决定。"),1,{{"reason",reason}});
