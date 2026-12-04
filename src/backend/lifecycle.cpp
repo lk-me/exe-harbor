@@ -2120,7 +2120,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         const auto diagnostics=execution.output+'\n'+execution.error;
         const auto logPath=installerLog.fileName();
         const auto installerLogData=readInstallerLog(logPath,logFamily);
-        installerLog.remove();
+        if (!logPath.isEmpty()) installerLog.remove();
         auto installerEvidence=installerLogEvidence(installerLogData,diagnostics,execution.timedOut);
         for (auto it=burnFailure.constBegin();it!=burnFailure.constEnd();++it)
             installerEvidence.insert(it.key(),it.value());
