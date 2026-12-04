@@ -2176,7 +2176,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         const auto logPath=installerLog.fileName();
         const auto installerLogData=readInstallerLog(logPath,logFamily);
         if (!logPath.isEmpty()) installerLog.remove();
-        auto installerEvidence=installerLogEvidence(installerLogData,diagnostics,execution.timedOut);
+        auto installerEvidence=installerLogEvidence(installerLogData,diagnostics,execution.timedOut,value(plan,"sha256"));
         for (auto it=burnFailure.constBegin();it!=burnFailure.constEnd();++it)
             installerEvidence.insert(it.key(),it.value());
         for (auto it=childMsiFailure.constBegin();it!=childMsiFailure.constEnd();++it)
@@ -2888,7 +2888,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                     failInstaller(execution.process,execution.nativeExit);
                 } catch (const Error &error) {
                     const auto output=execution.process.output+'\n'+execution.process.error;
-                    auto log=installerLogEvidence(readInstallerLog(logPath,logFamily),output,execution.process.timedOut);
+                    auto log=installerLogEvidence(readInstallerLog(logPath,logFamily),output,execution.process.timedOut,hash);
                     for (auto it=execution.burnFailure.constBegin();it!=execution.burnFailure.constEnd();++it)
                         log.insert(it.key(),it.value());
                     for (auto it=execution.childMsiFailure.constBegin();it!=execution.childMsiFailure.constEnd();++it)

@@ -39,6 +39,7 @@ QJsonObject vulkanContract(const QString &sha256);
 QJsonObject bundledComponentMsi(const QString &sha256);
 QString installerLogFamily(const QString &installer, const QString &sha256);
 QString installerWindowsVersion(const QString &sha256, const QString &arch);
+QString installerFrameworkPrerequisite(const QString &sha256);
 QStringList installerArguments(const QJsonObject &plan);
 QString silentArguments(const QString &installer, const QString &sha256 = {});
 void addHint(QJsonObject &plan, const QString &name, const QString &reason, const QString &kind = "runtime");

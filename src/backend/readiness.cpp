@@ -218,6 +218,9 @@ QString blockingWindowReason(const QJsonObject &window,const QString &entry)
         R"(^(?:welcome|please wait while (?:the |this )?application opens[. …]*|disclaimer(?:\s+[-–—]\s+.*)?)$)",
         QRegularExpression::CaseInsensitiveOption);
     if (window["error"]==true || failure.match(caption).hasMatch()) return QStringLiteral("application_error_window");
+    if (window["fixed_dialog"]==true && window["editable"]==0
+            && QStringList{"missing requirement","missing requirements","missing prerequisite","missing prerequisites"}.contains(caption.toCaseFolded()))
+        return QStringLiteral("application_error_window");
     if (window["vault_creation"]==true) return QStringLiteral("first_run_vault_creation");
     if (QStringList{"language","select language",QStringLiteral("选择语言")}.contains(caption.toCaseFolded()))
         return QStringLiteral("first_run_language");
@@ -819,7 +822,8 @@ bool loginProof(const QJsonObject &proof)
 {
     const auto w=proof["window"].toObject();
     return proof["mode"]=="login" && w["editable"].toInt()>0 && w["error"]!=true && w["setup"]!=true
-        && w["blank"]!=true && w["vault_creation"]!=true && (w["server"]==true || (w["account"]==true && w["password"]==true));
+        && w["blank"]!=true && w["vault_creation"]!=true && w["credential_scope"]!="certificate"
+        && (w["server"]==true || (w["account"]==true && w["password"]==true));
 }
 
 // Only short label images next to non-password controls reach the local OCR process.
@@ -1019,6 +1023,12 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
                 command(executable,{probe,action,target},3500,environment);
             }
             auto failure=blocked=="application_error_window"?missingManagedFramework(entry,environment):QJsonObject{};
+            const auto declaredFramework=value(window,"required_framework");
+            static const QRegularExpression framework(QStringLiteral(R"(\A4\.[0-8](?:\.[0-9])?\z)"));
+            if (failure.isEmpty() && blocked=="application_error_window" && framework.match(declaredFramework).hasMatch()) {
+                failure={{"reason","managed_entry_framework_required"},
+                         {"installer_log_evidence",QJsonObject{{"framework_version",declaredFramework}}}};
+            }
             if (failure.isEmpty()) failure["reason"]=blocked;
             if (blocked=="first_run_executable_required") failure["required_executable"]=window["required_executable"];
             failure["windows"]=windows;
@@ -1030,7 +1040,7 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
         }
         if (loginProof({{"mode","login"},{"window",window}}))
             loginWindow=window;
-        loginHint|=window["login_hint"]==true || window["password"]==true;
+        loginHint|=window["credential_scope"]!="certificate" && (window["login_hint"]==true || window["password"]==true);
         blank|=window["blank"]==true;
         if (informationWindow(window))
             information=true;
@@ -1140,7 +1150,7 @@ QJsonObject installShieldPrerequisiteFailure(const QByteArray &log)
         {"framework_version","4.8"},{"installshield_prerequisite_result",2}}}};
 }
 
-QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnostics,bool timedOut)
+QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnostics,bool timedOut,const QString &installerSha)
 {
     const auto encoding=QStringConverter::encodingForData(log).value_or(QStringConverter::Utf8);
     QStringDecoder decoder(encoding);
@@ -1255,6 +1265,16 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
     if (!observedReleases.isEmpty())
         evidence["msi_framework_releases"]=observedReleases;
     const auto trace=QString::fromUtf8(diagnostics);
+    static const QRegularExpression prerequisiteDialog(
+        QStringLiteral(R"((?:^|\n)exeharbor installer prerequisite=missing-requirement\r?(?:\n|$))"));
+    if (prerequisiteDialog.match(trace).hasMatch()) {
+        evidence["installer_prerequisite_dialog"]=true;
+        const auto framework=installerFrameworkPrerequisite(installerSha);
+        if (!framework.isEmpty()) {
+            evidence["framework_installer_missing"]=true;
+            evidence["framework_version"]=framework;
+        }
+    }
     static const QRegularExpression wizardDownload(QStringLiteral(R"((?:^|\n)exeharbor framework download=NDP4([5-8])([0-9]?)[\r]*(?:\n|$))"));
     const auto prerequisite=wizardDownload.match(trace);
     if (prerequisite.hasMatch()) {
@@ -1690,6 +1710,9 @@ QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObje
             && installerLog["installer_host_minimum_version"].toInt()>0)
         return {{"reason","installer_host_application_required"},{"required_host_application","Internet Explorer"},
             {"installer_host_minimum_version",installerLog["installer_host_minimum_version"]}};
+    if ((timedOut || exitCode!=0) && installerLog["installer_prerequisite_dialog"]==true)
+        return {{"reason",installerLog["framework_installer_missing"]==true
+            ?"installer_framework_missing":"installer_prerequisite_unidentified"}};
     const auto paused=diagnostics.lastIndexOf("wizard paused=manual_input reason=");
     if (timedOut && paused>=0 && paused>diagnostics.lastIndexOf("wizard resumed")) {
         const auto kind=diagnostics.mid(paused+sizeof("wizard paused=manual_input reason=")-1).split('\n').value(0).trimmed();

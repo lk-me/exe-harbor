@@ -28,6 +28,7 @@ LABELS = {
     "service_not_running": "已注册服务未运行", "dependency_timeout": "运行库安装超时",
     "installer_payload_unverified": "目标产品载荷未验证", "installer_license_required": "安装器等待许可确认",
     "installer_archive_tool_unavailable": "缺少已审阅安装包的解包工具",
+    "installer_prerequisite_unidentified": "安装器等待未识别的前置组件",
 }
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS batch_failure_reviews(
@@ -63,7 +64,7 @@ def public_detail(detail):
         result["attempts"][stage] = phase
         if attempt.get("ok"):
             receipt = attempt["evidence"]
-            fields = ("mode entry entry_sha256 java_jar_sha256 installer installer_exit win_version declared_entry_scan product_code product_name "
+            fields = ("mode entry entry_sha256 java_jar_sha256 installer installer_exit win_version runtime_verbs declared_entry_scan product_code product_name "
                       "loader_api_version device_enumeration shell_handlers shell_fixture host_profile host_sha256 unpacked_markers baseline_has_markers plugin_loaded package_sha256 activated_handlers lossless_bgr24 decoded_bytes products architecture_exclusions installed_files verified_key_files verified_registry_files verified_payload_files registry_view restart_completed registered_process registration service registrations")
             phase["evidence"] = public = select(receipt, fields)
             if receipt.get("installer_payload"):
@@ -71,7 +72,7 @@ def public_detail(detail):
             if receipt.get("runtime_file_repair"):
                 public["runtime_file_repair"]=select(receipt["runtime_file_repair"],"reason file previous_sha256 installed_sha256 product_code")
             if receipt.get("window"):
-                public["controls"] = select(receipt["window"], "account password server editable blank compact_render_verified stable_samples stable_ms label_source editor_surface")
+                public["controls"] = select(receipt["window"], "account password server editable blank compact_render_verified stable_samples stable_ms label_source editor_surface credential_scope")
             if receipt.get("console"):
                 public["console"] = select(receipt["console"], "argument evidence exit_code registry_matches_entry")
                 bootstrap=receipt["console"].get("offline_bootstrap") or {}
@@ -94,7 +95,7 @@ def public_detail(detail):
                 if (record.get("reason") == "application_state_uninitialized" and isinstance(state, str)
                         and len(state) <= 512 and re.fullmatch(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*){1,12}", state, re.ASCII)):
                     facts["state_type"] = state
-                msi = select(record.get("installer_log_evidence") or {}, "msi_failed_action msi_last_action msi_action_result msi_mono_certificate_store_unimplemented msi_service_result required_host_application installer_host_minimum_version msi_required_framework msi_required_windows framework_version installshield_prerequisite_result msi_webview2_bootstrap webview2_bootstrap_dns_failure burn_min_windows burn_apply_hresult burn_failed_package inno_windows_rejected installer_required_windows burn_min_webview2_major inno_framework_wait framework_client_profile inno_prerequisite_abort inno_desktop_payload")
+                msi = select(record.get("installer_log_evidence") or {}, "msi_failed_action msi_last_action msi_action_result msi_mono_certificate_store_unimplemented msi_service_result required_host_application installer_host_minimum_version msi_required_framework msi_required_windows framework_version installer_prerequisite_dialog installshield_prerequisite_result msi_webview2_bootstrap webview2_bootstrap_dns_failure burn_min_windows burn_apply_hresult burn_failed_package inno_windows_rejected installer_required_windows burn_min_webview2_major inno_framework_wait framework_client_profile inno_prerequisite_abort inno_desktop_payload")
                 if msi:
                     facts["installer_log_evidence"] = msi
                 if facts and facts not in phase["diagnostics"]:
@@ -103,7 +104,7 @@ def public_detail(detail):
     if history:
         result["repairs"] = [select(item, "reason missing_dlls wine_mono_missing font_runtime_hints") for item in history]
         for source, repair in zip(history, result["repairs"]):
-            evidence = select(source.get("installer_log_evidence") or {}, "msi_webview2_bootstrap msi_failed_action msi_action_result msi_required_framework msi_required_windows msi_mono_certificate_store_unimplemented burn_min_windows burn_apply_hresult burn_failed_package inno_windows_rejected installer_required_windows burn_min_webview2_major inno_framework_wait framework_client_profile inno_prerequisite_abort framework_version installshield_prerequisite_result inno_desktop_payload")
+            evidence = select(source.get("installer_log_evidence") or {}, "msi_webview2_bootstrap msi_failed_action msi_action_result msi_required_framework msi_required_windows msi_mono_certificate_store_unimplemented burn_min_windows burn_apply_hresult burn_failed_package inno_windows_rejected installer_required_windows burn_min_webview2_major inno_framework_wait framework_client_profile inno_prerequisite_abort framework_version installer_prerequisite_dialog installshield_prerequisite_result inno_desktop_payload")
             if evidence:
                 repair["installer_log_evidence"] = evidence
     return result

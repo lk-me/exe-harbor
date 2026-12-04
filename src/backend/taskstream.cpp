@@ -214,6 +214,7 @@ QString trialFailureMessage(const QString &reason)
         {"interactive_installer_window",QStringLiteral("试装只观察到了安装向导，需要继续处理安装步骤。")},
         {"installer_network_unresolved",QStringLiteral("安装器访问网络时无法解析服务器名称。请核对离线安装包或其依赖。")},
         {"installer_framework_missing",QStringLiteral("安装器未找到所需的 .NET Framework。")},
+        {"installer_prerequisite_unidentified",QStringLiteral("安装器正在等待前置组件。请核对该安装包声明的组件和版本。")},
         {"installer_msi_framework_required",QStringLiteral("MSI 前置条件检查失败，安装包声明需要 .NET Framework。")},
         {"installer_msi_dependency_required",QStringLiteral("MSI 前置条件检查失败，安装包声明需要 Windows PowerShell 或 Visual C++ 运行库。")},
         {"installer_host_application_required",QStringLiteral("安装包需要配套的宿主程序。请核对宿主名称、位宽和已安装路径。")},
@@ -811,6 +812,7 @@ private:
             // NSIS uses exit code 2 for script aborts, including choices unavailable in silent mode.
             const bool abortedNsis=reason=="installer_failed" && plan["installer"]=="nsis" && evidence["exit_code"]==2;
             const bool offerWizard=reason=="interactive_installer_window" || reason=="installer_license_required"
+                || reason=="installer_prerequisite_unidentified"
                 || reason=="installer_user_input_required" || abortedNsis
                 || (reason=="installer_timeout" && plan["kind"]=="installer" && !canExtend);
             if (offerWizard)

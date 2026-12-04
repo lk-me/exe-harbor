@@ -29,6 +29,7 @@ namespace {
 struct Controls {
     bool settings=false;
     std::wstring requiredExecutable;
+    std::wstring requiredFramework;
     bool missingRuntime=false;
     bool missingWebView=false;
     bool account = false;
@@ -37,6 +38,8 @@ struct Controls {
     bool login = false;
     bool accessible = false;
     bool installButton = false;
+    bool signWithCertificate = false;
+    bool verifySignature = false;
     std::vector<HWND> signInButtons;
     std::vector<HWND> passwordEdits;
     bool accountCaption = false;
@@ -113,8 +116,11 @@ BOOL CALLBACK nativeControl(HWND window, LPARAM argument)
     wchar_t name[64]{};
     GetClassNameW(window,name,64);
     const bool button=!_wcsicmp(name,L"Button");
-    const auto caption=button?buttonLabel(labelText(window)):std::wstring{};
-    if (button && controls.signInButtons.size()<8
+    const bool commandButton=button || !_wcsicmp(name,L"ThunderRT6CommandButton");
+    const auto caption=commandButton?buttonLabel(labelText(window)):std::wstring{};
+    controls.signWithCertificate|=caption==L"sign with digital signature";
+    controls.verifySignature|=caption==L"verify signature" || caption==L"verify digital signature";
+    if (commandButton && controls.signInButtons.size()<8
             && (caption==L"sign in" || caption==L"log in" || caption==L"login" || caption==L"登录" || caption==L"登陆"))
         controls.signInButtons.push_back(window);
     if (button && (caption==L"create vault" || caption==L"criar cofre" || caption==L"创建密码库"))
@@ -137,6 +143,11 @@ BOOL CALLBACK nativeControl(HWND window, LPARAM argument)
         controls.login |= loginLabel(label);
         controls.missingRuntime |= contains(label,{L"you must install .net to run this application",
             L"you must install or update .net to run this application"});
+        static const std::wregex framework(
+            LR"(^\s*(?:warning:\s*)?you appear to be missing the \.net framework (4\.[0-8](?:\.[0-9])?) or (?:higher|later)\b)",
+            std::regex_constants::icase);
+        std::wsmatch match;
+        if (std::regex_search(label,match,framework)) controls.requiredFramework=match[1].str();
     } else if (button) {
         controls.login |= loginLabel(caption);
         controls.installButton |= caption==L"install" || caption==L"安装";
@@ -787,7 +798,8 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
     controls.account|=controls.accountCaption;
     wchar_t windowClass[64]{};
     GetClassNameW(window,windowClass,64);
-    const bool runtimeDialog=controls.missingRuntime && !_wcsicmp(windowClass,L"#32770");
+    const bool frameworkWarning=!controls.requiredFramework.empty() && !controls.edits && !_wcsicmp(windowClass,L"#32770");
+    const bool runtimeDialog=frameworkWarning || (controls.missingRuntime && !_wcsicmp(windowClass,L"#32770"));
     const bool missingWebView=controls.missingWebView && !_wcsicmp(windowClass,L"#32770");
     const bool namedError=title.size()>6 && !_wcsicmp(title.c_str()+title.size()-6,L" Error");
     const bool error=runtimeDialog || missingWebView || namedError || !_wcsicmp(title.c_str(),L"Error") || contains(title,{L"fatal error",L"application error",L"错误",L"安装失败"});
@@ -812,6 +824,13 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
     if (tkEditor) std::printf(",\"editor_surface\":\"tk_caret\"");
     const bool fixedDialog=!(style&WS_MAXIMIZEBOX) && !GetMenu(window) && rect.right-rect.left<=640 && rect.bottom-rect.top<=500;
     std::printf(",\"fixed_dialog\":%s",fixedDialog?"true":"false");
+    if (!fixedDialog && controls.signWithCertificate && controls.verifySignature && controls.signInButtons.empty()
+            && !loginLabel(title) && !controls.account && !controls.endpointCaption)
+        std::printf(",\"credential_scope\":\"certificate\"");
+    if (frameworkWarning) {
+        std::printf(",\"required_framework\":");
+        jsonText(controls.requiredFramework);
+    }
     std::printf(",\"required_executable\":");
     jsonText(controls.requiredExecutable);
     std::printf(",\"editable\":%u,\"account\":%s,\"password\":%s,\"server\":%s,\"login_hint\":%s,"
@@ -1053,6 +1072,7 @@ struct InstallerWindows {
     unsigned count = 0;
     std::wstring frameworkDownload;
     unsigned internetExplorerMinimum=0;
+    HWND missingRequirement=nullptr;
 };
 
 std::set<DWORD> installerProcesses(DWORD root)
@@ -1089,25 +1109,27 @@ BOOL CALLBACK installerWindow(HWND window,LPARAM argument)
         windows.owner=pid;
         ++windows.count;
         const auto title=text(window);
+        WizardPage page;
+        EnumChildWindows(window,wizardControl,reinterpret_cast<LPARAM>(&page));
         wchar_t kind[32]{};
         GetClassNameW(window,kind,std::size(kind));
         if (!_wcsicmp(kind,L"#32770")) {
-            WizardPage page;
-            EnumChildWindows(window,wizardControl,reinterpret_cast<LPARAM>(&page));
             if (page.confirmDestination && !page.editable && !page.button && !page.navigation)
                 windows.internetExplorerMinimum=minimumInternetExplorer(page.contents);
         }
+        if (!_wcsicmp(title.c_str(),L"Missing Requirement")) {
+            static const std::wregex download(LR"((?:^|\n)download[ \t]+install(?:\n|$))");
+            static const std::wregex cancel(LR"((?:^|\n)cancel install(?:\n|$))");
+            if (!page.editable && std::regex_search(page.contents,download) && std::regex_search(page.contents,cancel))
+                windows.missingRequirement=window;
+        }
         if (!_wcsicmp(title.c_str(),L"File Download")) {
-            WizardPage page;
-            EnumChildWindows(window,wizardControl,reinterpret_cast<LPARAM>(&page));
             static const std::wregex payload(LR"((?:^|\n)ndp(4[5-8][0-9]?)-kb[0-9]{6,8}-web\.exe(?: |\n|$))",
                                               std::regex_constants::icase);
             std::wsmatch match;
             if (contains(page.contents,{L"download.microsoft.com"}) && std::regex_search(page.contents,match,payload))
                 windows.frameworkDownload=match[1].str();
         } else {
-            WizardPage page;
-            EnumChildWindows(window,wizardControl,reinterpret_cast<LPARAM>(&page));
             static const std::wregex requirement(
                 LR"(this application requires the \.net framework 4\.([5-8])(?:\.([0-9]))?(?: or above)?\. click)",
                 std::regex_constants::icase);
@@ -1210,9 +1232,16 @@ int runSetup(int argc,wchar_t **argv,bool msi,bool licenseConsent=false)
     CloseHandle(process.hThread);
     DWORD wait=WAIT_TIMEOUT;
     bool reported=false;
+    HWND prerequisite=nullptr;
     while ((wait=WaitForSingleObject(process.hProcess,msi || reported?INFINITE:1000))==WAIT_TIMEOUT) {
         InstallerWindows windows{installerProcesses(process.dwProcessId)};
         EnumWindows(installerWindow,reinterpret_cast<LPARAM>(&windows));
+        if (windows.missingRequirement && windows.missingRequirement==prerequisite && argc>3) {
+            std::puts("exeharbor installer prerequisite=missing-requirement");
+            CloseHandle(process.hProcess);
+            return ERROR_INSTALL_FAILURE;
+        }
+        prerequisite=windows.missingRequirement;
         if (!windows.frameworkDownload.empty()) {
             std::printf("exeharbor framework download=NDP%ls\n",windows.frameworkDownload.c_str());
             std::fflush(stdout);
@@ -1259,6 +1288,7 @@ int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent,const s
     }
     CloseHandle(process.hThread);
     HWND previous=nullptr, clicked=nullptr;
+    HWND prerequisite=nullptr;
     std::wstring lastPage, clickedPage;
     unsigned actions=0;
     bool paused=false;
@@ -1268,6 +1298,12 @@ int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent,const s
         const auto processes=installerProcesses(process.dwProcessId);
         InstallerWindows windows{processes};
         EnumWindows(installerWindow,reinterpret_cast<LPARAM>(&windows));
+        if (windows.missingRequirement && windows.missingRequirement==prerequisite) {
+            std::puts("exeharbor installer prerequisite=missing-requirement");
+            CloseHandle(process.hProcess);
+            return ERROR_INSTALL_FAILURE;
+        }
+        prerequisite=windows.missingRequirement;
         if (windows.internetExplorerMinimum && windows.internetExplorerMinimum!=reportedInternetExplorer) {
             reportedInternetExplorer=windows.internetExplorerMinimum;
             std::printf("exeharbor wizard host=internet-explorer minimum=%u\n",reportedInternetExplorer);

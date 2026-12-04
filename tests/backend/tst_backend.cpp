@@ -252,6 +252,9 @@ private slots:
         QVERIFY(blockingWindowReason({{"title",question},{"fixed_dialog",false},{"editable",0}}).isEmpty());
         QVERIFY(blockingWindowReason({{"title",question},{"fixed_dialog",true},{"editable",1}}).isEmpty());
         QVERIFY(blockingWindowReason({{"title","Error Lookup"}}).isEmpty());
+        QCOMPARE(blockingWindowReason({{"title","Missing Requirement"},{"fixed_dialog",true},{"editable",0}}),
+                 QStringLiteral("application_error_window"));
+        QVERIFY(blockingWindowReason({{"title","Missing Requirement"},{"fixed_dialog",false},{"editable",0}}).isEmpty());
     }
 
     void rejectBundledHelpers()
@@ -1145,6 +1148,20 @@ private slots:
                  QJsonValue("installer_error_log"));
     }
 
+    void installerPrerequisiteDialogRequiresReviewedPackageIdentity()
+    {
+        const QByteArray marker("exeharbor installer prerequisite=missing-requirement\r\n");
+        const auto unknown=installerLogEvidence({},marker);
+        QCOMPARE(installerExecutionFailure(false,67,unknown,marker)["reason"],
+                 QJsonValue("installer_prerequisite_unidentified"));
+        QVERIFY(!unknown.contains("framework_version"));
+        const auto seen=installerLogEvidence({},marker,false,
+            "4dc5b828166d76fcb4a176afa8faa75d9a61bb1782c0dff0df7c21a821699b0e");
+        QCOMPARE(seen["framework_version"],QJsonValue("4.0"));
+        QCOMPARE(installerExecutionFailure(false,67,seen,marker)["reason"],QJsonValue("installer_framework_missing"));
+        QVERIFY(!installerLogEvidence({},"quote of "+marker).contains("installer_prerequisite_dialog"));
+    }
+
     void failedMsiUsesTheObservedActionAndRuntimeMessage()
     {
         const QByteArray requirement("This setup requires the .NET Framework version v4.7.2.  "
@@ -1211,6 +1228,9 @@ private slots:
         form["window"]=QJsonObject{{"editable",1},{"server",true}};
         QVERIFY(loginProof(form));
         QVERIFY(!targetProof(DetectService,form));
+        form["window"]=QJsonObject{{"editable",3},{"server",true},{"password",true},{"credential_scope","certificate"}};
+        QVERIFY(!loginProof(form));
+        QVERIFY(!targetProof(DetectLogin,form));
         form["window"]=QJsonObject{{"editable",4},{"password",true},{"account",true},{"vault_creation",true}};
         QVERIFY(!loginProof(form));
         QCOMPARE(blockingWindowReason(form["window"].toObject()),QStringLiteral("first_run_vault_creation"));

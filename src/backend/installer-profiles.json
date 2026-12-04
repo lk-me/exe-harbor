@@ -131,6 +131,8 @@
   },
   "4dc5b828166d76fcb4a176afa8faa75d9a61bb1782c0dff0df7c21a821699b0e": {
     "package": "ChrisLong.EZSignIt",
+    "framework_prerequisite": "4.0",
+    "verified_framework_runtime": "dotnet48",
     "version": "4.1",
     "architecture": "x86",
     "silent": "/SILENT"

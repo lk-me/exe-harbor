@@ -522,6 +522,11 @@ QString installerWindowsVersion(const QString &sha256, const QString &arch)
     return configured=="win7" && minimum=="win10"?minimum:configured;
 }
 
+QString installerFrameworkPrerequisite(const QString &sha256)
+{
+    return value(installerProfiles().value(sha256).toObject(),"framework_prerequisite");
+}
+
 QStringList installerArguments(const QJsonObject &plan)
 {
     if (plan["installer"]=="manifest-exe")
@@ -647,6 +652,10 @@ QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch
         if (reason=="installer_framework_missing" && log["msi_mono_certificate_store_unimplemented"]==true)
             return cachedDotnet48()?QStringList{"dotnet48"}:QStringList{};
         const auto required=classicFrameworkVersion(log);
+        const auto profile=installerProfiles().value(sha256).toObject();
+        if (required=="4.0" && profile["framework_prerequisite"]==required
+                && profile["verified_framework_runtime"]=="dotnet48" && cachedDotnet48())
+            return {"dotnet48"};
         if (required=="4.0" && cachedDotnet40())
             return {"dotnet40"};
         // The pinned Winetricks dotnet48 recipe also installs the full .NET 4.0 redistributable.
