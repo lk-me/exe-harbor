@@ -1916,6 +1916,13 @@ static int javaGuiAvailability()
 
 int wmain(int argc,wchar_t **argv)
 {
+    if (argc==3 && !std::wcscmp(argv[1],L"--exeharbor-launcher-probe")) {
+        const std::wstring nonce=argv[2];
+        if (nonce.size()!=32 || nonce.find_first_not_of(L"0123456789abcdef")!=std::wstring::npos)
+            return 2;
+        std::printf("exeharbor-launcher:%ls\n",nonce.c_str());
+        return 17;
+    }
     if (argc==2 && !std::wcscmp(argv[1],L"--verify-vulkan")) return VulkanProbe::verify();
     if (argc==6 && !std::wcscmp(argv[1],L"--verify-shell")) return ShellProbe::verify(argv[2],argv[3],argv[4],argv[5]);
     if (argc>=2 && !std::wcscmp(argv[1],L"--verify-vfw")) return VfwProbe::verify(argc,argv);

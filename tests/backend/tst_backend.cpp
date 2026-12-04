@@ -863,6 +863,19 @@ private slots:
         QVERIFY(javaGuiJar(entry).isEmpty());
     }
 
+    void pythonLauncherRequiresRegisteredDispatch()
+    {
+        QJsonObject dispatch{{"argument","--exeharbor-launcher-probe"},{"evidence","python_launcher_dispatch"},
+                             {"exit_code",17},{"registry_matches_entry",true}};
+        QVERIFY(consoleProof({{"mode","console"},{"console_probe",dispatch}}));
+        QVERIFY(!consoleProof({{"mode","login"},{"console_probe",dispatch}}));
+        dispatch["registry_matches_entry"]=false;
+        QVERIFY(!consoleProof({{"mode","console"},{"console_probe",dispatch}}));
+        dispatch["registry_matches_entry"]=true;
+        dispatch["exit_code"]=0;
+        QVERIFY(!consoleProof({{"mode","console"},{"console_probe",dispatch}}));
+    }
+
     void msiMonoCertificateStoreUnavailable()
     {
         const QByteArray exception=

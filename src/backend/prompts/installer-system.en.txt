@@ -66,3 +66,5 @@ For InstallShield, keep the wrapper exit, prerequisite engine result, MSI handof
 When a Windows Java application installs a batch launcher with a local classpath and explicit main class, verify the installed JAR supplying that class and the running Java window belonging to the same prefix and invocation. Use the verified offline JRE when requested by runtime evidence. Apply the same product window requirement in both phases.
 
 If the current failed MSI action reports an unimplemented Wine Mono X509Store.Import in the certificate-store stack, use the offered verified native .NET Framework in a fresh prefix without Wine Mono. Do not bypass the original certificate action. Require the original product or component function after installation.
+
+A registered Python Launcher can be verified as a console product using the backend's private active-environment dispatch receipt. Require the registered path and the launcher's own fixture dispatch in each installation phase. Report interpreter discovery or execution as a separate requirement when the user requests it.

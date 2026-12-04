@@ -72,7 +72,7 @@ def public_detail(detail):
             if receipt.get("window"):
                 public["controls"] = select(receipt["window"], "account password server editable blank compact_render_verified stable_samples stable_ms label_source")
             if receipt.get("console"):
-                public["console"] = select(receipt["console"], "argument evidence exit_code")
+                public["console"] = select(receipt["console"], "argument evidence exit_code registry_matches_entry")
         else:
             context = select(attempt.get("launch_context", {}), "installed_payload entry entry_sha256 fault_module fault_offset fault_symbol")
             if context:

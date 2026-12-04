@@ -715,6 +715,8 @@ bool consoleProof(const QJsonObject &proof)
 {
     const auto probe=proof["console_probe"].toObject();
     const auto argument=value(probe,"argument");
+    if (proof["mode"]=="console" && probe["evidence"]=="python_launcher_dispatch")
+        return argument=="--exeharbor-launcher-probe" && probe["exit_code"]==17 && probe["registry_matches_entry"]==true;
     if (proof["mode"]=="console" && probe["evidence"]=="publisher_version") {
         const auto contract=consoleContracts().value(value(probe,"entry_sha256")).toObject();
         return !contract.isEmpty() && probe["argument"]==contract["argument"] && probe["output"]==contract["output"]

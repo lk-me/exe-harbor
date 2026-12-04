@@ -15,6 +15,7 @@
 #include <QStandardPaths>
 #include <QStorageInfo>
 #include <QTemporaryDir>
+#include <QUuid>
 #include <QTemporaryFile>
 #include <QThread>
 #include <algorithm>
@@ -1333,6 +1334,46 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
             {"launch_exit_code",exited?QJsonValue(exitCode):QJsonValue(QJsonValue::Null)}};
 }
 
+QJsonObject observeRegisteredPythonLauncher(const QString &entry,QProcessEnvironment env)
+{
+    const auto prefix=env.value("WINEPREFIX");
+    const auto wine=wineTool("wine",prefix);
+    const auto target=windowsEntry(prefix,entry);
+    bool registered=false;
+    for (const auto *hive : {"HKCU","HKLM"}) {
+        for (const auto *bitness : {"/reg:32","/reg:64"}) {
+            const auto key=QString::fromLatin1(hive)+R"(\Software\Python\PyLauncher)";
+            const auto query=command(wine,{"reg","query",key,"/ve",bitness},3000,env);
+            if (query.exitCode!=0 || query.timedOut) continue;
+            for (const auto &line : QString::fromUtf8(query.output).split('\n')) {
+                const auto start=line.indexOf("REG_SZ");
+                if (start>=0 && line.mid(start+6).trimmed().compare(target,Qt::CaseInsensitive)==0)
+                    registered=true;
+            }
+            if (registered) break;
+        }
+        if (registered) break;
+    }
+    const auto fixture=windowProbePath("x86");
+    if (!registered || fixture.isEmpty()) return {};
+    const auto temp=QFileInfo(prefix+"/drive_c/windows/temp").canonicalFilePath();
+    if (temp.isEmpty() || !containedPath(temp,prefix+"/drive_c")) return {};
+    QTemporaryDir privateVenv(temp+"/exeharbor-launcher-XXXXXX");
+    if (!privateVenv.isValid() || !QDir(privateVenv.path()).mkdir("Scripts")
+            || !QFile::copy(fixture,privateVenv.filePath("Scripts/python.exe")))
+        return {};
+    for (const auto &key : env.keys())
+        if (key.startsWith("PYLAUNCHER_",Qt::CaseInsensitive) || key.startsWith("PY_PYTHON",Qt::CaseInsensitive))
+            env.remove(key);
+    env.insert("VIRTUAL_ENV",windowsEntry(prefix,privateVenv.path()));
+    const auto nonce=QUuid::createUuid().toString(QUuid::Id128);
+    const auto result=command(wine,{target,"--exeharbor-launcher-probe",nonce},15000,env,QFileInfo(entry).absolutePath());
+    if (result.exitCode!=17 || result.timedOut || result.output.trimmed()!="exeharbor-launcher:"+nonce.toLatin1())
+        return {};
+    return {{"mode","console"},{"console_probe",QJsonObject{{"argument","--exeharbor-launcher-probe"},
+        {"evidence","python_launcher_dispatch"},{"exit_code",17},{"registry_matches_entry",true}}}};
+}
+
 QJsonObject observeConsole(const QString &entry,QProcessEnvironment env,
                            const QString &verifiedArgument = {},QByteArray *diagnostics = nullptr)
 {
@@ -1343,6 +1384,11 @@ QJsonObject observeConsole(const QString &entry,QProcessEnvironment env,
     env.insert("LC_ALL","C.UTF-8");
     QStringList arguments{"--version","--help","/?"};
     const QFileInfo executable(entry);
+    if (!script && executable.fileName().compare("py.exe",Qt::CaseInsensitive)==0
+            && (verifiedArgument.isEmpty() || verifiedArgument=="--exeharbor-launcher-probe")) {
+        const auto dispatch=observeRegisteredPythonLauncher(entry,env);
+        if (!dispatch.isEmpty() || !verifiedArgument.isEmpty()) return dispatch;
+    }
     const auto relative=QDir(prefix+"/drive_c").relativeFilePath(entry).toCaseFolded();
     const auto directory=executable.dir().dirName();
     if (directory.startsWith("ExeHarbor-Tool-")) {
