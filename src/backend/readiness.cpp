@@ -1114,6 +1114,21 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
         evidence["msi_failed_action"]=action.captured(1);
         evidence["msi_action_result"]=action.captured(2).toInt();
         evidence["msi_action_failed"]=true;
+        // Correlate the publisher's minimum version with the action Wine actually stopped.
+        // A requirement in a property description or a successful check is only informational.
+        static const QRegularExpression windowsCheck(
+            R"(^Action start [0-9:]{4,10}: ([A-Za-z_][A-Za-z0-9_.]{0,71})\.[ \t]*\r?\n[\p{L}\p{N}][\p{L}\p{N} ._+-]{0,119} requires Windows (?:>=|≥|=)?10(?: or (?:later|newer))?\.[ \t]*\r?\nAction ended [0-9:]{4,10}: \1\. Return value [03]\.[ \t\r]*$)",
+            QRegularExpression::MultilineOption);
+        static const QRegularExpression reportedWin7(R"(^Property\(S\): VersionNT = 601[ \t\r]*$)",
+                                                     QRegularExpression::MultilineOption);
+        if (!timedOut && action.captured(2)=="1603" && reportedWin7.match(text).hasMatch()) {
+            for (auto checks=windowsCheck.globalMatch(text);checks.hasNext();) {
+                if (checks.next().captured(1)==action.captured(1)) {
+                    evidence["installer_required_windows"]="win10";
+                    break;
+                }
+            }
+        }
         if (action.captured(1)=="StartServices") {
             const auto service=failedMsiService.match(trace);
             if (service.hasMatch())

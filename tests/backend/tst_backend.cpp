@@ -1188,6 +1188,23 @@ private slots:
         QCOMPARE(silentArguments("installbuilder"),QStringLiteral("--mode unattended --unattendedmodeui none"));
     }
 
+    void msiActionWindowsVersionEvidence()
+    {
+        const QByteArray log="Action start 3:18:17: CheckOS.\r\nExample requires Windows =10.\r\n"
+            "Action ended 3:18:17: CheckOS. Return value 0.\r\nProperty(S): VersionNT = 601\r\n";
+        const QByteArray trace="00f0:err:msi:ITERATE_Actions Execution halted, action L\"CheckOS\" returned 1603";
+        const auto evidence=installerLogEvidence(log,trace);
+        QCOMPARE(evidence["installer_required_windows"].toString(),QStringLiteral("win10"));
+        QCOMPARE(installerExecutionFailure(false,67,evidence,trace)["reason"].toString(),QStringLiteral("installer_windows_version_rejected"));
+        QVERIFY(!installerLogEvidence(log,trace,true).contains("installer_required_windows"));
+        for (const auto &invalid : {QByteArray(log).replace("601","603"),QByteArray(log).replace("value 0","value 1"),
+                 QByteArray(log).replace("=10.","=11."),QByteArray(log).replace("Example requires","Property(S): Help = Example requires")}) {
+            QVERIFY(!installerLogEvidence(invalid,trace).contains("installer_required_windows"));
+        }
+        QVERIFY(!installerLogEvidence(log,QByteArray(trace).replace("CheckOS","InstallFinalize")).contains("installer_required_windows"));
+        QVERIFY(!installerLogEvidence(log,QByteArray(trace).replace("1603","1627")).contains("installer_required_windows"));
+    }
+
     void checksArchitectureSpecificBurnProducts()
     {
         const QByteArray manifest=R"xml(<BurnManifest>
