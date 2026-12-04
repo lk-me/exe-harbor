@@ -1249,6 +1249,12 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
                 }
             }
         }
+        static const QRegularExpression monoStore(
+            R"(^(?:\[ERROR\] FATAL UNHANDLED EXCEPTION: )?System\.NotImplementedException: Mono\.Security\.X509\.X509Store\.Import\(X509Certificate\)[ \t\r]*\n[ \t]+at System\.Security\.Cryptography\.X509Certificates\.X509Store\.Add\b)",
+            QRegularExpression::MultilineOption);
+        if (!timedOut && (action.captured(2)=="1603" || action.captured(2)=="1627")
+                && (monoStore.match(trace).hasMatch() || monoStore.match(text).hasMatch()))
+            evidence["msi_mono_certificate_store_unimplemented"]=true;
         if (action.captured(1)=="StartServices") {
             const auto service=failedMsiService.match(trace);
             if (service.hasMatch())
@@ -1659,7 +1665,8 @@ QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObje
         return {{"reason","installer_host_application_required"}};
     if (installerLog["tauri_webview2_bootstrap"]==true || (exitCode!=0 && installerLog["msi_webview2_bootstrap"]==true))
         return {{"reason","webview2_runtime_candidate"}};
-    if (installerLog["framework_installer_missing"]==true)
+    if (installerLog["framework_installer_missing"]==true
+            || (exitCode!=0 && installerLog["msi_mono_certificate_store_unimplemented"]==true))
         return {{"reason","installer_framework_missing"}};
     if ((installerLog["msi_failed_action"]=="LaunchConditions" || installerLog["framework_bundle_required"]==true)
             && !value(installerLog,"msi_required_framework").isEmpty())

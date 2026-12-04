@@ -2331,6 +2331,8 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                     && failure["installer_log_evidence"].toObject()["msi_required_windows"]=="win10");
             if (proposed.isEmpty() && !windows)
                 throw Error(QStringLiteral("未找到与本次启动错误匹配的离线运行库。"));
+            if (log["msi_mono_certificate_store_unimplemented"]==true && proposed.contains("dotnet48"))
+                repairs.removeAll("wine-mono");
             repairs.append(proposed);
             needsWin10|=windows;
             reasons.append(failure["reason"]);
@@ -2457,19 +2459,23 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                     continue;
                 }
                 const auto framework=classicFrameworkVersion(evidence);
-                if (framework.isEmpty() && evidence["custom_action_clr_missing"]!=true && evidence["framework_installer_missing"]!=true)
+                const bool monoStore=evidence["msi_mono_certificate_store_unimplemented"]==true;
+                if (framework.isEmpty() && !monoStore && evidence["custom_action_clr_missing"]!=true && evidence["framework_installer_missing"]!=true)
                     break;
                 const auto native=offlineStartupRepairs({{"reason","installer_framework_missing"},{"installer_log_evidence",evidence}},arch);
                 const QString repair=native.isEmpty()?QStringLiteral("wine-mono"):native.first();
                 if (attemptedFrameworks.contains(repair) || (native.isEmpty()
-                        && (framework.startsWith("4.8") || cachedWineMono(wine).isEmpty())))
+                        && (monoStore || framework.startsWith("4.8") || cachedWineMono(wine).isEmpty())))
                     break;
                 for (const auto &previous : {QStringLiteral("dotnet40"),QStringLiteral("dotnet48"),QStringLiteral("wine-mono")})
                     verbs.removeAll(previous);
                 verbs.append(repair);
                 attemptedFrameworks.insert(repair);
-                notes.append(QStringLiteral("试装记录了 .NET Framework %1 前置条件，已加入离线运行库 %2 重新试装。")
-                    .arg(framework.isEmpty()?QStringLiteral("CLR"):framework,repair));
+                if (monoStore)
+                    notes.append(QStringLiteral("试装的 MSI 在 Wine Mono 写入证书时失败，已选择离线 .NET Framework 4.8 重新试装。"));
+                else
+                    notes.append(QStringLiteral("试装记录了 .NET Framework %1 前置条件，已加入离线运行库 %2 重新试装。")
+                        .arg(framework.isEmpty()?QStringLiteral("CLR"):framework,repair));
             }
             difference = trial["diff"].toObject();
             difference.insert("environment",cacheKey);

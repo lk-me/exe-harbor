@@ -51,7 +51,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 55;
+constexpr int RulesVersion = 56;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -776,7 +776,8 @@ private:
                 && detail.contains("dotnet",Qt::CaseInsensitive);
             const bool managedStartup=(reason=="missing_runtime" && missing.contains("mscoree.dll"))
                 || ((reason=="application_exited" || reason=="launch_error_log") && evidence["entry_managed"]==true);
-            const bool offlineMono=attempt<MaxAttempts && !offlineNativeFramework && !framework.startsWith("4.8")
+            const bool monoStore=installerLog["msi_mono_certificate_store_unimplemented"]==true;
+            const bool offlineMono=attempt<MaxAttempts && !monoStore && !offlineNativeFramework && !framework.startsWith("4.8")
                 && !current.contains("wine-mono")
                 && (failedFramework || managedStartup || reason=="installer_framework_missing"
                     || reason=="installer_msi_framework_required")
@@ -894,6 +895,8 @@ private:
                 plan["win_version"]="win10";
             } else if (action=="retry_cached_runtime") {
                 addRuntimeRepairs(plan,offlineRepairs);
+                if (monoStore && offlineRepairs.contains("dotnet48"))
+                    appliedRepairs.removeAll("wine-mono");
                 appliedRepairs.append(offlineRepairs);
                 if ((modernDotnet || offlineRepairs.contains(WebView2Runtime) || offlineRepairs.contains(LocalPackagesFolder) || offlineRepairs.contains(DeveloperMode)) && plan["win_version"]=="win7")
                     plan["win_version"]="win10";

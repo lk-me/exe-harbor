@@ -64,3 +64,5 @@ For a Visual Studio MSI, use the offered offline .NET Framework repair when the 
 For InstallShield, keep the wrapper exit, prerequisite engine result, MSI handoff, installed files and product launch as separate observations. With an absent entry and a stopped prerequisite naming only .NET Framework 4.8, use the offered verified offline repair in a fresh prefix. Preserve a native restart request and the original acceptance target.
 
 When a Windows Java application installs a batch launcher with a local classpath and explicit main class, verify the installed JAR supplying that class and the running Java window belonging to the same prefix and invocation. Use the verified offline JRE when requested by runtime evidence. Apply the same product window requirement in both phases.
+
+If the current failed MSI action reports an unimplemented Wine Mono X509Store.Import in the certificate-store stack, use the offered verified native .NET Framework in a fresh prefix without Wine Mono. Do not bypass the original certificate action. Require the original product or component function after installation.

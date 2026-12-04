@@ -863,6 +863,22 @@ private slots:
         QVERIFY(javaGuiJar(entry).isEmpty());
     }
 
+    void msiMonoCertificateStoreUnavailable()
+    {
+        const QByteArray exception=
+            "[ERROR] FATAL UNHANDLED EXCEPTION: System.NotImplementedException: Mono.Security.X509.X509Store.Import(X509Certificate)\r\n"
+            "  at System.Security.Cryptography.X509Certificates.X509Store.Add (cert)\r\n";
+        const QByteArray stop="0178:err:msi:execute_script Execution of script 1 halted; action L\"InstallCertificate\" returned 1627\n";
+        const auto evidence=installerLogEvidence({},exception+stop);
+        QVERIFY(evidence["msi_mono_certificate_store_unimplemented"]==true);
+        QCOMPARE(installerExecutionFailure(false,1627,evidence,{})["reason"].toString(),QStringLiteral("installer_framework_missing"));
+        QVERIFY(installerExecutionFailure(false,0,evidence,{})["reason"]!="installer_framework_missing");
+        QVERIFY(!installerLogEvidence({},exception+stop,true).contains("msi_mono_certificate_store_unimplemented"));
+        QVERIFY(!installerLogEvidence({},exception).contains("msi_mono_certificate_store_unimplemented"));
+        QVERIFY(!installerLogEvidence({},QByteArray(exception).replace("X509Store.Add","X509Store.Open")+stop)
+            .contains("msi_mono_certificate_store_unimplemented"));
+    }
+
     void installShieldStoppedBeforeMsi()
     {
         const QByteArray log=

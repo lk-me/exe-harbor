@@ -632,6 +632,8 @@ QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch
     }
     if (reason=="installer_framework_missing" || reason=="installer_msi_framework_required" || reason=="managed_entry_framework_required") {
         const auto log=failure["installer_log_evidence"].toObject();
+        if (reason=="installer_framework_missing" && log["msi_mono_certificate_store_unimplemented"]==true)
+            return cachedDotnet48()?QStringList{"dotnet48"}:QStringList{};
         const auto required=classicFrameworkVersion(log);
         if (required=="4.0" && cachedDotnet40())
             return {"dotnet40"};
