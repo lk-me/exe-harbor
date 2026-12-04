@@ -1475,7 +1475,8 @@ QJsonObject observeRegisteredPythonLauncher(const QString &entry,QProcessEnviron
 }
 
 QJsonObject observeConsole(const QString &entry,QProcessEnvironment env,
-                           const QString &verifiedArgument = {},QByteArray *diagnostics = nullptr)
+                           const QString &verifiedArgument = {},QByteArray *diagnostics = nullptr,
+                           const QString &installerSha = {})
 {
     const bool script=javaConsoleLauncher(entry);
     if (!script && !isConsoleExecutable(entry))
@@ -1484,6 +1485,23 @@ QJsonObject observeConsole(const QString &entry,QProcessEnvironment env,
     env.insert("LC_ALL","C.UTF-8");
     QStringList arguments{"--version","--help","/?"};
     const QFileInfo executable(entry);
+    const auto bootstrap=installerCacheFor(installerSha,"console-bootstrap-cache");
+    const auto profile=offlineRuntimeCatalog().value(bootstrap).toObject();
+    std::unique_ptr<QTemporaryDir> bootstrapWork;
+    QJsonObject bootstrapReceipt;
+    if (!profile.isEmpty() && sha256(entry)==profile["entry_sha256"]) {
+        const auto archive=cachedOfflineRuntime(bootstrap);
+        if (!archive.isEmpty()) {
+            bootstrapWork=std::make_unique<QTemporaryDir>(drivePath(prefix,prefix+"/drive_c/.exeharbor-console-XXXXXX"));
+            if (!bootstrapWork->isValid())
+                throw Error(QStringLiteral("无法创建离线命令行引导目录。"),1,{{"reason","console_bootstrap_unavailable"}});
+            const auto root=userProfilePath(prefix,env,value(profile,"cache_root"));
+            prepareBootstrapCache(prefix,archive,bootstrapWork->path(),root,env);
+            env.insert("UV_OFFLINE","1");
+            bootstrapReceipt={{"profile",bootstrap},{"sha512",profile["sha512"]},{"entry_sha256",profile["entry_sha256"]}};
+            arguments={"--version"};
+        }
+    }
     if (!script && executable.fileName().compare("py.exe",Qt::CaseInsensitive)==0
             && (verifiedArgument.isEmpty() || verifiedArgument=="--exeharbor-launcher-probe")) {
         const auto dispatch=observeRegisteredPythonLauncher(entry,env);
@@ -1504,8 +1522,8 @@ QJsonObject observeConsole(const QString &entry,QProcessEnvironment env,
         arguments={verifiedArgument};
     }
     for (const auto &arg : arguments) {
-        const auto result=command(wineTool("wine",prefix),entryArguments(prefix,entry,{arg}),15000,env,
-                                  QFileInfo(entry).absolutePath());
+        const auto result=command(wineTool("wine",prefix),entryArguments(prefix,entry,{arg}),
+                                  bootstrapReceipt.isEmpty()?15000:75000,env,QFileInfo(entry).absolutePath());
         const auto output=result.output.left(32*1024)+'\n'+result.error.left(8192);
         if (arg=="--list-runtimes" && result.exitCode==0 && !result.timedOut) {
             const QRegularExpression line(QStringLiteral(
@@ -1538,8 +1556,15 @@ QJsonObject observeConsole(const QString &entry,QProcessEnvironment env,
             if (!message.contains(executable.completeBaseName().toLower().toUtf8())) continue;
         }
         const auto type=consoleProbeOutput(arg,output);
-        if (!result.timedOut && result.exitCode==0 && !type.isEmpty() && !startupError(output))
-            return {{"mode","console"},{"console_probe",QJsonObject{{"argument",arg},{"evidence",type},{"exit_code",0}}}};
+        if (!result.timedOut && result.exitCode==0 && !type.isEmpty() && !startupError(output)) {
+            QJsonObject probe{{"argument",arg},{"evidence",type},{"exit_code",0}};
+            if (!bootstrapReceipt.isEmpty()) {
+                if (arg!="--version" || QString::fromUtf8(result.output).trimmed()!=profile["version_output"])
+                    throw Error(QStringLiteral("离线引导后的产品版本与发行记录不符。"),1,{{"reason","console_bootstrap_version_mismatch"}});
+                probe["offline_bootstrap"]=bootstrapReceipt;
+            }
+            return {{"mode","console"},{"console_probe",probe}};
+        }
         // Some publishers deliberately use a nonzero status for an exact version query.
         if (arg=="--version" && !result.timedOut && result.exitCode>0 && result.error.trimmed().isEmpty() && type=="version") {
             const auto &contracts=consoleContracts();
@@ -2020,7 +2045,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                     if (expectedWindow==DetectWindow) {
                         observation=publisherBrowser(paths,value(plan,"sha256"),entry,prefix,arch,limits.startupMilliseconds);
                         if (observation.isEmpty())
-                            observation=observeConsole(entry,env);
+                            observation=observeConsole(entry,env,{},nullptr,value(plan,"sha256"));
                     } else {
                         observation={};
                     }
@@ -2897,8 +2922,12 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                 if (console) {
                     QByteArray diagnostics;
                     const auto argument=value(options.verifiedWindow["console_probe"].toObject(),"argument");
-                    evidence=observeConsole(entry,wineEnv(prefix,arch),argument,&diagnostics);
-                    const auto expected=options.verifiedWindow["console_probe"].toObject()["frameworks"].toArray();
+                    evidence=observeConsole(entry,wineEnv(prefix,arch),argument,&diagnostics,hash);
+                    const auto expectedProbe=options.verifiedWindow["console_probe"].toObject();
+                    if (expectedProbe.contains("offline_bootstrap")
+                            && expectedProbe["offline_bootstrap"]!=evidence["console_probe"].toObject()["offline_bootstrap"])
+                        throw Error(QStringLiteral("正式安装未核实试装时的离线命令行引导。"),1,{{"reason","console_bootstrap_unverified"}});
+                    const auto expected=expectedProbe["frameworks"].toArray();
                     const auto actual=evidence["console_probe"].toObject()["frameworks"].toArray();
                     if (!consoleProof(evidence) || !std::all_of(expected.begin(),expected.end(),
                             [&](const QJsonValue &framework) { return actual.contains(framework); })) {
@@ -3124,7 +3153,7 @@ QJsonObject Lifecycle::verifyLaunch(const QString &appid,bool requireLogin,bool 
                 throw Error(QStringLiteral("未核实产品的浏览器界面。"),1,evidence);
             QByteArray diagnostics;
             if (evidence.isEmpty())
-                evidence=observeConsole(entry,wineEnv(prefix,arch),{},&diagnostics);
+                evidence=observeConsole(entry,wineEnv(prefix,arch),{},&diagnostics,hash);
             if (evidence.isEmpty() && !diagnostics.isEmpty())
                 appendLog(paths,"launch.log",diagnostics);
             if (evidence.value("reason")=="windows_java_runtime_missing")
@@ -3164,7 +3193,13 @@ int Lifecycle::runConsole(const QString &appid,const QStringList &arguments)
         entry=drivePath(prefix,value(app,"entry"));
         if (!isConsoleExecutable(entry) && !javaConsoleLauncher(entry))
             throw Error(QStringLiteral("命令行程序入口已丢失或无效。"));
-        process.setProcessEnvironment(wineEnv(prefix,value(container,"arch")));
+        const auto environment=wineEnv(prefix,value(container,"arch"));
+        const auto hash=value(app,"exe_sha256");
+        const auto bootstrap=installerCacheFor(hash,"console-bootstrap-cache");
+        if (!bootstrap.isEmpty() && !cachedOfflineRuntime(bootstrap).isEmpty()
+                && !consoleProof(observeConsole(entry,environment,"--version",nullptr,hash)))
+            throw Error(QStringLiteral("离线命令行引导未通过产品版本验证。"),1,{{"reason","console_bootstrap_unverified"}});
+        process.setProcessEnvironment(environment);
         process.setWorkingDirectory(QFileInfo(entry).absolutePath());
         process.setInputChannelMode(QProcess::ForwardedInputChannel);
         process.setProcessChannelMode(QProcess::ForwardedChannels);

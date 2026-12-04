@@ -73,6 +73,11 @@ def public_detail(detail):
                 public["controls"] = select(receipt["window"], "account password server editable blank compact_render_verified stable_samples stable_ms label_source editor_surface")
             if receipt.get("console"):
                 public["console"] = select(receipt["console"], "argument evidence exit_code registry_matches_entry")
+                bootstrap=receipt["console"].get("offline_bootstrap") or {}
+                if (re.fullmatch(r"[a-z0-9.-]{1,100}",bootstrap.get("profile",""))
+                        and re.fullmatch(r"[a-f0-9]{128}",bootstrap.get("sha512",""))
+                        and bootstrap.get("entry_sha256")==receipt.get("entry_sha256")):
+                    public["console"]["offline_bootstrap"]=select(bootstrap,"profile sha512 entry_sha256")
             route=receipt.get("browser_route") or {}
             if (route.get("kind")=="publisher_setup"
                     and re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}/",route.get("url",""))):

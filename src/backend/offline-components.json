@@ -96,6 +96,18 @@
     },
     "source": "https://github.com/astral-sh/rye/tree/0.44.0/rye/src"
   },
+  "dda-pyapp-0.40.1-x64": {
+    "kind": "console-bootstrap-cache",
+    "filename": "dda-pyapp-0.40.1-x64.tar.gz",
+    "bytes": 63505169,
+    "sha512": "1012ae57ef758350513c95736e229b35e7ee5e648d54b89c5a0b2887b06491f8aed882f1110bc5323c0ca9e1f0273ae9e48290d487a42aef69324242ec4722d8",
+    "installer_sha256": "fb62efaad540b9acdae8a37fc1f586197cf2add9e7a9b28baaaac362652a9800",
+    "entry_sha256": "a1f789cd2cb5def7cfba7923954f4e508020127842bcc3d519a24846a98a43d6",
+    "arch": "x64",
+    "cache_root": "AppData/Local/pyapp/cache",
+    "version_output": "dda, version 0.40.1",
+    "source": "https://github.com/DataDog/datadog-agent-dev/tree/v0.40.1"
+  },
   "putty-0.83-x86": {
     "kind": "portable-companion",
     "filename": "putty-0.83-x86.exe",

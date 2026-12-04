@@ -160,6 +160,9 @@ QString trialFailureMessage(const QString &reason)
 {
     return QHash<QString,QString>{
         {"no_program_entry",QStringLiteral("安装器退出成功，但没有找到可启动的程序。请核对安装包是否包含完整应用。")},
+        {"console_bootstrap_unavailable",QStringLiteral("无法准备已核验的离线命令行引导。")},
+        {"console_bootstrap_version_mismatch",QStringLiteral("命令行版本与已审阅的发行记录不符。")},
+        {"console_bootstrap_unverified",QStringLiteral("未核实同一份离线命令行引导回执。")},
         {"service_evidence_missing",QStringLiteral("未找到与安装入口对应的运行服务。")},
         {"browser_probe_unavailable",QStringLiteral("缺少独立浏览器验收所需的 Firefox 或窗口探针。")},
         {"browser_listener_unverified",QStringLiteral("未核实回环端口由本次安装的产品服务监听。")},

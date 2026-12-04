@@ -317,13 +317,16 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
              << "--setenv" << "EXEHARBOR_WINE_ADDON_CACHE" << directory;
     }
     const auto bootstrap=installerCacheFor(value(request,"sha256"),"user-bootstrap-cache");
+    const auto consoleBootstrap=installerCacheFor(value(request,"sha256"),"console-bootstrap-cache",
+                                                   value(request["environment"].toObject(),"arch"));
     const auto payload=installerCacheFor(value(request,"sha256"),"installer-payload",widePrefix?"x64":"x86");
     const auto pluginHost=value(winMergeContract(value(request,"sha256")),"host");
     for (const auto &verb : offlineRuntimeCatalog().keys()) {
-        if (!verbs.contains(verb) && verb!=bootstrap && verb!=payload && verb!=pluginHost)
+        const bool optional=verb==bootstrap || verb==consoleBootstrap || verb==payload || verb==pluginHost;
+        if (!verbs.contains(verb) && !optional)
             continue;
         const auto package=cachedOfflineRuntime(verb);
-        if (package.isEmpty() && (verb==bootstrap || verb==payload || verb==pluginHost)) continue;
+        if (package.isEmpty() && optional) continue;
         if (package.isEmpty())
             throw Error(QStringLiteral("离线运行库 %1 缓存校验失败。").arg(verb));
         const auto directory=QStringLiteral("/opt/harbor-offline-installers");

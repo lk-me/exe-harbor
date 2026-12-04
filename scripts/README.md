@@ -31,3 +31,15 @@ scripts/offline/build-rye-cache "$source_directory" "$HOME/.cache/exe-manager/of
 ```
 
 后端按原安装器 SHA-256 选择引导缓存，核对整包 SHA-512，再交给原安装器使用。安装结束由产品实际使用的解释器核对 17 个内部依赖版本，随后验收已安装的命令行入口。
+
+### 构建已审阅的命令行离线缓存
+
+`scripts/offline/build-console-bootstrap-cache` 读取发行方资产和 SHA-256 清单，构建归档并校验最终 SHA-512。以下命令准备 dda 0.40.1 的 Windows x64 缓存。
+
+```bash
+scripts/offline/build-console-bootstrap-cache \
+  scripts/offline/dda-pyapp-0.40.1-x64-sources.json \
+  "${XDG_CACHE_HOME:-$HOME/.cache}/exe-manager/offline-installers"
+```
+
+构建工具使用 Bash、jq、curl、unzip、GNU tar 和 gzip。缓存可复制到其他运行 ExeHarbor 的机器共用。
