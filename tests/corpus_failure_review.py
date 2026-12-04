@@ -70,7 +70,7 @@ def public_detail(detail):
             if receipt.get("runtime_file_repair"):
                 public["runtime_file_repair"]=select(receipt["runtime_file_repair"],"reason file previous_sha256 installed_sha256 product_code")
             if receipt.get("window"):
-                public["controls"] = select(receipt["window"], "account password server editable blank compact_render_verified stable_samples stable_ms label_source")
+                public["controls"] = select(receipt["window"], "account password server editable blank compact_render_verified stable_samples stable_ms label_source editor_surface")
             if receipt.get("console"):
                 public["console"] = select(receipt["console"], "argument evidence exit_code registry_matches_entry")
         else:

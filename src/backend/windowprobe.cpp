@@ -730,6 +730,27 @@ DWORD uniqueJavaProcess(const wchar_t *target)
     return matched;
 }
 
+bool focusedTkTextSurface(HWND window,DWORD thread)
+{
+    GUITHREADINFO ui{sizeof(ui)};
+    if (!GetGUIThreadInfo(thread,&ui) || ui.hwndActive!=window || !ui.hwndFocus
+            || ui.hwndCaret!=ui.hwndFocus || (ui.flags&(GUI_INMENUMODE|GUI_INMOVESIZE))
+            || !IsChild(window,ui.hwndFocus) || !IsWindowVisible(ui.hwndFocus) || !IsWindowEnabled(ui.hwndFocus)
+            || GetWindowThreadProcessId(ui.hwndFocus,nullptr)!=thread) return false;
+    wchar_t kind[32]{};
+    RECT area{};
+    const auto caret=ui.rcCaret;
+    // Tk also creates an origin caret on generic focus changes. Require a placed caret
+    // inside a substantial, responsive text surface; leave the document untouched.
+    if (!GetClassNameW(ui.hwndFocus,kind,std::size(kind)) || _wcsicmp(kind,L"TkChild")
+            || !GetClientRect(ui.hwndFocus,&area) || area.right<120 || area.bottom<40
+            || (caret.left==0 && caret.top==0) || caret.left<0 || caret.top<0
+            || caret.right<=caret.left || caret.bottom<=caret.top
+            || caret.right>area.right || caret.bottom>area.bottom) return false;
+    DWORD_PTR reply=0;
+    return SendMessageTimeoutW(ui.hwndFocus,WM_NULL,0,0,SMTO_ABORTIFHUNG|SMTO_ERRORONEXIT,150,&reply)!=0;
+}
+
 BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
 {
     auto &search=*reinterpret_cast<Search *>(argument);
@@ -738,7 +759,7 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
             || rect.right-rect.left<64 || rect.bottom-rect.top<20)
         return TRUE;
     DWORD pid=0;
-    GetWindowThreadProcessId(window,&pid);
+    const auto thread=GetWindowThreadProcessId(window,&pid);
     if (search.requiredPid && pid!=search.requiredPid) return TRUE;
     HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
     if (!process)
@@ -770,7 +791,9 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
     const bool missingWebView=controls.missingWebView && !_wcsicmp(windowClass,L"#32770");
     const bool namedError=title.size()>6 && !_wcsicmp(title.c_str()+title.size()-6,L" Error");
     const bool error=runtimeDialog || missingWebView || namedError || !_wcsicmp(title.c_str(),L"Error") || contains(title,{L"fatal error",L"application error",L"错误",L"安装失败"});
-    const bool blank=!controls.edits && !controls.editorReady && render==ClientRender::White;
+    const bool tkEditor=!controls.edits && !controls.editorReady && render==ClientRender::White
+        && !_wcsicmp(windowClass,L"TkTopLevel") && focusedTkTextSurface(window,thread);
+    const bool blank=!controls.edits && !controls.editorReady && !tkEditor && render==ClientRender::White;
     const bool loading=contains(title,{L"splash",L"loading",L"正在启动",L"加载中"});
     const bool setup=contains(title,{L"installation wizard",L"setup wizard",L"install wizard",L"安装向导"})
         || (controls.installButton && contains(L' '+title,{L" setup",L" installer",L"安装程序"}));
@@ -786,6 +809,7 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
     if (controls.endpointCaption) std::printf(",\"label_source\":\"adjacent_endpoint_caption\"");
     else if (controls.accountCaption) std::printf(",\"label_source\":\"upper_static_caption\"");
     if (compact) std::printf(",\"compact_render_verified\":true");
+    if (tkEditor) std::printf(",\"editor_surface\":\"tk_caret\"");
     const bool fixedDialog=!(style&WS_MAXIMIZEBOX) && !GetMenu(window) && rect.right-rect.left<=640 && rect.bottom-rect.top<=500;
     std::printf(",\"fixed_dialog\":%s",fixedDialog?"true":"false");
     std::printf(",\"required_executable\":");
