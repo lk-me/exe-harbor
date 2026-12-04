@@ -1168,7 +1168,7 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
     static const QRegularExpression failedMsiAction(
         R"rea(:err:msi:(?:ITERATE_Actions Execution halted,|execute_script Execution of script [01] halted;) action L"([A-Za-z_][A-Za-z0-9_.]{0,71})" returned (\d{1,5})\b)rea");
     static const QRegularExpression failedMsiService(
-        R"rea(:err:msi:ITERATE_StartService failed to start service L"[^"\r\n]{1,128}" \((\d{1,5})\))rea");
+        R"rea(:err:msi:ITERATE_StartService failed to start service L"([^"\\/\x00-\x1f]{1,128})" \((\d{1,5})\))rea");
     static const QRegularExpression unimplementedFirewallLookup(
         R"rea(^[ \t]*ExecFirewallExceptions:[ \t]+Error 0x80004001:[ \t]+failed trying to find existing (?:app|port rule|firewall exception '[^'\r\n]{1,128}')[ \t\r]*$)rea",
         QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
@@ -1363,9 +1363,23 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
                 && (monoStore.match(trace).hasMatch() || monoStore.match(text).hasMatch()))
             evidence["msi_mono_certificate_store_unimplemented"]=true;
         if (action.captured(1)=="StartServices") {
-            const auto service=failedMsiService.match(trace);
-            if (service.hasMatch())
-                evidence["msi_service_result"]=service.captured(1).toInt();
+            const auto producer=[&trace](qsizetype position) {
+                const auto start=trace.lastIndexOf(u'\n',position)+1;
+                return QStringView(trace).sliced(start,position-start);
+            };
+            const auto source=producer(action.capturedStart());
+            QRegularExpressionMatch named;
+            for (auto items=failedMsiService.globalMatch(trace);items.hasNext();) {
+                const auto candidate=items.next();
+                if (candidate.capturedStart()>=action.capturedStart())
+                    break;
+                if (!source.isEmpty() && source==producer(candidate.capturedStart()))
+                    named=candidate;
+            }
+            if (named.hasMatch()) {
+                evidence["msi_failed_service"]=named.captured(1);
+                evidence["msi_service_result"]=named.captured(2).toInt();
+            }
         }
         const auto requirement=msiFrameworkRequirement.match(text);
         if (action.captured(1)=="VSDCA_VsdLaunchConditions" && requirement.hasMatch()) {

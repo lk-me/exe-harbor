@@ -35,7 +35,7 @@ QString msiDiagnosisCode(const QJsonObject &log)
     const auto result=log["msi_action_result"].toInt();
     if ((action=="LaunchConditions" || action=="VSDCA_VsdLaunchConditions") && result==1603)
         return QStringLiteral("msi_launch_conditions_rejected");
-    if (action=="StartServices" && result==1627 && log["msi_service_result"].toInt()>0)
+    if (action=="StartServices" && (result==1603 || result==1627) && log["msi_service_result"].toInt()>0)
         return QStringLiteral("msi_start_services_failed");
     if (!value(log,"msi_custom_action").isEmpty() && !value(log,"msi_custom_action_hresult").isEmpty())
         return QStringLiteral("msi_custom_action_failed");
@@ -53,7 +53,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 62;
+constexpr int RulesVersion = 63;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -863,8 +863,12 @@ private:
                 if (installerLog.contains("burn_failed_package"))
                     message+=QStringLiteral("同一错误来自子包 %1。").arg(value(installerLog,"burn_failed_package"));
             }
-            if (reason=="installer_failed" && installerLog.contains("msi_service_result"))
-                message+=QStringLiteral("服务启动错误码 %1。").arg(installerLog["msi_service_result"].toInt());
+            if (reason=="installer_failed" && installerLog.contains("msi_service_result")) {
+                const auto service=value(installerLog,"msi_failed_service");
+                const auto code=installerLog["msi_service_result"].toInt();
+                message+=service.isEmpty() ? QStringLiteral("服务启动错误码 %1。").arg(code)
+                    : QStringLiteral("服务 %1 启动失败，错误码 %2。").arg(service).arg(code);
+            }
             QJsonObject facts{{"reason",reason},{"failure_stage",evidence["failure_stage"]},{"failure_owner",owner},
                 {"architecture",plan["arch"]},{"installer",plan["installer"]},
                 {"attempt",attempt},{"attempt_limit",MaxAttempts},{"installer_execution",evidence["installer_execution"]},

@@ -394,6 +394,8 @@ private slots:
         QVERIFY(msiDiagnosisCode(fields).isEmpty());
         fields["msi_service_result"]=1053;
         QCOMPARE(msiDiagnosisCode(fields),QStringLiteral("msi_start_services_failed"));
+        fields["msi_action_result"]=1603;
+        QCOMPARE(msiDiagnosisCode(fields),QStringLiteral("msi_start_services_failed"));
         fields["msi_action_result"]=0;
         QVERIFY(msiDiagnosisCode(fields).isEmpty());
     }
@@ -1226,12 +1228,19 @@ private slots:
                                         "action L\"LaunchConditions\" returned 1603");
         QVERIFY(!installerLogEvidence(requirement,genericFailure).contains("framework_installer_missing"));
         const auto service=installerLogEvidence({},
+            "00a0:err:msi:ITERATE_StartService failed to start service L\"Other Service\" (1067)\n"
             "00f4:err:msi:ITERATE_StartService failed to start service L\"Sample Service\" (1053)\n"
             "00f4:err:msi:execute_script Execution of script 0 halted; action L\"StartServices\" returned 1627\n"
             "00f4:err:msi:ITERATE_Actions Execution halted, action L\"InstallFinalize\" returned 1627");
         QCOMPARE(service["msi_failed_action"],QJsonValue("StartServices"));
         QCOMPARE(service["msi_action_result"],QJsonValue(1627));
         QCOMPARE(service["msi_service_result"],QJsonValue(1053));
+        QCOMPARE(service["msi_failed_service"],QJsonValue("Sample Service"));
+        const auto unrelated=installerLogEvidence({},
+            "00a0:err:msi:ITERATE_StartService failed to start service L\"Other Service\" (1067)\n"
+            "00f4:err:msi:execute_script Execution of script 0 halted; action L\"StartServices\" returned 1627\n");
+        QVERIFY(!unrelated.contains("msi_failed_service"));
+        QVERIFY(!unrelated.contains("msi_service_result"));
         QCOMPARE(installerExecutionFailure(false,84,{{"msi_platform","x64"},{"msi_minimum_installer",150}}, {})["reason"],
                  QJsonValue("installer_msi_summary_invalid"));
         QCOMPARE(installerExecutionFailure(false,84,{{"msi_platform","x64"},{"msi_minimum_installer",200}}, {})["reason"],

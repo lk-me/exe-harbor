@@ -96,7 +96,7 @@ def public_detail(detail):
                 if (record.get("reason") == "application_state_uninitialized" and isinstance(state, str)
                         and len(state) <= 512 and re.fullmatch(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*){1,12}", state, re.ASCII)):
                     facts["state_type"] = state
-                msi = select(record.get("installer_log_evidence") or {}, "msi_failed_action msi_last_action msi_action_result msi_custom_action msi_custom_action_hresult msi_mono_certificate_store_unimplemented msi_service_result required_host_application installer_host_minimum_version msi_required_framework msi_required_windows framework_version installer_prerequisite_dialog installshield_prerequisite_result msi_webview2_bootstrap webview2_bootstrap_dns_failure burn_min_windows burn_apply_hresult burn_failed_package inno_windows_rejected installer_required_windows burn_min_webview2_major inno_framework_wait framework_client_profile inno_prerequisite_abort inno_desktop_payload")
+                msi = select(record.get("installer_log_evidence") or {}, "msi_failed_action msi_last_action msi_action_result msi_custom_action msi_custom_action_hresult msi_mono_certificate_store_unimplemented msi_failed_service msi_service_result required_host_application installer_host_minimum_version msi_required_framework msi_required_windows framework_version installer_prerequisite_dialog installshield_prerequisite_result msi_webview2_bootstrap webview2_bootstrap_dns_failure burn_min_windows burn_apply_hresult burn_failed_package inno_windows_rejected installer_required_windows burn_min_webview2_major inno_framework_wait framework_client_profile inno_prerequisite_abort inno_desktop_payload")
                 if msi:
                     facts["installer_log_evidence"] = msi
                 if facts and facts not in phase["diagnostics"]:
@@ -105,7 +105,7 @@ def public_detail(detail):
     if history:
         result["repairs"] = [select(item, "reason missing_dlls wine_mono_missing font_runtime_hints") for item in history]
         for source, repair in zip(history, result["repairs"]):
-            evidence = select(source.get("installer_log_evidence") or {}, "msi_webview2_bootstrap msi_failed_action msi_action_result msi_custom_action msi_custom_action_hresult msi_required_framework msi_required_windows msi_mono_certificate_store_unimplemented burn_min_windows burn_apply_hresult burn_failed_package inno_windows_rejected installer_required_windows burn_min_webview2_major inno_framework_wait framework_client_profile inno_prerequisite_abort framework_version installer_prerequisite_dialog installshield_prerequisite_result inno_desktop_payload")
+            evidence = select(source.get("installer_log_evidence") or {}, "msi_webview2_bootstrap msi_failed_action msi_action_result msi_custom_action msi_custom_action_hresult msi_failed_service msi_service_result msi_required_framework msi_required_windows msi_mono_certificate_store_unimplemented burn_min_windows burn_apply_hresult burn_failed_package inno_windows_rejected installer_required_windows burn_min_webview2_major inno_framework_wait framework_client_profile inno_prerequisite_abort framework_version installer_prerequisite_dialog installshield_prerequisite_result inno_desktop_payload")
             if evidence:
                 repair["installer_log_evidence"] = evidence
     return result
@@ -211,7 +211,7 @@ def inspect(row, initial, metadata, prior):
         for record in receipts(attempt):
             facts=record.get("installer_log_evidence") or {}
             for key in ("msi_failed_action","msi_last_action","msi_last_action_completed","msi_action_result",
-                        "msi_service_result","msi_custom_action","msi_custom_action_hresult",
+                        "msi_failed_service","msi_service_result","msi_custom_action","msi_custom_action_hresult",
                         "required_host_application","framework_version","msi_required_framework",
                         "msi_platform","msi_minimum_installer","msi_required_windows"):
                 if facts.get(key) is not None: evidence.setdefault(key,facts[key])
@@ -289,7 +289,7 @@ def inspect(row, initial, metadata, prior):
 
 
 def describe(e):
-    parts=[str(e[k]) for k in ("entry","mode","wine_missing_api","required_executable","assembly","exception_type","msi_failed_action","msi_custom_action","msi_custom_action_hresult","msi_last_action","required_host_application","declared_host") if e.get(k)]
+    parts=[str(e[k]) for k in ("entry","mode","wine_missing_api","required_executable","assembly","exception_type","msi_failed_action","msi_failed_service","msi_custom_action","msi_custom_action_hresult","msi_last_action","required_host_application","declared_host") if e.get(k)]
     for key,label in (("native_exit","Windows 退出码"),("msi_service_result","服务错误"),("msi_required_framework","要求 .NET"),("fault_module","故障记录模块"),("fault_offset","模块偏移"),("fault_symbol","现场函数"),("installer_aborted_api","安装时调用未实现接口")):
         if key in e:parts.append(f"{label} {e[key]}")
     for k in ("missing_dlls","installer_missing_dlls"):
