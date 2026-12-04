@@ -208,6 +208,8 @@ QString trialFailureMessage(const QString &reason)
         {"window_timeout",QStringLiteral("程序在观察时限内未显示目标窗口。")},
         {"installer_timeout",QStringLiteral("安装器运行超时。请确认该包支持静默安装。")},
         {"installer_failed",QStringLiteral("安装器执行失败。请查看诊断记录中的退出码。")},
+        {"installer_archive_tool_unavailable",QStringLiteral("本机缺少 unar，无法从原安装包提取已核验的内置 MSI。")},
+        {"installer_payload_unverified",QStringLiteral("未能提取或核验当前安装包中的目标安装文件。")},
         {"installer_restart_failed",QStringLiteral("Windows Installer 已执行完毕，但 Wine 前缀未在时限内完成重启。")},
         {"interactive_installer_window",QStringLiteral("试装只观察到了安装向导，需要继续处理安装步骤。")},
         {"installer_network_unresolved",QStringLiteral("安装器访问网络时无法解析服务器名称。请核对离线安装包或其依赖。")},

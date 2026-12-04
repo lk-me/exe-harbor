@@ -23,6 +23,8 @@
 #include <QTimer>
 #include <QUrl>
 #include <algorithm>
+#include <optional>
+#include <unistd.h>
 
 namespace ExeHarbor {
 namespace {
@@ -277,8 +279,8 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
     const bool dotnet=hasOfflineDotnet(verbs);
     const bool webview=verbs.contains(WebView2Runtime);
     const bool classicFramework=verbs.contains("dotnet48") || verbs.contains("dotnet40");
-    // Mono and the native .NET runtime can coexist; the standard WoW64 limit leaves too little staging space.
-    const auto workLimit=webview?QStringLiteral("4294967296"):classicFramework?QStringLiteral("3221225472"):dotnet?QStringLiteral("2684354560"):
+    // The initialized WoW64 prefix and native Framework staging share the same filesystem.
+    const auto workLimit=classicFramework?QStringLiteral("5368709120"):webview?QStringLiteral("4294967296"):dotnet?QStringLiteral("2684354560"):
         widePrefix?QStringLiteral("2147483648"):QStringLiteral("1610612736");
     // A multiarch Wine prefix needs more descriptors while populating its 32- and 64-bit system DLLs.
     const auto descriptors=widePrefix?QStringLiteral("--nofile=1024"):QStringLiteral("--nofile=256");
@@ -299,11 +301,26 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
     // CoreCLR can install correctly yet fail during GC initialization when they are absent.
     for (const auto *topology : {"/sys/devices/system/cpu","/sys/devices/system/node"})
         args << "--ro-bind-try" << topology << topology;
+    std::optional<QTemporaryDir> decoderIdentity;
+    const auto child=embeddedInstaller(value(request,"sha256"),widePrefix?"x64":"x86");
+    if (child["kind"]=="msi" && child["format"]=="rar") {
+        // GNUstep needs a local account record when unar extracts an archive member.
+        decoderIdentity.emplace();
+        if (!decoderIdentity->isValid()) throw Error("sandbox_account_setup_failed");
+        const auto passwd=decoderIdentity->filePath("passwd");
+        const auto group=decoderIdentity->filePath("group");
+        const auto uid=QByteArray::number(geteuid());
+        const auto gid=QByteArray::number(getegid());
+        writeFile(passwd,"harbor:x:"+uid+':'+gid+":Harbor:/work/home:/bin/sh\n");
+        writeFile(group,"harbor:x:"+gid+":\n");
+        args << "--ro-bind" << passwd << "/etc/passwd" << "--ro-bind" << group << "/etc/group";
+    }
     if (!verbs.isEmpty()) {
         const auto packages=winetricksCache();
         if (!packages.isEmpty())
             args << "--ro-bind" << packages << "/opt/harbor-runtime-cache"
-                 << "--setenv" << "W_CACHE" << "/opt/harbor-runtime-cache";
+                 << "--setenv" << "W_CACHE" << "/opt/harbor-runtime-cache"
+                 << "--setenv" << "EXEHARBOR_RUNTIME_CACHE" << "/opt/harbor-runtime-cache";
     }
     // appwiz.cpl discovers Gecko in the Wine user's cache on the first MSHTML request.
     for (const auto &addon : cachedWineGecko(value(request["environment"].toObject(),"wine")))

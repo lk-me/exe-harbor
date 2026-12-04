@@ -1478,7 +1478,8 @@ QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QStri
     if (missingPackages.match(text).hasMatch())
         return {{"reason","local_packages_directory_missing"}};
     static const QRegularExpression unimplemented(QStringLiteral(
-        R"rea(\bunimplemented function ([A-Za-z0-9_.@+-]{1,160}), aborting)rea"),QRegularExpression::CaseInsensitiveOption);
+        R"rea((?:^|[\r\n])wine: Call from (?:0x)?[0-9a-f]+ to unimplemented function ([A-Za-z0-9_.@+-]{1,160}), aborting)rea"),
+        QRegularExpression::CaseInsensitiveOption);
     const auto api=unimplemented.match(text);
     if (api.hasMatch())
         return {{"reason","wine_unimplemented_api"},{"wine_missing_api",api.captured(1)}};
@@ -1709,17 +1710,18 @@ QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObje
         return {{"reason","installer_windows_version_rejected"}};
     const auto failure=launchFailure(diagnostics);
     const auto reason=value(failure,"reason");
+    if (reason=="wine_unimplemented_api")
+        return failure;
     if (timedOut && reason=="missing_runtime" && diagnostics.contains("__wine_msi_call_dll_function failed to load dll"))
         return failure;
-    if (installerLog["webview2_bootstrap_dns_failure"]==true && (timedOut || exitCode!=0)
-            && reason!="wine_unimplemented_api")
+    if (installerLog["webview2_bootstrap_dns_failure"]==true && (timedOut || exitCode!=0))
         return {{"reason","webview2_runtime_candidate"}};
     if (timedOut)
         return {{"reason","installer_timeout"}};
     const int minimum=installerLog["msi_minimum_installer"].toInt();
     if (installerLog["msi_platform"]=="x64" && minimum>0 && minimum<200)
         return {{"reason","installer_msi_summary_invalid"}};
-    if (reason=="wine_unimplemented_api" || reason=="dotnet_host_missing")
+    if (reason=="dotnet_host_missing")
         return failure;
     const auto missingApi=value(installerLog,"wine_missing_api");
     if (!missingApi.isEmpty())

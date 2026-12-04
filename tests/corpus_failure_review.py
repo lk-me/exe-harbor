@@ -27,6 +27,7 @@ LABELS = {
     "first_run_executable_required":"首次配置要求外部可执行文件", "managed_assembly_binding_failed": "CLR 程序集加载失败", "managed_pipe_enumeration_failed": "托管运行库枚举命名管道失败",
     "service_not_running": "已注册服务未运行", "dependency_timeout": "运行库安装超时",
     "installer_payload_unverified": "目标产品载荷未验证", "installer_license_required": "安装器等待许可确认",
+    "installer_archive_tool_unavailable": "缺少已审阅安装包的解包工具",
 }
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS batch_failure_reviews(
@@ -102,7 +103,7 @@ def public_detail(detail):
     if history:
         result["repairs"] = [select(item, "reason missing_dlls wine_mono_missing font_runtime_hints") for item in history]
         for source, repair in zip(history, result["repairs"]):
-            evidence = select(source.get("installer_log_evidence") or {}, "msi_webview2_bootstrap msi_failed_action msi_action_result msi_mono_certificate_store_unimplemented burn_min_windows burn_apply_hresult burn_failed_package inno_windows_rejected installer_required_windows burn_min_webview2_major inno_framework_wait framework_client_profile inno_prerequisite_abort framework_version installshield_prerequisite_result inno_desktop_payload")
+            evidence = select(source.get("installer_log_evidence") or {}, "msi_webview2_bootstrap msi_failed_action msi_action_result msi_required_framework msi_required_windows msi_mono_certificate_store_unimplemented burn_min_windows burn_apply_hresult burn_failed_package inno_windows_rejected installer_required_windows burn_min_webview2_major inno_framework_wait framework_client_profile inno_prerequisite_abort framework_version installshield_prerequisite_result inno_desktop_payload")
             if evidence:
                 repair["installer_log_evidence"] = evidence
     return result

@@ -142,8 +142,9 @@ def measure(args, row, scratch, prior_repair=None):
                 record=json.loads(item["detail"])
                 reasons.add(record.get("reason",""))
                 reasons.add(record.get("startup_evidence",{}).get("reason",""))
-            if reasons.intersection({"interactive_installer_window","installer_timeout","installer_payload_unverified","安装程序执行超时。",
-                                     "无已知的静默安装参数，请使用交互安装。"}):
+            if "wine_unimplemented_api" not in reasons and reasons.intersection({
+                    "interactive_installer_window","installer_timeout","installer_payload_unverified","安装程序执行超时。",
+                    "无已知的静默安装参数，请使用交互安装。"}):
                 detail["before_wizard"]=result
                 repair["wizard"]=True
                 with tempfile.TemporaryDirectory(prefix="wizard-",dir=scratch) as folder:
@@ -213,6 +214,8 @@ def classify(result, stage, reason, detail):
         if cause in ("shader_compiler_resource_array","webview2_runtime_missing","missing_runtime","dotnet_host_missing","missing_font_family","managed_entry_framework_required","installer_framework_missing",
                      "installer_msi_framework_required","installer_msi_dependency_required"):
             return "container_dependency"
+        if cause=="installer_archive_tool_unavailable":
+            return cause
         if cause in ("installer_msi_windows_required","installer_windows_version_rejected"):
             return "container_windows_version"
         if cause in ("installer_license_required","installer_host_application_required","plugin_host_unavailable","plugin_function_unverified","shell_handler_unverified","vulkan_runtime_unverified"):
@@ -259,7 +262,7 @@ def attribution(category):
         return "licensing"
     if category=="installer_package_metadata":
         return "vendor_package"
-    if category in ("container_windows_version","windows_developer_mode_required","local_packages_directory_missing"):
+    if category in ("container_windows_version","windows_developer_mode_required","local_packages_directory_missing","installer_archive_tool_unavailable"):
         return "container_configuration"
     if category in ("first_run_executable_required","managed_assembly_binding_failed","powershell_engine_unavailable","installer_host_application_required","plugin_host_unavailable","container_dependency"):
         return "dependency"

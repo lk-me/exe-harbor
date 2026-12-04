@@ -460,6 +460,8 @@ QByteArray boundedInstallerLog(const QString &path)
 }
 
 QByteArray readInstallerLog(const QString &logPath,const QString &installer);
+void addMsiFailureEvidence(QJsonObject &installerEvidence,const QString &file,const QString &prefix,
+                           const QString &arch,const QString &version,qint64 nativeExit,int unixExit);
 
 struct InstallerRun {
     CommandResult process;
@@ -472,6 +474,7 @@ struct InstallerRun {
     bool windowsRejected=false;
 
     QJsonObject burnFailure;
+    QJsonObject childMsiFailure;
 
     bool needsRestart() const { return burnFailure.isEmpty() && (nativeExit==3010 || nativeExit==1641); }
 };
@@ -496,6 +499,50 @@ QString cabinetToolDirectory(const QString &prefix,const QString &digest)
     return drivePath(prefix,prefix+"/drive_c/ExeHarbor-Tool-"+digest);
 }
 
+bool safeArchiveMember(const QString &member)
+{
+    const auto parts=member.split('/');
+    return std::all_of(parts.cbegin(),parts.cend(),[](const auto &part) {
+        return safeComponent(part) && !part.startsWith('-') && !part.contains(':') && !part.contains('*')
+            && !part.contains('?') && !part.contains('[') && !part.contains(']');
+    });
+}
+
+QString installerPrefixArch(const QString &prefix,const QString &arch)
+{
+    return wineRuntimeWow64(prefix)?QStringLiteral("x64"):arch;
+}
+
+QString installerRunLogFamily(const QString &installer,const QString &hash,const QString &prefix,
+                              const QString &arch,bool autoWizard = false)
+{
+    if (!autoWizard && embeddedInstaller(hash,installerPrefixArch(prefix,arch))["kind"]=="msi")
+        return QStringLiteral("msi");
+    return installerLogFamily(installer,hash);
+}
+
+QString stageEmbeddedMsi(const QString &file,const QString &hash,const QTemporaryDir &work,const QJsonObject &profile)
+{
+    const auto member=value(profile,"member");
+    const auto rejected=Error(QStringLiteral("原包中的内置 MSI 未通过摘要校验。"),1,
+                              {{"reason","installer_payload_unverified"}});
+    if (profile["format"]!="rar" || !safeArchiveMember(member) || !member.endsWith(".msi",Qt::CaseInsensitive))
+        throw rejected;
+    if (QStandardPaths::findExecutable("unar").isEmpty())
+        throw Error(QStringLiteral("缺少解包工具 unar，无法提取已审阅的 RAR 安装器。"),1,
+                    {{"reason","installer_archive_tool_unavailable"}});
+    const auto source=work.filePath("source.exe");
+    const auto output=work.filePath("payload");
+    if (!QFile::copy(file,source) || sha256(source)!=hash) throw rejected;
+    makeDirectory(output);
+    const auto extracted=command("unar",{"-f","-o",output,source,member},30000);
+    const auto msi=output+'/'+member;
+    const QFileInfo verified(msi);
+    if (extracted.timedOut || extracted.exitCode!=0 || !verified.isFile() || verified.canonicalFilePath()!=msi
+            || sha256(msi)!=value(profile,"sha256")) throw rejected;
+    return msi;
+}
+
 QString stageEmbeddedBatch(const QString &file, const QTemporaryDir &work, const QJsonObject &profile)
 {
     const auto members=profile["files"].toObject();
@@ -506,10 +553,7 @@ QString stageEmbeddedBatch(const QString &file, const QTemporaryDir &work, const
     };
     if (!members.contains(entry) || !entry.endsWith(".bat",Qt::CaseInsensitive)) throw reject();
     for (auto it=members.begin();it!=members.end();++it) {
-        const auto parts=it.key().split('/');
-        if (std::any_of(parts.cbegin(),parts.cend(),[](const auto &part) {
-            return !safeComponent(part) || part.contains(':') || part.startsWith('-');
-        })) throw reject();
+        if (!safeArchiveMember(it.key())) throw reject();
         const auto extracted=command("7z",{"x","-so","-spd","--",file,it.key()},30000);
         if (extracted.exitCode!=0 || extracted.timedOut || digest(extracted.output)!=it.value().toString())
             throw reject();
@@ -524,15 +568,16 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
                           const QString &file, const QString &installer, const QStringList &args,
                           int timeout, bool trace = false, bool autoWizard = false,
                           const QString &diagnosticLog = {}, bool acceptLicense = false, const QString &installerSha = {},
-                          const QJsonObject &expectedPayload = {})
+                          const QJsonObject &expectedPayload = {}, const QString &version = {})
 {
     const auto wine = wineTool("wine",prefix);
     auto environment = wineEnv(prefix,arch,trace);
     if (!trace)
         environment.insert("WINEDEBUG","-all,err+module,err+msi,err+mscoree");
-    const auto payloadArch=wineRuntimeWow64(prefix)?QStringLiteral("x64"):arch;
+    const auto payloadArch=installerPrefixArch(prefix,arch);
     const auto embedded=!autoWizard?embeddedInstaller(installerSha,payloadArch):QJsonObject{};
     const bool embeddedBatch=value(embedded,"kind")=="batch";
+    const bool embeddedMsi=value(embedded,"kind")=="msi";
     auto installerFile=file;
     auto installerArgs=args;
     QJsonObject payloadReceipt;
@@ -545,6 +590,8 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
             installerFile=stageEmbeddedBatch(file,*embeddedWork,embedded);
             const auto env=embedded["environment"].toObject();
             for (auto it=env.begin();it!=env.end();++it) environment.insert(it.key(),it.value().toString());
+        } else if (embeddedMsi) {
+            installerFile=stageEmbeddedMsi(file,installerSha,*embeddedWork,embedded);
         } else {
             const auto member=value(embedded,"member");
             installerFile=embeddedWork->filePath(QFileInfo(member).fileName());
@@ -555,11 +602,12 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
                 throw Error(QStringLiteral("原包中的内置安装器未通过摘要校验。"),1,{{"reason","installer_payload_unverified"}});
         }
         installerArgs=strings(embedded["arguments"].toArray());
-        payloadReceipt={{"profile",embeddedBatch?"embedded-batch-installer":"embedded-installer"},
+        const auto receiptProfile=embeddedBatch?"embedded-batch-installer":embeddedMsi?"embedded-msi-installer":"embedded-installer";
+        payloadReceipt={{"profile",receiptProfile},
                         {"sha256",embeddedBatch?digest(embedded):value(embedded,"sha256")},{"arch",payloadArch}};
         appendLog(paths,"container.log","embedded installer verified against the original package\n");
     }
-    const bool msi=installer=="msi";
+    const bool msi=installer=="msi" || embeddedMsi;
     const bool setupWrapper=!embeddedBatch && (installer=="manifest-exe" || installer=="installshield" || installer=="wix"
         || installer=="sse-setup" || !embedded.isEmpty());
     const auto probe=msi || setupWrapper || autoWizard
@@ -601,12 +649,12 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
         commandLine << installerArgs;
         if (extraction) commandLine << "/extract:"+windowsEntry(prefix,extraction->path());
         if (!hostDirectory.isEmpty()) commandLine << "/DIR="+hostDirectory;
-        if (msi && !args.contains("/norestart",Qt::CaseInsensitive))
+        if (msi && !installerArgs.contains("/norestart",Qt::CaseInsensitive))
             commandLine << "/norestart";
     }
     if (!diagnosticLog.isEmpty() && !autoWizard) {
         const auto log=windowsEntry(prefix,diagnosticLog);
-        const auto family=installerLogFamily(installer,installerSha);
+        const auto family=msi?QStringLiteral("msi"):installerLogFamily(installer,installerSha);
         if (family=="inno")
             commandLine << "/LOG="+log;
         else if (family=="installshield")
@@ -614,7 +662,7 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
         else if (family=="wix")
             commandLine << "/log" << log;
         else
-            commandLine << (installer=="msi"?QStringLiteral("/L*V"):QStringLiteral("-l")) << log;
+            commandLine << (msi?QStringLiteral("/L*V"):QStringLiteral("-l")) << log;
     }
     // The original package receives its publisher-documented offline argument in both phases.
     std::unique_ptr<QTemporaryDir> payloadWork;
@@ -705,7 +753,12 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
     }
     const bool windowsRejected=!userLog.isEmpty() && !result.timedOut && result.exitCode!=0
         && installerRejectedWin7(previousLog,boundedInstallerLog(userLog));
-    return {std::move(result),nativeExit,bootstrapEvidence,runtimeFile,payloadReceipt,webViewDnsFailure,windowsRejected,burnFailure};
+    QJsonObject childMsiFailure;
+    if (embeddedMsi && !result.timedOut && result.exitCode!=0 && nativeExit!=3010 && nativeExit!=1641) {
+        childMsiFailure=installerLogEvidence(readInstallerLog(diagnosticLog,"msi"),result.output+'\n'+result.error,false);
+        addMsiFailureEvidence(childMsiFailure,installerFile,prefix,arch,version,nativeExit,result.exitCode);
+    }
+    return {std::move(result),nativeExit,bootstrapEvidence,runtimeFile,payloadReceipt,webViewDnsFailure,windowsRejected,burnFailure,childMsiFailure};
 }
 
 void finishInstallerRestart(const Paths &paths,const QString &prefix,const QString &arch,const InstallerRun &run)
@@ -1963,7 +2016,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
     const auto arch = archFor(plan);
     const auto env = wineEnv(prefix,arch);
     const auto installer = value(plan,"installer");
-    const auto logFamily=installerLogFamily(installer,value(plan,"sha256"));
+    const auto logFamily=installerRunLogFamily(installer,value(plan,"sha256"),prefix,arch);
     QElapsedTimer timer;
     timer.start();
     QJsonObject result{{"status","failed"},{"exit_code",-1},{"log_tail",QString{}},
@@ -2010,6 +2063,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         bool webViewDnsFailure=false;
         bool windowsRejected=false;
         QJsonObject burnFailure;
+        QJsonObject childMsiFailure;
         QTemporaryFile installerLog(prefix+"/drive_c/windows/temp/exeharbor-XXXXXX.log");
         if (portable) {
             copied=portableDestination(prefix,plan,file,true);
@@ -2023,7 +2077,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                 installerLog.close();
             }
             auto run=runInstaller(paths,prefix,arch,file,installer,installerArguments(plan),limits.installerSeconds,
-                                  true,false,diagnostic,acceptInstallerLicense,value(plan,"sha256"));
+                                  true,false,diagnostic,acceptInstallerLicense,value(plan,"sha256"),{},value(plan,"win_version"));
             if (!run.installerPayload.isEmpty()) result["installer_payload"]=run.installerPayload;
             if (!run.bootstrapEvidence.isEmpty()) result["bootstrap_environment"]=run.bootstrapEvidence;
             if (!run.runtimeFile.isEmpty()) result["runtime_file_repair"]=run.runtimeFile;
@@ -2032,6 +2086,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
             webViewDnsFailure=run.webViewDnsFailure;
             windowsRejected=run.windowsRejected;
             burnFailure=run.burnFailure;
+            childMsiFailure=run.childMsiFailure;
             execution=std::move(run.process);
             result["exit_code"]=execution.exitCode;
             result["installer_execution"]=execution.timedOut?"timeout":execution.exitCode==0?"exited_zero":"error";
@@ -2124,6 +2179,8 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         auto installerEvidence=installerLogEvidence(installerLogData,diagnostics,execution.timedOut);
         for (auto it=burnFailure.constBegin();it!=burnFailure.constEnd();++it)
             installerEvidence.insert(it.key(),it.value());
+        for (auto it=childMsiFailure.constBegin();it!=childMsiFailure.constEnd();++it)
+            installerEvidence.insert(it.key(),it.value());
         if (windowsRejected) installerEvidence["installer_required_windows"]="win10";
         if (webViewDnsFailure) installerEvidence["webview2_bootstrap_dns_failure"]=true;
         if (!installCompleted && !execution.timedOut)
@@ -2208,7 +2265,8 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         result["log_tail"] = execution.detail();
     } catch (const Error &error) {
         result["log_tail"] = QString::fromUtf8(error.what());
-        result["reason"]=trialPhase;
+        const auto reason=value(error.evidence,"reason");
+        result["reason"]=reason.isEmpty()?trialPhase:reason;
         result["failure_stage"]=trialPhase=="installer_failed"?"installer":
             trialPhase=="installer_restart_failed"?"restart":trialPhase=="launch_unavailable"?"startup":trialPhase;
     }
@@ -2262,7 +2320,7 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
     }
     auto binary = db.one("SELECT * FROM binaries WHERE sha256=?",{hash});
     const auto id = identifier(binary);
-    const auto version = windowsVersion(value(binary,"arch"));
+    const auto version = installerWindowsVersion(hash,value(binary,"arch"));
     const auto remoteSource = "remote:" + digest(url.toUtf8());
     std::optional<bool> sevenZip,installBuilder;
     std::optional<Analysis> nativePlan;
@@ -2576,7 +2634,6 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     }
     const auto version = value(plan,"win_version");
     const auto installer = value(plan,"installer");
-    const auto logFamily=installerLogFamily(installer,value(plan,"sha256"));
     const auto args = options.forceInstaller?QStringList{}:installerArguments(plan);
     const bool shared=wineRuntimeWow64() && options.remoteTrialUrl.isEmpty();
     const auto owner=shared?QStringLiteral("shared-wow64"):appid;
@@ -2801,6 +2858,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         } else if (options.runInstaller) {
             const bool compareInstallFiles=!existed || shared || options.forceInstaller || !custom.isEmpty();
             const auto previous=compareInstallFiles?snapshot(prefix):QMap<QString,QString>{};
+            const auto logFamily=installerRunLogFamily(installer,hash,prefix,arch,options.autoWizard);
             const QString temp=prefix+"/drive_c/windows/temp";
             std::unique_ptr<QTemporaryDir> diagnostic;
             QString logPath;
@@ -2811,7 +2869,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                     logPath=diagnostic->filePath("setup.log");
             }
             const auto execution=runInstaller(paths,prefix,arch,path,installer,args,timeout,false,options.autoWizard,logPath,options.acceptInstallerLicense,hash,
-                                              options.verifiedWindow.value("installer_payload").toObject());
+                                              options.verifiedWindow.value("installer_payload").toObject(),version);
             if (!execution.installerPayload.isEmpty()) dependencyResult["installer_payload"]=execution.installerPayload;
             if (!execution.bootstrapEvidence.isEmpty()) dependencyResult["bootstrap_environment"]=execution.bootstrapEvidence;
             if (!execution.runtimeFile.isEmpty()) installerState["runtime_file_repair"]=execution.runtimeFile;
@@ -2832,6 +2890,8 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                     const auto output=execution.process.output+'\n'+execution.process.error;
                     auto log=installerLogEvidence(readInstallerLog(logPath,logFamily),output,execution.process.timedOut);
                     for (auto it=execution.burnFailure.constBegin();it!=execution.burnFailure.constEnd();++it)
+                        log.insert(it.key(),it.value());
+                    for (auto it=execution.childMsiFailure.constBegin();it!=execution.childMsiFailure.constEnd();++it)
                         log.insert(it.key(),it.value());
                     if (execution.windowsRejected) log["installer_required_windows"]="win10";
                     if (execution.webViewDnsFailure) log["webview2_bootstrap_dns_failure"]=true;

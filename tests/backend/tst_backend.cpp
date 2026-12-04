@@ -599,6 +599,22 @@ private slots:
         QVERIFY(resumed["completed_at"].toDouble()>0);
     }
 
+    void reviewedInstallerWindowsFloor()
+    {
+        const QString reviewed="749432b8857034d8f9084e5818f70a3d94fc9563368e7acc5e6329c9cced4cb4";
+        const QString unknown(64,'0');
+        const auto previous=qgetenv("EXE_MANAGER_WIN_VERSION");
+        const auto restore=qScopeGuard([&] {
+            if (previous.isNull()) qunsetenv("EXE_MANAGER_WIN_VERSION");
+            else qputenv("EXE_MANAGER_WIN_VERSION",previous);
+        });
+        qputenv("EXE_MANAGER_WIN_VERSION","win7");
+        QCOMPARE(installerWindowsVersion(reviewed,"x64"),QStringLiteral("win10"));
+        QCOMPARE(installerWindowsVersion(unknown,"x64"),QStringLiteral("win7"));
+        qputenv("EXE_MANAGER_WIN_VERSION","win11");
+        QCOMPARE(installerWindowsVersion(reviewed,"x64"),QStringLiteral("win11"));
+    }
+
     void exactInstallerProfilesAndLicenseActions()
     {
         const QString hash="5ebe8ffa3e2a78b521ec3502e8f07df344c48fb04f00ce492e9319aef16c84f6";
@@ -1116,6 +1132,13 @@ private slots:
             "wine: Call from 0000 to unimplemented function example.dll.RequiredApi, aborting");
         QCOMPARE(unsupported["reason"],QJsonValue("wine_unimplemented_api"));
         QCOMPARE(unsupported["wine_missing_api"],QJsonValue("example.dll.RequiredApi"));
+        const auto debuggerTimeout=installerExecutionFailure(true,-1,{},
+            "wine: Call from 00006FFFFFC34A28 to unimplemented function KERNEL32.dll.CopyFileTransactedW, aborting\n"
+            "wine: Unimplemented function KERNEL32.dll.CopyFileTransactedW called, starting debugger...");
+        QCOMPARE(debuggerTimeout["reason"],QJsonValue("wine_unimplemented_api"));
+        QCOMPARE(debuggerTimeout["wine_missing_api"],QJsonValue("KERNEL32.dll.CopyFileTransactedW"));
+        QCOMPARE(installerExecutionFailure(true,-1,{},"setup: unimplemented function example.dll.RequiredApi, aborting")["reason"],
+                 QJsonValue("installer_timeout"));
         QCOMPARE(installerExecutionFailure(false,1,{},"Unhandled exception in thread")["reason"],
                  QJsonValue("installer_failed"));
         QCOMPARE(installerExecutionFailure(false,0,{},"Unhandled exception in thread")["reason"],

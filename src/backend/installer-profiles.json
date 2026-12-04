@@ -172,7 +172,17 @@
     "version": "1.19.00.0248",
     "architecture": "x64",
     "silent": "-silent",
+    "minimum_windows": "win10",
     "source": "https://github.com/microsoft/winget-pkgs/blob/master/manifests/h/HHDSoftware/DupeCare/1.19.00.0248/HHDSoftware.DupeCare.installer.yaml"
+  },
+  "b17e371bb9346929d06a252bf86fa13a66a2ae8bb5df39a80e1e683360ef4b42": {
+    "package": "HHDSoftware.FreeHexEditorNeo",
+    "version": "8.30.00.9631",
+    "architecture": "x64",
+    "silent": "-user -silent",
+    "minimum_windows": "win10",
+    "source": "publisher-documentation",
+    "documentation": "https://hhdsoftwaredocs.online/hex/getting-started/what%27s-new.html"
   },
   "dafa7ff85b6d6bd6b119a94ddad4809af2e748e59b88227ba8dc7bb85bc72af2": {
     "package": "FastCopy.IPMsg",
@@ -365,6 +375,15 @@
     "version": "3.1.1",
     "architecture": "x86",
     "silent": "-sp/passive",
+    "embedded_installers": {
+      "x64": {
+        "kind": "msi",
+        "format": "rar",
+        "member": "Installer/PNGGauntletSetup.msi",
+        "sha256": "6fdb26ea1e32d62d59d90ed8590b371769ccc29f32555941fc8016ffd4c5bdf3",
+        "arguments": ["/qn"]
+      }
+    },
     "manifest": "manifests/b/BenHollis/PNGGauntlet/3.1.1/BenHollis.PNGGauntlet.installer.yaml"
   },
   "89220a7865076b342892f98865f3499fb7c4cfd673159e89d352c360fd014c6a": {

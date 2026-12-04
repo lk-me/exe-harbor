@@ -515,6 +515,13 @@ QString installerLogFamily(const QString &installer, const QString &sha256)
     return {};
 }
 
+QString installerWindowsVersion(const QString &sha256, const QString &arch)
+{
+    const auto configured=windowsVersion(arch);
+    const auto minimum=value(installerProfiles().value(sha256).toObject(),"minimum_windows");
+    return configured=="win7" && minimum=="win10"?minimum:configured;
+}
+
 QStringList installerArguments(const QJsonObject &plan)
 {
     if (plan["installer"]=="manifest-exe")
@@ -1119,7 +1126,9 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
     if (pe && !silentArguments("manifest-exe",hash).isEmpty()) {
         installer="manifest-exe";
         const auto profile=installerProfiles().value(hash).toObject();
-        evidence.append(value(profile,"source")=="installer-help" ? "installer-help:sha256" : "winget:sha256");
+        const auto source=value(profile,"source");
+        evidence.append(source=="installer-help"?"installer-help:sha256":
+                        source=="publisher-documentation"?"publisher-docs:sha256":"winget:sha256");
     }
     if (installer != "none")
         evidence.append("installer:" + installer);
@@ -1129,8 +1138,10 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
     const bool manual = std::any_of(deps.begin(), deps.end(), [](const auto &entry) {
         return value(entry.toObject(), "source") == "manual";
     });
+    const auto targetWindows=installerWindowsVersion(hash,arch);
+    if (targetWindows!=windowsVersion(arch)) evidence.append("installer:minimum-windows="+targetWindows);
     QJsonObject plan{{"schema_version",1},{"appid",slug+'-'+hash.left(8)},{"name",name},{"sha256",hash},
-        {"size",double(image.size())},{"source_exe",path},{"win_version",windowsVersion(arch)},{"arch",arch},
+        {"size",double(image.size())},{"source_exe",path},{"win_version",targetWindows},{"arch",arch},
         {"kind",kind},{"installer",installer},{"framework",runtime},{"silent_args",silentArguments(installer,hash)},
         {"dependencies",deps},{"imports",jsonArray(libraries)},{"notes",notes},{"evidence",evidence},
         {"confidence",pe ? (libraries.isEmpty() ? .6 : .85) : .4},
