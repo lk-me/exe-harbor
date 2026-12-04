@@ -709,11 +709,21 @@ void addMsiFailureEvidence(QJsonObject &installerEvidence,const QString &file,co
     // Older probes can only supply the POSIX low byte.
     const bool invalidSummary=nativeExit>=0?nativeExit==1620:unixExit==(1620 & 0xff);
     const bool failedConditions=installerEvidence["msi_failed_action"]=="LaunchConditions";
-    if (invalidSummary || failedConditions) {
+    const auto failedAction=value(installerEvidence,"msi_failed_action");
+    const auto actionResult=installerEvidence["msi_action_result"].toInt();
+    const bool failedCustomAction=!failedAction.isEmpty() && !failedConditions && !invalidSummary
+        && (actionResult==1603 || actionResult==1627);
+    if (invalidSummary || failedConditions || failedCustomAction) {
         const auto wine=wineTool("wine",prefix);
         const auto probe=windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?QStringLiteral("x86"):QStringLiteral("x64"));
         const auto path=command(wine,{"winepath.exe","-w",file},5000,env);
         if (!probe.isEmpty() && path.exitCode==0 && !path.output.trimmed().isEmpty()) {
+            if (failedCustomAction) {
+                const auto report=command(wine,{probe,"--msi-webview-bootstrap",QString::fromUtf8(path.output).trimmed(),failedAction},5000,env);
+                if (!report.timedOut && report.exitCode==0 && QJsonDocument::fromJson(report.output).object()["msi_webview2_bootstrap"]==true)
+                    installerEvidence["msi_webview2_bootstrap"]=true;
+                return;
+            }
             const auto flag=invalidSummary?QStringLiteral("--msi-summary"):QStringLiteral("--msi-launch-conditions");
             const auto report=command(wine,{probe,flag,QString::fromUtf8(path.output).trimmed()},5000,env);
             if (report.exitCode==0) {

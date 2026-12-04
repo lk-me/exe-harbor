@@ -1528,7 +1528,7 @@ QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObje
         return {{"reason","installer_license_required"}};
     if (installerLog["required_host_application"]=="Outlook")
         return {{"reason","installer_host_application_required"}};
-    if (installerLog["tauri_webview2_bootstrap"]==true)
+    if (installerLog["tauri_webview2_bootstrap"]==true || (exitCode!=0 && installerLog["msi_webview2_bootstrap"]==true))
         return {{"reason","webview2_runtime_candidate"}};
     if (installerLog["framework_installer_missing"]==true)
         return {{"reason","installer_framework_missing"}};

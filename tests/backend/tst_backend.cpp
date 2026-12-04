@@ -1188,6 +1188,17 @@ private slots:
         QCOMPARE(silentArguments("installbuilder"),QStringLiteral("--mode unattended --unattendedmodeui none"));
     }
 
+    void failedEmbeddedWebViewInstaller()
+    {
+        const QJsonObject action{{"msi_failed_action","InvokeBootstrapper"},{"msi_action_result",1627}};
+        auto matched=action;
+        matched["msi_webview2_bootstrap"]=true;
+        QCOMPARE(installerExecutionFailure(false,91,matched,{})["reason"].toString(),QStringLiteral("webview2_runtime_candidate"));
+        QVERIFY(installerExecutionFailure(false,91,action,{})["reason"]!="webview2_runtime_candidate");
+        QVERIFY(installerExecutionFailure(true,-1,matched,{})["reason"]!="webview2_runtime_candidate");
+        QVERIFY(installerExecutionFailure(false,0,matched,{})["reason"]!="webview2_runtime_candidate");
+    }
+
     void msiActionWindowsVersionEvidence()
     {
         const QByteArray log="Action start 3:18:17: CheckOS.\r\nExample requires Windows =10.\r\n"

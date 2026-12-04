@@ -1396,7 +1396,9 @@ int msiDesktopEntries(const wchar_t *path)
                 priority=expectedName.empty()?0:2;
             }
             if (priority>0 && MsiRecordGetStringW(row,1,target,&length)==ERROR_SUCCESS && length) {
-                const bool direct=length>3 && target[0]==L'[' && target[1]==L'#' && target[length-1]==L']';
+                // In the Shortcut table, MSI resolves both file-reference forms to the same file.
+                const bool direct=length>3 && target[0]==L'[' && (target[1]==L'#' || target[1]==L'!')
+                    && target[length-1]==L']';
                 if (direct)
                     target[length-1]=0;
                 if (direct) {
@@ -1474,6 +1476,31 @@ bool windows10Candidate(const wchar_t *source,const std::vector<std::wstring> &c
         return rejected?MSICONDITION_FALSE:MSICONDITION_TRUE;
     };
     return evaluate(L"601",L"7601")==MSICONDITION_FALSE && evaluate(L"1000",L"19045")==MSICONDITION_TRUE;
+}
+
+// Only report a synchronous executable action whose embedded stream is present.
+// Bind the observed action identifier as a value in the read-only MSI query.
+int msiWebViewBootstrap(const wchar_t *file,const wchar_t *action)
+{
+    PMSIHANDLE database,view,row;
+    PMSIHANDLE parameter=MsiCreateRecord(1);
+    if (!parameter || MsiRecordSetStringW(parameter,1,action)!=ERROR_SUCCESS
+            || MsiOpenDatabaseW(file,MSIDBOPEN_READONLY,&database)!=ERROR_SUCCESS
+            || MsiDatabaseOpenViewW(database,L"SELECT `Type`,`Source`,`Target` FROM `CustomAction` WHERE `Action`=?",&view)!=ERROR_SUCCESS
+            || MsiViewExecute(view,parameter)!=ERROR_SUCCESS || MsiViewFetch(view,&row)!=ERROR_SUCCESS)
+        return 1;
+    const auto type=MsiRecordGetInteger(row,1);
+    const auto source=recordText(row,2);
+    if ((type!=2 && type!=1026) || _wcsicmp(source.c_str(),L"MicrosoftEdgeWebview2Setup.exe")
+            || _wcsicmp(recordText(row,3).c_str(),L"/silent /install"))
+        return 1;
+    PMSIHANDLE binaries,stream;
+    if (MsiRecordSetStringW(parameter,1,source.c_str())!=ERROR_SUCCESS
+            || MsiDatabaseOpenViewW(database,L"SELECT `Name` FROM `Binary` WHERE `Name`=?",&binaries)!=ERROR_SUCCESS
+            || MsiViewExecute(binaries,parameter)!=ERROR_SUCCESS || MsiViewFetch(binaries,&stream)!=ERROR_SUCCESS)
+        return 1;
+    std::puts("{\"msi_webview2_bootstrap\":true}");
+    return 0;
 }
 
 int msiLaunchConditions(const wchar_t *file)
@@ -1933,6 +1960,8 @@ int wmain(int argc,wchar_t **argv)
         return msiDesktopEntries(argv[2]);
     if (argc==3 && std::wcscmp(argv[1],L"--msi-summary")==0)
         return msiSummary(argv[2]);
+    if (argc==4 && std::wcscmp(argv[1],L"--msi-webview-bootstrap")==0)
+        return msiWebViewBootstrap(argv[2],argv[3]);
     if (argc==3 && std::wcscmp(argv[1],L"--msi-launch-conditions")==0)
         return msiLaunchConditions(argv[2]);
     if (argc>=3 && argc<=5 && (std::wcscmp(argv[1],L"--drive-wizard")==0 || std::wcscmp(argv[1],L"--drive-wizard-with-license")==0)) {
