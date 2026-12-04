@@ -51,7 +51,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 41;
+constexpr int RulesVersion = 42;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -816,6 +816,8 @@ private:
                 {"installer_exit_code",evidence["exit_code"]},{"installer_native_exit_code",evidence["installer_native_exit_code"]},
                 {"launch_exit_code",evidence["launch_exit_code"]},
                 {"installer_log_evidence",installerLog},
+                {"assembly",evidence["assembly"]},{"assembly_version",evidence["assembly_version"]},
+                {"assembly_public_key_token",evidence["assembly_public_key_token"]},
                 {"exception_code",evidence["exception_code"]},{"exception_kind",evidence["exception_kind"]},{"state_type",evidence["state_type"]},
                 {"network_evidence",evidence["network_evidence"]},{"font_evidence",evidence["font_evidence"]},
                 {"dotnet_host",evidence["dotnet_host"]},
@@ -851,6 +853,8 @@ private:
                 {"installer_native_exit_code",evidence["installer_native_exit_code"]},
                 {"observed_window_titles",titles},{"missing_dlls",missing},{"wine_missing_api",evidence["wine_missing_api"]},
                 {"installer_log_evidence",installerLog},
+                {"assembly",evidence["assembly"]},{"assembly_version",evidence["assembly_version"]},
+                {"assembly_public_key_token",evidence["assembly_public_key_token"]},
                 {"exception_code",evidence["exception_code"]},{"exception_kind",evidence["exception_kind"]},{"state_type",evidence["state_type"]},
                 {"network_evidence",evidence["network_evidence"]},{"font_evidence",evidence["font_evidence"]},
                 {"dotnet_host",evidence["dotnet_host"]},

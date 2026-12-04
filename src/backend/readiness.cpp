@@ -1055,12 +1055,18 @@ QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QStri
     if (text.contains("System.IO.IOException: Bad device type") && text.contains(R"(\\.\pipe\)")
             && text.contains("System.IO.Enumeration.FileSystemEnumerator"))
         return {{"reason","managed_pipe_enumeration_failed"}};
-    static const QRegularExpression binding(R"rx(Could not load file or assembly '([A-Za-z0-9_+.-]{1,128})(?:, Version=([0-9.]{1,32}))?(?:,|'))rx");
+    static const QRegularExpression binding(R"rx(Could not load file or assembly '([A-Za-z0-9_+.-]{1,128})(?:, Version=([0-9.]{1,32}))?(?=,|'))rx");
     if (text.contains("Unhandled Exception",Qt::CaseInsensitive) || text.contains("System.TypeLoadException")) {
         const auto assembly=binding.match(text);
-        if (assembly.hasMatch())
-            return {{"reason","managed_assembly_binding_failed"},{"assembly",assembly.captured(1)},
-                    {"assembly_version",assembly.captured(2)}};
+        if (assembly.hasMatch()) {
+            QJsonObject result{{"reason","managed_assembly_binding_failed"},{"assembly",assembly.captured(1)},
+                               {"assembly_version",assembly.captured(2)}};
+            // Match the token only inside the same quoted assembly identity.
+            static const QRegularExpression token(R"rx(^(?:, [^,'\r\n]{1,120}){0,4}, PublicKeyToken=([a-fA-F0-9]{16})(?=,|'))rx");
+            const auto match=token.match(text.mid(assembly.capturedEnd(),512));
+            if (match.hasMatch()) result["assembly_public_key_token"]=match.captured(1).toLower();
+            return result;
+        }
     }
     if (text.contains("Failed to initialize GCToOSInterface",Qt::CaseInsensitive)
             && text.contains("Failed to create CoreCLR",Qt::CaseInsensitive))

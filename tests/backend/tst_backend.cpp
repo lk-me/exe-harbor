@@ -1075,6 +1075,11 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         QCOMPARE(installerExecutionFailure(true,-1,{},loaderError)["reason"],QJsonValue("installer_timeout"));
         const auto assembly=launchFailure("Unhandled Exception: Could not load file or assembly 'Vendor.Library, Version=1.2.3.4, Culture=neutral'");
         QCOMPARE(assembly["assembly"],QJsonValue("Vendor.Library"));
+        const QByteArray identity="Unhandled Exception: Could not load file or assembly 'System.Management.Automation, Version=3.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35'";
+        QCOMPARE(launchFailure(identity)["assembly_version"],QJsonValue("3.0.0.0"));
+        QCOMPARE(launchFailure(identity)["assembly_public_key_token"],QJsonValue("31bf3856ad364e35"));
+        QVERIFY(!launchFailure(QByteArray(identity).replace("neutral,","neutral',")).contains("assembly_public_key_token"));
+        QVERIFY(!launchFailure(QByteArray(identity).replace("31bf3856ad364e35","31bf3856ad364e35ff")).contains("assembly_public_key_token"));
         QJsonObject plan;
         addRuntimeRepairs(plan,{"wine-mono","vb6run"});
         addRuntimeRepairs(plan,{"wine-mono","dotnet48"});
