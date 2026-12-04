@@ -71,7 +71,89 @@ bool javaConsoleLauncher(const QString &entry)
     return true;
 }
 
-QString javaGuiJar(const QString &entry)
+struct JavaClassLauncher {
+    QString mainClass;
+    QString jar;
+    QStringList classpath;
+};
+
+static JavaClassLauncher javaClassLauncher(const QString &entry,const QString &text)
+{
+    static const QRegularExpression main(R"(^@?start[ \t]+javaw(?:\.exe)?[ \t]+([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+)$)",QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression folder(R"(^set ([A-Z_][A-Z0-9_]*)=([A-Za-z0-9_][A-Za-z0-9_.-]{0,80})$)",QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression fallback(R"(^set PATH=[A-Za-z]:\\[A-Za-z0-9_.\\-]+;%PATH%$)",QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression member(R"(^([A-Za-z0-9_][A-Za-z0-9_.+-]{0,180}\.jar)$)",QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression dependency(R"(^%([A-Z_][A-Z0-9_]*)%[/\\]([A-Za-z0-9_][A-Za-z0-9_.+-]{0,180}\.jar)$)",QRegularExpression::CaseInsensitiveOption);
+    const QFileInfo script(entry);
+    const auto root=script.canonicalPath();
+    if (root.isEmpty() || root.contains(';')) return {};
+    JavaClassLauncher result;
+    QStringList rootJars;
+    QHash<QString,QString> directories;
+    for (const auto &raw : text.split('\n')) {
+        const auto line=raw.trimmed();
+        if (line.isEmpty() || line.compare("@echo off",Qt::CaseInsensitive)==0
+                || line.startsWith("rem ",Qt::CaseInsensitive)) continue;
+        if (!result.mainClass.isEmpty()) return {};
+        const auto run=main.match(line);
+        if (run.hasMatch()) {
+            result.mainClass=run.captured(1);
+            continue;
+        }
+        if (fallback.match(line).hasMatch()) continue;
+        if (line.startsWith("set CLASSPATH=",Qt::CaseInsensitive)) {
+            auto values=line.mid(14).split(';');
+            const bool append=values.value(0).compare("%CLASSPATH%",Qt::CaseInsensitive)==0;
+            if (append) values.removeFirst();
+            if (append!=!result.classpath.isEmpty() || values.isEmpty()
+                    || result.classpath.size()+values.size()>64) return {};
+            for (auto part : values) {
+                part.replace('\\','/');
+                if (!append && part==".") continue;
+                if (!append && part=="../bin" && !QFileInfo::exists(root+"/../bin")) continue;
+                if (!append && part.startsWith("./")) part.remove(0,2);
+                if (append) {
+                    const auto dep=dependency.match(part);
+                    const auto dir=directories.value(dep.captured(1).toUpper());
+                    if (dir.isEmpty() || !dep.hasMatch()) return {};
+                    part=dir+'/'+dep.captured(2);
+                } else if (!member.match(part).hasMatch()) {
+                    return {};
+                }
+                const QFileInfo jar(root+'/'+part);
+                if (!jar.isFile() || jar.size()<=0 || jar.canonicalFilePath()!=jar.absoluteFilePath()
+                        || result.classpath.contains(jar.absoluteFilePath(),Qt::CaseInsensitive)) return {};
+                result.classpath.append(jar.absoluteFilePath());
+                if (!append) rootJars.append(jar.absoluteFilePath());
+            }
+            continue;
+        }
+        const auto dir=folder.match(line);
+        if (!dir.hasMatch() || dir.captured(1).compare("PATH",Qt::CaseInsensitive)==0 || directories.size()>=8
+                || directories.contains(dir.captured(1).toUpper())) return {};
+        directories.insert(dir.captured(1).toUpper(),dir.captured(2));
+    }
+    if (result.mainClass.isEmpty() || rootJars.isEmpty() || rootJars.size()>4) return {};
+    const auto classFile=QString(result.mainClass).replace('.','/')+".class";
+    if (QFileInfo::exists(root+'/'+classFile)) return {};
+    for (const auto &jar : rootJars) {
+        const auto listing=command("unzip",{"-Z1",jar,classFile},2000);
+        if (listing.exitCode!=0 || QString::fromUtf8(listing.output).trimmed()!=classFile) continue;
+        if (!result.jar.isEmpty()) return {};
+        result.jar=jar;
+    }
+    return result.jar.isEmpty()?JavaClassLauncher{}:result;
+}
+
+static QString javaWindowsClasspath(const JavaClassLauncher &recipe,const QString &prefix)
+{
+    QStringList paths;
+    for (const auto &jar : recipe.classpath)
+        paths.append(windowsEntry(prefix,jar));
+    return paths.join(';');
+}
+
+static QString javaGuiJar(const QString &entry,JavaClassLauncher &recipe)
 {
     const QFileInfo script(entry);
     static const QRegularExpression name(QStringLiteral(R"(^[A-Za-z0-9][A-Za-z0-9_.-]{0,126}\.bat$)"),
@@ -83,7 +165,10 @@ QString javaGuiJar(const QString &entry)
     static const QRegularExpression gui(QStringLiteral(R"re(^if "%1"=="" set ([A-Za-z_][A-Za-z0-9_]*)=javaw\s*$)re"),
                                         QRegularExpression::MultilineOption|QRegularExpression::CaseInsensitiveOption);
     const auto var=gui.match(text).captured(1);
-    if (var.isEmpty()) return {};
+    if (var.isEmpty()) {
+        recipe=javaClassLauncher(entry,text);
+        return recipe.jar;
+    }
     static const QRegularExpression launch(QStringLiteral(R"re(^start "[^"\r\n]*" "%([A-Za-z_][A-Za-z0-9_]*)%"(?: %[A-Za-z_][A-Za-z0-9_]*%)? -jar "%~dp0\\?lib\\([A-Za-z0-9_.+-]+\.jar)"[ \t]*\r?$)re"),
                                            QRegularExpression::MultilineOption|QRegularExpression::CaseInsensitiveOption);
     auto matches=launch.globalMatch(text);
@@ -96,12 +181,21 @@ QString javaGuiJar(const QString &entry)
         ?jar.canonicalFilePath():QString{};
 }
 
+QString javaGuiJar(const QString &entry)
+{
+    JavaClassLauncher recipe;
+    return javaGuiJar(entry,recipe);
+}
+
 QStringList entryArguments(const QString &prefix,const QString &entry,const QStringList &args)
 {
     const auto path=windowsEntry(prefix,entry);
     if (!entry.endsWith(".bat",Qt::CaseInsensitive)) return QStringList{path}+args;
-    if (!javaConsoleLauncher(entry) && javaGuiJar(entry).isEmpty())
+    JavaClassLauncher recipe;
+    if (!javaConsoleLauncher(entry) && javaGuiJar(entry,recipe).isEmpty())
         throw Error(QStringLiteral("未识别已安装的 Java 命令行启动脚本。"));
+    if (!recipe.jar.isEmpty())
+        return QStringList{"javaw.exe","-cp",javaWindowsClasspath(recipe,prefix),recipe.mainClass}+args;
     // cmd runs in the installed bin directory. Only the literal basename and plain arguments
     // enter its command line; paths with parentheses in the installation directory stay out.
     static const QRegularExpression unsafe(QStringLiteral(R"re([\x00-\x1f"&|<>^%!()])re"));
@@ -824,7 +918,7 @@ static QJsonObject missingManagedFramework(const QString &entry,const QProcessEn
 
 // X11 exposes the Unix PID. Match the visible JVM to this prefix and the exact -jar
 // argument before asking the Windows probe for controls on the unique matching image.
-static QString javaWindowImage(const QString &jar,const QString &prefix,const QProcessEnvironment &env)
+static QString javaWindowImage(const QString &jar,const JavaClassLauncher &recipe,const QString &prefix,const QProcessEnvironment &env)
 {
     const auto tree=command("xwininfo",{"-root","-tree"},1200,env);
     static const QRegularExpression javaWindow(QStringLiteral(R"re(^\s*(0x[0-9a-f]+) "[^\r\n]*": \("javaw\.exe" "javaw\.exe"\))re"),
@@ -843,10 +937,16 @@ static QString javaWindowImage(const QString &jar,const QString &prefix,const QP
         const auto environment=vars.read(128*1024).split('\0');
         if (!environment.contains("WINEPREFIX="+prefix.toUtf8())) continue;
         const auto commandLine=args.read(64*1024).split('\0');
-        const auto flag=commandLine.indexOf("-jar");
-        if (flag<=0 || flag+1>=commandLine.size()) continue;
-        const auto actual=QDir::cleanPath(QString::fromUtf8(commandLine[flag+1]).replace('\\','/'));
-        if (wanted.compare(actual,Qt::CaseInsensitive)) continue;
+        if (recipe.jar.isEmpty()) {
+            const auto flag=commandLine.indexOf("-jar");
+            if (flag<=0 || flag+1>=commandLine.size()) continue;
+            const auto actual=QDir::cleanPath(QString::fromUtf8(commandLine[flag+1]).replace('\\','/'));
+            if (wanted.compare(actual,Qt::CaseInsensitive)) continue;
+        } else {
+            const auto flag=commandLine.indexOf("-cp");
+            if (flag<=0 || flag+2>=commandLine.size() || commandLine[flag+2]!=recipe.mainClass.toUtf8()
+                    || commandLine[flag+1]!=javaWindowsClasspath(recipe,prefix).toUtf8()) continue;
+        }
         const auto program=QString::fromUtf8(commandLine.first());
         if (!program.startsWith("C:\\",Qt::CaseInsensitive) || !program.endsWith("\\javaw.exe",Qt::CaseInsensitive)
                 || (!image.isEmpty() && image.compare(program,Qt::CaseInsensitive))) return {};
@@ -862,8 +962,9 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
     if (probe.isEmpty())
         return {{"reason","window_probe_unavailable"}};
     const auto executable=wineTool("wine",prefix);
-    const auto jar=javaGuiJar(entry);
-    const auto target=jar.isEmpty()?windowsEntry(prefix,entry):javaWindowImage(jar,prefix,environment);
+    JavaClassLauncher recipe;
+    const auto jar=javaGuiJar(entry,recipe);
+    const auto target=jar.isEmpty()?windowsEntry(prefix,entry):javaWindowImage(jar,recipe,prefix,environment);
     if (target.isEmpty()) return {{"reason","window_timeout"},{"windows",QJsonArray{}}};
     QStringList arguments{probe,target};
     if (!jar.isEmpty()) arguments.append("--unique-java-image");
@@ -875,7 +976,7 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
     }
     if (result.exitCode!=0 || !report["windows"].isArray())
         return {{"reason","window_probe_unavailable"}};
-    if (!jar.isEmpty() && javaWindowImage(jar,prefix,environment)!=target)
+    if (!jar.isEmpty() && javaWindowImage(jar,recipe,prefix,environment)!=target)
         return {{"reason","window_timeout"},{"windows",QJsonArray{}}};
     QJsonArray windows;
     for (const auto &item:report["windows"].toArray()) {

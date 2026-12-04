@@ -1,3 +1,4 @@
+#include <QStandardPaths>
 #include "analysis.h"
 #include "aiprofile.h"
 #include "appdb.h"
@@ -824,6 +825,41 @@ private slots:
         QVERIFY(script.open(QIODevice::WriteOnly|QIODevice::Truncate));
         script.write(header+QByteArray(body).replace("Example.jar","../Example.jar"));
         script.close();
+        QVERIFY(javaGuiJar(entry).isEmpty());
+    }
+
+    void javaClasspathBatchLauncher()
+    {
+        if (QStandardPaths::findExecutable("unzip").isEmpty())
+            QSKIP("unzip is required to inspect JAR entries");
+        QTemporaryDir dir;
+        const auto root=dir.path()+"/drive_c/Program Files/Editor";
+        QVERIFY(QDir().mkpath(root+"/libraries"));
+        const auto write=[](const QString &path,const QByteArray &data) {
+            QFile file(path);
+            return file.open(QIODevice::WriteOnly|QIODevice::Truncate) && file.write(data)==data.size();
+        };
+        const auto primary=root+"/editor.jar";
+        const auto other=root+"/libraries/util.jar";
+        const auto entry=root+"/start.bat";
+        const QByteArray jar=QByteArray::fromBase64("UEsDBBQAAAAAAAAAIQAh39v0AQAAAAEAAAAUAAAAc2FtcGxlL3VpL01haW4uY2xhc3MwUEsBAhQDFAAAAAAAAAAhACHf2/QBAAAAAQAAABQAAAAAAAAAAAAAAIABAAAAAHNhbXBsZS91aS9NYWluLmNsYXNzUEsFBgAAAAABAAEAQgAAADMAAAAAAA==");
+        QVERIFY(write(primary,jar));
+        QVERIFY(write(other,QByteArray::fromBase64("UEsDBBQAAAAAAAAAIQAh39v0AQAAAAEAAAAWAAAAc2FtcGxlL3V0aWwvVXRpbC5jbGFzczBQSwECFAMUAAAAAAAAACEAId/b9AEAAAABAAAAFgAAAAAAAAAAAAAAgAEAAAAAc2FtcGxlL3V0aWwvVXRpbC5jbGFzc1BLBQYAAAAAAQABAEQAAAA1AAAAAAA=")));
+        const QByteArray batch="set CLASSPATH=.;./editor.jar;../bin\r\n"
+            "set LIB=libraries\r\nset CLASSPATH=%CLASSPATH%;%LIB%/util.jar\r\n"
+            "set PATH=C:\\legacy\\java\\bin;%PATH%\r\n@start javaw sample.ui.Main\r\n";
+        QVERIFY(write(entry,batch));
+        QCOMPARE(javaGuiJar(entry),primary);
+        QCOMPARE(entryArguments(dir.path(),entry),
+            (QStringList{"javaw.exe","-cp",R"(C:\Program Files\Editor\editor.jar;C:\Program Files\Editor\libraries\util.jar)","sample.ui.Main"}));
+        QVERIFY(write(entry,batch+"start cmd\r\n"));
+        QVERIFY(javaGuiJar(entry).isEmpty());
+        QVERIFY(write(entry,QByteArray(batch).replace("sample.ui.Main","unknown.gui.Main")));
+        QVERIFY(javaGuiJar(entry).isEmpty());
+        QVERIFY(write(entry,QByteArray(batch).replace("%LIB%/util.jar","%LIB%/../editor.jar")));
+        QVERIFY(javaGuiJar(entry).isEmpty());
+        QVERIFY(write(entry,QByteArray(batch).replace("./editor.jar;../bin","./editor.jar;./copy.jar")));
+        QVERIFY(write(root+"/copy.jar",jar));
         QVERIFY(javaGuiJar(entry).isEmpty());
     }
 
