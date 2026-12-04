@@ -521,6 +521,18 @@ QStringList runtimeHints(const QStringList &imports)
 QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch,const QString &sha256)
 {
     const auto reason=value(failure,"reason");
+    if (reason=="installer_dotnet_download_failed") {
+        const auto file=value(failure["installer_log_evidence"].toObject(),"inno_desktop_payload");
+        const auto &catalog=offlineRuntimeCatalog();
+        for (auto it=catalog.begin();it!=catalog.end();++it) {
+            const auto profile=it.value().toObject();
+            if (file==profile["filename"] && strings(profile["frameworks"].toArray()).contains("Microsoft.WindowsDesktop.App")
+                    && (profile["arch"]=="x86" || (profile["arch"]=="x64" && (arch=="x64" || wineRuntimeWow64())))
+                    && !cachedOfflineRuntime(it.key()).isEmpty())
+                return {it.key()};
+        }
+        return {};
+    }
     if (reason=="windows_java_runtime_missing" && (arch=="x64" || wineRuntimeWow64())
             && !cachedOfflineRuntime("temurin-jre17-win64").isEmpty())
         return {"temurin-jre17-win64"};
@@ -578,6 +590,8 @@ QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch
     if (reason=="windows_developer_mode_required") return {DeveloperMode};
     if (reason=="local_packages_directory_missing") return {LocalPackagesFolder};
     if ((reason=="webview2_runtime_candidate" || reason=="webview2_runtime_missing") && (arch=="x64" || (arch=="x86" && wineRuntimeWow64()))
+            && QVersionNumber::fromString(value(offlineRuntimeCatalog().value(WebView2Runtime).toObject(),"version")).majorVersion()
+                >=failure["installer_log_evidence"].toObject()["burn_min_webview2_major"].toInt()
             && !cachedOfflineRuntime(WebView2Runtime).isEmpty())
         return {WebView2Runtime};
     if (reason=="installer_msi_dependency_required") {
@@ -598,7 +612,8 @@ QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch
         if (required=="4.0" && cachedDotnet40())
             return {"dotnet40"};
         // The pinned Winetricks dotnet48 recipe also installs the full .NET 4.0 redistributable.
-        const bool client40=required=="4.0" && value(log,"framework_payload").startsWith("NetFx40",Qt::CaseInsensitive);
+        const bool client40=required=="4.0" && (log["framework_client_profile"]==true
+                || value(log,"framework_payload").startsWith("NetFx40",Qt::CaseInsensitive));
         return ((supportsDotnet48Repair(required) || client40) && cachedDotnet48())
             ?QStringList{"dotnet48"}:QStringList{};
     }

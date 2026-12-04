@@ -10,6 +10,7 @@
 #include "wineruntime.h"
 
 #include <QFileInfo>
+#include <QBuffer>
 #include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
@@ -976,6 +977,46 @@ private slots:
 
     void recognizesExplicitInstallerAndWebViewFailures()
     {
+        const QByteArray detection="[00DC:0130]i052: Condition 'WebView2Exists' evaluates to false.\r\n";
+        const auto windows=installerLogEvidence(detection+
+            "[00DC:0130]e000: Error 0x81f40001: Bundle condition evaluated to false: VersionNT >= v6.3\r\n");
+        QCOMPARE(windows["burn_min_windows"],QJsonValue("6.3"));
+        QVERIFY(!windows.contains("burn_min_webview2_major"));
+        QCOMPARE(installerExecutionFailure(false,1,windows,{})["reason"],QJsonValue("installer_windows_version_rejected"));
+        const auto runtime=installerLogEvidence(detection+
+            "[00DC:0130]e000: Error 0x81f40001: Product requires WebView2 version 110 or later.\r\n");
+        QCOMPARE(runtime["burn_min_webview2_major"].toInt(),110);
+        QCOMPARE(installerExecutionFailure(false,1,runtime,{})["reason"],QJsonValue("webview2_runtime_missing"));
+        QVERIFY(installerExecutionFailure(false,0,runtime,{})["reason"]!="webview2_runtime_missing");
+        QVERIFY(!installerLogEvidence(detection+"e000: Error 0x81f40001: Bundle condition evaluated to false: VersionNT >= v6.3 AND HOST\r\n")
+                 .contains("burn_min_windows"));
+        QVERIFY(!installerLogEvidence(detection+"e000: Error 0x81f40001: Missing dependency\r\n")
+                 .contains("burn_min_webview2_major"));
+        const QByteArray inno="Defaulting to OK for suppressed message box (OK):\r\n"
+                              "    Product needs .NET Framework 4.5.2 or later. Run setup again.\r\n"
+                              "2026-12-04 09:55:58.176   InitializeSetup returned False; aborting.\r\n";
+        const auto framework=installerLogEvidence(inno);
+        QCOMPARE(framework["framework_version"],QJsonValue("4.5.2"));
+        QCOMPARE(installerExecutionFailure(false,1,framework,{})["reason"],QJsonValue("installer_framework_missing"));
+        QVERIFY(!installerLogEvidence(QByteArray(inno).replace("aborting.","continuing.")).contains("inno_prerequisite_abort"));
+        const QByteArray windowsAbort="Defaulting to OK for suppressed message box (OK):\r\n"
+            "   This program does not support the version of Windows your computer is running.\r\n"
+            "2026-12-04 10:02:15.102   Caught EAbort exception.\r\n";
+        const auto rejected=installerLogEvidence(windowsAbort);
+        QCOMPARE(installerExecutionFailure(false,1,rejected,{})["reason"],QJsonValue("installer_windows_version_rejected"));
+        QVERIFY(!installerLogEvidence(QByteArray(windowsAbort).replace("EAbort","Optional")).contains("inno_windows_rejected"));
+        const QByteArray client="Message box (OK):\n   Example requires .NET Framework 4.0 Client Profile to be installed on your system.";
+        QVERIFY(installerLogEvidence(client,{},true)["framework_client_profile"].toBool());
+        QVERIFY(!installerLogEvidence(client).contains("framework_client_profile"));
+        const auto waiting=installerLogEvidence("Message box (Yes/No):\nThis app requires the Microsoft .NET 4.8 Framework. Please download and install the framework then run this setup again.",{},true);
+        QCOMPARE(waiting["framework_version"],QJsonValue("4.8"));
+        const QByteArray download="Downloading temporary file from https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/6.0.36/windowsdesktop-runtime-6.0.36-win-x64.exe: C:\\Temp\\runtime.exe\r\n"
+                                  "PrepareToInstall failed: Error sending data: (12007)\r\n";
+        const auto desktop=installerLogEvidence(download);
+        QCOMPARE(desktop["inno_desktop_payload"],QJsonValue("windowsdesktop-runtime-6.0.36-win-x64.exe"));
+        QCOMPARE(installerExecutionFailure(false,7,desktop,{})["reason"],QJsonValue("installer_dotnet_download_failed"));
+        QVERIFY(!installerLogEvidence(QByteArray(download).replace("6.0.36/","6.0.35/")).contains("inno_desktop_payload"));
+        QVERIFY(!installerLogEvidence(QByteArray(download).replace("12007","1603")).contains("inno_desktop_payload"));
         QCOMPARE(blockingWindowReason({{"title","Language"}}),QStringLiteral("first_run_language"));
         QCOMPARE(blockingWindowReason({{"title","Editor - Free Trial"},{"fixed_dialog",true}}),QStringLiteral("first_run_trial_notice"));
         QVERIFY(blockingWindowReason({{"title","Editor - Free Trial"},{"fixed_dialog",false}}).isEmpty());
@@ -987,6 +1028,28 @@ private slots:
         QCOMPARE(installerExecutionFailure(true, 1, {}, "mbox : Product is not supported on this Windows version")["reason"],
                  QJsonValue("installer_windows_version_rejected"));
         QCOMPARE(silentArguments("installbuilder"),QStringLiteral("--mode unattended --unattendedmodeui none"));
+    }
+
+    void checksArchitectureSpecificBurnProducts()
+    {
+        const QByteArray manifest=R"xml(<BurnManifest>
+<RegistrySearch Root="HKLM" Key="SYSTEM\CurrentControlSet\Control\Session Manager\Environment" Value="PROCESSOR_ARCHITECTURE" Variable="platform" Type="value"/>
+<Registration Id="{00000000-0000-0000-0000-000000000000}"><Arp DisplayName="Test runtime"/></Registration>
+<Chain><MsiPackage ProductCode="{00000000-0000-0000-0000-000000000001}"/>
+<MsiPackage Id="alternate" ProductCode="{00000000-0000-0000-0000-000000000002}" InstallCondition='platform = "ARM64"'/></Chain></BurnManifest>)xml";
+        const QByteArray skipped="i201: Planned package: alternate, state: Absent, default requested: Absent, ba requested: Absent, execute: None, rollback: None";
+        const auto inspect=[&](QByteArray data,const QString &processor,bool omitted=true) {
+            QBuffer source(&data);
+            source.open(QIODevice::ReadOnly);
+            return burnComponentChain(source,processor,omitted?skipped:QByteArray{})["products"].toArray().size();
+        };
+        QCOMPARE(inspect(manifest,"AMD64"),1);
+        QCOMPARE(inspect(manifest,"AMD64",false),2);
+        QCOMPARE(inspect(manifest,"ARM64"),2);
+        QCOMPARE(inspect(manifest,{}),2);
+        QCOMPARE(inspect(QByteArray(manifest).replace("PROCESSOR_ARCHITECTURE","OTHER"),"AMD64"),2);
+        QCOMPARE(inspect(QByteArray(manifest).replace("platform =","other ="),"AMD64"),2);
+        QCOMPARE(inspect(QByteArray(manifest).replace("platform =","flag OR platform ="),"AMD64"),2);
     }
 
     void diagnoseManagedLaunchFailures()

@@ -60,7 +60,7 @@ def public_detail(detail):
         if attempt.get("ok"):
             receipt = attempt["evidence"]
             fields = ("mode entry entry_sha256 java_jar_sha256 installer installer_exit win_version declared_entry_scan product_code product_name "
-                      "installed_files verified_key_files verified_registry_files verified_payload_files registry_view restart_completed registered_process registration service registrations")
+                      "products architecture_exclusions installed_files verified_key_files verified_registry_files verified_payload_files registry_view restart_completed registered_process registration service registrations")
             phase["evidence"] = public = select(receipt, fields)
             if receipt.get("runtime_file_repair"):
                 public["runtime_file_repair"]=select(receipt["runtime_file_repair"],"reason file previous_sha256 installed_sha256 product_code")
@@ -79,7 +79,7 @@ def public_detail(detail):
                 if (record.get("reason") == "application_state_uninitialized" and isinstance(state, str)
                         and len(state) <= 512 and re.fullmatch(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*){1,12}", state, re.ASCII)):
                     facts["state_type"] = state
-                msi = select(record.get("installer_log_evidence") or {}, "msi_failed_action msi_last_action msi_action_result msi_service_result msi_required_framework msi_required_windows framework_version webview2_bootstrap_dns_failure")
+                msi = select(record.get("installer_log_evidence") or {}, "msi_failed_action msi_last_action msi_action_result msi_service_result msi_required_framework msi_required_windows framework_version webview2_bootstrap_dns_failure burn_min_windows inno_windows_rejected burn_min_webview2_major inno_prerequisite_abort inno_desktop_payload")
                 if msi:
                     facts["installer_log_evidence"] = msi
                 if facts and facts not in phase["diagnostics"]:
@@ -87,6 +87,10 @@ def public_detail(detail):
     history = (detail.get("repair_evidence") or {}).get("repair_history", [])
     if history:
         result["repairs"] = [select(item, "reason missing_dlls wine_mono_missing font_runtime_hints") for item in history]
+        for source, repair in zip(history, result["repairs"]):
+            evidence = select(source.get("installer_log_evidence") or {}, "burn_min_windows inno_windows_rejected burn_min_webview2_major inno_prerequisite_abort framework_version inno_desktop_payload")
+            if evidence:
+                repair["installer_log_evidence"] = evidence
     return result
 
 

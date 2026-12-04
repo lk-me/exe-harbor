@@ -2,6 +2,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import contextlib
+from copy import copy
 import fcntl
 import hashlib
 import json
@@ -72,7 +73,7 @@ def repair_dependencies(args, row, login, scratch, result, repair, detail):
             candidate = record.get("startup_evidence", {}) if audit["action"]=="app.install" else record
             if audit["action"] in ("app.install","app.launch_verify") and candidate.get("reason") in (
                     "first_run_executable_required","managed_pipe_enumeration_failed","local_packages_directory_missing","windows_developer_mode_required","webview2_runtime_candidate","webview2_runtime_missing","missing_runtime","windows_java_runtime_missing","missing_font_family","dotnet_host_missing","managed_entry_framework_required","installer_framework_missing",
-                    "installer_msi_framework_required","installer_msi_windows_required","installer_windows_version_rejected","installer_msi_dependency_required"):
+                    "installer_dotnet_download_failed","installer_msi_framework_required","installer_msi_windows_required","installer_windows_version_rejected","installer_msi_dependency_required"):
                 failure = {k:candidate[k] for k in ("reason","missing_dlls","required_executable","wine_mono_missing","font_runtime_hints","dotnet_host",
                                                      "installer_log_evidence") if k in candidate}
                 break
@@ -95,6 +96,20 @@ def repair_dependencies(args, row, login, scratch, result, repair, detail):
     return result
 
 
+def pin_stage(args, scratch):
+    pinned = copy(args)
+    pinned.stage = Path(scratch)/"stage"
+    shutil.copytree(args.stage, pinned.stage)
+    digest = hashlib.sha256()
+    for file in sorted(pinned.stage.rglob("*")):
+        if file.is_file():
+            digest.update(file.relative_to(pinned.stage).as_posix().encode()+b"\0")
+            with file.open("rb") as stream:
+                digest.update(hashlib.file_digest(stream, "sha256").digest())
+    pinned.stage_sha256 = digest.hexdigest()
+    return pinned
+
+
 def measure(args, row, scratch, prior_repair=None):
     name = row["name"]
     if Path(name).name != name:
@@ -104,6 +119,8 @@ def measure(args, row, scratch, prior_repair=None):
         if hashlib.file_digest(f, "sha256").hexdigest() != row["sha"]:
             raise ValueError("input differs from manifest: "+name)
     detail = dict(wine="wine-11.16", wow64=True, required_login=row["login"], attempts={})
+    if getattr(args, "stage_sha256", None):
+        detail["stage_sha256"] = args.stage_sha256
     login = row["login"]
     repair = {}
     if prior_repair:
@@ -155,7 +172,7 @@ def measure(args, row, scratch, prior_repair=None):
             login = login or evidence["mode"]=="login"
             previous = evidence
         else:
-            for key in ("mode", "bootstrap_environment", "entry_sha256", "java_jar_sha256", "console", "registration", "service", "product_code", "product_name", "declared_entry_scan", "installed_files",
+            for key in ("mode", "bootstrap_environment", "entry_sha256", "java_jar_sha256", "console", "registration", "service", "products", "architecture_exclusions", "product_code", "product_name", "declared_entry_scan", "installed_files",
                         "verified_key_files", "verified_registry_files", "verified_payload_files", "runtime_file_repair", "win_version"):
                 if previous.get(key) != evidence.get(key):
                     return "failed", stage, f"trial/formal {key} mismatch", detail
@@ -188,7 +205,7 @@ def classify(result, stage, reason, detail):
         if cause in ("webview2_runtime_missing","missing_runtime","dotnet_host_missing","missing_font_family","managed_entry_framework_required","installer_framework_missing",
                      "installer_msi_framework_required","installer_msi_dependency_required"):
             return "container_dependency"
-        if cause=="installer_msi_windows_required":
+        if cause in ("installer_msi_windows_required","installer_windows_version_rejected"):
             return "container_windows_version"
         if cause in ("installer_license_required","installer_host_application_required"):
             return cause
@@ -208,7 +225,7 @@ def classify(result, stage, reason, detail):
             return "network_name_resolution"
         if cause in ("interactive_installer_window","installer_failed"):
             return cause
-        if cause in ("installer_network_unresolved","network_name_unresolved"):
+        if cause in ("installer_network_unresolved","installer_dotnet_download_failed","network_name_unresolved"):
             return "network_name_resolution"
     if detail.get("review_of") or "installer_payload_unverified" in reason:
         return "installer_payload_unverified"
@@ -292,6 +309,9 @@ def retest(db, args, rows):
                 and history[0].get("reason") in ("webview2_runtime_missing","webview2_runtime_candidate")
                 and not detail.get("unavailable_repair")):
             prior_repair={"reason":history[0]["reason"]}
+            minimum=history[0].get("installer_log_evidence",{}).get("burn_min_webview2_major")
+            if type(minimum) is int and minimum>0:
+                prior_repair["installer_log_evidence"]={"burn_min_webview2_major":minimum}
         if (args.reuse_framework and detail.get("wine")=="wine-11.16" and detail.get("wow64") is True
                 and phase.get("launch_context",{}).get("installed_payload") and len(history)==1
                 and history[0].get("reason")=="installer_framework_missing" and not detail.get("unavailable_repair")):
@@ -302,6 +322,7 @@ def retest(db, args, rows):
                     "framework_version":version,"framework_download_dialog":True}}
         targets[row["name"]]=(row,previous,prior_repair)
     with tempfile.TemporaryDirectory(prefix="exeharbor-retest-",dir=CACHE) as scratch, ThreadPoolExecutor(args.jobs) as pool:
+        args=pin_stage(args,scratch)
         jobs={pool.submit(measure,args,row,scratch,prior):(row,previous) for row,previous,prior in targets.values()}
         try:
             for future in as_completed(jobs):
@@ -368,6 +389,7 @@ def batch(args):
             if stale.is_dir() and not stale.is_symlink():
                 shutil.rmtree(stale)
         with tempfile.TemporaryDirectory(prefix="session-",dir=root) as scratch, ThreadPoolExecutor(args.jobs) as pool:
+            args=pin_stage(args,scratch)
             jobs = {pool.submit(measure, args, r, scratch): r for r in pending}
             try:
                 for future in as_completed(jobs):

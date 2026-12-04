@@ -21,7 +21,7 @@
   },
   "artifact_access": {
     "handling": "Identify which artifact or service the failing stage needed. Use a verified local artifact only when it matches that requirement.",
-    "reasons": ["installer_network_unresolved", "startup_download_dns_failed", "network_name_resolution"]
+    "reasons": ["installer_network_unresolved", "installer_dotnet_download_failed", "startup_download_dns_failed", "network_name_resolution"]
   },
   "installer_execution": {
     "handling": "Check the exact-hash installer plan and executed arguments, native exit status, installer log, last failed child action and restart completion. Select the supported intervention from that evidence.",

@@ -193,7 +193,7 @@ void installCompanion(const QString &prefix,const QString &package,const QJsonOb
     if (!QFileInfo::exists(config)) writeFile(config,xml);
 }
 
-void installVerbs(const Paths &paths, const QString &prefix, const QString &arch,
+void installVerbGroup(const Paths &paths, const QString &prefix, const QString &arch,
                   const QStringList &verbs, int timeout, const QString &targetWindows,const QString &inputHash)
 {
     if (verbs.isEmpty())
@@ -377,6 +377,19 @@ void installVerbs(const Paths &paths, const QString &prefix, const QString &arch
             throw Error(QStringLiteral(".NET 4.0 编译器未返回预期命令行帮助。"));
         appendLog(paths,"container.log","verified .NET 4.0 Full registry views and csc execution\n");
     }
+}
+
+void installVerbs(const Paths &paths,const QString &prefix,const QString &arch,
+                  const QStringList &verbs,int timeout,const QString &targetWindows,const QString &inputHash)
+{
+    // Winetricks waits for all prefix processes when it switches Windows versions.
+    // The Edge updater can stay running after the verified WebView2 installer returns.
+    auto initial=verbs;
+    const bool deferEdge=(verbs.contains("dotnet40") || verbs.contains("dotnet48"))
+                         && initial.removeAll(WebView2Runtime)>0;
+    installVerbGroup(paths,prefix,arch,initial,timeout,targetWindows,inputHash);
+    if (deferEdge)
+        installVerbGroup(paths,prefix,arch,{WebView2Runtime},timeout,targetWindows,inputHash);
 }
 
 QString bootstrapRoot(const QString &prefix,const QProcessEnvironment &env,const QJsonObject &profile)
@@ -1664,7 +1677,8 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         if (installCompleted && !expectedWindow.isEmpty()) {
             trialPhase="launch_unavailable";
             const auto component=(expectedWindow==DetectWindow || expectedWindow==DetectComponent)
-                ?inspectInstallerComponent(file,installer,arch,env,value(plan,"sha256")):QJsonObject{};
+                ?inspectInstallerComponent(file,installer,arch,env,value(plan,"sha256"),
+                    installer=="wix"?readInstallerLog(installerLog.fileName(),{}):QByteArray{}):QJsonObject{};
             const auto entries=componentProof(component)?QStringList{}:portable?QStringList{copied}
                 :waitForInstalledEntries(prefix,plan,&before,expectedWindow==DetectService);
             if (componentProof(component)) {
@@ -2422,7 +2436,8 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                 throw Error(QStringLiteral("安装器退出后仍检测到错误。请检查 container.log。"));
             if (!options.requireLogin && !serviceOnly && (handoff.isEmpty() || componentOnly) && custom.isEmpty()
                     && (options.verifiedWindow.isEmpty() || readinessMode=="component_registry")) {
-                auto component=inspectInstallerComponent(path,installer,arch,wineEnv(prefix,arch),hash);
+                auto component=inspectInstallerComponent(path,installer,arch,wineEnv(prefix,arch),hash,
+                    installer=="wix"?readInstallerLog(logPath,{}):QByteArray{});
                 if (componentOnly && !targetProof(DetectComponent,component))
                     throw Error(QStringLiteral("未核实原包的 MSI 产品登记及已安装组件的关键文件。"),1,{{"reason","component_evidence_missing"}});
                 if (readinessMode=="component_registry" && (!componentProof(component)
@@ -2430,6 +2445,8 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                             || component["verified_registry_files"]!=options.verifiedWindow["verified_registry_files"]
                             || component["verified_payload_files"]!=options.verifiedWindow["verified_payload_files"]))
                         || component["product_code"]!=options.verifiedWindow["product_code"]
+                        || (options.verifiedWindow.contains("products") && (component["products"]!=options.verifiedWindow["products"]
+                            || component["architecture_exclusions"]!=options.verifiedWindow["architecture_exclusions"]))
                         || component["installed_files"]!=options.verifiedWindow["installed_files"]))
                     throw Error(QStringLiteral("正式安装的 MSI 产品或组件文件与试装不一致。"));
                 if (componentProof(component)) {

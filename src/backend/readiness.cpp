@@ -254,14 +254,20 @@ QJsonObject repairBundledRuntimeFile(const QString &installerSha,const QString &
 }
 
 // Burn stores its chain manifest as file 0 in its first cabinet. Never execute the bundle to read it.
-static QJsonObject bundleChain(const QString &source)
+QJsonObject burnComponentChain(QIODevice &manifest,const QString &processor,const QByteArray &bundleLog)
 {
-    QTemporaryFile manifest;
-    if (!readCabinet({"-q","-p","-F","0",source},manifest,2*1024*1024))
-        return {};
+    const auto encoding=QStringConverter::encodingForData(bundleLog).value_or(QStringConverter::Utf8);
+    QStringDecoder decoder(encoding);
+    const QString log=decoder(bundleLog);
+    static const QRegularExpression omittedPackage(
+        R"(\bi201: Planned package: ([A-Za-z0-9_.-]{1,128}), state: Absent, default requested: Absent, ba requested: Absent, execute: None,)");
+    QSet<QString> omitted;
+    for (auto matches=omittedPackage.globalMatch(log);matches.hasNext();)
+        omitted.insert(matches.next().captured(1));
     QXmlStreamReader xml(&manifest);
     QString code,name;
-    QStringList products;
+    QStringList products,excluded;
+    QSet<QString> processorVariables;
     if (!xml.readNextStartElement() || xml.name()!=QLatin1String("BurnManifest"))
         return {};
     while (!xml.atEnd()) {
@@ -272,7 +278,12 @@ static QJsonObject bundleChain(const QString &source)
             continue;
         const auto tag=xml.name();
         const auto fields=xml.attributes();
-        if (tag==QLatin1String("Registration"))
+        if (tag==QLatin1String("RegistrySearch") && fields.value("Root")==QLatin1String("HKLM")
+                && fields.value("Key").compare(QLatin1String("SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"),Qt::CaseInsensitive)==0
+                && fields.value("Value").compare(QLatin1String("PROCESSOR_ARCHITECTURE"),Qt::CaseInsensitive)==0
+                && fields.value("Type")==QLatin1String("value") && fields.value("Condition").isEmpty())
+            processorVariables.insert(fields.value("Variable").toString());
+        else if (tag==QLatin1String("Registration"))
             code=fields.value("Id").toString();
         else if (tag==QLatin1String("Arp"))
             name=fields.value("DisplayName").toString();
@@ -280,10 +291,20 @@ static QJsonObject bundleChain(const QString &source)
             while (xml.readNextStartElement()) {
                 if (xml.name()!=QLatin1String("MsiPackage"))
                     return {};
-                const auto id=xml.attributes().value("ProductCode").toString();
-                if (id.size()!=38 || products.size()>=32)
+                const auto package=xml.attributes();
+                const auto id=package.value("ProductCode").toString();
+                if (id.size()!=38 || products.size()+excluded.size()>=32 || products.contains(id) || excluded.contains(id))
                     return {};
-                products.append(id);
+                static const QRegularExpression exactProcessor(
+                    R"burn(^([A-Za-z_][A-Za-z0-9_]{0,79})\s*=\s*"(ARM64|AMD64|x86)"$)burn");
+                const auto match=exactProcessor.match(package.value("InstallCondition").trimmed().toString());
+                if (QStringList{"AMD64","ARM64","x86"}.contains(processor,Qt::CaseInsensitive)
+                        && omitted.contains(package.value("Id").toString())
+                        && match.hasMatch() && processorVariables.contains(match.captured(1))
+                        && match.captured(2).compare(processor,Qt::CaseInsensitive)!=0)
+                    excluded.append(id);
+                else
+                    products.append(id);
                 // RelatedPackage describes upgrade relationships inside this MSI.
                 xml.skipCurrentElement();
             }
@@ -293,11 +314,11 @@ static QJsonObject bundleChain(const QString &source)
         return {};
     if (code.isEmpty() && products.size()==1)
         code=products.first();
-    return {{"product_code",code},{"product_name",name},{"products",jsonArray(products)}};
+    return {{"product_code",code},{"product_name",name},{"products",jsonArray(products)},{"architecture_exclusions",jsonArray(excluded)}};
 }
 
 QJsonObject inspectInstallerComponent(const QString &source,const QString &installer,const QString &arch,
-                                      const QProcessEnvironment &environment,const QString &sourceSha)
+                                      const QProcessEnvironment &environment,const QString &sourceSha,const QByteArray &bundleLog)
 {
     const auto prefix=environment.value("WINEPREFIX");
     const auto probe=windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?"x86":"x64");
@@ -353,7 +374,16 @@ QJsonObject inspectInstallerComponent(const QString &source,const QString &insta
     }
     if (installer!="wix")
         return {};
-    auto proof=bundleChain(source);
+    QTemporaryFile manifest;
+    if (!readCabinet({"-q","-p","-F","0",source},manifest,2*1024*1024))
+        return {};
+    const auto query=command(wine,{"reg","query",R"(HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment)",
+                                  "/v","PROCESSOR_ARCHITECTURE"},5000,environment);
+    static const QRegularExpression processorValue(
+        R"((?:^|\n)[ \t]*PROCESSOR_ARCHITECTURE[ \t]+REG_SZ[ \t]+(AMD64|ARM64|x86)[ \t\r]*(?:\n|$))",
+        QRegularExpression::CaseInsensitiveOption);
+    const auto processor=query.exitCode==0?processorValue.match(QString::fromUtf8(query.output)).captured(1):QString{};
+    auto proof=burnComponentChain(manifest,processor,bundleLog);
     const auto products=strings(proof["products"].toArray());
     QStringList files;
     int keys=0,registryFiles=0,payload=0;
@@ -795,6 +825,57 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
         R"rea(^[ \t]*This setup requires the \.NET Framework version v?(4\.\d{1,2}(?:\.\d{1,2})?)\.[ \t]+Please install the \.NET Framework)rea",
         QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
     QJsonObject evidence;
+    // Burn also logs optional package detection conditions. Only the terminating
+    // bundle error identifies the prerequisite that actually blocked this run.
+    static const QRegularExpression burnWindows(
+        R"(\be000: Error 0x81f40001: Bundle condition evaluated to false:[ \t]*VersionNT[ \t]*>=[ \t]*v(6\.2|6\.3|10\.0)[ \t\r]*$)",
+        QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression burnWebView(
+        R"(\be000: Error 0x81f40001: [^\r\n]{1,150}\brequires WebView2 version ([1-9][0-9]{0,3}) or later\.?[ \t\r]*$)",
+        QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
+    const auto windowsMinimum=burnWindows.match(text);
+    const auto webViewMinimum=burnWebView.match(text);
+    if (windowsMinimum.hasMatch())
+        evidence["burn_min_windows"]=windowsMinimum.captured(1);
+    if (webViewMinimum.hasMatch())
+        evidence["burn_min_webview2_major"]=webViewMinimum.captured(1).toInt();
+    static const QRegularExpression suppressedFramework(
+        R"rea(Defaulting to OK for suppressed message box \(OK\):[ \t]*\r?\n[ \t]*[^\r\n]{1,150}\b(?:needs|requires) (?:the )?\.NET Framework (4\.[5-8](?:\.[0-9])?) or later\.[^\r\n]*\r?\n[^\r\n]{0,80}InitializeSetup returned False; aborting\.)rea",
+        QRegularExpression::CaseInsensitiveOption);
+    const auto innoFramework=suppressedFramework.match(text);
+    if (innoFramework.hasMatch()) {
+        evidence["framework_installer_missing"]=true;
+        evidence["framework_version"]=innoFramework.captured(1);
+        evidence["inno_prerequisite_abort"]=true;
+    }
+    if (timedOut) {
+        static const QRegularExpression clientDialog(
+            R"(Message box \(OK\):[ \t]*\r?\n[ \t]*[^\r\n]{1,150}\brequires \.NET Framework 4\.0 Client Profile to be installed on your system\.)",
+            QRegularExpression::CaseInsensitiveOption);
+        static const QRegularExpression downloadDialog(
+            R"(Message box \(Yes/No\):[ \t]*\r?\n[ \t]*[^\r\n]{1,150}\brequires the Microsoft \.NET (4\.[5-8](?:\.[0-9])?) Framework\. Please download and install the framework then run this setup again\.)",
+            QRegularExpression::CaseInsensitiveOption);
+        const auto download=downloadDialog.match(text);
+        const bool client=clientDialog.match(text).hasMatch();
+        if (client || download.hasMatch()) {
+            evidence["framework_installer_missing"]=true;
+            evidence["framework_version"]=client?QStringLiteral("4.0"):download.captured(1);
+            if (client) evidence["framework_client_profile"]=true;
+        }
+    }
+    static const QRegularExpression suppressedWindows(
+        R"(Defaulting to OK for suppressed message box \(OK\):[ \t]*\r?\n[ \t]*This program does not support the version of Windows your computer is running\.[ \t]*\r?\n[^\r\n]{0,80}(?:Got|Caught) EAbort exception\.)",
+        QRegularExpression::CaseInsensitiveOption);
+    if (suppressedWindows.match(text).hasMatch())
+        evidence["inno_windows_rejected"]=true;
+    static const QRegularExpression innoDesktopPayload(
+        R"(\bDownloading temporary file from https://builds\.dotnet\.microsoft\.com/dotnet/WindowsDesktop/([0-9]{1,2}\.[0-9]{1,2}\.[0-9]{1,3})/(windowsdesktop-runtime-\1-win-(?:x64|x86)\.exe):[^\r\n]*\r?\n)");
+    static const QRegularExpression prepareDnsFailure(
+        R"(\bPrepareToInstall failed:[^\r\n]{0,500}\(12007\))");
+    const auto downloads=innoDesktopPayload.match(text);
+    if (downloads.hasMatch() && prepareDnsFailure.match(text,downloads.capturedEnd()).hasMatch()
+            && text.indexOf("Downloading temporary file from ",downloads.capturedEnd())<0)
+        evidence["inno_desktop_payload"]=downloads.captured(2);
     if (timedOut) {
         static const QRegularExpression actionLine(
             R"(^Action (start|ended) [0-9:]+: ([A-Za-z_][A-Za-z0-9_.-]{0,100})\.(?: Return value [0-9]+\.)?[ \t\r]*$)",
@@ -1203,7 +1284,12 @@ QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObje
     }
     if (timedOut && installerLog["framework_download_dialog"]==true)
         return {{"reason","installer_framework_missing"}};
-    if (diagnostics.contains("is not supported on this Windows version"))
+    if (!timedOut && exitCode!=0 && installerLog["burn_min_webview2_major"].toInt()>0)
+        return {{"reason","webview2_runtime_missing"}};
+    if (!timedOut && exitCode!=0 && installerLog.contains("inno_desktop_payload"))
+        return {{"reason","installer_dotnet_download_failed"}};
+    if ((!timedOut && exitCode!=0 && (installerLog.contains("burn_min_windows") || installerLog["inno_windows_rejected"]==true))
+            || diagnostics.contains("is not supported on this Windows version"))
         return {{"reason","installer_windows_version_rejected"}};
     const auto failure=launchFailure(diagnostics);
     const auto reason=value(failure,"reason");

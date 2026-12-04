@@ -51,7 +51,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 39;
+constexpr int RulesVersion = 40;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -173,6 +173,7 @@ QString trialFailureMessage(const QString &reason)
         {"managed_assembly_binding_failed",QStringLiteral("托管入口无法加载声明的程序集。")},
         {"managed_pipe_enumeration_failed",QStringLiteral("托管入口枚举命名管道时失败，可用离线原生 .NET 重新验收。")},
         {"managed_entry_framework_required",QStringLiteral("安装入口声明的 .NET Framework 版本高于该前缀已注册的版本。")},
+        {"installer_dotnet_download_failed",QStringLiteral("安装器下载 .NET 桌面运行库时 DNS 解析失败，可核对所需制品和离线缓存。")},
         {"dotnet_host_missing",QStringLiteral("程序报告缺少新版 .NET 运行库。")},
         {"wine_unimplemented_api",QStringLiteral("当前 Wine 运行时缺少程序调用的 Windows 接口。")},
         {"local_packages_directory_missing",QStringLiteral("应用枚举当前用户的 LocalAppData 下的 Packages 目录时失败。可在 Win10 前缀中补齐标准空目录后复验。")},
@@ -374,6 +375,10 @@ public:
                 installation.verifiedWindow["expected_state"]=acceptanceTarget;
                 if (evidence.contains("java_jar_sha256")) installation.verifiedWindow["java_jar_sha256"]=evidence["java_jar_sha256"];
                 if (componentProof(evidence)) {
+                    if (evidence.contains("products")) {
+                        installation.verifiedWindow["products"]=evidence["products"];
+                        installation.verifiedWindow["architecture_exclusions"]=evidence["architecture_exclusions"];
+                    }
                     installation.verifiedWindow["declared_entry_scan"]=evidence["declared_entry_scan"];
                     installation.verifiedWindow["verified_key_files"]=evidence["verified_key_files"];
                     installation.verifiedWindow["verified_registry_files"]=evidence["verified_registry_files"];
@@ -758,7 +763,7 @@ private:
                 reason=="installer_msi_summary_invalid"?QStringLiteral("vendor_package"):
                 (reason=="missing_runtime" || reason=="windows_java_runtime_missing" || reason=="missing_font_family" || reason=="installer_msi_framework_required"
                     || reason=="installer_msi_dependency_required" || reason=="local_packages_directory_missing"
-                    || reason=="first_run_executable_required" || reason=="webview2_runtime_candidate" || reason=="webview2_runtime_missing" || reason=="installer_framework_missing" || reason=="dotnet_host_missing")
+                    || reason=="first_run_executable_required" || reason=="webview2_runtime_candidate" || reason=="webview2_runtime_missing" || reason=="installer_framework_missing" || reason=="dotnet_host_missing" || reason=="installer_dotnet_download_failed")
                     ?QStringLiteral("container_dependency"):QStringLiteral("unknown");
             const bool timedOut=reason=="window_timeout" || reason=="installer_timeout";
             const bool canExtend=timedOut && extension==TrialExtension::None && attempt<MaxAttempts;
