@@ -1077,6 +1077,30 @@ bool webViewBootstrapDnsFailure(const QByteArray &log)
     return false;
 }
 
+QJsonObject burnApplyFailure(const QByteArray &log)
+{
+    QStringDecoder decode(QStringConverter::encodingForData(log).value_or(QStringConverter::Utf8));
+    const auto text=decode(log);
+    static const QRegularExpression apply(
+        R"(^\[[0-9a-f]{1,8}:[0-9a-f]{1,8}\]\[[0-9TZ:+.-]{10,35}\]i399: Apply complete, result: 0x([0-9a-f]{1,8}), restart: (?:None|Required|Initiated), ba requested restart:[^\r\n]{0,80}\r?$)",
+        QRegularExpression::MultilineOption|QRegularExpression::CaseInsensitiveOption);
+    QRegularExpressionMatch ended;
+    for (auto hits=apply.globalMatch(text);hits.hasNext();)
+        ended=hits.next();
+    if (!ended.hasMatch() || !(ended.captured(1).toUInt(nullptr,16)&0x80000000U)) return {};
+    QJsonObject result{{"burn_apply_hresult","0x"+ended.captured(1).toLower()}};
+    static const QRegularExpression execute(
+        R"(^\[[0-9a-f]{1,8}:[0-9a-f]{1,8}\]\[[0-9TZ:+.-]{10,35}\]i319: Applied execute package: ([A-Za-z0-9_.-]{1,160}), result: 0x([0-9a-f]{1,8}), restart:[^\r\n]{0,80}\r?$)",
+        QRegularExpression::MultilineOption|QRegularExpression::CaseInsensitiveOption);
+    for (auto hits=execute.globalMatch(text);hits.hasNext();) {
+        const auto package=hits.next();
+        if (package.capturedStart()>=ended.capturedStart()) break;
+        if (package.captured(2).compare(ended.captured(1),Qt::CaseInsensitive)==0)
+            result["burn_failed_package"]=package.captured(1);
+    }
+    return result;
+}
+
 QJsonObject installShieldPrerequisiteFailure(const QByteArray &log)
 {
     // Reject a sampled log: another prerequisite or a later handoff could be missing.

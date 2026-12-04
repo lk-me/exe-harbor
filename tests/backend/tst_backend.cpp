@@ -876,6 +876,20 @@ private slots:
         QVERIFY(!consoleProof({{"mode","console"},{"console_probe",dispatch}}));
     }
 
+    void burnApplyResultOverridesRestart()
+    {
+        const QByteArray failed="[0178:058C][2026-12-04T18:01:33]i319: Applied execute package: Dokan_x64.msi, result: 0x80070643, restart: None\r\n";
+        const QByteArray rollback="[0178:058C][2026-12-04T18:01:33]i319: Applied rollback package: SecureSafe.msi, result: 0x0, restart: Required\r\n";
+        const QByteArray apply="[0178:058C][2026-12-04T18:01:33]i399: Apply complete, result: 0x80070643, restart: Required, ba requested restart:  No\r\n";
+        const auto proof=burnApplyFailure(failed+rollback+apply);
+        QCOMPARE(proof["burn_apply_hresult"].toString(),QStringLiteral("0x80070643"));
+        QCOMPARE(proof["burn_failed_package"].toString(),QStringLiteral("Dokan_x64.msi"));
+        QVERIFY(burnApplyFailure(failed+rollback).isEmpty());
+        QVERIFY(burnApplyFailure(failed+QByteArray(apply).replace("0x80070643","0x0")).isEmpty());
+        QVERIFY(!burnApplyFailure(QByteArray(failed).replace("80070643","80070002")+apply).contains("burn_failed_package"));
+        QVERIFY(burnApplyFailure(failed+apply+QByteArray(apply).replace("0x80070643","0x0")).isEmpty());
+    }
+
     void msiMonoCertificateStoreUnavailable()
     {
         const QByteArray exception=

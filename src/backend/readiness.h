@@ -35,6 +35,7 @@ bool stableWindowProof(const QJsonObject &proof);
 bool loginProof(const QJsonObject &proof);
 bool consoleProof(const QJsonObject &proof);
 QString consoleProbeOutput(const QString &argument,const QByteArray &output);
+QJsonObject burnApplyFailure(const QByteArray &log);
 QJsonObject installShieldPrerequisiteFailure(const QByteArray &log);
 QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnostics = {},bool timedOut=false);
 bool installerRejectedWin7(const QByteArray &previous,const QByteArray &current);

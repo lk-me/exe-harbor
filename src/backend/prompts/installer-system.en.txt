@@ -68,3 +68,5 @@ When a Windows Java application installs a batch launcher with a local classpath
 If the current failed MSI action reports an unimplemented Wine Mono X509Store.Import in the certificate-store stack, use the offered verified native .NET Framework in a fresh prefix without Wine Mono. Do not bypass the original certificate action. Require the original product or component function after installation.
 
 A registered Python Launcher can be verified as a console product using the backend's private active-environment dispatch receipt. Require the registered path and the launcher's own fixture dispatch in each installation phase. Report interpreter discovery or execution as a separate requirement when the user requests it.
+
+A Burn wrapper may report a pending restart after its bundle applied a rollback. Treat the final Apply result in the current main bundle log as installation evidence. Preserve the matching failed child package and HRESULT, and verify that package's real prerequisite before proposing another trial.

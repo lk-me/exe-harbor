@@ -458,6 +458,8 @@ QByteArray boundedInstallerLog(const QString &path)
     return input.open(QIODevice::ReadOnly)?input.read(128*1024):QByteArray{};
 }
 
+QByteArray readInstallerLog(const QString &logPath,const QString &installer);
+
 struct InstallerRun {
     CommandResult process;
     qint64 nativeExit=-1;
@@ -468,7 +470,9 @@ struct InstallerRun {
     bool webViewDnsFailure=false;
     bool windowsRejected=false;
 
-    bool needsRestart() const { return nativeExit==3010 || nativeExit==1641; }
+    QJsonObject burnFailure;
+
+    bool needsRestart() const { return burnFailure.isEmpty() && (nativeExit==3010 || nativeExit==1641); }
 };
 
 // Only review-pinned package members can be published as a runnable tool.
@@ -616,6 +620,10 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
     // A Windows failure such as 0x80070000 can otherwise look like POSIX success.
     if (nativeExit>0 && result.exitCode==0)
         result.exitCode=-1;
+    const auto burnFailure=installerLogFamily(installer,installerSha)=="wix" && !result.timedOut
+        ?burnApplyFailure(readInstallerLog(diagnosticLog,{})):QJsonObject{};
+    if (!burnFailure.isEmpty() && result.exitCode==0)
+        result.exitCode=-1;
     QJsonObject bootstrapEvidence;
     if (!profile.isEmpty() && !result.timedOut && result.exitCode==0) {
         verifyBootstrap(prefix,cacheRoot,profile,environment);
@@ -641,7 +649,7 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
     }
     const bool windowsRejected=!userLog.isEmpty() && !result.timedOut && result.exitCode!=0
         && installerRejectedWin7(previousLog,boundedInstallerLog(userLog));
-    return {std::move(result),nativeExit,bootstrapEvidence,runtimeFile,payloadReceipt,webViewDnsFailure,windowsRejected};
+    return {std::move(result),nativeExit,bootstrapEvidence,runtimeFile,payloadReceipt,webViewDnsFailure,windowsRejected,burnFailure};
 }
 
 void finishInstallerRestart(const Paths &paths,const QString &prefix,const QString &arch,const InstallerRun &run)
@@ -1835,6 +1843,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         CommandResult execution;
         bool webViewDnsFailure=false;
         bool windowsRejected=false;
+        QJsonObject burnFailure;
         QTemporaryFile installerLog(prefix+"/drive_c/windows/temp/exeharbor-XXXXXX.log");
         if (portable) {
             copied=portableDestination(prefix,plan,file,true);
@@ -1856,6 +1865,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                 result["installer_native_exit_code"]=run.nativeExit;
             webViewDnsFailure=run.webViewDnsFailure;
             windowsRejected=run.windowsRejected;
+            burnFailure=run.burnFailure;
             execution=std::move(run.process);
             result["exit_code"]=execution.exitCode;
             result["installer_execution"]=execution.timedOut?"timeout":execution.exitCode==0?"exited_zero":"error";
@@ -1940,6 +1950,8 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         const auto installerLogData=readInstallerLog(logPath,logFamily);
         installerLog.remove();
         auto installerEvidence=installerLogEvidence(installerLogData,diagnostics,execution.timedOut);
+        for (auto it=burnFailure.constBegin();it!=burnFailure.constEnd();++it)
+            installerEvidence.insert(it.key(),it.value());
         if (windowsRejected) installerEvidence["installer_required_windows"]="win10";
         if (webViewDnsFailure) installerEvidence["webview2_bootstrap_dns_failure"]=true;
         if (!installCompleted && !execution.timedOut)
@@ -2640,10 +2652,15 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                 installerState["installer_execution"]="restart_completed";
             } else {
                 try {
+                    if (!execution.burnFailure.isEmpty())
+                        throw Error(QStringLiteral("安装引导器应用失败（%1）。")
+                            .arg(value(execution.burnFailure,"burn_apply_hresult")));
                     failInstaller(execution.process,execution.nativeExit);
                 } catch (const Error &error) {
                     const auto output=execution.process.output+'\n'+execution.process.error;
                     auto log=installerLogEvidence(readInstallerLog(logPath,logFamily),output,execution.process.timedOut);
+                    for (auto it=execution.burnFailure.constBegin();it!=execution.burnFailure.constEnd();++it)
+                        log.insert(it.key(),it.value());
                     if (execution.windowsRejected) log["installer_required_windows"]="win10";
                     if (execution.webViewDnsFailure) log["webview2_bootstrap_dns_failure"]=true;
                     if (!execution.process.timedOut)

@@ -51,7 +51,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 57;
+constexpr int RulesVersion = 58;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -832,6 +832,11 @@ private:
             if (reason=="installer_failed" && !msiAction.isEmpty())
                 message+=QStringLiteral("Windows Installer 操作 %1 返回 %2。").arg(msiAction)
                     .arg(installerLog["msi_action_result"].toInt());
+            if (reason=="installer_failed" && installerLog.contains("burn_apply_hresult")) {
+                message+=QStringLiteral("引导器应用结果 %1。").arg(value(installerLog,"burn_apply_hresult"));
+                if (installerLog.contains("burn_failed_package"))
+                    message+=QStringLiteral("同一错误来自子包 %1。").arg(value(installerLog,"burn_failed_package"));
+            }
             if (reason=="installer_failed" && installerLog.contains("msi_service_result"))
                 message+=QStringLiteral("服务启动错误码 %1。").arg(installerLog["msi_service_result"].toInt());
             QJsonObject facts{{"reason",reason},{"failure_stage",evidence["failure_stage"]},{"failure_owner",owner},
