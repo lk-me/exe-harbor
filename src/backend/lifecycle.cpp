@@ -15,6 +15,7 @@
 #include <QSet>
 #include <QStandardPaths>
 #include <QStorageInfo>
+#include <QStringConverter>
 #include <QTemporaryDir>
 #include <QUuid>
 #include <QTemporaryFile>
@@ -788,6 +789,12 @@ QByteArray readInstallerLog(const QString &logPath,const QString &installer)
         }
         if (installer=="wix") {
             // Burn 把每个内嵌 MSI 的日志写在引导日志同目录，启动条件失败的证据只在子日志里。
+            const auto utf8=[](const QByteArray &bytes) {
+                QStringDecoder decode(QStringConverter::encodingForData(bytes).value_or(QStringConverter::Utf8));
+                const QString text=decode(bytes);
+                return text.toUtf8();
+            };
+            installerLogData=utf8(installerLogData);
             const QFileInfo main(logPath);
             const auto children=QDir(main.absolutePath()).entryInfoList(
                 {main.completeBaseName()+"_*.log"},
@@ -798,7 +805,11 @@ QByteArray readInstallerLog(const QString &logPath,const QString &installer)
                     continue;
                 QFile part(child.filePath());
                 if (part.open(QIODevice::ReadOnly)) {
-                    installerLogData+='\n'+part.read(256*1024);
+                    constexpr qint64 half=128*1024;
+                    auto bytes=part.read(2*half);
+                    if (part.size()>2*half && part.seek(((qMax(half,part.size()-half))/4)*4))
+                        bytes=bytes.left(half)+part.read(half);
+                    installerLogData+="\n\f\n"+utf8(bytes);
                     ++merged;
                 }
             }

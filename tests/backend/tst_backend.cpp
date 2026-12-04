@@ -398,6 +398,38 @@ private slots:
         QVERIFY(msiDiagnosisCode(fields).isEmpty());
     }
 
+    void msiDeferredActionCarriesItsOwnFailure()
+    {
+        const QByteArray customAction=
+            "Action start 4:38:59: WixCreateInternetShortcuts.\r\n"
+            "WixCreateInternetShortcuts:  Creating IUniformResourceLocatorW shortcut\r\n"
+            "WixCreateInternetShortcuts:  Error 0x80030005: failed to save shortcut\r\n"
+            "Action ended 4:38:59: WixCreateInternetShortcuts. Return value 0.\r\n"
+            "Action start 4:38:59: WixRollbackInternetShortcuts.\r\n"
+            "WixRemoveInternetShortcuts:  Error 0x80070103: failed to read attributes\r\n"
+            "Action ended 4:38:59: WixRollbackInternetShortcuts. Return value 0.\r\n";
+        const QByteArray status="MSI (s) (30:BC): MainEngineThread is returning 1603\r\n";
+        const QByteArray trace="0230:err:msi:ITERATE_Actions Execution halted, action L\"InstallFinalize\" returned 1603\n";
+        const auto evidence=installerLogEvidence(customAction+status,trace);
+        QCOMPARE(value(evidence,"msi_failed_action"),QStringLiteral("InstallFinalize"));
+        QCOMPARE(value(evidence,"msi_custom_action"),QStringLiteral("WixCreateInternetShortcuts"));
+        QCOMPARE(value(evidence,"msi_custom_action_hresult"),QStringLiteral("0x80030005"));
+        QCOMPARE(msiDiagnosisCode(evidence),QStringLiteral("msi_custom_action_failed"));
+        QCOMPARE(value(installerExecutionFailure(false,1603,evidence,trace),"reason"),QStringLiteral("installer_failed"));
+        const QByteArray wineEnd="Action ended 4:38:59: INSTALL. Return value 0.\r\n";
+        QCOMPARE(msiDiagnosisCode(installerLogEvidence(customAction+wineEnd,trace)),QStringLiteral("msi_custom_action_failed"));
+        QVERIFY(!installerLogEvidence(customAction+wineEnd).contains("msi_custom_action"));
+        QVERIFY(!installerLogEvidence(customAction+"\n\f\n"+wineEnd,trace).contains("msi_custom_action"));
+        QVERIFY(!installerLogEvidence(customAction,trace).contains("msi_custom_action"));
+        QVERIFY(!installerLogEvidence(customAction+status,trace,true).contains("msi_custom_action"));
+        QVERIFY(!installerLogEvidence(QByteArray(customAction).replace("Return value 0.","Return value 1.")+status,trace)
+            .contains("msi_custom_action"));
+        QVERIFY(!installerLogEvidence(customAction+QByteArray(customAction).replace("80030005","80070057")+status,trace)
+            .contains("msi_custom_action"));
+        QVERIFY(!installerLogEvidence(customAction+QByteArray(status).replace("1603","0")+"\n\f\n"+status,trace)
+            .contains("msi_custom_action"));
+    }
+
     void appDbRoundClassificationsPreserveAndResolveEvidence()
     {
         QTemporaryDir directory;

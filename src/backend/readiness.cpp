@@ -1240,6 +1240,49 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
     }
     for (auto results=msiResult.globalMatch(text);results.hasNext();)
         evidence["msi_result"]=results.next().captured(1).toInt();
+    const auto trace=QString::fromUtf8(diagnostics);
+    const auto action=failedMsiAction.match(trace);
+    if (!timedOut) {
+        // A deferred action can fail while the Wine trace names only InstallFinalize.
+        // Keep an error only when the verbose log brackets it with the same failed action.
+        static const QRegularExpression customAction(
+            R"(^Action start [0-9:]{4,12}: ([A-Za-z_][A-Za-z0-9_.]{0,71})\.[ \t]*\r?\n)"
+            R"((?:(?!Action (?:start|ended) )[^\r\n]{0,2048}\r?\n){0,32}?)"
+            R"(\1:[ \t]+Error (0x[89a-fA-F][0-9a-fA-F]{7}):[^\r\n]{0,2048}\r?\n)"
+            R"((?:(?!Action (?:start|ended) )[^\r\n]{0,2048}\r?\n){0,32}?)"
+            R"(Action ended [0-9:]{4,12}: \1\. Return value [03]\.[ \t\r]*$)",
+            QRegularExpression::MultilineOption);
+        static const QRegularExpression failedInstall(
+            R"(^Action ended [0-9:]{4,12}: INSTALL\. Return value [03]\.[ \t\r]*$)",
+            QRegularExpression::MultilineOption);
+        QRegularExpressionMatch failure;
+        bool ambiguous=false;
+        const auto nativeResult=action.captured(2).toInt();
+        for (const auto part : QStringView(text).split(u'\f')) {
+            int msiExit=0;
+            for (auto results=msiResult.globalMatchView(part);results.hasNext();)
+                msiExit=results.next().captured(1).toInt();
+            // Wine's child MSI log can omit MainEngineThread. Correlate its failed
+            // INSTALL action with the actual native failure in the same attempt.
+            const bool wineFailure=!msiExit && (nativeResult==1603 || nativeResult==1627)
+                && failedInstall.matchView(part).hasMatch();
+            if (msiExit!=1603 && msiExit!=1627 && !wineFailure)
+                continue;
+            for (auto matches=customAction.globalMatchView(part);matches.hasNext();) {
+                const auto candidate=matches.next();
+                if (failure.hasMatch() && (failure.captured(1)!=candidate.captured(1)
+                        || failure.captured(2).compare(candidate.captured(2),Qt::CaseInsensitive)!=0)) {
+                    ambiguous=true;
+                    break;
+                }
+                failure=candidate;
+            }
+        }
+        if (!ambiguous && failure.hasMatch()) {
+            evidence["msi_custom_action"]=failure.captured(1);
+            evidence["msi_custom_action_hresult"]=failure.captured(2).toLower();
+        }
+    }
     QJsonArray codes;
     for (auto matches=errors.globalMatch(text);matches.hasNext() && codes.size()<16;) {
         const auto code=matches.next().captured(1).toLower();
@@ -1264,7 +1307,6 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
     }
     if (!observedReleases.isEmpty())
         evidence["msi_framework_releases"]=observedReleases;
-    const auto trace=QString::fromUtf8(diagnostics);
     static const QRegularExpression prerequisiteDialog(
         QStringLiteral(R"((?:^|\n)exeharbor installer prerequisite=missing-requirement\r?(?:\n|$))"));
     if (prerequisiteDialog.match(trace).hasMatch()) {
@@ -1295,7 +1337,6 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
             evidence["download_file"]=source.fileName();
         }
     }
-    const auto action=failedMsiAction.match(trace);
     if (action.hasMatch()) {
         evidence["msi_failed_action"]=action.captured(1);
         evidence["msi_action_result"]=action.captured(2).toInt();

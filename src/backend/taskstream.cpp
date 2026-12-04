@@ -37,6 +37,8 @@ QString msiDiagnosisCode(const QJsonObject &log)
         return QStringLiteral("msi_launch_conditions_rejected");
     if (action=="StartServices" && result==1627 && log["msi_service_result"].toInt()>0)
         return QStringLiteral("msi_start_services_failed");
+    if (!value(log,"msi_custom_action").isEmpty() && !value(log,"msi_custom_action_hresult").isEmpty())
+        return QStringLiteral("msi_custom_action_failed");
     return {};
 }
 
@@ -51,7 +53,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 60;
+constexpr int RulesVersion = 61;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -844,6 +846,9 @@ private:
             if (reason=="installer_failed" && !msiAction.isEmpty())
                 message+=QStringLiteral("Windows Installer 操作 %1 返回 %2。").arg(msiAction)
                     .arg(installerLog["msi_action_result"].toInt());
+            if (reason=="installer_failed" && installerLog.contains("msi_custom_action"))
+                message+=QStringLiteral("详细 MSI 日志中的失败自定义操作为 %1，HRESULT 为 %2。")
+                    .arg(value(installerLog,"msi_custom_action"),value(installerLog,"msi_custom_action_hresult"));
             if (reason=="installer_host_application_required" && installerLog["required_host_application"]=="Internet Explorer")
                 message+=QStringLiteral("安装器提示需 Internet Explorer %1 或更高版本。")
                     .arg(installerLog["installer_host_minimum_version"].toInt());

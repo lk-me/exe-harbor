@@ -29,7 +29,7 @@
   },
   "installer_execution": {
     "handling": "Check the exact-hash installer plan and executed arguments, native exit status, installer log, last failed child action and restart completion. Select the supported intervention from that evidence.",
-    "reasons": ["installer_failed", "installer_exit_nonzero", "installer_error_log", "installer_restart_failed", "msi_launch_conditions_rejected", "msi_start_services_failed"]
+    "reasons": ["installer_failed", "installer_exit_nonzero", "installer_error_log", "installer_restart_failed", "msi_launch_conditions_rejected", "msi_start_services_failed", "msi_custom_action_failed"]
   },
   "timeout": {
     "handling": "Distinguish installer timeout from startup timeout. Check the last progress, actual window owner and installed architecture-specific entry. Inspect stable rendered content for compact windows.",
