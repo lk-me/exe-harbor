@@ -609,12 +609,29 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
         appendLog(paths,"container.log","embedded installer verified against the original package\n");
     }
     const bool msi=installer=="msi" || embeddedMsi;
+    QString nsisDestination;
+    if (!msi && !autoWizard && !embeddedBatch
+            && std::any_of(installerArgs.begin(),installerArgs.end(),[](const QString &item) { return item.startsWith("/D="); })) {
+        const auto package=installer=="nsis"?QJsonObject{{"installer","nsis"}}:analyze(paths,installerFile,false,false).plan;
+        if (package["installer"]=="nsis" || package["detected_installer"]=="nsis") {
+            for (const auto &arg : std::as_const(installerArgs)) {
+                if (!arg.startsWith("/D="))
+                    continue;
+                if (!nsisDestination.isEmpty())
+                    throw Error(QStringLiteral("NSIS 只接受一个安装目录参数。"));
+                nsisDestination=arg;
+            }
+            installerArgs.removeAll(nsisDestination);
+        }
+    }
     const bool setupWrapper=!embeddedBatch && (installer=="manifest-exe" || installer=="installshield" || installer=="wix"
-        || installer=="sse-setup" || !embedded.isEmpty());
+        || installer=="sse-setup" || !embedded.isEmpty() || !nsisDestination.isEmpty());
     const auto probe=msi || setupWrapper || autoWizard
         ?windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?QStringLiteral("x86"):QStringLiteral("x64"))
         :QString{};
     const bool nativeSetup=(msi || setupWrapper) && !probe.isEmpty();
+    if (!nsisDestination.isEmpty() && !nativeSetup)
+        throw Error(QStringLiteral("指定 NSIS 安装目录需要 Windows 安装探针。"));
     QStringList commandLine=msi?QStringList{"msiexec","/i",installerFile}:QStringList{installerFile};
     if (embeddedBatch) commandLine={"cmd.exe","/d","/c",windowsEntry(prefix,installerFile)};
     if (autoWizard || nativeSetup) {
@@ -625,6 +642,8 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
             throw Error(QStringLiteral("无法转换安装程序的 Wine 路径。"));
         if (autoWizard)
             commandLine={probe,acceptLicense?"--drive-wizard-with-license":"--drive-wizard",target};
+        else if (!nsisDestination.isEmpty())
+            commandLine={probe,"--run-nsis-destination",target};
         else
             commandLine={probe,msi?(acceptLicense?"--run-msi-with-license":"--run-msi"):"--run-exe",target};
     }
@@ -697,6 +716,8 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
             appendLog(paths,"container.log",(bootstrap+": verified offline bootstrap cache\n").toUtf8());
         }
     }
+    if (!nsisDestination.isEmpty())
+        commandLine << nsisDestination;
     appendLog(paths, "container.log", ("wine " + commandLine.join(' ') + '\n').toUtf8());
     const auto edgeLogPath=prefix+"/drive_c/ProgramData/Microsoft/EdgeUpdate/Log/MicrosoftEdgeUpdate.log";
     QString userLog;

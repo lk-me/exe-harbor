@@ -1205,7 +1205,7 @@ std::wstring declaredLicenseArgument(const wchar_t *file)
     return properties.size()==1?*properties.begin()+L"=YES":std::wstring{};
 }
 
-int runSetup(int argc,wchar_t **argv,bool msi,bool licenseConsent=false)
+int runSetup(int argc,wchar_t **argv,bool msi,bool licenseConsent=false,bool nsisDestination=false)
 {
     const auto program=msi?msiExecutable():std::wstring(argv[2]);
     if (program.empty())
@@ -1213,8 +1213,17 @@ int runSetup(int argc,wchar_t **argv,bool msi,bool licenseConsent=false)
     auto arguments=quoteArgument(program);
     if (msi)
         arguments+=L" /i";
-    for (int index=msi?2:3;index<argc;++index)
+    const std::wstring destination=nsisDestination && argc>3?argv[argc-1]:L"";
+    if (nsisDestination && (destination.size()<6 || destination.compare(0,3,L"/D=")!=0
+            || !((destination[3]>=L'A' && destination[3]<=L'Z') || (destination[3]>=L'a' && destination[3]<=L'z'))
+            || destination[4]!=L':' || destination[5]!=L'\\'
+            || destination.find_first_of(L"\t\r\n\"")!=destination.npos))
+        return 2;
+    for (int index=msi?2:3;index<argc-(nsisDestination?1:0);++index)
         arguments+=L' '+quoteArgument(argv[index]);
+    // NSIS consumes the unquoted remainder of the command line after /D=.
+    if (nsisDestination)
+        arguments+=L' '+destination;
     if (msi && licenseConsent) {
         const auto property=declaredLicenseArgument(argv[2]);
         if (!property.empty()) {
@@ -2110,6 +2119,8 @@ int wmain(int argc,wchar_t **argv)
         return runSetup(argc,argv,true);
     if (argc>=3 && std::wcscmp(argv[1],L"--run-exe")==0)
         return runSetup(argc,argv,false);
+    if (argc>=4 && std::wcscmp(argv[1],L"--run-nsis-destination")==0)
+        return runSetup(argc,argv,false,false,true);
     if (argc==3 && std::wcscmp(argv[1],L"--msi-desktop-entries")==0)
         return msiDesktopEntries(argv[2]);
     if (argc==3 && std::wcscmp(argv[1],L"--msi-summary")==0)

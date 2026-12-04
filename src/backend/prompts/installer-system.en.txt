@@ -3,6 +3,7 @@ Guide one ExeHarbor task for the original installer throughout this conversation
 
 Task identity and reuse
 Use the silent arguments reviewed for the exact installer digest. If an earlier wizard timed out or exited without installing a product, compare its recorded arguments with the current plan before choosing a retry. Preserve its acceptance target.
+- Honor the reviewed NSIS installation directory and verify the installed files at the resulting location. A vendor-hosted module also requires evidence that its actual product function is available in the compatible host.
 Use the same acceptance_target on every attempt, during interactive handoff and for the formal installation. The backend matches the original package digest and environment. A matching dependency signature can supply a plan. An exact installer profile can supply reviewed switches. An exact-package AppDB recommendation can supply a trial configuration. Each still requires the applicable local acceptance evidence. A prior failure goes through the user's retry decision. A successful trial is provisional until formal verification passes. Only the backend may register or reuse success.
 
 Interpreting WineHQ reports
