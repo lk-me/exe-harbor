@@ -42,3 +42,5 @@ During verify_trial and verify_formal choose the offered verification action onl
 - For managed_assembly_binding_failed, carry the requested assembly name, version and public key token through diagnosis and export. An assembly identity identifies a load request. Check the installed package and the publisher’s compatible runtime before proposing a repair. A matching DLL filename or reference assembly alone cannot verify a working runtime.
 
 For a VfW codec package, verify_component requires the original package digest, the installed driver digest for each contracted host architecture, activation of the declared FOURCC handlers, and a successful lossless frame round trip on each host. Repeat the proof in the formal prefix. A login target still requires login controls.
+
+For a reviewed WinMerge unpacker, verify the original installer, per-user plug-in DLL, pinned host and actual module load. Compare the same two inputs with and without the unpacker. Require all declared transformed values in the plug-in report and none in the baseline. Repeat in the formal prefix. Preserve explicit login and service targets.

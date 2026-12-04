@@ -1709,7 +1709,9 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                 for (auto it=component.constBegin();it!=component.constEnd();++it)
                     result.insert(it.key(),it.value());
             } else if (expectedWindow==DetectComponent || entries.isEmpty()) {
-                result["reason"]=expectedWindow==DetectComponent || component.contains("reason")?"component_evidence_missing":"no_program_entry";
+                result["reason"]=expectedWindow==DetectComponent?"component_evidence_missing":"no_program_entry";
+                for (auto it=component.constBegin();it!=component.constEnd();++it)
+                    result[it.key()]=it.value();
                 result["failure_stage"]="entry";
             } else {
                 QJsonObject observation;
@@ -2461,11 +2463,16 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                     && startupError(execution.process.output+execution.process.error))
                 throw Error(QStringLiteral("安装器退出后仍检测到错误。请检查 container.log。"));
             if (!options.requireLogin && !serviceOnly && (handoff.isEmpty() || componentOnly) && custom.isEmpty()
-                    && (options.verifiedWindow.isEmpty() || readinessMode=="component_registry" || readinessMode=="vfw_codec")) {
+                    && (options.verifiedWindow.isEmpty() || readinessMode=="component_registry" || readinessMode=="vfw_codec" || readinessMode=="winmerge_plugin")) {
                 auto component=inspectInstallerComponent(path,installer,arch,wineEnv(prefix,arch),hash,
                     installer=="wix"?readInstallerLog(logPath,{}):QByteArray{});
-                if (component.contains("reason") || (componentOnly && !targetProof(DetectComponent,component)))
+                if (component.contains("reason"))
+                    throw Error(QStringLiteral("未核实原包组件及其宿主功能。"),1,component);
+                if (componentOnly && !targetProof(DetectComponent,component))
                     throw Error(QStringLiteral("未核实原包对应的组件及其验收证据。"),1,{{"reason","component_evidence_missing"}});
+                if (readinessMode=="winmerge_plugin" && (!componentProof(component) || component["mode"]!="winmerge_plugin"
+                        || component!=options.verifiedWindow["plugin_receipt"].toObject()))
+                    throw Error(QStringLiteral("正式安装的插件或宿主功能与试装不一致。"),1,{{"reason","plugin_function_unverified"}});
                 if (readinessMode=="vfw_codec" && (!componentProof(component)
                         || component["mode"]!="vfw_codec" || component["package_sha256"]!=options.verifiedWindow["package_sha256"]
                         || component["installed_files"]!=options.verifiedWindow["installed_files"]
@@ -2491,7 +2498,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                     db.query("INSERT INTO local_components(container_id,product_code,sha256,evidence_json,created_at) "
                              "VALUES(?,?,?,?,?) ON CONFLICT(container_id,product_code) DO UPDATE SET sha256=excluded.sha256,"
                              "evidence_json=excluded.evidence_json,created_at=excluded.created_at",
-                             {containerId,component["mode"]=="vfw_codec"?"vfw:"+hash:value(component,"product_code"),hash,compact(component),now()});
+                             {containerId,component["mode"]=="winmerge_plugin"?"winmerge:"+hash:component["mode"]=="vfw_codec"?"vfw:"+hash:value(component,"product_code"),hash,compact(component),now()});
                     db.audit("component.install",appid,component);
                     return {{"status","installed-component"},{"appid",appid},{"plan",plan},{"container_path",prefix},
                             {"component_verified",true},{"launch_verified",false},{"readiness",component}};

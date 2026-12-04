@@ -69,6 +69,32 @@ class BackendTest : public QObject
     Q_OBJECT
 
 private slots:
+    void winMergeProofRequiresAProductOwnedConversion()
+    {
+        const auto catalog=QJsonDocument::fromJson(readFile(":/exeharbor/winmerge-contracts.json")).object();
+        QVERIFY(!catalog.isEmpty());
+        for (auto it=catalog.begin();it!=catalog.end();++it) {
+            const auto item=it.value().toObject();
+            const auto host=offlineRuntimeCatalog().value(value(item,"host")).toObject();
+            QVERIFY(!allowedRuntimes().contains(value(item,"host")));
+            QJsonObject file{{"path","%APPDATA%/WinMerge/MergePlugins/"+value(item,"driver")},
+                             {"sha256",item["driver_sha256"]},{"arch","x64"}};
+            QJsonObject proof{{"mode","winmerge_plugin"},{"package_sha256",it.key()},{"product_name",item["product"]},
+                              {"installed_files",QJsonArray{file}},{"host_profile",item["host"]},{"host_sha256",host["entry_sha256"]},
+                              {"unpacked_markers",item["markers"]},{"baseline_has_markers",false},{"plugin_loaded",true}};
+            QVERIFY(targetProof(DetectComponent,proof));
+            QVERIFY(!targetProof(DetectLogin,proof));
+            QVERIFY(!targetProof(DetectService,proof));
+            for (const auto &key : proof.keys()) {
+                auto incomplete=proof;
+                incomplete.remove(key);
+                QVERIFY(!componentProof(incomplete));
+            }
+            proof["baseline_has_markers"]=true;
+            QVERIFY(!componentProof(proof));
+        }
+    }
+
     void codecReceiptRequiresAllContractedEvidence()
     {
         const auto catalog=QJsonDocument::fromJson(readFile(":/exeharbor/vfw-contracts.json")).object();

@@ -2,6 +2,7 @@
 #include "lifecycle.h"
 #include "network.h"
 #include "readiness.h"
+#include "pluginhost.h"
 #include "wineruntime.h"
 
 #include <QCoreApplication>
@@ -317,11 +318,12 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
     }
     const auto bootstrap=installerCacheFor(value(request,"sha256"),"user-bootstrap-cache");
     const auto payload=installerCacheFor(value(request,"sha256"),"installer-payload",widePrefix?"x64":"x86");
+    const auto pluginHost=value(winMergeContract(value(request,"sha256")),"host");
     for (const auto &verb : offlineRuntimeCatalog().keys()) {
-        if (!verbs.contains(verb) && verb!=bootstrap && verb!=payload)
+        if (!verbs.contains(verb) && verb!=bootstrap && verb!=payload && verb!=pluginHost)
             continue;
         const auto package=cachedOfflineRuntime(verb);
-        if (package.isEmpty() && (verb==bootstrap || verb==payload)) continue;
+        if (package.isEmpty() && (verb==bootstrap || verb==payload || verb==pluginHost)) continue;
         if (package.isEmpty())
             throw Error(QStringLiteral("离线运行库 %1 缓存校验失败。").arg(verb));
         const auto directory=QStringLiteral("/opt/harbor-offline-installers");
@@ -953,6 +955,7 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
         for (const auto *key : {"verified_entry","profile_entry","entry_sha256","reason","observed_window_titles",
                                "assembly","assembly_version","assembly_public_key_token","installer_payload",
                                "missing_dlls","wine_missing_api","dotnet_host","launch_exit_code","launch_log_tail","attempted_entry","entry_attempts",
+                               "required_host_application","host_profile","host_sha256","unpacked_markers","baseline_has_markers","plugin_loaded",
                                "package_sha256","activated_handlers","lossless_bgr24","decoded_bytes",
                                "mode","window","windows","registered_process","registration","service","product_code","product_name","installed_files","verified_key_files","verified_payload_files","console_probe","entry_managed","font_runtime_hints",
                                "registry_install_records","install_observation","installer_error_log","failure_stage",

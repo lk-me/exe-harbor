@@ -91,6 +91,13 @@ def phase(source, expected_hash, login, repair):
                  "--no-launch", *repair_args, str(source), data=payload)
     if result.get("status")=="installed-component":
         evidence=result.get("readiness",{})
+        if evidence.get("mode")=="winmerge_plugin":
+            if (login or result.get("component_verified") is not True or evidence.get("package_sha256")!=expected_hash
+                    or evidence.get("plugin_loaded") is not True or evidence.get("baseline_has_markers") is not False
+                    or not evidence.get("unpacked_markers") or not evidence.get("installed_files")
+                    or not re.fullmatch(r"[a-f0-9]{64}",evidence.get("host_sha256",""))):
+                raise ValueError("plug-in host or conversion evidence incomplete")
+            return {**evidence,"win_version":result["plan"]["win_version"],"installer_path":"exeharbor"}
         if evidence.get("mode")=="vfw_codec":
             files=evidence.get("installed_files",[])
             handlers=evidence.get("activated_handlers",[])

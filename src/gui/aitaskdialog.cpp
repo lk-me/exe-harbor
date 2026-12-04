@@ -293,6 +293,8 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
         const auto hint=plan["readiness_hint"].toString();
         if (hint=="pinned_component_msi")
             conversation->appendPlainText(tr("原包匹配已核对的组件 MSI，可核对产品注册和组件文件。"));
+        else if (hint=="winmerge_plugin")
+            conversation->appendPlainText(tr("此插件将用 WinMerge 比较两份样本，核对转换输出。"));
         else if (hint=="vfw_codec")
             conversation->appendPlainText(tr("原包已有 VfW 组件记录，试装将使用 32 位和 64 位宿主验证编解码。"));
         else if (hint=="pe_service_dispatcher")
@@ -327,6 +329,8 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
             conversation->appendPlainText(tr("安装器在 %1 秒内未完成。").arg(report["installer_timeout_seconds"].toInt()));
         else if (report["installer_execution"]=="error" || report["failure_stage"]=="installer")
             conversation->appendPlainText(tr("安装器执行失败，退出码 %1。").arg(report["exit_code"].toInt()));
+        else if (report["mode"]=="winmerge_plugin")
+            conversation->appendPlainText(tr("试装已验证 WinMerge 插件加载及实际转换结果。"));
         else if (report["mode"]=="vfw_codec")
             conversation->appendPlainText(tr("试装已验证两个位宽的编解码器登记、驱动摘要和无损帧往返。"));
         else if (report["mode"]=="component_registry")
@@ -410,6 +414,7 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
         conversation->appendPlainText(payload["mode"]=="login"
             ?(payload["server"]==true?tr("已验证登录界面的服务器地址输入框。"):tr("已验证登录界面的账号和密码输入框。"))
             :payload["mode"]=="console"?tr("已验证命令行程序能正常显示帮助、版本或交互菜单。")
+            :payload["mode"]=="winmerge_plugin"?tr("已验证 WinMerge 加载插件并生成预期转换结果。")
             :payload["mode"]=="vfw_codec"?tr("已验证两个位宽的驱动，均通过无损编解码。")
             :payload["mode"]=="component_registry"?(payload["verified_payload_files"].toInt()>0
                 ?tr("已验证产品登记和原包清单中的 %1 个文件。").arg(payload["verified_payload_files"].toInt())
@@ -441,7 +446,9 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
             QDialog::reject();
         } else if (status=="installed-component" && payload["component_verified"]==true) {
             const auto receipt=payload["readiness"].toObject();
-            const auto message=receipt["mode"]=="vfw_codec"
+            const auto message=receipt["mode"]=="winmerge_plugin"
+                ?tr("组件已安装，WinMerge 已加载插件并完成比较。\n%1")
+                :receipt["mode"]=="vfw_codec"
                 ?tr("组件已安装，已核验两个位宽的驱动和无损编解码。\n%1")
                 :tr("组件已安装，已核验 MSI 产品登记及其文件。\n%1");
             stopWithMessage(message.arg(receipt["product_name"].toString()));

@@ -1,4 +1,5 @@
 #include "readiness.h"
+#include "pluginhost.h"
 #include "wineruntime.h"
 #include "analysis.h"
 
@@ -231,6 +232,7 @@ static QJsonObject inspectCodec(const QString &digest,const QProcessEnvironment 
 
 bool componentProof(const QJsonObject &proof)
 {
+    if (proof["mode"]=="winmerge_plugin") return winMergeProof(proof);
     if (proof["mode"]=="vfw_codec") {
         const auto expected=codecReceipt(value(proof,"package_sha256"));
         if (expected.isEmpty()) return false;
@@ -373,6 +375,8 @@ QJsonObject inspectInstallerComponent(const QString &source,const QString &insta
                                       const QProcessEnvironment &environment,const QString &sourceSha,const QByteArray &bundleLog)
 {
     const auto prefix=environment.value("WINEPREFIX");
+    if (!winMergeContract(sourceSha).isEmpty())
+        return installer=="inno"?inspectWinMergePlugin(sourceSha,environment):QJsonObject{{"reason","component_evidence_missing"}};
     if (!codecContract(sourceSha).isEmpty()) {
         const auto verified=installer=="inno"?inspectCodec(sourceSha,environment):QJsonObject{};
         return verified.isEmpty()?QJsonObject{{"reason","component_evidence_missing"}}:verified;
@@ -479,7 +483,7 @@ bool targetProof(const QString &target,const QJsonObject &proof)
     if (target==DetectService)
         return backgroundProof(proof) && proof["registration"]=="service" && !value(proof,"service").isEmpty();
     if (target==DetectComponent) {
-        if (proof["mode"]=="vfw_codec") return componentProof(proof);
+        if (proof["mode"]=="vfw_codec" || proof["mode"]=="winmerge_plugin") return componentProof(proof);
         const int keys=proof["verified_key_files"].toInt();
         const int registryFiles=proof["verified_registry_files"].toInt();
         const int payload=proof["verified_payload_files"].toInt();

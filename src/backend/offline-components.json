@@ -1,4 +1,15 @@
 {
+  "winmerge-2.16.60.2-x64": {
+    "kind": "verification-host",
+    "filename": "winmerge-2.16.60.2-x64-exe.zip",
+    "arch": "x64",
+    "bytes": 26450682,
+    "sha256": "efffb5e08fa0e4fa8035ea57dac811a2d23927063baa6e63998fa8b621b27934",
+    "sha512": "054e06a7e33da8ad705b7cd0dea5e0ea6ba40a502f4bbcd20d40348841c4bd3336d3d494807e8e93f5371eebd7bba444caf58b157b559b4d72ff0516acec95b0",
+    "source": "https://github.com/WinMerge/winmerge/releases/download/v2.16.60.2/winmerge-2.16.60.2-x64-exe.zip",
+    "entry": "WinMergeU.exe",
+    "entry_sha256": "866bd9e27644bc15df4f2ac3cb1eb6bbc320feb9006d73dff3eec9820af4bde4"
+  },
   "gmetrix-smse-7.1.17-ia32": {
     "kind": "installer-payload",
     "filename": "sms-electron-7.1.17-ia32.nsis.7z",

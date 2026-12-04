@@ -63,7 +63,7 @@ def public_detail(detail):
         if attempt.get("ok"):
             receipt = attempt["evidence"]
             fields = ("mode entry entry_sha256 java_jar_sha256 installer installer_exit win_version declared_entry_scan product_code product_name "
-                      "package_sha256 activated_handlers lossless_bgr24 decoded_bytes products architecture_exclusions installed_files verified_key_files verified_registry_files verified_payload_files registry_view restart_completed registered_process registration service registrations")
+                      "host_profile host_sha256 unpacked_markers baseline_has_markers plugin_loaded package_sha256 activated_handlers lossless_bgr24 decoded_bytes products architecture_exclusions installed_files verified_key_files verified_registry_files verified_payload_files registry_view restart_completed registered_process registration service registrations")
             phase["evidence"] = public = select(receipt, fields)
             if receipt.get("installer_payload"):
                 public["installer_payload"]=select(receipt["installer_payload"],"profile sha256 arch")
@@ -153,7 +153,10 @@ def inspect(row, initial, metadata, prior):
         assert phases["trial"]["ok"] and phases["formal"]["ok"]
         t,f=(phases[k]["evidence"] for k in ("trial","formal"))
         assert all(t.get(k)==f.get(k) for k in ("entry_sha256","installer_payload","mode","product_code","installed_files","console","service"))
-        if f["mode"]=="vfw_codec":
+        if f["mode"]=="winmerge_plugin":
+            assert all(t.get(k)==f.get(k) for k in ("package_sha256","host_profile","host_sha256","unpacked_markers","baseline_has_markers","plugin_loaded"))
+            assert f["package_sha256"]==row["sha256"] and f["plugin_loaded"] and f["baseline_has_markers"] is False and f["unpacked_markers"]
+        elif f["mode"]=="vfw_codec":
             assert all(t.get(k)==f.get(k) for k in ("package_sha256","activated_handlers","lossless_bgr24","decoded_bytes"))
             assert f["package_sha256"]==row["sha256"] and f["lossless_bgr24"] in f["activated_handlers"]
             assert f["decoded_bytes"]==1536 and [i["arch"] for i in f["installed_files"]]==["x86","x64"]

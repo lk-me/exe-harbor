@@ -1,6 +1,7 @@
 #include "analysis.h"
 #include "network.h"
 #include "readiness.h"
+#include "pluginhost.h"
 #include "wineruntime.h"
 
 #include <QDir>
@@ -501,7 +502,7 @@ QSet<QString> allowedRuntimes()
     QSet<QString> runtimes{"dotnet40","dotnet48","wine-mono",PowerShellRuntime,LocalPackagesFolder,DeveloperMode,"corefonts","d3dcompiler_47"};
     for (const auto &verb : offlineRuntimeCatalog().keys())
         if (const auto kind=offlineRuntimeCatalog().value(verb).toObject().value("kind").toString();
-                kind!="user-bootstrap-cache" && kind!="installer-payload")
+                kind!="user-bootstrap-cache" && kind!="installer-payload" && kind!="verification-host")
             runtimes.insert(verb);
     for (const auto &rule : Rules)
         runtimes.insert(rule.verb);
@@ -1093,7 +1094,9 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         {"dependencies",deps},{"imports",jsonArray(libraries)},{"notes",notes},{"evidence",evidence},
         {"confidence",pe ? (libraries.isEmpty() ? .6 : .85) : .4},
         {"backend","rules"},{"installer_rules_revision",2},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
-    if (!codecContract(hash).isEmpty())
+    if (!winMergeContract(hash).isEmpty())
+        plan["readiness_hint"]="winmerge_plugin";
+    else if (!codecContract(hash).isEmpty())
         plan["readiness_hint"]="vfw_codec";
     else if (!bundledComponentMsi(hash).isEmpty())
         plan["readiness_hint"]="pinned_component_msi";

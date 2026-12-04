@@ -43,6 +43,8 @@ add_library(exeharbor_backend STATIC
     aiprofile.h
     wineruntime.cpp
     wineruntime.h
+    pluginhost.cpp
+    pluginhost.h
     readiness.cpp
     readiness.h
     ${backend_resources}
