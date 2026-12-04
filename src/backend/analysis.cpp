@@ -826,6 +826,29 @@ bool declaresWow64Entry(const QString &launcher,const QString &candidate)
     }
 }
 
+QString squirrelProductEntry(const QString &launcher)
+{
+    const QFileInfo stub(launcher);
+    const auto root=stub.dir();
+    if (stub.canonicalFilePath()!=stub.absoluteFilePath() || !QFileInfo(root.filePath("Update.exe")).isFile()
+            || !QFileInfo(root.filePath("packages/RELEASES")).isFile())
+        return {};
+    const auto versions=root.entryInfoList({"app-*"},QDir::Dirs|QDir::NoDotAndDotDot);
+    static const QRegularExpression version(R"(^app-[0-9]+(?:\.[0-9]+){1,3}(?:-[a-zA-Z0-9.-]+)?$)");
+    if (versions.size()!=1 || !version.match(versions.first().fileName()).hasMatch()) return {};
+    const QFileInfo product(QDir(versions.first().absoluteFilePath()).filePath(stub.fileName()));
+    if (!product.isFile() || product.canonicalFilePath()!=product.absoluteFilePath()) return {};
+    try {
+        const Image wrapper(launcher),target(product.absoluteFilePath());
+        const auto header=target.header();
+        if (!wrapper.header() || !header || (target.number<quint16>(header+22)&0x2002)!=2) return {};
+        const auto data=wrapper.slice(0,qMin<quint64>(wrapper.size(),2*1024*1024));
+        if (data.contains("StubExecutable.pdb") && data.contains(QByteArrayLiteral("\\\0a\0p\0p\0-\0*\0")))
+            return product.absoluteFilePath();
+    } catch (const Error &) {}
+    return {};
+}
+
 bool isConsoleExecutable(const QString &path)
 {
     try {

@@ -68,6 +68,23 @@ class BackendTest : public QObject
     Q_OBJECT
 
 private slots:
+    void squirrelStubRequiresUniqueInstalledVersion()
+    {
+        QTemporaryDir dir;
+        const QDir root(dir.path());
+        QVERIFY(root.mkpath("packages") && root.mkpath("app-1.2.3"));
+        const auto stub=root.filePath("Example.exe"),product=root.filePath("app-1.2.3/Example.exe");
+        writeFile(root.filePath("Update.exe"),minimalPe(1));
+        writeFile(root.filePath("packages/RELEASES"),"");
+        writeFile(product,minimalPe(2));
+        writeFile(stub,minimalPe(1));
+        QVERIFY(squirrelProductEntry(stub).isEmpty());
+        writeFile(stub,minimalPe(1)+QByteArrayLiteral("StubExecutable.pdb\0\\\0a\0p\0p\0-\0*\0"));
+        QCOMPARE(squirrelProductEntry(stub),product);
+        QVERIFY(root.mkdir("app-1.3.0"));
+        QVERIFY(squirrelProductEntry(stub).isEmpty());
+    }
+
     void wow64DispatcherRequiresInstalledNativeGuiAndDeclaredRelativePath()
     {
         QTemporaryDir work;
@@ -535,6 +552,23 @@ private slots:
         QCOMPARE(crash["reason"],QJsonValue("launch_error_log"));
         QCOMPARE(crash["exception_code"],QJsonValue("0x0eedfade"));
         QVERIFY(launchFailure("warn:seh:dispatch_exception code=0eedfade").isEmpty());
+        const QByteArray updater="[12/04/26 08:32:51.649][MicrosoftEdgeUpdate:msedgeupdate]";
+        const QByteArray check=updater+"[572:660][CheckForUpdate][app_id {F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}][version ]\r\n";
+        const QByteArray updateDns=updater+"[572:664][WinHttp status callback][123][request error][API: 5, Error: 0x2ee7]\r\n";
+        QVERIFY(webViewBootstrapDnsFailure(check+updateDns));
+        QVERIFY(!webViewBootstrapDnsFailure(check+QByteArray(updateDns).replace("572:664","600:664")));
+        QVERIFY(!webViewBootstrapDnsFailure(QByteArray(check).replace("[version ]","[version 120.0]")+updateDns));
+        QVERIFY(!webViewBootstrapDnsFailure(updateDns));
+        QCOMPARE(installerExecutionFailure(true,-1,{{"webview2_bootstrap_dns_failure",true}},{})["reason"],
+                 QJsonValue("webview2_runtime_candidate"));
+        const QByteArray stateError="state() called before manage() for example::Config";
+        const QByteArray panic="thread 'main' (704) panicked at lib.rs:734:7:\r\n";
+        const auto state=launchFailure(panic+stateError+"\r\n");
+        QCOMPARE(state["reason"],QJsonValue("application_state_uninitialized"));
+        QCOMPARE(state["state_type"],QJsonValue("example::Config"));
+        QVERIFY(launchFailure(stateError).isEmpty());
+        QCOMPARE(launchFailure(panic+"other error\n"+stateError)["exception_kind"],QJsonValue("rust_main_panic"));
+        QVERIFY(!launchFailure(panic+"other error\n"+stateError).contains("state_type"));
         QCOMPARE(launchFailure("thread 'main' (712) panicked at src/main.rs:10:4:\nerror")["exception_kind"],QJsonValue("rust_main_panic"));
         QVERIFY(launchFailure("thread 'worker' (712) panicked at src/main.rs:10:4:\nretry").isEmpty());
         const QByteArray dns="socket.gaierror: [Errno 11002] getaddrinfo failed\r\n";

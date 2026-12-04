@@ -22,6 +22,7 @@ LABELS = {
     "first_run_vault_creation": "首次运行等待用户创建密码库",
     "product_activation_required": "产品注册或激活页", "manual_input": "向导等待输入",
     "application_license_expired": "许可证过期", "launch_error_log": "产品启动输出报错",
+    "application_state_uninitialized": "产品主线程读取了尚未注册的应用状态",
     "first_run_executable_required":"首次配置要求外部可执行文件", "managed_assembly_binding_failed": "CLR 程序集加载失败", "managed_pipe_enumeration_failed": "托管运行库枚举命名管道失败",
     "service_not_running": "已注册服务未运行", "dependency_timeout": "运行库安装超时",
     "installer_payload_unverified": "目标产品载荷未验证", "installer_license_required": "安装器等待许可确认",
@@ -74,7 +75,11 @@ def public_detail(detail):
             phase["diagnostics"] = []
             for record in receipts(attempt):
                 facts = select(record, "reason exception_code exception_kind network_evidence font_evidence missing_dlls wine_mono_missing assembly assembly_version wine_missing_api window_observations")
-                msi = select(record.get("installer_log_evidence") or {}, "msi_failed_action msi_last_action msi_action_result msi_service_result msi_required_framework msi_required_windows")
+                state = record.get("state_type", "")
+                if (record.get("reason") == "application_state_uninitialized" and isinstance(state, str)
+                        and len(state) <= 512 and re.fullmatch(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*){1,12}", state, re.ASCII)):
+                    facts["state_type"] = state
+                msi = select(record.get("installer_log_evidence") or {}, "msi_failed_action msi_last_action msi_action_result msi_service_result msi_required_framework msi_required_windows framework_version webview2_bootstrap_dns_failure")
                 if msi:
                     facts["installer_log_evidence"] = msi
                 if facts and facts not in phase["diagnostics"]:

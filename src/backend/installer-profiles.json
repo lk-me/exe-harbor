@@ -430,5 +430,40 @@
       "bytes": 963240,
       "sha256": "753ac30c30aae62415cc225e3d057b8b6254afe280696e0a43f1a7c3132632a6"
     }
+  },
+  "d9b60efb5462ac74b630e701dd6f79e3c0d272e488e2b98d68b89f2cf0508fe1": {
+    "package": "caoyue.WindowResizer",
+    "version": "1.3.4",
+    "architecture": "x64",
+    "silent": "--silent",
+    "manifest": "manifests/c/caoyue/WindowResizer/1.3.4/caoyue.WindowResizer.installer.yaml"
+  },
+  "8e46b56366f1c947c07d9f49d072c5e867dfe2a89869400b6b664b78f409412c": {
+    "package": "regify.regipay",
+    "version": "5.0.0-233",
+    "architecture": "x86",
+    "silent": "/silent 2 /msiparam \"REBOOT=ReallySuppress\"",
+    "manifest": "manifests/r/regify/regipay/5.0.0-233/regify.regipay.installer.yaml"
+  },
+  "e1b86b14d473af6168b7328ea62268cce4b0da8b3a5582baaaf8653927d91f86": {
+    "package": "Ghisler.TotalCommander",
+    "version": "11.58.1",
+    "architecture": "x64",
+    "silent": "/AH",
+    "manifest": "manifests/g/Ghisler/TotalCommander/11.58.1/Ghisler.TotalCommander.installer.yaml"
+  },
+  "e3ad90f0862ea8ef8bdfbef299ee12b01f3665cf10af2fffa2b5f2aef1660971": {
+    "package": "KurtZimmermann.TweakPower",
+    "version": "2.073",
+    "architecture": "x86",
+    "silent": "/si /st /de",
+    "manifest": "manifests/k/KurtZimmermann/TweakPower/2.073/KurtZimmermann.TweakPower.installer.yaml"
+  },
+  "7277d491a85a6f7bebf22712602a041a27c94aaf798de0618292fbef47c0c33d": {
+    "package": "TypeWhisper.TypeWhisper",
+    "version": "1.0.9",
+    "architecture": "x64",
+    "silent": "--silent",
+    "manifest": "manifests/t/TypeWhisper/TypeWhisper/1.0.9/TypeWhisper.TypeWhisper.installer.yaml"
   }
 }

@@ -997,7 +997,8 @@ BOOL CALLBACK installerWindow(HWND window,LPARAM argument)
         windows.window=window;
         windows.owner=pid;
         ++windows.count;
-        if (!_wcsicmp(text(window).c_str(),L"File Download")) {
+        const auto title=text(window);
+        if (!_wcsicmp(title.c_str(),L"File Download")) {
             WizardPage page;
             EnumChildWindows(window,wizardControl,reinterpret_cast<LPARAM>(&page));
             static const std::wregex payload(LR"((?:^|\n)ndp(4[5-8][0-9]?)-kb[0-9]{6,8}-web\.exe(?: |\n|$))",
@@ -1005,6 +1006,16 @@ BOOL CALLBACK installerWindow(HWND window,LPARAM argument)
             std::wsmatch match;
             if (contains(page.contents,{L"download.microsoft.com"}) && std::regex_search(page.contents,match,payload))
                 windows.frameworkDownload=match[1].str();
+        } else {
+            WizardPage page;
+            EnumChildWindows(window,wizardControl,reinterpret_cast<LPARAM>(&page));
+            static const std::wregex requirement(
+                LR"(this application requires the \.net framework 4\.([5-8])(?:\.([0-9]))?(?: or above)?\. click)",
+                std::regex_constants::icase);
+            std::wsmatch match;
+            if (std::regex_search(page.contents,match,requirement)
+                    && contains(page.contents,{L"install button"}))
+                windows.frameworkDownload=L"4"+match[1].str()+match[2].str();
         }
     }
     return TRUE;
@@ -1098,7 +1109,18 @@ int runSetup(int argc,wchar_t **argv,bool msi,bool licenseConsent=false)
         return 2;
     }
     CloseHandle(process.hThread);
-    if (WaitForSingleObject(process.hProcess,INFINITE)!=WAIT_OBJECT_0) {
+    DWORD wait=WAIT_TIMEOUT;
+    bool reported=false;
+    while ((wait=WaitForSingleObject(process.hProcess,msi || reported?INFINITE:1000))==WAIT_TIMEOUT) {
+        InstallerWindows windows{installerProcesses(process.dwProcessId)};
+        EnumWindows(installerWindow,reinterpret_cast<LPARAM>(&windows));
+        if (!windows.frameworkDownload.empty()) {
+            std::printf("exeharbor framework download=NDP%ls\n",windows.frameworkDownload.c_str());
+            std::fflush(stdout);
+            reported=true;
+        }
+    }
+    if (wait!=WAIT_OBJECT_0) {
         CloseHandle(process.hProcess);
         return 2;
     }
@@ -1144,6 +1166,8 @@ int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent,const s
             reportedDownload=windows.frameworkDownload;
             std::printf("exeharbor framework download=NDP%ls\n",reportedDownload.c_str());
         }
+        if (!windows.frameworkDownload.empty())
+            continue;
         if (windows.count!=1 || !IsWindowEnabled(windows.window)) {
             previous=nullptr;
             continue;

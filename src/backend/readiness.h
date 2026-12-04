@@ -33,6 +33,7 @@ bool loginProof(const QJsonObject &proof);
 bool consoleProof(const QJsonObject &proof);
 QString consoleProbeOutput(const QString &argument,const QByteArray &output);
 QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnostics = {},bool timedOut=false);
+bool webViewBootstrapDnsFailure(const QByteArray &log);
 qint64 nativeInstallerExit(const CommandResult &result);
 QString requiredMsiFramework(const QJsonArray &conditions,const QJsonObject &observedReleases = {});
 QStringList requiredMsiComponents(const QJsonArray &conditions);

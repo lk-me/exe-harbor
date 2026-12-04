@@ -51,7 +51,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 38;
+constexpr int RulesVersion = 39;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -181,6 +181,7 @@ QString trialFailureMessage(const QString &reason)
         {"installer_error_log",QStringLiteral("安装器虽返回成功，但 Wine 安装日志有明确错误。")},
         {"windows_developer_mode_required",QStringLiteral("应用报告开发者模式未启用，可在 Windows 10 前缀内启用后重新验证启动。")},
         {"launch_error_log",QStringLiteral("Windows 程序启动日志有明确错误。")},
+        {"application_state_uninitialized",QStringLiteral("产品启动时读取了尚未注册的应用状态。请保留异常和状态类型，供应用维护者复核。")},
         {"windows_java_runtime_missing",QStringLiteral("产品启动脚本报告找不到 Windows Java 运行时。")},
         {"missing_font_family",QStringLiteral("程序启动时报告缺少字体。")},
         {"window_probe_unavailable",QStringLiteral("无法读取 Wine 中的窗口和控件。")},
@@ -807,7 +808,7 @@ private:
                 {"installer_exit_code",evidence["exit_code"]},{"installer_native_exit_code",evidence["installer_native_exit_code"]},
                 {"launch_exit_code",evidence["launch_exit_code"]},
                 {"installer_log_evidence",installerLog},
-                {"exception_code",evidence["exception_code"]},{"exception_kind",evidence["exception_kind"]},
+                {"exception_code",evidence["exception_code"]},{"exception_kind",evidence["exception_kind"]},{"state_type",evidence["state_type"]},
                 {"network_evidence",evidence["network_evidence"]},{"font_evidence",evidence["font_evidence"]},
                 {"dotnet_host",evidence["dotnet_host"]},
                 {"windows_target",plan["win_version"]},
@@ -842,7 +843,7 @@ private:
                 {"installer_native_exit_code",evidence["installer_native_exit_code"]},
                 {"observed_window_titles",titles},{"missing_dlls",missing},{"wine_missing_api",evidence["wine_missing_api"]},
                 {"installer_log_evidence",installerLog},
-                {"exception_code",evidence["exception_code"]},{"exception_kind",evidence["exception_kind"]},
+                {"exception_code",evidence["exception_code"]},{"exception_kind",evidence["exception_kind"]},{"state_type",evidence["state_type"]},
                 {"network_evidence",evidence["network_evidence"]},{"font_evidence",evidence["font_evidence"]},
                 {"dotnet_host",evidence["dotnet_host"]},
                 {"runtime_hints",jsonArray(hints)},{"available_cached_runtimes",jsonArray(offlineRepairs)}});

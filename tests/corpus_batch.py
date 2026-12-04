@@ -95,7 +95,7 @@ def repair_dependencies(args, row, login, scratch, result, repair, detail):
     return result
 
 
-def measure(args, row, scratch, prior_webview=None):
+def measure(args, row, scratch, prior_repair=None):
     name = row["name"]
     if Path(name).name != name:
         raise ValueError("invalid sample basename")
@@ -106,13 +106,13 @@ def measure(args, row, scratch, prior_webview=None):
     detail = dict(wine="wine-11.16", wow64=True, required_login=row["login"], attempts={})
     login = row["login"]
     repair = {}
-    if prior_webview:
-        repair["repair_history"] = [{"reason":prior_webview}]
+    if prior_repair:
+        repair["repair_history"] = [prior_repair]
         detail["repair_evidence"] = dict(repair)
     for stage in ("trial", "formal"):
         with tempfile.TemporaryDirectory(prefix=stage+"-", dir=scratch) as folder:
             result = sandbox(args, row, login, folder, repair)
-        if stage=="trial" and prior_webview and not result["ok"] and "未找到与本次启动错误匹配" in result.get("reason",""):
+        if stage=="trial" and prior_repair and not result["ok"] and "未找到与本次启动错误匹配" in result.get("reason",""):
             repair.clear()
             detail.pop("repair_evidence",None)
             with tempfile.TemporaryDirectory(prefix="without-cache-",dir=scratch) as folder:
@@ -194,7 +194,7 @@ def classify(result, stage, reason, detail):
             return cause
         if cause=="installer_msi_summary_invalid":
             return "installer_package_metadata"
-        if cause in ("blank_window","login_controls_unverified","application_error_window","launch_error_log"):
+        if cause in ("blank_window","login_controls_unverified","application_error_window","launch_error_log","application_state_uninitialized"):
             return cause
         if cause in ("startup_download_dns_failed","application_license_expired","service_not_running","powershell_engine_unavailable"):
             return cause
@@ -285,14 +285,22 @@ def retest(db, args, rows):
             continue
         detail=json.loads(previous[4])
         history=(detail.get("repair_evidence") or {}).get("repair_history",[])
-        prior_webview=None
+        prior_repair=None
         phase=detail.get("attempts",{}).get(previous[2],{})
         if (args.reuse_webview and detail.get("wine")=="wine-11.16" and detail.get("wow64") is True
                 and phase.get("launch_context",{}).get("installed_payload") and len(history)==1
                 and history[0].get("reason") in ("webview2_runtime_missing","webview2_runtime_candidate")
                 and not detail.get("unavailable_repair")):
-            prior_webview=history[0]["reason"]
-        targets[row["name"]]=(row,previous,prior_webview)
+            prior_repair={"reason":history[0]["reason"]}
+        if (args.reuse_framework and detail.get("wine")=="wine-11.16" and detail.get("wow64") is True
+                and phase.get("launch_context",{}).get("installed_payload") and len(history)==1
+                and history[0].get("reason")=="installer_framework_missing" and not detail.get("unavailable_repair")):
+            log=history[0].get("installer_log_evidence",{})
+            version=log.get("framework_version")
+            if log.get("framework_download_dialog") is True and version in ("4.5","4.5.1","4.5.2","4.6","4.6.1","4.6.2","4.7","4.7.1","4.7.2","4.8"):
+                prior_repair={"reason":"installer_framework_missing","installer_log_evidence":{
+                    "framework_version":version,"framework_download_dialog":True}}
+        targets[row["name"]]=(row,previous,prior_repair)
     with tempfile.TemporaryDirectory(prefix="exeharbor-retest-",dir=CACHE) as scratch, ThreadPoolExecutor(args.jobs) as pool:
         jobs={pool.submit(measure,args,row,scratch,prior):(row,previous) for row,previous,prior in targets.values()}
         try:
@@ -396,6 +404,7 @@ if __name__=="__main__":
     operation.add_argument("--classify-existing",action="store_true",help="refresh classifications using stored evidence")
     parser.add_argument("--recheck", action="store_true", help="also reverify explicitly named successful samples")
     parser.add_argument("--reuse-webview",action="store_true",help="replay same-input offline runtime evidence in fresh prefixes")
+    parser.add_argument("--reuse-framework",action="store_true",help="replay the same verified installer dialog requirement in a fresh prefix")
     args = parser.parse_args()
     if args.recheck and not args.retest:
         parser.error("--recheck requires explicit sample IDs in --retest")

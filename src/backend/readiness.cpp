@@ -743,6 +743,32 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
     return {{"reason","window_timeout"},{"windows",windows}};
 }
 
+bool webViewBootstrapDnsFailure(const QByteArray &log)
+{
+    QStringDecoder decoder(QStringConverter::encodingForData(log).value_or(QStringConverter::Utf8));
+    const QString text=decoder(log);
+    static const QRegularExpression event(
+        R"(^\[[^\]\r\n]+\]\[MicrosoftEdgeUpdate:msedgeupdate\]\[([0-9]+):[0-9]+\](.*)$)",
+        QRegularExpression::CaseInsensitiveOption);
+    QSet<QString> downloading;
+    for (const auto &line : QStringView(text).split(u'\n')) {
+        const auto match=event.matchView(line.trimmed());
+        if (!match.hasMatch()) continue;
+        const auto pid=match.captured(1);
+        const auto message=match.capturedView(2);
+        if (message.startsWith(u"[CheckForUpdate]")) {
+            if (message.contains(u"[app_id {F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}]",Qt::CaseInsensitive)
+                    && message.contains(u"[version ]"))
+                downloading.insert(pid);
+            else
+                downloading.remove(pid);
+        } else if (downloading.contains(pid) && message.startsWith(u"[WinHttp status callback]")
+                   && message.contains(u"[request error][API: 5, Error: 0x2ee7]",Qt::CaseInsensitive))
+            return true;
+    }
+    return false;
+}
+
 QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnostics,bool timedOut)
 {
     const auto encoding=QStringConverter::encodingForData(log).value_or(QStringConverter::Utf8);
@@ -1042,8 +1068,16 @@ QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QStri
     static const QRegularExpression mainPanic(
         QStringLiteral(R"rx(^thread 'main'(?: \([0-9]+\))? panicked at [^\r\n]{1,600}:[0-9]+:[0-9]+:\r?$)rx"),
         QRegularExpression::MultilineOption);
-    if (mainPanic.match(text).hasMatch())
+    const auto panic=mainPanic.match(text);
+    if (panic.hasMatch()) {
+        static const QRegularExpression missingState(
+            QStringLiteral(R"rx(\A\r?\nstate\(\) called before manage\(\) for ([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*){1,12})\r?(?:\n|\z))rx"));
+        const auto state=missingState.match(text.mid(panic.capturedEnd(),512));
+        if (state.hasMatch())
+            return {{"reason","application_state_uninitialized"},{"exception_kind","rust_main_panic"},
+                    {"state_type",state.captured(1)}};
         return {{"reason","launch_error_log"},{"exception_kind","rust_main_panic"}};
+    }
     static const QRegularExpression fatal(QStringLiteral(
         R"rea((?:err:module:import_dll[^\r\n]*\bnot found\b|Unhandled exception(?: in thread|:)|A JavaScript error occurred in the main process|An unhandled exception occurred at))rea"),
         QRegularExpression::CaseInsensitiveOption);
@@ -1175,6 +1209,9 @@ QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObje
     const auto reason=value(failure,"reason");
     if (timedOut && reason=="missing_runtime" && diagnostics.contains("__wine_msi_call_dll_function failed to load dll"))
         return failure;
+    if (installerLog["webview2_bootstrap_dns_failure"]==true && (timedOut || exitCode!=0)
+            && reason!="wine_unimplemented_api")
+        return {{"reason","webview2_runtime_candidate"}};
     if (timedOut)
         return {{"reason","installer_timeout"}};
     const int minimum=installerLog["msi_minimum_installer"].toInt();

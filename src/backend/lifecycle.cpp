@@ -440,6 +440,8 @@ struct InstallerRun {
     QJsonObject bootstrapEvidence;
     QJsonObject runtimeFile;
 
+    bool webViewDnsFailure=false;
+
     bool needsRestart() const { return nativeExit==3010 || nativeExit==1641; }
 };
 
@@ -506,7 +508,16 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
         }
     }
     appendLog(paths, "container.log", ("wine " + commandLine.join(' ') + '\n').toUtf8());
+    const auto edgeLogPath=prefix+"/drive_c/ProgramData/Microsoft/EdgeUpdate/Log/MicrosoftEdgeUpdate.log";
+    const bool newEdgeLog=!QFileInfo::exists(edgeLogPath);
     auto result=command(wine,commandLine,timeout * 1000,environment);
+    bool webViewDnsFailure=false;
+    if (newEdgeLog && (result.timedOut || result.exitCode!=0)) {
+        const QFileInfo log(edgeLogPath);
+        QFile input(edgeLogPath);
+        if (log.isFile() && log.canonicalFilePath()==edgeLogPath && input.open(QIODevice::ReadOnly))
+            webViewDnsFailure=webViewBootstrapDnsFailure(input.read(1024*1024));
+    }
     appendLog(paths,"container.log",QStringLiteral("wine exit=%1 timeout=%2\n").arg(result.exitCode)
         .arg(result.timedOut ? 1 : 0).toUtf8()+result.output.right(4096)+'\n'+result.error.right(4096)+'\n');
     const auto nativeExit=(nativeSetup || autoWizard)?nativeInstallerExit(result):-1;
@@ -525,7 +536,7 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
         runtimeFile=repairBundledRuntimeFile(installerSha,prefix,arch,environment);
         if (!runtimeFile.isEmpty()) appendLog(paths,"container.log",compact(runtimeFile).toUtf8()+'\n');
     }
-    return {std::move(result),nativeExit,bootstrapEvidence,runtimeFile};
+    return {std::move(result),nativeExit,bootstrapEvidence,runtimeFile,webViewDnsFailure};
 }
 
 void finishInstallerRestart(const Paths &paths,const QString &prefix,const QString &arch,const InstallerRun &run)
@@ -858,6 +869,12 @@ QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const 
             }
             if (best>0) ranked.move(best,0);
         }
+    }
+    if (previous && !ranked.isEmpty()) {
+        const auto product=squirrelProductEntry(ranked.first().second);
+        const auto relative=QDir(prefix).relativeFilePath(product);
+        if (!product.isEmpty() && files.contains(relative) && previous->value(relative)!=files.value(relative))
+            ranked.prepend(qMakePair(ranked.first().first,product));
     }
     // A WoW64 dispatcher can exit after handing off to its installed native GUI.
     if (previous && !ranked.isEmpty() && wineRuntimeWow64(prefix)) {
@@ -1606,6 +1623,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         const bool portable=plan["kind"]=="executable" && (installer=="none" || installer=="pyinstaller");
         QString copied;
         CommandResult execution;
+        bool webViewDnsFailure=false;
         QTemporaryFile installerLog(prefix+"/drive_c/windows/temp/exeharbor-XXXXXX.log");
         if (portable) {
             copied=portableDestination(prefix,plan,file,true);
@@ -1624,6 +1642,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
             if (!run.runtimeFile.isEmpty()) result["runtime_file_repair"]=run.runtimeFile;
             if (run.nativeExit>=0)
                 result["installer_native_exit_code"]=run.nativeExit;
+            webViewDnsFailure=run.webViewDnsFailure;
             execution=std::move(run.process);
             result["exit_code"]=execution.exitCode;
             result["installer_execution"]=execution.timedOut?"timeout":execution.exitCode==0?"exited_zero":"error";
@@ -1701,6 +1720,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         const auto installerLogData=readInstallerLog(logPath,logFamily);
         installerLog.remove();
         auto installerEvidence=installerLogEvidence(installerLogData,diagnostics,execution.timedOut);
+        if (webViewDnsFailure) installerEvidence["webview2_bootstrap_dns_failure"]=true;
         if (!installCompleted && !execution.timedOut)
             addWebViewInstallerEvidence(installerEvidence,file,installer,prefix,execution.exitCode);
         if (installer=="msi" && !installCompleted && !execution.timedOut)
@@ -2387,6 +2407,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                 } catch (const Error &error) {
                     const auto output=execution.process.output+'\n'+execution.process.error;
                     auto log=installerLogEvidence(readInstallerLog(logPath,logFamily),output,execution.process.timedOut);
+                    if (execution.webViewDnsFailure) log["webview2_bootstrap_dns_failure"]=true;
                     if (!execution.process.timedOut)
                         addWebViewInstallerEvidence(log,path,installer,prefix,execution.process.exitCode);
                     if (installer=="msi" && !execution.process.timedOut)
