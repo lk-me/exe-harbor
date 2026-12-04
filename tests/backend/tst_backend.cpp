@@ -675,7 +675,24 @@ private slots:
         QCOMPARE(launchFailure("error: License has expired.\n")["reason"],QJsonValue("application_license_expired"));
         QVERIFY(launchFailure("License has expired in an example sentence").isEmpty());
         QCOMPARE(launchFailure("Error: download failed\nCaused by: dns error")["reason"],QJsonValue("startup_download_dns_failed"));
+        QCOMPARE(launchFailure("Error: download failed: release.tar.gz\r\n\r\nCaused by:\r\n"
+                               "    0: error sending request for url (https://example.org/release.tar.gz)\r\n"
+                               "    1: client error (Connect)\r\n    2: dns error\r\n    3: host not found")["reason"],
+                 QJsonValue("startup_download_dns_failed"));
+        const QByteArray optionalNetwork=
+            "{\"level\":\"WARN\",\"fields\":{\"message\":\"background enrollment failed\",\"error\":\"error sending request\"}}\n";
+        QVERIFY(launchFailure(optionalNetwork+"another component: host not found\n").isEmpty());
+        QVERIFY(launchFailure(optionalNetwork+"{\"level\":\"WARN\",\"message\":\"error sending request: dns error\"}\n").isEmpty());
+        QVERIFY(launchFailure("Error: download failed: release.tar.gz\nOther task: host not found\n").isEmpty());
         QVERIFY(launchFailure("dns error").isEmpty());
+        const QByteArray embeddedBrowserMissing=
+            "desktop launcher: the WebView2 runtime could not be started: File not found. (0x80070002); opening the browser instead\r\n";
+        const auto webViewFailure=launchFailure(embeddedBrowserMissing+"Error: download failed\nCaused by: dns error");
+        QCOMPARE(webViewFailure["reason"],QJsonValue("webview2_runtime_candidate"));
+        QCOMPARE(launchFailure(embeddedBrowserMissing+"wine: Unhandled page fault on read access to 00000ABC at address 00001234")["reason"],
+                 QJsonValue("startup_access_violation"));
+        QVERIFY(launchFailure("desktop launcher: the application runtime could not be started: File not found. (0x80070002)").isEmpty());
+        QVERIFY(launchFailure("desktop launcher: the WebView2 runtime could not be started: Access denied. (0x80070005)").isEmpty());
         QCOMPARE(launchFailure("Developer mode is not enabled. Enable it through Settings.\r\nFailed to initialize: 0x80004005")["reason"],
                  QJsonValue("windows_developer_mode_required"));
         QByteArray mixed="Wine diagnostic\n";

@@ -1493,9 +1493,19 @@ QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QStri
         QRegularExpression::CaseInsensitiveOption);
     if (expired.match(text).hasMatch())
         return {{"reason","application_license_expired"}};
-    if ((text.contains("download failed",Qt::CaseInsensitive) || text.contains("error sending request",Qt::CaseInsensitive))
-            && (text.contains("dns error",Qt::CaseInsensitive) || text.contains("host not found",Qt::CaseInsensitive)))
-        return {{"reason","startup_download_dns_failed"}};
+    static const QRegularExpression missingWebViewRuntime(
+        QStringLiteral(R"rx(^(?:[\w.+ -]{1,80}:[ \t]*)?(?:the[ \t]+)?WebView2 runtime could not be started:[ \t]+File not found\.[ \t]*\(0x80070002\)(?:[ \t]*;[^\r\n]{1,160})?[ \t]*\r?$)rx"),
+        QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
+    if (missingWebViewRuntime.match(text).hasMatch())
+        return {{"reason","webview2_runtime_candidate"}};
+    static const QRegularExpression downloadFailure(
+        QStringLiteral(R"rx(^[ \t]*(?:error:[ \t]*)?(?:download failed|error sending request)\b[^\r\n]*(?:\r?\n(?:[ \t]*\r?\n)?[ \t]*(?:Caused by:|[0-9]{1,2}:)[^\r\n]*){0,8})rx"),
+        QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
+    for (auto matches=downloadFailure.globalMatch(text);matches.hasNext();) {
+        const auto failure=matches.next().captured();
+        if (failure.contains("dns error",Qt::CaseInsensitive) || failure.contains("host not found",Qt::CaseInsensitive))
+            return {{"reason","startup_download_dns_failed"}};
+    }
     static const QRegularExpression resolverError(
         QStringLiteral(R"rx(^socket\.gaierror: \[(?:Errno|WinError) 1100[12]\] getaddrinfo failed\r?$)rx"),
         QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
