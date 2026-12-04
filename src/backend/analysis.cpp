@@ -1093,7 +1093,9 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         {"dependencies",deps},{"imports",jsonArray(libraries)},{"notes",notes},{"evidence",evidence},
         {"confidence",pe ? (libraries.isEmpty() ? .6 : .85) : .4},
         {"backend","rules"},{"installer_rules_revision",2},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
-    if (!bundledComponentMsi(hash).isEmpty())
+    if (!codecContract(hash).isEmpty())
+        plan["readiness_hint"]="vfw_codec";
+    else if (!bundledComponentMsi(hash).isEmpty())
         plan["readiness_hint"]="pinned_component_msi";
     else if (kind=="executable" && (signatures.contains("advapi32.dll!startservicectrldispatcherw")
             || signatures.contains("advapi32.dll!startservicectrldispatchera")))

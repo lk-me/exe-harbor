@@ -184,8 +184,60 @@ bool installerCachePath(const QString &relative)
         || path.contains("/appdata/local/temp/") || path.contains("/appdata/roaming/microsoft/installer/");
 }
 
+// The contract is bound to the input digest and to the drivers produced by an
+// offline installation into a clean prefix. Each supported host must load them.
+QJsonObject codecContract(const QString &digest)
+{
+    static const auto catalog=QJsonDocument::fromJson(readFile(":/exeharbor/vfw-contracts.json")).object();
+    return catalog.value(digest).toObject();
+}
+
+static QJsonObject codecReceipt(const QString &digest)
+{
+    const auto contract=codecContract(digest);
+    if (contract.isEmpty()) return {};
+    QJsonArray files;
+    for (const QString arch : {QStringLiteral("x86"),QStringLiteral("x64")}) {
+        const auto directory=arch=="x86"?QStringLiteral("syswow64"):QStringLiteral("system32");
+        files.append(QJsonObject{{"arch",arch},{"path","windows/"+directory+'/'+value(contract,"driver")},
+                                 {"sha256",contract[arch]}});
+    }
+    return {{"mode","vfw_codec"},{"package_sha256",digest},{"product_name",contract["product"]},
+            {"installed_files",files},{"activated_handlers",contract["handlers"]},
+            {"lossless_bgr24",contract["lossless_bgr24"]},{"decoded_bytes",1536}};
+}
+
+static QJsonObject inspectCodec(const QString &digest,const QProcessEnvironment &env)
+{
+    const auto receipt=codecReceipt(digest);
+    if (receipt.isEmpty()) return {};
+    const auto prefix=env.value("WINEPREFIX");
+    const auto drive=QFileInfo(prefix+"/drive_c").canonicalFilePath();
+    if (drive.isEmpty() || drive!=QFileInfo(prefix).canonicalFilePath()+"/drive_c") return {};
+    const auto contract=codecContract(digest);
+    for (const auto &item : receipt["installed_files"].toArray()) {
+        const auto file=item.toObject();
+        const auto path=drive+'/'+value(file,"path");
+        const QFileInfo module(path);
+        if (!module.isFile() || module.canonicalFilePath()!=path || sha256(path)!=value(file,"sha256")) return {};
+        const auto probe=windowProbePath(value(file,"arch"));
+        if (probe.isEmpty()) return {};
+        const QStringList args{probe,"--verify-vfw",value(contract,"driver"),value(contract,"lossless_bgr24")};
+        const auto checked=command(wineTool("wine",prefix),args+strings(contract["handlers"].toArray()),30000,env);
+        if (checked.timedOut || checked.exitCode!=0) return {};
+    }
+    return receipt;
+}
+
 bool componentProof(const QJsonObject &proof)
 {
+    if (proof["mode"]=="vfw_codec") {
+        const auto expected=codecReceipt(value(proof,"package_sha256"));
+        if (expected.isEmpty()) return false;
+        for (auto it=expected.begin();it!=expected.end();++it)
+            if (proof.value(it.key())!=it.value()) return false;
+        return true;
+    }
     static const QRegularExpression guid(QStringLiteral(R"(^\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}$)"),
                                          QRegularExpression::CaseInsensitiveOption);
     return proof["mode"]=="component_registry" && proof["declared_entry_scan"]==true && guid.match(value(proof,"product_code")).hasMatch()
@@ -321,6 +373,10 @@ QJsonObject inspectInstallerComponent(const QString &source,const QString &insta
                                       const QProcessEnvironment &environment,const QString &sourceSha,const QByteArray &bundleLog)
 {
     const auto prefix=environment.value("WINEPREFIX");
+    if (!codecContract(sourceSha).isEmpty()) {
+        const auto verified=installer=="inno"?inspectCodec(sourceSha,environment):QJsonObject{};
+        return verified.isEmpty()?QJsonObject{{"reason","component_evidence_missing"}}:verified;
+    }
     const auto probe=windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?"x86":"x64");
     if (probe.isEmpty())
         return {};
@@ -423,6 +479,7 @@ bool targetProof(const QString &target,const QJsonObject &proof)
     if (target==DetectService)
         return backgroundProof(proof) && proof["registration"]=="service" && !value(proof,"service").isEmpty();
     if (target==DetectComponent) {
+        if (proof["mode"]=="vfw_codec") return componentProof(proof);
         const int keys=proof["verified_key_files"].toInt();
         const int registryFiles=proof["verified_registry_files"].toInt();
         const int payload=proof["verified_payload_files"].toInt();

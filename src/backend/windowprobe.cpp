@@ -1,4 +1,5 @@
 #include <windows.h>
+#include "vfwprobe.h"
 #include <msiquery.h>
 #include <shellapi.h>
 #include <propidl.h>
@@ -1880,6 +1881,7 @@ static int javaGuiAvailability()
 
 int wmain(int argc,wchar_t **argv)
 {
+    if (argc>=2 && !std::wcscmp(argv[1],L"--verify-vfw")) return VfwProbe::verify(argc,argv);
     if (argc==4 && !std::wcscmp(argv[1],L"--registered-product")) {
         wchar_t name[1024]{};
         DWORD length=std::size(name);

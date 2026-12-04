@@ -40,7 +40,7 @@
     "reasons": ["installer_license_required", "product_activation_required", "application_license_expired"]
   },
   "entry": {
-    "handling": "Locate the actual installed product using shortcuts, registered entries and product metadata. Repeat startup using that entry.",
+    "handling": "Locate the installed product using shortcuts, registered entries and product metadata. For a reviewed codec package use the declared host and driver contract. Other host plug-ins need their own host acceptance.",
     "reasons": ["no_program_entry", "no_installed_entry", "bundled_helper_entry", "installer_cache_entry", "launch_unavailable"]
   },
   "startup": {

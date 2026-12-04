@@ -91,6 +91,15 @@ def phase(source, expected_hash, login, repair):
                  "--no-launch", *repair_args, str(source), data=payload)
     if result.get("status")=="installed-component":
         evidence=result.get("readiness",{})
+        if evidence.get("mode")=="vfw_codec":
+            files=evidence.get("installed_files",[])
+            handlers=evidence.get("activated_handlers",[])
+            if (login or result.get("component_verified") is not True or evidence.get("package_sha256")!=expected_hash
+                    or [f.get("arch") for f in files]!=["x86","x64"]
+                    or not all(re.fullmatch(r"[0-9a-f]{64}", f.get("sha256","")) for f in files)
+                    or evidence.get("lossless_bgr24") not in handlers or evidence.get("decoded_bytes")!=1536):
+                raise ValueError("codec host verification incomplete")
+            return {**evidence,"win_version":result["plan"]["win_version"],"installer_path":"exeharbor"}
         if (login or result.get("component_verified") is not True or evidence.get("mode")!="component_registry"
                 or not evidence.get("product_code") or not evidence.get("installed_files")):
             raise ValueError("component evidence does not satisfy this acceptance target")

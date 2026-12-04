@@ -69,6 +69,34 @@ class BackendTest : public QObject
     Q_OBJECT
 
 private slots:
+    void codecReceiptRequiresAllContractedEvidence()
+    {
+        const auto catalog=QJsonDocument::fromJson(readFile(":/exeharbor/vfw-contracts.json")).object();
+        QVERIFY(!catalog.isEmpty());
+        const auto digest=catalog.keys().first();
+        const auto contract=catalog[digest].toObject();
+        QJsonArray files;
+        for (const auto &arch : QStringList{"x86","x64"}) {
+            const auto directory=arch=="x86"?QStringLiteral("syswow64"):QStringLiteral("system32");
+            files.append(QJsonObject{{"arch",arch},{"path","windows/"+directory+'/'+value(contract,"driver")},
+                                     {"sha256",contract[arch]}});
+        }
+        QJsonObject proof{{"mode","vfw_codec"},{"package_sha256",digest},{"product_name",contract["product"]},
+            {"activated_handlers",contract["handlers"]},{"lossless_bgr24",contract["lossless_bgr24"]},
+            {"decoded_bytes",1536},{"installed_files",files}};
+        QVERIFY(targetProof(DetectComponent,proof));
+        QVERIFY(!targetProof(DetectLogin,proof));
+        QVERIFY(!targetProof(DetectService,proof));
+        for (const auto &key : proof.keys()) {
+            auto incomplete=proof;
+            incomplete.remove(key);
+            QVERIFY(!componentProof(incomplete));
+        }
+        files.removeLast();
+        proof["installed_files"]=files;
+        QVERIFY(!componentProof(proof));
+    }
+
     void squirrelStubRequiresUniqueInstalledVersion()
     {
         QTemporaryDir dir;

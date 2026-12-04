@@ -51,7 +51,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 42;
+constexpr int RulesVersion = 43;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -161,7 +161,7 @@ QString trialFailureMessage(const QString &reason)
     return QHash<QString,QString>{
         {"no_program_entry",QStringLiteral("安装器退出成功，但没有找到可启动的程序。请核对安装包是否包含完整应用。")},
         {"service_evidence_missing",QStringLiteral("未找到与安装入口对应的运行服务。")},
-        {"component_evidence_missing",QStringLiteral("未核实原 MSI 产品及组件文件。")},
+        {"component_evidence_missing",QStringLiteral("未核实原包的组件文件及对应的验收证据。")},
         {"expected_state_unverified",QStringLiteral("现有证据未满足安装前选定的预期状态。")},
         {"bundled_helper_entry",QStringLiteral("已启动随包工具，仍需验收目标程序本身。")},
         {"installer_cache_entry",QStringLiteral("记录中的入口指向安装器缓存，需重新验收实际应用。")},
@@ -236,6 +236,7 @@ QJsonObject verificationFacts(const QJsonObject &report)
         {"stable_samples",window["stable_samples"]},{"stable_ms",window["stable_ms"]},
         {"install_observation",report["install_observation"]},{"window_count",report["windows"].toArray().size()},{"console_probe",report["console_probe"]},{"registered_process",backgroundProof(report)},{"registration",report["registration"]},{"verified_key_files",report["verified_key_files"]},{"verified_registry_files",report["verified_registry_files"]},{"verified_payload_files",report["verified_payload_files"]},
         {"runtime_file_repair",report["runtime_file_repair"]},{"component_verified",componentProof(report)},{"component_files",report["installed_files"].toArray().size()},
+        {"activated_handlers",report["activated_handlers"]},{"lossless_bgr24",report["lossless_bgr24"]},{"decoded_bytes",report["decoded_bytes"]},
         {"uninstall_registry_records",report["registry_install_records"].toArray().size()},
         {"registry_files_changed",report["diff"].toObject()["registry_changed"].toArray().size()},
         {"installer_execution",report["installer_execution"]},
@@ -378,6 +379,10 @@ public:
                 installation.verifiedWindow["expected_state"]=acceptanceTarget;
                 if (evidence.contains("java_jar_sha256")) installation.verifiedWindow["java_jar_sha256"]=evidence["java_jar_sha256"];
                 if (componentProof(evidence)) {
+                    if (evidence["mode"]=="vfw_codec") {
+                        for (const auto key : {"package_sha256","activated_handlers","lossless_bgr24"})
+                            installation.verifiedWindow[key]=evidence[key];
+                    }
                     if (evidence.contains("products")) {
                         installation.verifiedWindow["products"]=evidence["products"];
                         installation.verifiedWindow["architecture_exclusions"]=evidence["architecture_exclusions"];

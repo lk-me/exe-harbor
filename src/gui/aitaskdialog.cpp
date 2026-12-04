@@ -293,6 +293,8 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
         const auto hint=plan["readiness_hint"].toString();
         if (hint=="pinned_component_msi")
             conversation->appendPlainText(tr("原包匹配已核对的组件 MSI，可核对产品注册和组件文件。"));
+        else if (hint=="vfw_codec")
+            conversation->appendPlainText(tr("原包已有 VfW 组件记录，试装将使用 32 位和 64 位宿主验证编解码。"));
         else if (hint=="pe_service_dispatcher")
             conversation->appendPlainText(tr("程序导入了 Windows 服务调度接口，可检查产品服务是否运行。"));
         else if (hint=="pe_console_subsystem")
@@ -325,6 +327,8 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
             conversation->appendPlainText(tr("安装器在 %1 秒内未完成。").arg(report["installer_timeout_seconds"].toInt()));
         else if (report["installer_execution"]=="error" || report["failure_stage"]=="installer")
             conversation->appendPlainText(tr("安装器执行失败，退出码 %1。").arg(report["exit_code"].toInt()));
+        else if (report["mode"]=="vfw_codec")
+            conversation->appendPlainText(tr("试装已验证两个位宽的编解码器登记、驱动摘要和无损帧往返。"));
         else if (report["mode"]=="component_registry")
             conversation->appendPlainText(tr("试装已核实 MSI 产品登记和已安装组件文件。"));
         else if (report["mode"]=="background" && report["registered_process"]==true)
@@ -406,6 +410,7 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
         conversation->appendPlainText(payload["mode"]=="login"
             ?(payload["server"]==true?tr("已验证登录界面的服务器地址输入框。"):tr("已验证登录界面的账号和密码输入框。"))
             :payload["mode"]=="console"?tr("已验证命令行程序能正常显示帮助、版本或交互菜单。")
+            :payload["mode"]=="vfw_codec"?tr("已验证两个位宽的驱动，均通过无损编解码。")
             :payload["mode"]=="component_registry"?(payload["verified_payload_files"].toInt()>0
                 ?tr("已验证产品登记和原包清单中的 %1 个文件。").arg(payload["verified_payload_files"].toInt())
                 :tr("已验证产品登记和组件关键文件。"))
@@ -435,8 +440,11 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
             QMessageBox::information(this,tr("交互安装"),tr("接下来将打开交互安装向导。可以启用自动操作，协议和安装选项由你确认。"));
             QDialog::reject();
         } else if (status=="installed-component" && payload["component_verified"]==true) {
-            stopWithMessage(tr("组件已安装，已核验 MSI 产品登记及其文件。\n%1")
-                            .arg(payload["readiness"].toObject()["product_name"].toString()));
+            const auto receipt=payload["readiness"].toObject();
+            const auto message=receipt["mode"]=="vfw_codec"
+                ?tr("组件已安装，已核验两个位宽的驱动和无损编解码。\n%1")
+                :tr("组件已安装，已核验 MSI 产品登记及其文件。\n%1");
+            stopWithMessage(message.arg(receipt["product_name"].toString()));
         } else if (status=="installed" && (payload["launch_verified"]==true || payload["window_verified"]==true)) {
             const auto summary=payload["launch_mode"]=="console"?
                 tr("安装完成，已验证命令行启动并创建终端启动项。\n%1"):

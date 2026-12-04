@@ -1,0 +1,10 @@
+{
+  "e617c9ae0491165eb4d527d54d447a09739b7b3d2e52ffe995be67dd0e66730c": {
+    "product": "Ut Video Codec Suite 23.2.0",
+    "driver": "utv_vcm.dll",
+    "x86": "bd37dac0e7fe700626c6461885e5b3777c644a545e9b020ec3d06a52bd94cb06",
+    "x64": "098974f632df0a2bb1c279b88aa3b96955ec182df564c09df6e22272a3fdacd1",
+    "lossless_bgr24": "ULRG",
+    "handlers": ["ULH0","ULH2","ULH4","ULRA","ULRG","ULY0","ULY2","ULY4","UMH2","UMH4","UMRA","UMRG","UMY2","UMY4","UQRA","UQRG","UQY0","UQY2"]
+  }
+}
