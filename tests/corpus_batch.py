@@ -72,7 +72,7 @@ def repair_dependencies(args, row, login, scratch, result, repair, detail):
             record = json.loads(audit["detail"])
             candidate = record.get("startup_evidence", {}) if audit["action"]=="app.install" else record
             if audit["action"] in ("app.install","app.launch_verify") and candidate.get("reason") in (
-                    "first_run_executable_required","managed_pipe_enumeration_failed","local_packages_directory_missing","windows_developer_mode_required","webview2_runtime_candidate","webview2_runtime_missing","missing_runtime","windows_java_runtime_missing","missing_font_family","dotnet_host_missing","managed_entry_framework_required","installer_framework_missing",
+                    "shader_compiler_resource_array","first_run_executable_required","managed_pipe_enumeration_failed","local_packages_directory_missing","windows_developer_mode_required","webview2_runtime_candidate","webview2_runtime_missing","missing_runtime","windows_java_runtime_missing","missing_font_family","dotnet_host_missing","managed_entry_framework_required","installer_framework_missing",
                     "installer_dotnet_download_failed","installer_msi_framework_required","installer_msi_windows_required","installer_windows_version_rejected","installer_msi_dependency_required"):
                 failure = {k:candidate[k] for k in ("reason","missing_dlls","required_executable","wine_mono_missing","font_runtime_hints","dotnet_host",
                                                      "installer_log_evidence") if k in candidate}
@@ -172,7 +172,7 @@ def measure(args, row, scratch, prior_repair=None):
             login = login or evidence["mode"]=="login"
             previous = evidence
         else:
-            for key in ("mode", "bootstrap_environment", "entry_sha256", "java_jar_sha256", "console", "registration", "service", "products", "architecture_exclusions", "product_code", "product_name", "declared_entry_scan", "installed_files",
+            for key in ("mode", "installer_payload", "bootstrap_environment", "entry_sha256", "java_jar_sha256", "console", "registration", "service", "products", "architecture_exclusions", "product_code", "product_name", "declared_entry_scan", "installed_files",
                         "verified_key_files", "verified_registry_files", "verified_payload_files", "runtime_file_repair", "win_version"):
                 if previous.get(key) != evidence.get(key):
                     return "failed", stage, f"trial/formal {key} mismatch", detail
@@ -182,6 +182,14 @@ def measure(args, row, scratch, prior_repair=None):
 def classify(result, stage, reason, detail):
     if result == "passed":
         return "verified"
+    # Only the guest coordinator can attach this independently measured control.
+    control=detail.get("platform_control", {})
+    if (control.get("kind")=="missing_wine_system_com_class"
+            and control.get("wine")==detail.get("wine") and control.get("source_factory_absent") is True
+            and control.get("product_hresult")=="0x80040154"
+            and control.get("class_hresult")=={"x86":"0x80040154","x64":"0x80040154"}
+            and control.get("control_hresult")=={"x86":"0x00000000","x64":"0x00000000"}):
+        return "wine_system_com_unavailable"
     if detail.get("disposition")=="license_blocked_user_confirmed":
         return "application_license_expired"
     if reason=="安装向导等待许可确认":
@@ -202,7 +210,7 @@ def classify(result, stage, reason, detail):
             return "wine_unimplemented_api"
         if cause in ("local_packages_directory_missing","webview2_runtime_candidate","startup_access_violation","windows_developer_mode_required","introductory_window_only","product_activation_required","first_run_vault_creation"):
             return cause
-        if cause in ("webview2_runtime_missing","missing_runtime","dotnet_host_missing","missing_font_family","managed_entry_framework_required","installer_framework_missing",
+        if cause in ("shader_compiler_resource_array","webview2_runtime_missing","missing_runtime","dotnet_host_missing","missing_font_family","managed_entry_framework_required","installer_framework_missing",
                      "installer_msi_framework_required","installer_msi_dependency_required"):
             return "container_dependency"
         if cause in ("installer_msi_windows_required","installer_windows_version_rejected"):
@@ -245,7 +253,7 @@ def classify(result, stage, reason, detail):
 
 
 def attribution(category):
-    if category=="wine_unimplemented_api":
+    if category in ("wine_unimplemented_api","wine_system_com_unavailable"):
         return "wine"
     if category in ("installer_license_required","application_license_expired","product_activation_required"):
         return "licensing"

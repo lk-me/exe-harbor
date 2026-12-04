@@ -15,6 +15,7 @@ QString wineTool(const QString &name, const QString &prefix = {});
 QString winetricksCache();
 QString cachedWineMono(const QString &wine);
 QStringList cachedWineGecko(const QString &wine);
+bool cachedShaderCompiler47();
 bool cachedDotnet40();
 bool cachedDotnet48();
 const QJsonObject &offlineRuntimeCatalog();
@@ -24,7 +25,7 @@ inline constexpr auto DeveloperMode = "windows-developer-mode";
 inline constexpr auto LocalPackagesFolder = "windows-local-packages";
 inline constexpr auto WebView2Runtime = "webview2-evergreen-x64";
 inline constexpr auto PowerShellRuntime = "powershell";
-QString bootstrapCacheFor(const QString &installerSha);
+QString installerCacheFor(const QString &installerSha, const QString &kind, const QString &arch = {});
 QString cachedOfflineRuntime(const QString &verb);
 
 }

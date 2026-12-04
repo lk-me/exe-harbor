@@ -498,9 +498,10 @@ QStringList installerArguments(const QJsonObject &plan)
 
 QSet<QString> allowedRuntimes()
 {
-    QSet<QString> runtimes{"dotnet40","dotnet48","wine-mono",PowerShellRuntime,LocalPackagesFolder,DeveloperMode,"corefonts"};
+    QSet<QString> runtimes{"dotnet40","dotnet48","wine-mono",PowerShellRuntime,LocalPackagesFolder,DeveloperMode,"corefonts","d3dcompiler_47"};
     for (const auto &verb : offlineRuntimeCatalog().keys())
-        if (offlineRuntimeCatalog().value(verb).toObject()["kind"]!="user-bootstrap-cache")
+        if (const auto kind=offlineRuntimeCatalog().value(verb).toObject().value("kind").toString();
+                kind!="user-bootstrap-cache" && kind!="installer-payload")
             runtimes.insert(verb);
     for (const auto &rule : Rules)
         runtimes.insert(rule.verb);
@@ -521,6 +522,8 @@ QStringList runtimeHints(const QStringList &imports)
 QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch,const QString &sha256)
 {
     const auto reason=value(failure,"reason");
+    if (reason=="shader_compiler_resource_array" && (arch=="x64" || arch=="x86") && cachedShaderCompiler47())
+        return {"d3dcompiler_47"};
     if (reason=="installer_dotnet_download_failed") {
         const auto file=value(failure["installer_log_evidence"].toObject(),"inno_desktop_payload");
         const auto &catalog=offlineRuntimeCatalog();

@@ -17,7 +17,7 @@
   },
   "dependency": {
     "handling": "Identify the exact missing dependency, host, font or companion and its architecture. Use an offered verified repair and retest.",
-    "reasons": ["runtime_setup", "missing_runtime", "missing_font_family", "windows_java_runtime_missing", "dotnet_host_missing", "managed_assembly_binding_failed", "managed_pipe_enumeration_failed", "managed_entry_framework_required", "webview2_runtime_missing", "webview2_runtime_candidate", "installer_msi_dependency_required", "installer_msi_framework_required", "installer_framework_missing", "powershell_engine_unavailable", "installer_host_application_required", "first_run_executable_required", "container_dependency"]
+    "reasons": ["runtime_setup", "shader_compiler_resource_array", "missing_runtime", "missing_font_family", "windows_java_runtime_missing", "dotnet_host_missing", "managed_assembly_binding_failed", "managed_pipe_enumeration_failed", "managed_entry_framework_required", "webview2_runtime_missing", "webview2_runtime_candidate", "installer_msi_dependency_required", "installer_msi_framework_required", "installer_framework_missing", "powershell_engine_unavailable", "installer_host_application_required", "first_run_executable_required", "container_dependency"]
   },
   "artifact_access": {
     "handling": "Identify which artifact or service the failing stage needed. Use a verified local artifact only when it matches that requirement.",

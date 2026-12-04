@@ -345,6 +345,8 @@ void installVerbGroup(const Paths &paths, const QString &prefix, const QString &
     }
     if (winetricksVerbs.isEmpty())
         return;
+    if (winetricksVerbs.contains("d3dcompiler_47") && !cachedShaderCompiler47())
+        throw Error(QStringLiteral("离线 D3DCompiler 47 的 32 位或 64 位 DLL 未通过 SHA-256 校验。"));
     if (winetricksVerbs.contains("dotnet40") && !cachedDotnet40())
         throw Error(QStringLiteral(".NET 4.0 Full 离线安装包未通过 SHA-256 校验。"));
     appendLog(paths, "container.log", ("winetricks: " + winetricksVerbs.join(' ') + '\n').toUtf8());
@@ -452,6 +454,7 @@ struct InstallerRun {
     qint64 nativeExit=-1;
     QJsonObject bootstrapEvidence;
     QJsonObject runtimeFile;
+    QJsonObject installerPayload;
 
     bool webViewDnsFailure=false;
 
@@ -461,7 +464,8 @@ struct InstallerRun {
 InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QString &arch,
                           const QString &file, const QString &installer, const QStringList &args,
                           int timeout, bool trace = false, bool autoWizard = false,
-                          const QString &diagnosticLog = {}, bool acceptLicense = false, const QString &installerSha = {})
+                          const QString &diagnosticLog = {}, bool acceptLicense = false, const QString &installerSha = {},
+                          const QJsonObject &expectedPayload = {})
 {
     const auto wine = wineTool("wine",prefix);
     auto environment = wineEnv(prefix,arch,trace);
@@ -506,7 +510,26 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
         else
             commandLine << (installer=="msi"?QStringLiteral("/L*V"):QStringLiteral("-l")) << log;
     }
-    const auto bootstrap=bootstrapCacheFor(installerSha);
+    // The original package receives its publisher-documented offline argument in both phases.
+    QJsonObject payloadReceipt;
+    std::unique_ptr<QTemporaryDir> payloadWork;
+    const auto payloadKey=installerCacheFor(installerSha,"installer-payload",wineRuntimeWow64(prefix)?QStringLiteral("x64"):arch);
+    if (!autoWizard && !payloadKey.isEmpty()) {
+        const auto source=cachedOfflineRuntime(payloadKey);
+        if (!source.isEmpty()) {
+            const auto payload=offlineRuntimeCatalog().value(payloadKey).toObject();
+            payloadWork=std::make_unique<QTemporaryDir>(drivePath(prefix,prefix+"/drive_c/.exeharbor-payload-XXXXXX"));
+            const auto copy=payloadWork->filePath(value(payload,"filename"));
+            if (!payloadWork->isValid() || !QFile::copy(source,copy) || sha256(copy)!=value(payload,"sha256"))
+                throw Error(QStringLiteral("无法校验当前前缀中的安装器离线包。"));
+            payloadReceipt={{"profile",payloadKey},{"sha256",payload["sha256"]},{"arch",payload["arch"]}};
+            commandLine << value(payload,"argument")+windowsEntry(prefix,copy);
+            appendLog(paths,"container.log",(payloadKey+": verified offline installer payload\n").toUtf8());
+        }
+    }
+    if (!expectedPayload.isEmpty() && expectedPayload!=payloadReceipt)
+        throw Error(QStringLiteral("正式安装的离线包与已验收的试装回执不一致。"));
+    const auto bootstrap=installerCacheFor(installerSha,"user-bootstrap-cache");
     const auto profile=offlineRuntimeCatalog().value(bootstrap).toObject();
     QString cacheRoot;
     std::unique_ptr<QTemporaryDir> cacheWork;
@@ -549,7 +572,7 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
         runtimeFile=repairBundledRuntimeFile(installerSha,prefix,arch,environment);
         if (!runtimeFile.isEmpty()) appendLog(paths,"container.log",compact(runtimeFile).toUtf8()+'\n');
     }
-    return {std::move(result),nativeExit,bootstrapEvidence,runtimeFile,webViewDnsFailure};
+    return {std::move(result),nativeExit,bootstrapEvidence,runtimeFile,payloadReceipt,webViewDnsFailure};
 }
 
 void finishInstallerRestart(const Paths &paths,const QString &prefix,const QString &arch,const InstallerRun &run)
@@ -774,7 +797,7 @@ QSet<QString> changedShortcutTargets(const QString &prefix,const QJsonObject &pl
 
 QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const QMap<QString,QString> *previous,bool servicesFirst=false)
 {
-    const auto bootstrap=bootstrapCacheFor(value(plan,"sha256"));
+    const auto bootstrap=installerCacheFor(value(plan,"sha256"),"user-bootstrap-cache");
     if (!bootstrap.isEmpty()) {
         const auto profile=offlineRuntimeCatalog().value(bootstrap).toObject();
         const auto root=bootstrapRoot(prefix,wineEnv(prefix,archFor(plan)),profile);
@@ -1651,6 +1674,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
             }
             auto run=runInstaller(paths,prefix,arch,file,installer,installerArguments(plan),limits.installerSeconds,
                                   true,false,diagnostic,acceptInstallerLicense,value(plan,"sha256"));
+            if (!run.installerPayload.isEmpty()) result["installer_payload"]=run.installerPayload;
             if (!run.bootstrapEvidence.isEmpty()) result["bootstrap_environment"]=run.bootstrapEvidence;
             if (!run.runtimeFile.isEmpty()) result["runtime_file_repair"]=run.runtimeFile;
             if (run.nativeExit>=0)
@@ -2405,7 +2429,9 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                 if (diagnostic->isValid())
                     logPath=diagnostic->filePath("setup.log");
             }
-            const auto execution=runInstaller(paths,prefix,arch,path,installer,args,timeout,false,options.autoWizard,logPath,options.acceptInstallerLicense,hash);
+            const auto execution=runInstaller(paths,prefix,arch,path,installer,args,timeout,false,options.autoWizard,logPath,options.acceptInstallerLicense,hash,
+                                              options.verifiedWindow.value("installer_payload").toObject());
+            if (!execution.installerPayload.isEmpty()) dependencyResult["installer_payload"]=execution.installerPayload;
             if (!execution.bootstrapEvidence.isEmpty()) dependencyResult["bootstrap_environment"]=execution.bootstrapEvidence;
             if (!execution.runtimeFile.isEmpty()) installerState["runtime_file_repair"]=execution.runtimeFile;
             if (execution.nativeExit>=0)

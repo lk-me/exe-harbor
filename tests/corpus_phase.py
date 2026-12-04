@@ -94,7 +94,8 @@ def phase(source, expected_hash, login, repair):
         if (login or result.get("component_verified") is not True or evidence.get("mode")!="component_registry"
                 or not evidence.get("product_code") or not evidence.get("installed_files")):
             raise ValueError("component evidence does not satisfy this acceptance target")
-        return dict(mode="component_registry",declared_entry_scan=evidence.get("declared_entry_scan"),product_code=evidence["product_code"],product_name=evidence["product_name"],
+        return dict(mode="component_registry",installer_payload=(result.get("deps") or {}).get("installer_payload"),
+                    declared_entry_scan=evidence.get("declared_entry_scan"),product_code=evidence["product_code"],product_name=evidence["product_name"],
                     products=evidence.get("products"),architecture_exclusions=evidence.get("architecture_exclusions"),
                     installed_files=evidence["installed_files"],runtime_file_repair=evidence.get("runtime_file_repair"),
                     verified_key_files=evidence.get("verified_key_files"),verified_registry_files=evidence.get("verified_registry_files"),
@@ -146,7 +147,8 @@ def phase(source, expected_hash, login, repair):
             raise ValueError("login_controls_unverified")
     if mode not in (("login",) if login else ("main", "login", "console", "background")):
         raise ValueError("unexpected readiness evidence "+str(ready)[:1200])
-    return dict(mode=mode, bootstrap_environment=(result.get("deps") or {}).get("bootstrap_environment"), entry=entry.name, entry_sha256=digest, java_jar_sha256=ready.get("java_jar_sha256"), window=ready.get("window"),
+    return dict(mode=mode, installer_payload=(result.get("deps") or {}).get("installer_payload"),
+                bootstrap_environment=(result.get("deps") or {}).get("bootstrap_environment"), entry=entry.name, entry_sha256=digest, java_jar_sha256=ready.get("java_jar_sha256"), window=ready.get("window"),
                 registered_process=ready.get("registered_process"), registration=ready.get("registration"), service=ready.get("service"), registrations=ready.get("installed_records", []), installer=info.get("plan", {}).get("installer"),
                 console=ready.get("console_probe"), installer_exit=0, win_version=result["plan"].get("win_version"))
 

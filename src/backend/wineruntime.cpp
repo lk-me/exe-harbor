@@ -185,7 +185,7 @@ QStringList cachedWineGecko(const QString &wine)
     return files;
 }
 
-static bool cachedFrameworkInstaller(const QString &relative,const QString &checksum)
+static bool cachedWinetricksFile(const QString &relative,const QString &checksum)
 {
     const auto cache=winetricksCache();
     const QFileInfo package(cache+'/'+relative);
@@ -195,15 +195,23 @@ static bool cachedFrameworkInstaller(const QString &relative,const QString &chec
     catch (const Error &) { return false; }
 }
 
+bool cachedShaderCompiler47()
+{
+    return cachedWinetricksFile("d3dcompiler_47/d3dcompiler_47_32.dll",
+        "2ad0d4987fc4624566b190e747c9d95038443956ed816abfd1e2d389b5ec0851")
+        && cachedWinetricksFile("d3dcompiler_47/d3dcompiler_47.dll",
+        "4432bbd1a390874f3f0a503d45cc48d346abc3a8c0213c289f4b615bf0ee84f3");
+}
+
 bool cachedDotnet40()
 {
-    return cachedFrameworkInstaller("dotnet40/dotNetFx40_Full_x86_x64.exe",
+    return cachedWinetricksFile("dotnet40/dotNetFx40_Full_x86_x64.exe",
         "65e064258f2e418816b304f646ff9e87af101e4c9552ab064bb74d281c38659f");
 }
 
 bool cachedDotnet48()
 {
-    return cachedDotnet40() && cachedFrameworkInstaller("dotnet48/ndp48-x86-x64-allos-enu.exe",
+    return cachedDotnet40() && cachedWinetricksFile("dotnet48/ndp48-x86-x64-allos-enu.exe",
         "95889d6de3f2070c07790ad6cf2000d33d9a1bdfc6a381725ab82ab1c314fd53");
 }
 
@@ -227,13 +235,14 @@ bool hasOfflineDotnet(const QStringList &verbs)
     return false;
 }
 
-QString bootstrapCacheFor(const QString &installerSha)
+QString installerCacheFor(const QString &installerSha, const QString &kind, const QString &arch)
 {
     if (installerSha.isEmpty()) return {};
     const auto &catalog=offlineRuntimeCatalog();
     for (auto it=catalog.begin();it!=catalog.end();++it) {
         const auto entry=it.value().toObject();
-        if (entry["kind"]=="user-bootstrap-cache" && entry["installer_sha256"]==installerSha)
+        if (entry["kind"]==kind && entry["installer_sha256"]==installerSha
+                && (arch.isEmpty() || entry["arch"]==arch))
             return it.key();
     }
     return {};

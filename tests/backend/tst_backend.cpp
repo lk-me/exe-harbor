@@ -476,10 +476,16 @@ private slots:
         QVERIFY(bundledComponentMsi(QString(64,'0')).isEmpty());
         QCOMPARE(installerLogFamily("msi",{}),QStringLiteral("msi"));
         QVERIFY(silentArguments("manifest-exe",QString(64,'0')).isEmpty());
-        const auto cache=bootstrapCacheFor("f48d3f3e4eddcaf39c4665e7953e177589006e8ed86772ce782f2b1c4ffb4c0f");
+        const auto cache=installerCacheFor("f48d3f3e4eddcaf39c4665e7953e177589006e8ed86772ce782f2b1c4ffb4c0f","user-bootstrap-cache");
         QVERIFY(!cache.isEmpty());
         QVERIFY(!allowedRuntimes().contains(cache));
-        QVERIFY(bootstrapCacheFor(hash).isEmpty());
+        QVERIFY(installerCacheFor(hash,"user-bootstrap-cache").isEmpty());
+        const QString setup="dd255e8b8e59a0fff25a0e09959a2c76f10fce91bfdc8ab931d3436f483fce51";
+        const auto archive=installerCacheFor(setup,"installer-payload","x64");
+        QCOMPARE(archive,QStringLiteral("syncthing-windows-amd64-2.1.1"));
+        QVERIFY(installerCacheFor(setup,"installer-payload","x86").isEmpty());
+        QVERIFY(installerCacheFor(hash,"installer-payload","x64").isEmpty());
+        QVERIFY(!allowedRuntimes().contains(archive));
         QCOMPARE(offlineRuntimeCatalog().value(cache).toObject()["requirements"].toObject().size(),17);
         QCOMPARE(installerArguments({{"installer","manifest-exe"},{"sha256","d750b1a8df45e61cbdad96a6b346781c90dc3dbaa24ec2df521f66648ced5e91"}}),
                  QStringList({"-s1","-sp/s /v/quiet /w"}));
@@ -1008,8 +1014,11 @@ private slots:
         const QByteArray client="Message box (OK):\n   Example requires .NET Framework 4.0 Client Profile to be installed on your system.";
         QVERIFY(installerLogEvidence(client,{},true)["framework_client_profile"].toBool());
         QVERIFY(!installerLogEvidence(client).contains("framework_client_profile"));
+        QCOMPARE(installerExecutionFailure(true,-1,installerLogEvidence(client,{},true),{})["reason"],QJsonValue("installer_framework_missing"));
         const auto waiting=installerLogEvidence("Message box (Yes/No):\nThis app requires the Microsoft .NET 4.8 Framework. Please download and install the framework then run this setup again.",{},true);
         QCOMPARE(waiting["framework_version"],QJsonValue("4.8"));
+        QCOMPARE(installerExecutionFailure(true,-1,waiting,{})["reason"],QJsonValue("installer_framework_missing"));
+        QCOMPARE(installerExecutionFailure(true,-1,{{"framework_installer_missing",true}}, {})["reason"],QJsonValue("installer_timeout"));
         const QByteArray download="Downloading temporary file from https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/6.0.36/windowsdesktop-runtime-6.0.36-win-x64.exe: C:\\Temp\\runtime.exe\r\n"
                                   "PrepareToInstall failed: Error sending data: (12007)\r\n";
         const auto desktop=installerLogEvidence(download);
@@ -1054,6 +1063,10 @@ private slots:
 
     void diagnoseManagedLaunchFailures()
     {
+        const QByteArray shader="Internal error in ShaderStages(FRAGMENT) shader: FXC D3DCompile error (Not implemented. (0x80004001)): egui:22:14: E5017: Aborting due to not yet implemented feature: Shader model 5.1+ resource array.";
+        QCOMPARE(launchFailure(shader)["reason"],QJsonValue("shader_compiler_resource_array"));
+        QVERIFY(launchFailure(QByteArray(shader).replace("FXC D3DCompile error","Unrelated parser"))["reason"]!="shader_compiler_resource_array");
+        QVERIFY(launchFailure("FXC D3DCompile error: syntax error")["reason"]!="shader_compiler_resource_array");
         QVERIFY(launchFailure("00ac:err:mscoree:CLRRuntimeInfo_GetRuntimeHost Wine Mono is not installed")["wine_mono_missing"].toBool());
         QCOMPARE(launchFailure(R"(Unhandled Exception: System.IO.IOException: Bad device type : '\\.\pipe\'
 at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_pipe_enumeration_failed"));

@@ -858,6 +858,7 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
         const auto download=downloadDialog.match(text);
         const bool client=clientDialog.match(text).hasMatch();
         if (client || download.hasMatch()) {
+            evidence["inno_framework_wait"]=true;
             evidence["framework_installer_missing"]=true;
             evidence["framework_version"]=client?QStringLiteral("4.0"):download.captured(1);
             if (client) evidence["framework_client_profile"]=true;
@@ -1043,6 +1044,11 @@ static QJsonArray declaredFrameworks(const QString &entry,const QString &prefix)
 QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QString &prefix)
 {
     const auto text=startupText(log);
+    static const QRegularExpression resourceArrayFailure(
+        R"(FXC D3DCompile error[^\r\n]{0,230}E5017: Aborting due to not yet implemented feature: Shader model 5\.1\+ resource array\.)");
+    if (resourceArrayFailure.match(text).hasMatch())
+        return {{"reason","shader_compiler_resource_array"}};
+
     if ((text.contains("CreateWebview(WebView2Error(") && text.contains("0x80070002"))
             || text.contains("Cannot create WebViewEnvironment: File not found.",Qt::CaseInsensitive))
         return {{"reason","webview2_runtime_candidate"}};
@@ -1282,7 +1288,7 @@ QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObje
         if (kind=="input" || kind=="selection")
             return {{"reason","installer_user_input_required"},{"input_type",QString::fromLatin1(kind)}};
     }
-    if (timedOut && installerLog["framework_download_dialog"]==true)
+    if (timedOut && (installerLog["framework_download_dialog"]==true || installerLog["inno_framework_wait"]==true))
         return {{"reason","installer_framework_missing"}};
     if (!timedOut && exitCode!=0 && installerLog["burn_min_webview2_major"].toInt()>0)
         return {{"reason","webview2_runtime_missing"}};

@@ -1,4 +1,16 @@
 {
+  "syncthing-windows-amd64-2.1.1": {
+    "kind": "installer-payload",
+    "filename": "syncthing-windows-amd64-v2.1.1.zip",
+    "installer_sha256": "dd255e8b8e59a0fff25a0e09959a2c76f10fce91bfdc8ab931d3436f483fce51",
+    "arch": "x64",
+    "argument": "/zipfilepath=",
+    "bytes": 11951355,
+    "sha256": "dd4cba5222a0b7e170203c4422e27b7908584ace035272bcf483bc63138f54ae",
+    "sha512": "57cf24e378080cfb01ac1b9eb5973436448b3509a89db3ec23f31cc01fbd852a152509cc312dfcba193455943f05011b89990928db1d666423ee921acd9be298",
+    "source": "https://github.com/syncthing/syncthing/releases/download/v2.1.1/syncthing-windows-amd64-v2.1.1.zip",
+    "documentation": "https://github.com/Bill-Stewart/SyncthingWindowsSetup#offline-installation"
+  },
   "bonjour-dnssd-x64": {
     "kind": "msi",
     "filename": "Bonjour64.msi",

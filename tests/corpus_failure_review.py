@@ -9,6 +9,7 @@ import sqlite3
 
 
 LABELS = {
+    "wine_system_com_unavailable": "Wine 缺少已独立复现的系统 COM 类",
     "wine_unimplemented_api": "Wine 未实现接口", "launch_window_timeout": "产品窗口未验证",
     "installer_timeout": "安装进程超时", "no_installed_entry": "未找到可启动的产品入口",
     "installer_failed": "安装器报错", "installer_exit_nonzero": "安装器非零退出",
@@ -53,6 +54,8 @@ def select(obj, keys):
 def public_detail(detail):
     """Keep acceptance receipts and typed diagnostics. Window text and raw logs stay on the guest."""
     result = select(detail, "wine wow64 required_login classification failure_owner disposition stage_sha256")
+    if detail.get("platform_control"):
+        result["platform_control"]=select(detail["platform_control"], "kind wine clsid product_hresult class_hresult control_hresult source_revision source_factory_absent audit_id")
     result["attempts"] = {}
     for stage, attempt in detail["attempts"].items():
         phase = select(attempt, "ok installer_license_authorized")
@@ -62,6 +65,8 @@ def public_detail(detail):
             fields = ("mode entry entry_sha256 java_jar_sha256 installer installer_exit win_version declared_entry_scan product_code product_name "
                       "products architecture_exclusions installed_files verified_key_files verified_registry_files verified_payload_files registry_view restart_completed registered_process registration service registrations")
             phase["evidence"] = public = select(receipt, fields)
+            if receipt.get("installer_payload"):
+                public["installer_payload"]=select(receipt["installer_payload"],"profile sha256 arch")
             if receipt.get("runtime_file_repair"):
                 public["runtime_file_repair"]=select(receipt["runtime_file_repair"],"reason file previous_sha256 installed_sha256 product_code")
             if receipt.get("window"):
@@ -79,7 +84,7 @@ def public_detail(detail):
                 if (record.get("reason") == "application_state_uninitialized" and isinstance(state, str)
                         and len(state) <= 512 and re.fullmatch(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*){1,12}", state, re.ASCII)):
                     facts["state_type"] = state
-                msi = select(record.get("installer_log_evidence") or {}, "msi_failed_action msi_last_action msi_action_result msi_service_result msi_required_framework msi_required_windows framework_version webview2_bootstrap_dns_failure burn_min_windows inno_windows_rejected burn_min_webview2_major inno_prerequisite_abort inno_desktop_payload")
+                msi = select(record.get("installer_log_evidence") or {}, "msi_failed_action msi_last_action msi_action_result msi_service_result msi_required_framework msi_required_windows framework_version webview2_bootstrap_dns_failure burn_min_windows inno_windows_rejected burn_min_webview2_major inno_framework_wait framework_client_profile inno_prerequisite_abort inno_desktop_payload")
                 if msi:
                     facts["installer_log_evidence"] = msi
                 if facts and facts not in phase["diagnostics"]:
@@ -88,7 +93,7 @@ def public_detail(detail):
     if history:
         result["repairs"] = [select(item, "reason missing_dlls wine_mono_missing font_runtime_hints") for item in history]
         for source, repair in zip(history, result["repairs"]):
-            evidence = select(source.get("installer_log_evidence") or {}, "burn_min_windows inno_windows_rejected burn_min_webview2_major inno_prerequisite_abort framework_version inno_desktop_payload")
+            evidence = select(source.get("installer_log_evidence") or {}, "burn_min_windows inno_windows_rejected burn_min_webview2_major inno_framework_wait framework_client_profile inno_prerequisite_abort framework_version inno_desktop_payload")
             if evidence:
                 repair["installer_log_evidence"] = evidence
     return result
@@ -147,7 +152,7 @@ def inspect(row, initial, metadata, prior):
         phases=detail["attempts"]
         assert phases["trial"]["ok"] and phases["formal"]["ok"]
         t,f=(phases[k]["evidence"] for k in ("trial","formal"))
-        assert all(t.get(k)==f.get(k) for k in ("entry_sha256","mode","product_code","installed_files","console","service"))
+        assert all(t.get(k)==f.get(k) for k in ("entry_sha256","installer_payload","mode","product_code","installed_files","console","service"))
         if f["mode"]=="component_registry":
             assert f["product_code"] and f["installed_files"]
         else:
@@ -244,6 +249,8 @@ def inspect(row, initial, metadata, prior):
         if owner=="undetermined" and prior:
             evidence["historical_findings"]=prior
         if detail.get("disposition"):evidence["disposition"]=detail["disposition"]
+    if category=="wine_system_com_unavailable" and detail.get("platform_control"):
+        evidence["platform_control"]=public_detail(detail)["platform_control"]
     repairs=(detail.get("repair_evidence") or {}).get("repair_history",[])
     if repairs:evidence["attempted_repairs"]=[r["reason"] for r in repairs]
     return (row["run_id"],row["sha256"],row["path"],initial["task_id"],int(bool(first.get("launch_context",{}).get("installed_payload"))),
