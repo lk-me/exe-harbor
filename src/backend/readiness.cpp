@@ -974,6 +974,25 @@ bool webViewBootstrapDnsFailure(const QByteArray &log)
     return false;
 }
 
+QJsonObject installShieldPrerequisiteFailure(const QByteArray &log)
+{
+    // Reject a sampled log: another prerequisite or a later handoff could be missing.
+    if (log.isEmpty() || log.size()>=256*1024) return {};
+    QStringDecoder decode(QStringConverter::encodingForData(log).value_or(QStringConverter::Utf8));
+    const QString text=decode(log);
+    const QString name=QStringLiteral("Microsoft .NET Framework 4.8 Full.prq");
+    if (text.count("]: Checking setup prerequisite '")!=1
+            || !text.contains("]: Checking setup prerequisite '"+name+"'")
+            || !text.contains("]: Prerequisite '"+name+"' scheduled before feature selection")
+            || !text.contains(QStringLiteral("\\ndp48-x86-x64-allos-enu.exe,"),Qt::CaseInsensitive)
+            || text.count("]: Prerequisites returning ")!=1 || text.contains("]: Launch result "))
+        return {};
+    static const QRegularExpression stopped(R"(\]: Prerequisites returning 2[ \t\r]*$)",QRegularExpression::MultilineOption);
+    if (!stopped.match(text).hasMatch()) return {};
+    return {{"reason","installer_framework_missing"},{"installer_log_evidence",QJsonObject{
+        {"framework_version","4.8"},{"installshield_prerequisite_result",2}}}};
+}
+
 QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnostics,bool timedOut)
 {
     const auto encoding=QStringConverter::encodingForData(log).value_or(QStringConverter::Utf8);

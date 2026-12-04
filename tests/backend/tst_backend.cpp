@@ -827,6 +827,22 @@ private slots:
         QVERIFY(javaGuiJar(entry).isEmpty());
     }
 
+    void installShieldStoppedBeforeMsi()
+    {
+        const QByteArray log=
+            "12-4-2026[04:40:00 PM]: Checking setup prerequisite 'Microsoft .NET Framework 4.8 Full.prq'\r\n"
+            "12-4-2026[04:40:00 PM]: Prerequisite 'Microsoft .NET Framework 4.8 Full.prq' scheduled before feature selection\r\n"
+            "12-4-2026[04:40:00 PM]: PrereqEngine: file,path\\ndp48-x86-x64-allos-enu.exe,source\r\n"
+            "12-4-2026[04:40:00 PM]: Prerequisites returning 2\r\n";
+        const auto failure=installShieldPrerequisiteFailure(log);
+        QCOMPARE(failure["reason"].toString(),QStringLiteral("installer_framework_missing"));
+        QCOMPARE(classicFrameworkVersion(failure["installer_log_evidence"].toObject()),QStringLiteral("4.8"));
+        QVERIFY(installShieldPrerequisiteFailure(QByteArray(log).replace("returning 2","returning 0")).isEmpty());
+        QVERIFY(installShieldPrerequisiteFailure(log+"[time]: Launch result 1, exit code 3010").isEmpty());
+        QVERIFY(installShieldPrerequisiteFailure(log+"[time]: Checking setup prerequisite 'Other.prq'").isEmpty());
+        QVERIFY(installShieldPrerequisiteFailure(QByteArray(log).replace("ndp48","unknown")).isEmpty());
+    }
+
     void nonWindowTargetsRequireProductEvidence()
     {
         const QJsonObject service{{"mode","background"},{"registered_process",true},{"registration","service"},{"service","DemoSvc"}};

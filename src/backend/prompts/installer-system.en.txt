@@ -60,3 +60,5 @@ When a failed MSI custom action is bound to the package's embedded WebView2 boot
 When an MSI provides a desktop application and a supporting service, verify the declared desktop entry for a desktop launch target. The Shortcut target can use either [#filekey] or [!filekey] for the same File table entry. Keep service-only receipts bound to the corresponding service target.
 
 For a Visual Studio MSI, use the offered offline .NET Framework repair when the failed LaunchConditions action has a single VSDFXAvailable condition and the current server log declares a supported framework version. Retry the original package. If the condition still rejects the verified runtime, retain both observations and investigate the detection action or the exact supported version. Leave the MSI condition intact.
+
+For InstallShield, keep the wrapper exit, prerequisite engine result, MSI handoff, installed files and product launch as separate observations. With an absent entry and a stopped prerequisite naming only .NET Framework 4.8, use the offered verified offline repair in a fresh prefix. Preserve a native restart request and the original acceptance target.

@@ -22,6 +22,7 @@
   },
   "e31454e12de6334584698bf2c1d5e1b4544b8388368f4bdb09a5237a87ad0bf8": {
     "package": "Tachosys.digiCentralArchiveSync",
+    "log_family": "installshield",
     "version": "1.41",
     "architecture": "x64",
     "silent": "/S /V/quiet /V/norestart"
@@ -59,6 +60,7 @@
   },
   "a11a61ca40c8df2c98ccb2bdda6cf1c9c440d704af3bbed8d95e6691226a43f2": {
     "package": "Tachosys.digiCentralAuthenticate",
+    "log_family": "installshield",
     "version": "1.33",
     "architecture": "x64",
     "silent": "/S /V/quiet /V/norestart"

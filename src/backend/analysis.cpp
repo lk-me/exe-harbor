@@ -505,7 +505,7 @@ QString installerLogFamily(const QString &installer, const QString &sha256)
     const auto family = installer == "manifest-exe"
         ? value(installerProfiles().value(sha256).toObject(), "log_family")
         : installer;
-    if (family == "wix" || family == "inno" || (family == "msi" && installer == "msi"))
+    if (family == "wix" || family == "inno" || family == "installshield" || (family == "msi" && installer == "msi"))
         return family;
     return {};
 }

@@ -501,7 +501,7 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
     if (!trace)
         environment.insert("WINEDEBUG","-all,err+module,err+msi,err+mscoree");
     const bool msi=installer=="msi";
-    const bool setupWrapper=installer=="manifest-exe" || installer=="wix" || installer=="sse-setup";
+    const bool setupWrapper=installer=="manifest-exe" || installer=="installshield" || installer=="wix" || installer=="sse-setup";
     const auto probe=msi || setupWrapper || autoWizard
         ?windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?QStringLiteral("x86"):QStringLiteral("x64"))
         :QString{};
@@ -548,6 +548,8 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
         const auto family=installerLogFamily(installer,installerSha);
         if (family=="inno")
             commandLine << "/LOG="+log;
+        else if (family=="installshield")
+            commandLine << "/debuglog"+log;
         else if (family=="wix")
             commandLine << "/log" << log;
         else
@@ -1965,6 +1967,14 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
             for (auto it=failure.constBegin();it!=failure.constEnd();++it)
                 result.insert(it.key(),it.value());
         }
+        if (installCompleted && logFamily=="installshield" && result["reason"]=="no_program_entry") {
+            const auto failure=installShieldPrerequisiteFailure(installerLogData);
+            if (!failure.isEmpty()) {
+                result["failure_stage"]="installer";
+                result["reason"]=failure["reason"];
+                result["installer_log_evidence"]=failure["installer_log_evidence"];
+            }
+        }
         result["log_tail"] = execution.detail();
     } catch (const Error &error) {
         result["log_tail"] = QString::fromUtf8(error.what());
@@ -2652,6 +2662,11 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                 }
             }
             entry=waitForInstalledEntries(prefix,plan,compareInstallFiles?&previous:nullptr,serviceOnly).value(0);
+            if (entry.isEmpty() && logFamily=="installshield" && execution.nativeExit==0) {
+                const auto failure=installShieldPrerequisiteFailure(readInstallerLog(logPath,logFamily));
+                if (!failure.isEmpty())
+                    throw Error(QStringLiteral("InstallShield 在启动产品安装前停止，需要离线 .NET Framework 4.8。"),1,failure);
+            }
             if (entry.isEmpty() && compareInstallFiles && !options.requireLogin && !serviceOnly
                     && (handoff.isEmpty() || componentOnly)) {
                 const auto host=obsModuleEvidence(paths,prefix,previous);
