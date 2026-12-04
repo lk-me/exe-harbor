@@ -650,6 +650,19 @@ private slots:
         QCOMPARE(installerWindowsVersion(reviewed,"x64"),QStringLiteral("win11"));
     }
 
+    void nativeWindowsHostRequiresAReviewedDigest()
+    {
+        const QString reviewed="a54d847bc7da71e7e291ba321c80cf6e2f0345b20e399f11670378912d0db14a";
+        const auto result=nativeWindowsHostRequirement(reviewed);
+        QCOMPARE(value(result,"reason"),QStringLiteral("native_windows_host_required"));
+        QCOMPARE(value(result,"sha256"),reviewed);
+        QCOMPARE(value(result,"failure_owner"),QStringLiteral("external_host"));
+        QCOMPARE(value(result,"native_windows_operation"),QStringLiteral("windows_feature_upgrade"));
+        QCOMPARE(value(installationCase(value(result,"reason")),"category"),QStringLiteral("native_windows_host"));
+        QVERIFY(nativeWindowsHostRequirement(QString(64,'a')).isEmpty());
+        QVERIFY(nativeWindowsHostRequirement("Windows10UpgraderApp.exe").isEmpty());
+    }
+
     void exactInstallerProfilesAndLicenseActions()
     {
         const QString hash="5ebe8ffa3e2a78b521ec3502e8f07df344c48fb04f00ce492e9319aef16c84f6";

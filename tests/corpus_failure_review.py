@@ -16,6 +16,7 @@ LABELS = {
     "application_error_window": "产品错误窗口", "blank_window": "产品持续白屏",
     "startup_access_violation": "启动访问异常", "needs_diagnosis": "现有日志不足",
     "installer_package_metadata": "原包 MSI 元数据无效", "installer_host_application_required": "缺少宿主应用",
+    "native_windows_host_required": "操作需要原生 Windows 宿主",
     "powershell_engine_unavailable": "缺少可执行的 Windows PowerShell 引擎",
     "network_name_resolution": "安装时域名解析失败", "startup_download_dns_failed": "启动时域名解析失败",
     "container_dependency": "前缀依赖不足", "windows_developer_mode_required": "程序要求开发者模式",
@@ -90,7 +91,7 @@ def public_detail(detail):
                 phase["installation"] = context
             phase["diagnostics"] = []
             for record in receipts(attempt):
-                facts = select(record, "reason required_host_application module_interface plugin_sha256 host_files_present probe_arch exception_code exception_kind network_evidence font_evidence missing_dlls wine_mono_missing assembly assembly_version assembly_public_key_token wine_missing_api window_observations")
+                facts = select(record, "reason native_windows_operation required_host_application module_interface plugin_sha256 host_files_present probe_arch exception_code exception_kind network_evidence font_evidence missing_dlls wine_mono_missing assembly assembly_version assembly_public_key_token wine_missing_api window_observations")
                 state = record.get("state_type", "")
                 if (record.get("reason") == "application_state_uninitialized" and isinstance(state, str)
                         and len(state) <= 512 and re.fullmatch(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*){1,12}", state, re.ASCII)):
@@ -214,7 +215,7 @@ def inspect(row, initial, metadata, prior):
                         "required_host_application","framework_version","msi_required_framework",
                         "msi_platform","msi_minimum_installer","msi_required_windows"):
                 if facts.get(key) is not None: evidence.setdefault(key,facts[key])
-            for key in ("assembly","assembly_version","assembly_public_key_token","required_executable","wine_missing_api","input_type","missing_dlls","wine_mono_missing"):
+            for key in ("assembly","assembly_version","assembly_public_key_token","required_executable","native_windows_operation","wine_missing_api","input_type","missing_dlls","wine_mono_missing"):
                 if record.get(key): evidence.setdefault(key,record[key])
             if record.get("module_interface")=="obs_module":
                 evidence.update(select(record,"required_host_application module_interface host_files_present probe_arch plugin_sha256"))

@@ -205,6 +205,8 @@ def classify(result, stage, reason, detail):
             continue
         evidence = item.get("startup_evidence") or item
         cause = evidence.get("reason")
+        if cause=="native_windows_host_required" and record["action"]=="analysis.native_windows_host":
+            return cause
         if cause in ("first_run_executable_required","managed_assembly_binding_failed","managed_pipe_enumeration_failed"):
             return cause
         if cause=="wine_unimplemented_api" and evidence.get("wine_missing_api"):
@@ -262,6 +264,8 @@ def attribution(category):
         return "licensing"
     if category=="installer_package_metadata":
         return "vendor_package"
+    if category=="native_windows_host_required":
+        return "external_host"
     if category in ("container_windows_version","windows_developer_mode_required","local_packages_directory_missing","installer_archive_tool_unavailable"):
         return "container_configuration"
     if category in ("first_run_executable_required","managed_assembly_binding_failed","powershell_engine_unavailable","installer_host_application_required","plugin_host_unavailable","container_dependency"):

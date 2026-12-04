@@ -53,7 +53,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 61;
+constexpr int RulesVersion = 62;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -488,7 +488,13 @@ public:
                         {failureSha,failureEnvironment,job,stage,message,now()});
                 } catch (const Error &) {}
             }
-            publish("error",stage,{{"message",message},{"reason",error.evidence["reason"]}});
+            QJsonObject failure{{"message",message},{"reason",error.evidence["reason"]}};
+            if (failure["reason"]=="native_windows_host_required") {
+                failure["sha256"]=error.evidence["sha256"];
+                failure["failure_owner"]=error.evidence["failure_owner"];
+                failure["native_windows_operation"]=error.evidence["native_windows_operation"];
+            }
+            publish("error",stage,failure);
             return 1;
         }
     }

@@ -23,6 +23,10 @@
     "handling": "Identify the required host, version and bitness from package evidence. When a verified host is available, compare its clean startup with its startup after installing the original package under the same configuration. Record an owned blocking dialog and its available choices. Use a documented continuation only if authorized and unambiguously identified. Associate a loader or driver error with the specific component and compare it with the baseline. Keep causation open when both runs stop at the same stage. For plug-ins, verify that the installed module initializes and exercise its advertised function. Record missing hardware or runtime prerequisites separately. A mapped library or a running host alone cannot establish acceptance. Repeat the functional check in the formal prefix before reuse.",
     "reasons": ["installer_host_application_required", "plugin_host_unavailable", "plugin_function_unverified"]
   },
+  "native_windows_host": {
+    "handling": "The identified operation services the Windows operating system and requires a native Windows host. Record the operation and host requirement, then stop the Wine trial.",
+    "reasons": ["native_windows_host_required"]
+  },
   "artifact_access": {
     "handling": "Identify which artifact or service the failing stage needed. Use a verified local artifact only when it matches that requirement.",
     "reasons": ["installer_network_unresolved", "installer_dotnet_download_failed", "startup_download_dns_failed", "network_name_resolution"]

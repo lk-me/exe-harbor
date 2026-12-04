@@ -522,6 +522,16 @@ QString installerWindowsVersion(const QString &sha256, const QString &arch)
     return configured=="win7" && minimum=="win10"?minimum:configured;
 }
 
+QJsonObject nativeWindowsHostRequirement(const QString &sha256)
+{
+    const auto operation=value(installerProfiles().value(sha256).toObject(),"native_windows_operation");
+    if (operation!="windows_feature_upgrade")
+        return {};
+    return {{"reason","native_windows_host_required"},{"failure_owner","external_host"},
+            {"native_windows_operation",operation},{"sha256",sha256},
+            {"message",QStringLiteral("此安装包执行 Windows 功能更新，需要原生 Windows 系统。")}};
+}
+
 QString installerFrameworkPrerequisite(const QString &sha256)
 {
     return value(installerProfiles().value(sha256).toObject(),"framework_prerequisite");

@@ -2300,6 +2300,11 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
     const auto hash = sha256(path);
     if (!options.expectedSha.isEmpty() && hash != options.expectedSha)
         throw Error(QStringLiteral("安装文件在分析后已发生变化，请关闭向导并重新打开。"));
+    const auto nativeHost=nativeWindowsHostRequirement(hash);
+    if (!nativeHost.isEmpty()) {
+        db.audit("analysis.native_windows_host",hash,nativeHost,"failed");
+        throw Error(value(nativeHost,"message"),1,nativeHost);
+    }
 
     const auto settings = provider(paths);
     const auto mode = value(settings, "provider");

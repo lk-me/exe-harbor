@@ -1,4 +1,5 @@
 #include "remote.h"
+#include "analysis.h"
 #include "lifecycle.h"
 #include "network.h"
 #include "readiness.h"
@@ -268,8 +269,15 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
                     const QString &window = {}, const QStringList &verbs = {},
                     TrialExtension extension = TrialExtension::None)
 {
-    if (sha256(path)!=value(request,"sha256"))
+    const auto hash=sha256(path);
+    if (hash!=value(request,"sha256"))
         throw Error("installer_hash_mismatch");
+    auto nativeHost=nativeWindowsHostRequirement(hash);
+    if (!nativeHost.isEmpty()) {
+        nativeHost["status"]="failed";
+        nativeHost["failure_stage"]="analysis";
+        return nativeHost;
+    }
     const auto host=QCoreApplication::applicationFilePath();
     const auto name=QFileInfo(path).fileName();
     const auto target="/input/"+(!window.isEmpty() && safeFilename(name) ? name : "setup."+kind);
