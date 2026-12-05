@@ -64,6 +64,22 @@ def sandbox(args, row, login, folder, repair=None):
     return result
 
 
+def framework_download_repair(failure):
+    log = failure.get("installer_log_evidence", {})
+    version = log.get("framework_version")
+    if (failure.get("reason") != "installer_framework_missing" or log.get("framework_download_dialog") is not True
+            or version not in ("4.5", "4.5.1", "4.5.2", "4.6", "4.6.1", "4.6.2", "4.7", "4.7.1", "4.7.2", "4.8")):
+        return None
+    return {"reason": "installer_framework_missing", "installer_log_evidence": {
+        "framework_version": version, "framework_download_dialog": True}}
+
+
+def can_retry_silent_framework(row, detail, failure):
+    previous = detail.get("before_wizard") or {}
+    return (row.get("installer") == "inno" and previous.get("reason") == "安装程序执行超时。"
+            and bool(framework_download_repair(failure)))
+
+
 def repair_dependencies(args, row, login, scratch, result, repair, detail):
     history = list(repair.get("repair_history", []))
     for _ in range(2-len(history)):
@@ -84,6 +100,19 @@ def repair_dependencies(args, row, login, scratch, result, repair, detail):
         repair["repair_history"] = list(history)
         detail.setdefault("initial_trial", result)
         detail["repair_evidence"] = dict(repair)
+        if repair.get("wizard") and can_retry_silent_framework(row, detail, failure):
+            silent = {key: value for key, value in repair.items() if key != "wizard"}
+            with tempfile.TemporaryDirectory(prefix="silent-framework-", dir=scratch) as folder:
+                result = sandbox(args, row, login, folder, silent)
+            if result["ok"]:
+                repair.pop("wizard")
+                detail["repair_evidence"] = dict(repair)
+                break
+            if "未找到与本次启动错误匹配" in result.get("reason", ""):
+                detail["unavailable_repair"] = result
+                result = previous_failure
+                break
+            detail.setdefault("repair_failures", []).append(result)
         with tempfile.TemporaryDirectory(prefix="repair-",dir=scratch) as folder:
             result = sandbox(args,row,login,folder,repair)
         if not result["ok"] and "未找到与本次启动错误匹配" in result.get("reason",""):
@@ -332,13 +361,11 @@ def retest(db, args, rows):
             if type(minimum) is int and minimum>0:
                 prior_repair["installer_log_evidence"]={"burn_min_webview2_major":minimum}
         if (args.reuse_framework and detail.get("wine")=="wine-11.16" and detail.get("wow64") is True
-                and phase.get("launch_context",{}).get("installed_payload") and len(history)==1
-                and history[0].get("reason")=="installer_framework_missing" and not detail.get("unavailable_repair")):
-            log=history[0].get("installer_log_evidence",{})
-            version=log.get("framework_version")
-            if log.get("framework_download_dialog") is True and version in ("4.5","4.5.1","4.5.2","4.6","4.6.1","4.6.2","4.7","4.7.1","4.7.2","4.8"):
-                prior_repair={"reason":"installer_framework_missing","installer_log_evidence":{
-                    "framework_version":version,"framework_download_dialog":True}}
+                and len(history) == 1 and not detail.get("unavailable_repair")
+                and (phase.get("launch_context", {}).get("installed_payload")
+                     or (detail.get("repair_evidence", {}).get("wizard")
+                         and can_retry_silent_framework(row, detail, history[0])))):
+            prior_repair = framework_download_repair(history[0])
         targets[row["name"]]=(row,previous,prior_repair)
     with tempfile.TemporaryDirectory(prefix="exeharbor-retest-",dir=CACHE) as scratch, ThreadPoolExecutor(args.jobs) as pool:
         args=pin_stage(args,scratch)
