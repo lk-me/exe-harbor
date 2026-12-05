@@ -53,7 +53,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 75;
+constexpr int RulesVersion = 76;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -846,6 +846,10 @@ private:
             if (reason=="runtime_setup" && (detail.contains("unable to resolve host",Qt::CaseInsensitive)
                     || detail.contains("read-only file system",Qt::CaseInsensitive)))
                 message+=QStringLiteral("隔离环境未找到所需的离线运行库包。");
+            const auto declaredHost=value(installerLog,"msi_declared_host_candidate");
+            if (!declaredHost.isEmpty())
+                message+=QStringLiteral("安装包属性声明可能需要宿主 %1（最低 %2，入口 %3）；请核实宿主版本和位宽。")
+                    .arg(declaredHost,value(installerLog,"msi_declared_host_minimum"),value(installerLog,"msi_declared_host_executable"));
             const auto installerCodes=strings(installerLog["error_codes"].toArray());
             const auto msiAction=value(installerLog,"msi_failed_action");
             if (!installerCodes.isEmpty() && (reason=="installer_failed" || reason=="installer_network_unresolved"))

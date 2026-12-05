@@ -1598,7 +1598,45 @@ int msiSummary(const wchar_t *file)
     MsiCloseHandle(summary);
     if (!x64 || !valid)
         return 2;
-    std::printf("{\"msi_platform\":\"x64\",\"msi_minimum_installer\":%d}\n",minimum);
+    // The Property table is untrusted package metadata. Treat a coherent host
+    // declaration as a candidate, never as proof that the host is installed.
+    std::wstring host, hostVersion, hostExe;
+    MSIHANDLE db=0,view=0;
+    if (MsiOpenDatabaseW(file,MSIDBOPEN_READONLY,&db)==ERROR_SUCCESS) {
+        if (MsiDatabaseOpenViewW(db,L"SELECT `Property`,`Value` FROM `Property`",&view)==ERROR_SUCCESS
+                && MsiViewExecute(view,0)==ERROR_SUCCESS) {
+            for (unsigned i=0;i<4096;++i) {
+                MSIHANDLE row=0;
+                if (MsiViewFetch(view,&row)!=ERROR_SUCCESS) break;
+                wchar_t key[128]{},value[128]{};
+                DWORD keyLen=std::size(key),valueLen=std::size(value);
+                if (MsiRecordGetStringW(row,1,key,&keyLen)==ERROR_SUCCESS
+                        && MsiRecordGetStringW(row,2,value,&valueLen)==ERROR_SUCCESS) {
+                    if (!_wcsicmp(key,L"HostName")) host.assign(value,valueLen);
+                    else if (!_wcsicmp(key,L"MinimumVersion")) hostVersion.assign(value,valueLen);
+                    else if (!_wcsicmp(key,L"TARGETEXE")) hostExe.assign(value,valueLen);
+                }
+                MsiCloseHandle(row);
+            }
+        }
+        if (view) MsiCloseHandle(view);
+        MsiCloseHandle(db);
+    }
+    const auto printable=[](const std::wstring &v) {
+        return !v.empty() && std::none_of(v.begin(),v.end(),[](wchar_t ch) { return std::iswcntrl(ch); });
+    };
+    const bool versionValid=printable(hostVersion) && std::all_of(hostVersion.begin(),hostVersion.end(),
+        [](wchar_t ch) { return (ch>=L'0' && ch<=L'9') || ch==L'.'; });
+    const bool exeValid=printable(hostExe) && hostExe.size()>4
+        && !_wcsicmp(hostExe.c_str()+hostExe.size()-4,L".exe")
+        && hostExe.find_first_of(L"\\/:*?\"<>|")==std::wstring::npos;
+    std::printf("{\"msi_platform\":\"x64\",\"msi_minimum_installer\":%d",minimum);
+    if (printable(host) && versionValid && exeValid) {
+        std::printf(",\"msi_declared_host_candidate\":"); jsonText(host);
+        std::printf(",\"msi_declared_host_minimum\":"); jsonText(hostVersion);
+        std::printf(",\"msi_declared_host_executable\":"); jsonText(hostExe);
+    }
+    std::puts("}");
     return 0;
 }
 

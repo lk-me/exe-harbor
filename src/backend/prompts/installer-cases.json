@@ -12,7 +12,7 @@
     "reasons": ["wine_unavailable", "prefix_setup", "container_windows_version", "sandbox_unavailable", "isolated_trial_failed", "display_unavailable", "window_probe_unavailable", "installer_archive_tool_unavailable", "coreclr_gc_os_initialization_failed", "local_packages_directory_missing", "windows_developer_mode_required", "installer_msi_windows_required", "installer_windows_version_rejected"]
   },
   "package": {
-    "handling": "Check original package identity, platform, MSI metadata and installed payload. Preserve package evidence before proposing an alternative.",
+    "handling": "Check original package identity, platform, MSI metadata and installed payload. Preserve package evidence and signature before proposing an alternative. If MSI metadata declares a host candidate, minimum version and executable, treat them as unverified declarations: verify a trusted matching host and its architecture, then check the component function. Never treat installer exit code or metadata edits as acceptance; do not silently modify the original installer.",
     "reasons": ["installer_or_environment_mismatch", "installer_msi_summary_invalid", "installer_package_metadata", "installer_payload_unverified"]
   },
   "dependency": {
