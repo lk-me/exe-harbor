@@ -1764,7 +1764,7 @@ QJsonObject publisherBrowser(const Paths &paths,const QString &package,const QSt
 
 QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const QString &prefix,
                                  const QString &arch,const QString &mode,bool reuseRunning=false,
-                                 const QString &expectedTitle = {})
+                                 const QString &expectedTitle = {},const QString &packageSha = {})
 {
     QTemporaryFile log(paths.logs()+"/formal-startup-XXXXXX");
     if (!log.open())
@@ -1833,9 +1833,14 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
         throw Error(QStringLiteral("正式启动只看到欢迎、声明或等待页面。"),1,{{"reason",evidence["reason"]}});
     if (evidence["reason"]=="blank_window")
         throw Error(QStringLiteral("正式启动后应用持续白屏，安装未通过验收。"),1,{{"reason","blank_window"}});
+    auto reason=value(evidence,"reason");
+    if (reason=="interactive_installer_window" && isSha(packageSha))
+        reason=startupSetupReason(reason,packageSha,sha256(entry));
+    if (reason=="first_run_review_required")
+        throw Error(QStringLiteral("已安装程序仍停在首启设置或确认页面，尚未达到要求的验收状态。"),1,
+                    {{"reason",reason},{"window_observations",observation.counts}});
     if (!expectedTitle.isEmpty())
         throw Error(QStringLiteral("正式启动未验证目标窗口「%1」。请查看 launch.log。").arg(expectedTitle),1,{{"reason","window_title_mismatch"}});
-    auto reason=value(evidence,"reason");
     if (reason.isEmpty())
         reason=mode=="login"?QStringLiteral("login_controls_unverified"):QStringLiteral("window_timeout");
     throw Error((mode=="login" || reason=="login_controls_unverified")?QStringLiteral("正式启动未验证登录所需的输入控件。"):
@@ -2243,6 +2248,8 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                     } else if (observation.isEmpty())
                         observation=observeTrialWindow(entry,expectedWindow,arch,env,
                                                        index==0?limits.startupMilliseconds:limits.startupMilliseconds-8000);
+                    if (!portable && observation["reason"]=="interactive_installer_window")
+                        observation["reason"]=startupSetupReason(value(observation,"reason"),value(plan,"sha256"),entrySha);
                     observation["attempted_entry"]=relative;
                     if (isManagedExecutable(entry))
                         observation["entry_managed"]=true;
@@ -3178,7 +3185,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                         if (expectedTitle.isEmpty() && (readinessMode=="main" || readinessMode.isEmpty()))
                             evidence=publisherBrowser(paths,hash,entry,prefix,arch,45000);
                         if (evidence.isEmpty())
-                            evidence=verifyDetectedWindow(paths,entry,prefix,arch,readinessMode,false,expectedTitle);
+                            evidence=verifyDetectedWindow(paths,entry,prefix,arch,readinessMode,false,expectedTitle,portable?QString{}:hash);
                         if (evidence.contains("reason") || !sameBrowserRoute(options.verifiedWindow,evidence))
                             throw Error(QStringLiteral("正式安装未核实试装时的浏览器界面。"),1,evidence);
                     }
@@ -3395,7 +3402,8 @@ QJsonObject Lifecycle::verifyLaunch(const QString &appid,bool requireLogin,bool 
         if (evidence.isEmpty()) {
             const auto last=db.one("SELECT result FROM audit WHERE action='app.launch_verify' AND target=? ORDER BY id DESC LIMIT 1",{appid});
             // A failed launch can leave a dependency dialog owned by the application's process.
-            evidence=verifyDetectedWindow(paths,entry,prefix,arch,login?QStringLiteral("login"):QString{},last["result"]!="failed");
+            evidence=verifyDetectedWindow(paths,entry,prefix,arch,login?QStringLiteral("login"):QString{},last["result"]!="failed",
+                                          {},value(app,"exe_sha256"));
         }
         db.audit("app.launch_verify",appid,evidence);
         return evidence;

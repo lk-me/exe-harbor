@@ -256,6 +256,13 @@ bool installerWindow(const QJsonObject &window)
     return window["setup"]==true || caption.match(value(window,"title").trimmed()).hasMatch();
 }
 
+QString startupSetupReason(const QString &reason,const QString &packageSha,const QString &entrySha)
+{
+    if (reason=="interactive_installer_window" && isSha(packageSha) && isSha(entrySha) && entrySha!=packageSha)
+        return QStringLiteral("first_run_review_required");
+    return reason;
+}
+
 bool informationWindow(const QJsonObject &window)
 {
     static const QStringList titles{"information","notice","message","notification","quick start help","提示","信息","通知"};

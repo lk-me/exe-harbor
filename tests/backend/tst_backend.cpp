@@ -1159,6 +1159,12 @@ private slots:
         QVERIFY(installerWindow({{"title","Setup Notepad2"}}));
         QVERIFY(installerWindow({{"title","Free Window Registry Repair Installation"}}));
         QVERIFY(!installerWindow({{"title","Notepad2 - Untitled"}}));
+        const QString packageSha(64,'a');
+        const QString entrySha(64,'b');
+        QCOMPARE(startupSetupReason("interactive_installer_window",packageSha,entrySha),QStringLiteral("first_run_review_required"));
+        QCOMPARE(startupSetupReason("interactive_installer_window",packageSha,packageSha),QStringLiteral("interactive_installer_window"));
+        QCOMPARE(startupSetupReason("interactive_installer_window",{},entrySha),QStringLiteral("interactive_installer_window"));
+        QCOMPARE(startupSetupReason("window_timeout",packageSha,entrySha),QStringLiteral("window_timeout"));
         const auto bundle=installerLogEvidence("e000: Error 0x80070057: confidential property\n"
                                                "i399: Apply complete, result: 0x80070057\n"
                                                "i500: Shutting down, exit code: 0x80070057");

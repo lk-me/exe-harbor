@@ -53,7 +53,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 68;
+constexpr int RulesVersion = 69;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -214,6 +214,7 @@ QString trialFailureMessage(const QString &reason)
         {"installer_payload_unverified",QStringLiteral("未能提取或核验当前安装包中的目标安装文件。")},
         {"installer_restart_failed",QStringLiteral("Windows Installer 已执行完毕，但 Wine 前缀未在时限内完成重启。")},
         {"interactive_installer_window",QStringLiteral("试装只观察到了安装向导，需要继续处理安装步骤。")},
+        {"first_run_review_required",QStringLiteral("已安装程序仍停在首启设置或确认页面，需要核对原验收目标。")},
         {"installer_network_unresolved",QStringLiteral("安装器访问网络时无法解析服务器名称。请核对离线安装包或其依赖。")},
         {"installer_framework_missing",QStringLiteral("安装器未找到所需的 .NET Framework。")},
         {"installer_prerequisite_unidentified",QStringLiteral("安装器正在等待前置组件。请核对该安装包声明的组件和版本。")},

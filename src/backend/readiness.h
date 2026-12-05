@@ -19,6 +19,7 @@ QJsonObject inspectReadiness(const QString &entry, const QString &arch, const QP
 QString blockingWindowReason(const QJsonObject &window,const QString &entry = {});
 QString squirrelMachineRun(const QString &value);
 bool installerWindow(const QJsonObject &window);
+QString startupSetupReason(const QString &reason,const QString &packageSha,const QString &entrySha);
 bool informationWindow(const QJsonObject &window);
 bool bundledHelperEntry(const QString &path,const QString &product);
 bool installerCachePath(const QString &relative);
