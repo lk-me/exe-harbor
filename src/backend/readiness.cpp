@@ -907,19 +907,9 @@ static QJsonObject readCaptionLabels(const QJsonArray &strips)
     return fields;
 }
 
-static QJsonObject missingManagedFramework(const QString &entry,const QProcessEnvironment &env)
+QString declaredClassicFramework(const QByteArray &configuration)
 {
-    const QFileInfo config(entry+".config");
-    const auto prefix=env.value("WINEPREFIX");
-    if (!config.isFile() || config.isSymLink() || config.size()>512*1024
-            || !containedPath(config.canonicalFilePath(),prefix) || !isManagedExecutable(entry)) return {};
-    QFile file(config.filePath());
-    if (!file.open(QIODevice::ReadOnly)) return {};
-    QXmlStreamReader xml(&file);
-    // Minimum Release DWORD values published by Microsoft for .NET Framework 4.5 through 4.8.
-    static const QHash<QString,int> minimum{{"4.5",378389},{"4.5.1",378675},{"4.5.2",379893},
-        {"4.6",393295},{"4.6.1",394254},{"4.6.2",394802},{"4.7",460798},{"4.7.1",461308},
-        {"4.7.2",461808},{"4.8",528040}};
+    QXmlStreamReader xml(configuration);
     QString version;
     if (!xml.readNextStartElement() || xml.name()!=u"configuration") return {};
     while (xml.readNextStartElement()) {
@@ -935,8 +925,25 @@ static QJsonObject missingManagedFramework(const QString &entry,const QProcessEn
             }
         } else xml.skipCurrentElement();
     }
+    while (!xml.atEnd()) xml.readNext();
+    return xml.hasError() || !supportsDotnet48Repair(version)?QString{}:version;
+}
+
+static QJsonObject missingManagedFramework(const QString &entry,const QProcessEnvironment &env)
+{
+    const QFileInfo config(entry+".config");
+    const auto prefix=env.value("WINEPREFIX");
+    if (!config.isFile() || config.isSymLink() || config.size()>512*1024
+            || !containedPath(config.canonicalFilePath(),prefix) || !isManagedExecutable(entry)) return {};
+    QFile file(config.filePath());
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    // Minimum Release DWORD values published by Microsoft for .NET Framework 4.5 through 4.8.
+    static const QHash<QString,int> minimum{{"4.5",378389},{"4.5.1",378675},{"4.5.2",379893},
+        {"4.6",393295},{"4.6.1",394254},{"4.6.2",394802},{"4.7",460798},{"4.7.1",461308},
+        {"4.7.2",461808},{"4.8",528040}};
+    const auto version=declaredClassicFramework(file.readAll());
     const int threshold=minimum.value(version);
-    if (xml.hasError() || threshold==0) return {};
+    if (threshold==0) return {};
     const auto key=QStringLiteral(R"(HKLM\Software\Microsoft\NET Framework Setup\NDP\v4\Full)");
     static const QRegularExpression install(R"(\bInstall\s+REG_DWORD\s+0x0*1\b)",QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression release(R"(\bRelease\s+REG_DWORD\s+0x([0-9a-f]+)\b)",QRegularExpression::CaseInsensitiveOption);

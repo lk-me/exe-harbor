@@ -106,3 +106,5 @@ If the backend observes a stalled .NET Framework extraction in the current Insta
 A fixed product dialog reporting that data cannot be located is a first-run blocker when it provides no editable controls. Record the installed entry and locate the required data or startup setting before resuming. After any authorized action, verify the original product target again.
 
 For a verified requested startup data file, require the installer digest, installed entry digest and the exact installed file digest. Use the product's own file picker, and keep manual review for files or dialogs that do not match. A fixed connection error dialog is launch failure evidence. Accept only an independently verified product window after the prompt or error clears.
+
+An exact installer profile can identify a reviewed embedded managed product and its own configuration. When the original installer, embedded executable and configuration hashes match, use the declared classic .NET Framework requirement and the backend's verified offline runtime. After installation verify the actual product entry in both phases and preserve the requested mode.

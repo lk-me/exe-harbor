@@ -2481,6 +2481,15 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
             return true;
         if (!nativeMessagingContract(hash).isEmpty() && plan["readiness_hint"]!="native_messaging_host")
             return true;
+        if (!reviewedManagedInstaller(hash).isEmpty()) {
+            if (plan["installer_rules_revision"].toInt()<4)
+                return true;
+            const auto declaration=plan["managed_installer_framework"].toObject();
+            if (declaration.isEmpty())
+                return !QStandardPaths::findExecutable("7z").isEmpty();
+            if (runtimeVerbs(plan).contains("dotnet48")!=cachedDotnet48())
+                return true;
+        }
         const auto profile=silentArguments("manifest-exe",hash);
         if (!profile.isEmpty())
             return plan["installer"]!="manifest-exe" || plan["silent_args"]!=profile || !plan.contains("detected_installer");
@@ -2504,6 +2513,8 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
         if (row["source"]!="data_bundle")
             return true;
         const auto &local=localRules().plan;
+        if (!reviewedManagedInstaller(hash).isEmpty() && plan["managed_installer_framework"]!=local["managed_installer_framework"])
+            return false;
         for (const auto *key : {"sha256","size","arch","kind","installer","framework","win_version","imports","delay_imports"})
             if (plan.contains(key) && plan[key]!=local[key])
                 return false;

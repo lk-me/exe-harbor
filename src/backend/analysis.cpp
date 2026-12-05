@@ -553,6 +553,11 @@ QString silentArguments(const QString &installer, const QString &sha256)
         .value(installer);
 }
 
+QJsonObject reviewedManagedInstaller(const QString &sha256)
+{
+    return installerProfiles().value(sha256).toObject()["reviewed_managed_installer"].toObject();
+}
+
 QJsonObject reviewedStartupData(const QString &sha256)
 {
     return installerProfiles().value(sha256).toObject()["reviewed_startup_data"].toObject();
@@ -995,6 +1000,40 @@ bool isManagedExecutable(const QString &path)
     }
 }
 
+static QJsonObject managedInstallerFramework(const QString &source,const QString &hash,const QString &installer)
+{
+    const auto profile=reviewedManagedInstaller(hash);
+    if (value(profile,"installer")!=installer || profile.isEmpty()) return {};
+    const auto member=value(profile,"entry");
+    const auto entryDigest=value(profile,"entry_sha256");
+    const auto configDigest=value(profile,"configuration_sha256");
+    static const QRegularExpression pathPattern(QStringLiteral(R"(\A(?:[A-Za-z0-9_.+-]+/)*[A-Za-z0-9_.+-]+\.exe\z)"));
+    if (!pathPattern.match(member).hasMatch() || member.split('/').contains("..")
+            || !isSha(entryDigest) || !isSha(configDigest) || QStandardPaths::findExecutable("7z").isEmpty())
+        return {};
+    QTemporaryDir workspace;
+    if (!workspace.isValid()) return {};
+    const auto package=workspace.filePath("installer.exe");
+    try {
+        if (!QFile::copy(source,package) || sha256(package)!=hash) return {};
+        const auto config=command("7z",{"x","-so","-spd","--",package,member+".config"},20000);
+        if (config.timedOut || config.exitCode!=0 || config.output.size()>64*1024
+                || digest(config.output)!=configDigest)
+            return {};
+        const auto version=declaredClassicFramework(config.output);
+        if (version.isEmpty()) return {};
+        const auto entry=command("7z",{"x","-so","-spd","--",package,member},20000);
+        if (entry.timedOut || entry.exitCode!=0 || entry.output.size()>16*1024*1024 || digest(entry.output)!=entryDigest)
+            return {};
+        const auto entryPath=workspace.filePath("product.exe");
+        writeFile(entryPath,entry.output);
+        if (!isManagedExecutable(entryPath)) return {};
+        return {{"framework_version",version},{"entry_sha256",entryDigest},{"configuration_sha256",configDigest}};
+    } catch (const Error &) {
+        return {};
+    }
+}
+
 bool declaresWow64Entry(const QString &launcher,const QString &candidate)
 {
     const QFileInfo source(launcher),target(candidate);
@@ -1304,10 +1343,17 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         {"kind",kind},{"installer",installer},{"framework",runtime},{"silent_args",silentArguments(installer,hash)},
         {"dependencies",deps},{"imports",jsonArray(libraries)},{"notes",notes},{"evidence",evidence},
         {"confidence",pe ? (libraries.isEmpty() ? .6 : .85) : .4},
-        {"backend","rules"},{"installer_rules_revision",3},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
+        {"backend","rules"},{"installer_rules_revision",4},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
     const auto applicationWindows=installerApplicationWindows(hash);
     if (!applicationWindows.isEmpty())
         plan["application_windows"]=applicationWindows;
+    if (const auto declared=managedInstallerFramework(path,hash,detectedInstaller); !declared.isEmpty()) {
+        plan["managed_installer_framework"]=declared;
+        evidence.append("installer:embedded-managed-config="+value(declared,"framework_version"));
+        plan["evidence"]=evidence;
+        if (cachedDotnet48())
+            addRuntimeRepairs(plan,{"dotnet48"});
+    }
     if (const auto host=nativeMessagingContract(hash); !host.isEmpty()) {
         plan["readiness_hint"]="native_messaging_host";
         addRuntimeRepairs(plan,{value(host,"runtime")});

@@ -54,6 +54,7 @@ QString requiredMsiFramework(const QJsonArray &conditions,const QJsonObject &obs
 QStringList requiredMsiComponents(const QJsonArray &conditions);
 bool requiresNewerMsiWindows(const QJsonArray &conditions);
 QString classicFrameworkVersion(const QJsonObject &installerLog);
+QString declaredClassicFramework(const QByteArray &configuration);
 bool supportsDotnet48Repair(const QString &version);
 QJsonObject launchFailure(const QByteArray &log, const QString &entry = {}, const QString &prefix = {});
 QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObject &installerLog,

@@ -1,4 +1,12 @@
 {
+  "bf51712c02cf9ccc90453d80f4620e5182b3c144df2ac1857aeb3b4d5dd937ab": {
+    "reviewed_managed_installer": {
+      "installer": "nsis",
+      "entry": "Bin/FSLControl.exe",
+      "entry_sha256": "126b7cb7ceadc4615d62731d4c460c874e31610d48d6131db9b458876d3b12b9",
+      "configuration_sha256": "e3c5e6bfd24dbdf2928a699a0ce92635db6a2aade193b2059aed252e8f892dd8"
+    }
+  },
   "f02a8ccde914d7371c09dba30f2f1a082ccdb1736a1097daa47fae487e3000de": {
     "reviewed_visual_wizard": {
       "window_title": "the world 7 - install",

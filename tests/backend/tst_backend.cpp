@@ -652,6 +652,25 @@ private slots:
         QVERIFY(resumed["completed_at"].toDouble()>0);
     }
 
+    void classicFrameworkComesFromTheProductStartupDeclaration()
+    {
+        const auto config=QByteArrayLiteral(
+            "<configuration><startup><supportedRuntime version='v4.0' sku='.NETFramework,Version=v4.6.2'/>"
+            "</startup></configuration>");
+        QCOMPARE(declaredClassicFramework(config),QStringLiteral("4.6.2"));
+        QVERIFY(declaredClassicFramework(QByteArray(config).replace("startup","appSettings")).isEmpty());
+        QVERIFY(declaredClassicFramework(QByteArray(config).replace(".NETFramework",".NETCoreApp")).isEmpty());
+        QVERIFY(declaredClassicFramework(QByteArrayLiteral(
+            "<configuration><startup><supportedRuntime version='v2.0.50727'/>"
+            "<supportedRuntime version='v4.0'/></startup></configuration>")).isEmpty());
+        QVERIFY(declaredClassicFramework(config+"<configuration/>").isEmpty());
+        const auto contract=reviewedManagedInstaller("bf51712c02cf9ccc90453d80f4620e5182b3c144df2ac1857aeb3b4d5dd937ab");
+        QCOMPARE(value(contract,"installer"),QStringLiteral("nsis"));
+        QVERIFY(isSha(value(contract,"entry_sha256")));
+        QVERIFY(isSha(value(contract,"configuration_sha256")));
+        QVERIFY(reviewedManagedInstaller(QString(64,'0')).isEmpty());
+    }
+
     void activeFrameworkExtractionAtInstallerTimeout()
     {
         const QByteArray started="exeharbor framework extraction=NDP45\r\n";
