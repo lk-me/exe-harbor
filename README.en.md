@@ -2,7 +2,7 @@
 
 [简体中文](README.md)
 
-ExeHarbor installs and manages Windows applications on Debian desktops. It analyzes EXE and MSI packages and their dependencies, tests them in isolated Wine prefixes, and verifies that the application starts after installation. Verified plans are stored by package fingerprint and runtime environment for reuse.
+Analyze, install, and verify Windows applications on Linux with Wine. ExeHarbor currently supports Debian 13 amd64. Open an EXE or MSI to analyze its dependencies, test it in an isolated prefix, and verify the application after installation. Verified plans can be reused for matching package fingerprints and runtime environments.
 
 ## Architecture
 
