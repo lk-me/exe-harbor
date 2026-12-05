@@ -917,6 +917,8 @@ struct WizardPage {
     bool hasAgreement = false;
     bool menuFolderOption = false;
     HWND confirmDestination = nullptr;
+    HWND closeCompleted = nullptr;
+    bool ambiguousClose = false;
 };
 
 HWND defaultInstallerLanguage(HWND dialog)
@@ -1071,6 +1073,10 @@ BOOL CALLBACK wizardControl(HWND window,LPARAM argument)
     }
     if ((type==BS_PUSHBUTTON || type==BS_DEFPUSHBUTTON) && (label==L"ok" || label==L"确定"))
         page.confirmDestination=window;
+    if ((type==BS_PUSHBUTTON || type==BS_DEFPUSHBUTTON) && (label==L"close" || label==L"关闭")) {
+        page.ambiguousClose|=page.closeCompleted!=nullptr;
+        page.closeCompleted=window;
+    }
     const char *action=label==L"next" || label==L"下一步" ? "next"
         : label==L"install" || label==L"安装" ? "install"
         : label==L"finish" || label==L"完成" ? "finish" : nullptr;
@@ -1134,6 +1140,8 @@ struct InstallerWindows {
     std::set<DWORD> frameworkExtractionOwners;
     unsigned internetExplorerMinimum=0;
     HWND missingRequirement=nullptr;
+    HWND windows10Requirement=nullptr;
+    HWND windows10Confirm=nullptr;
 };
 
 std::set<DWORD> installerProcesses(DWORD root)
@@ -1181,8 +1189,18 @@ BOOL CALLBACK installerWindow(HWND window,LPARAM argument)
         wchar_t kind[32]{};
         GetClassNameW(window,kind,std::size(kind));
         if (!_wcsicmp(kind,L"#32770")) {
-            if (page.confirmDestination && !page.editable && !page.button && !page.navigation)
+            if (page.confirmDestination && !page.editable && !page.button && !page.navigation) {
                 windows.internetExplorerMinimum=minimumInternetExplorer(page.contents);
+                // Only a complete, installer-owned modal with an explicit x64 minimum.
+                static const std::wregex requiredWindows(
+                    LR"((?:^|\n)[^\n]{1,120} requires windows 10 64-bit\.?(?:\n|$))",
+                    std::regex_constants::icase);
+                if (IsWindowEnabled(window) && contains(title,{L"setup",L"install",L"安装"})
+                        && std::regex_search(page.contents,requiredWindows)) {
+                    windows.windows10Requirement=window;
+                    windows.windows10Confirm=page.confirmDestination;
+                }
+            }
         }
         if (!_wcsicmp(title.c_str(),L"Missing Requirement")) {
             static const std::wregex download(LR"((?:^|\n)download[ \t]+install(?:\n|$))");
@@ -1464,7 +1482,7 @@ int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent,const s
     HWND previous=nullptr, clicked=nullptr;
     HWND previousVisual=nullptr;
     bool visualClicked=false;
-    HWND prerequisite=nullptr;
+    HWND prerequisite=nullptr, previousWindows10Requirement=nullptr;
     std::wstring lastPage, clickedPage;
     unsigned actions=0;
     bool paused=false;
@@ -1482,6 +1500,17 @@ int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent,const s
             return ERROR_INSTALL_FAILURE;
         }
         prerequisite=windows.missingRequirement;
+        if (windows.windows10Requirement && windows.windows10Requirement==previousWindows10Requirement
+                && windows.windows10Confirm && IsWindowEnabled(windows.windows10Confirm)) {
+            std::puts("exeharbor wizard prerequisite=windows10-x64");
+            DWORD_PTR reply=0;
+            SendMessageTimeoutW(windows.windows10Confirm,BM_CLICK,0,0,SMTO_ABORTIFHUNG,1000,&reply);
+            if (WaitForSingleObject(process.hProcess,3000)==WAIT_TIMEOUT)
+                TerminateProcess(process.hProcess,ERROR_INSTALL_FAILURE);
+            CloseHandle(process.hProcess);
+            return ERROR_INSTALL_FAILURE;
+        }
+        previousWindows10Requirement=windows.windows10Requirement;
         if (windows.internetExplorerMinimum && windows.internetExplorerMinimum!=reportedInternetExplorer) {
             reportedInternetExplorer=windows.internetExplorerMinimum;
             std::printf("exeharbor wizard host=internet-explorer minimum=%u\n",reportedInternetExplorer);
@@ -1539,6 +1568,18 @@ int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent,const s
         if (installFolder && !page.button && page.confirmDestination) {
             page.button=page.confirmDestination;
             page.action="confirm_destination";
+        }
+        // Close only a positively identified, unambiguous successful setup page.
+        // Closing the wizard is not itself evidence of product readiness.
+        const bool completed=(contains(page.contents,{L"installation complete"})
+                              && contains(page.contents,{L"setup was completed successfully"}))
+            || (contains(page.contents,{L"安装完成"}) && contains(page.contents,{L"安装成功"}));
+        const bool warning=contains(page.contents,{L"failed",L"error",L"unsuccessful",L"restart",L"reboot",
+                                                   L"失败",L"错误",L"重启",L"重新启动"});
+        if (!page.manual && !page.button && !page.ambiguousClose && page.closeCompleted && completed && !warning
+                && contains(title,{L"setup",L"install",L"安装"})) {
+            page.button=page.closeCompleted;
+            page.action="close_completed";
         }
         if (page.agreement && terms) {
             page.button=page.agreement;

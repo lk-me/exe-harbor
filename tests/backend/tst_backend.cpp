@@ -1371,6 +1371,11 @@ private slots:
             "00f4:err:msi:execute_script Execution of script 0 halted; action L\"StartServices\" returned 1627\n");
         QVERIFY(!unrelated.contains("msi_failed_service"));
         QVERIFY(!unrelated.contains("msi_service_result"));
+        const auto wizardWindows=installerLogEvidence({},"exeharbor wizard prerequisite=windows10-x64\r\n");
+        QCOMPARE(wizardWindows["installer_required_windows"],QJsonValue("win10"));
+        QCOMPARE(installerExecutionFailure(false,67,wizardWindows,{})["reason"],QJsonValue("installer_windows_version_rejected"));
+        QVERIFY(!installerLogEvidence({},"exeharbor wizard prerequisite=windows10-x86\n").contains("installer_required_windows"));
+        QVERIFY(!installerLogEvidence({},"exeharbor wizard prerequisite=windows10-x64\n",true).contains("installer_required_windows"));
         QCOMPARE(installerExecutionFailure(false,84,{{"msi_platform","x64"},{"msi_minimum_installer",150}}, {})["reason"],
                  QJsonValue("installer_msi_summary_invalid"));
         QCOMPARE(installerExecutionFailure(false,84,{{"msi_platform","x64"},{"msi_minimum_installer",200}}, {})["reason"],

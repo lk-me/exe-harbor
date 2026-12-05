@@ -1496,6 +1496,10 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
         evidence["custom_action_clr_missing"]=true;
         evidence["framework_installer_missing"]=true;
     }
+    static const QRegularExpression windows10Dialog(
+        R"(^exeharbor wizard prerequisite=windows10-x64\r?$)",QRegularExpression::MultilineOption);
+    if (!timedOut && windows10Dialog.match(trace).hasMatch())
+        evidence["installer_required_windows"]="win10";
     static const QRegularExpression ieDialog(
         R"(^exeharbor wizard host=internet-explorer minimum=(6|7|8|9|10|11)\r?$)",
         QRegularExpression::MultilineOption);
