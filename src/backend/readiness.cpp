@@ -209,7 +209,7 @@ QString blockingWindowReason(const QJsonObject &window,const QString &entry)
 {
     const auto caption=value(window,"title").trimmed();
     static const QRegularExpression failure(
-        R"(^(?:error (?:running|starting|loading|launching)\b|cx_Freeze:\s*Python error in main script\b))",
+        R"(^(?:error (?:running|starting|loading|launching|updating)\b|cx_Freeze:\s*Python error in main script\b))",
         QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression activation(
         R"(^(?:activate (?:your |a )?(?:licen[cs]e|subscription)|licen[cs]e activation)$)",

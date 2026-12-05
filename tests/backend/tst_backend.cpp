@@ -247,7 +247,7 @@ private slots:
 
     void blockingProductWindows()
     {
-        for (const auto &caption : {"Error running pdflatex","cx_Freeze: Python error in main script"})
+        for (const auto &caption : {"Error running pdflatex","Error Updating","cx_Freeze: Python error in main script"})
             QCOMPARE(blockingWindowReason({{"title",caption}}),QStringLiteral("application_error_window"));
         for (const auto &caption : {"Register Office Tab Enterprise","Activate License"})
             QCOMPARE(blockingWindowReason({{"title",caption}},"OfficeTabCenter.exe"),QStringLiteral("product_activation_required"));
