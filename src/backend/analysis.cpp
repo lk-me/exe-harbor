@@ -522,6 +522,18 @@ QString installerWindowsVersion(const QString &sha256, const QString &arch)
     return configured=="win7" && minimum=="win10"?minimum:configured;
 }
 
+QJsonObject installerApplicationWindows(const QString &sha256)
+{
+    const auto profile=installerProfiles().value(sha256).toObject()["application_windows"].toObject();
+    static const QRegularExpression name(R"(\A[A-Za-z0-9][A-Za-z0-9 _.-]{0,100}\.exe\z)",
+                                         QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression digestPattern(R"(\A[0-9a-f]{64}\z)");
+    if (profile["version"]!="winxp" || !name.match(value(profile,"entry")).hasMatch()
+            || !digestPattern.match(value(profile,"entry_sha256")).hasMatch())
+        return {};
+    return profile;
+}
+
 QJsonObject nativeWindowsHostRequirement(const QString &sha256)
 {
     const auto operation=value(installerProfiles().value(sha256).toObject(),"native_windows_operation");
@@ -1176,6 +1188,9 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         {"dependencies",deps},{"imports",jsonArray(libraries)},{"notes",notes},{"evidence",evidence},
         {"confidence",pe ? (libraries.isEmpty() ? .6 : .85) : .4},
         {"backend","rules"},{"installer_rules_revision",2},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
+    const auto applicationWindows=installerApplicationWindows(hash);
+    if (!applicationWindows.isEmpty())
+        plan["application_windows"]=applicationWindows;
     if (!reviewedObsDirectory(hash).isEmpty() && installer=="inno")
         plan["readiness_hint"]="obs_module";
     else if (!vulkanContract(hash).isEmpty())

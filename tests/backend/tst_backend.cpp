@@ -677,6 +677,17 @@ private slots:
         QVERIFY(nativeWindowsHostRequirement("Windows10UpgraderApp.exe").isEmpty());
     }
 
+    void applicationWindowsRuleIsBoundToTheInstallerAndProduct()
+    {
+        const auto profile=installerApplicationWindows("49aa06eaffe431f05687109fee25f66781abbe1108f3f8ca78c79bdec8753420");
+        QCOMPARE(value(profile,"entry"),QStringLiteral("ImgBurn.exe"));
+        QCOMPARE(value(profile,"entry_sha256"),
+                 QStringLiteral("02c74678128a9dfef58eab5abe269382c6b4862440c26c22cde7b83868f478f1"));
+        QCOMPARE(value(profile,"version"),QStringLiteral("winxp"));
+        QVERIFY(installerApplicationWindows(QString(64,'a')).isEmpty());
+        QVERIFY(installerApplicationWindows("ImgBurn.exe").isEmpty());
+    }
+
     void exactInstallerProfilesAndLicenseActions()
     {
         const QString hash="5ebe8ffa3e2a78b521ec3502e8f07df344c48fb04f00ce492e9319aef16c84f6";

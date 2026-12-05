@@ -17,6 +17,8 @@ LABELS = {
     "startup_access_violation": "启动访问异常", "needs_diagnosis": "现有日志不足",
     "installer_package_metadata": "原包 MSI 元数据无效", "installer_host_application_required": "缺少宿主应用",
     "native_windows_host_required": "操作需要原生 Windows 宿主",
+    "application_windows_version_conflict": "应用级 Windows 版本设置冲突",
+    "application_windows_entry_unverified": "已装入口与应用级 Windows 设置不匹配",
     "powershell_engine_unavailable": "缺少可执行的 Windows PowerShell 引擎",
     "network_name_resolution": "安装时域名解析失败", "startup_download_dns_failed": "启动时域名解析失败",
     "container_dependency": "前缀依赖不足", "windows_developer_mode_required": "程序要求开发者模式",
@@ -65,7 +67,7 @@ def public_detail(detail):
         result["attempts"][stage] = phase
         if attempt.get("ok"):
             receipt = attempt["evidence"]
-            fields = ("mode entry entry_sha256 java_jar_sha256 installer installer_exit win_version runtime_verbs declared_entry_scan product_code product_name "
+            fields = ("mode application_windows entry entry_sha256 java_jar_sha256 installer installer_exit win_version runtime_verbs declared_entry_scan product_code product_name "
                       "loader_api_version device_enumeration shell_handlers shell_fixture host_profile host_sha256 unpacked_markers baseline_has_markers plugin_loaded package_sha256 activated_handlers lossless_bgr24 decoded_bytes products architecture_exclusions installed_files verified_key_files verified_registry_files verified_payload_files registry_view restart_completed registered_process registration service registrations")
             phase["evidence"] = public = select(receipt, fields)
             if receipt.get("installer_payload"):

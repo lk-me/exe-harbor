@@ -2058,9 +2058,40 @@ QString requirementSignature(const QJsonObject &plan)
         if (family.isEmpty() || family=="none" || family=="sfx-wrapper" || family=="7z-sfx")
             return {};
     }
-    return digest(QJsonObject{{"version",1},{"arch",plan["arch"]},{"kind",plan["kind"]},
+    QJsonObject requirement{{"version",1},{"arch",plan["arch"]},{"kind",plan["kind"]},
         {"win_version",plan["win_version"]},{"installer",family},{"framework",plan["framework"]},
-        {"imports",imports},{"delay_imports",delayed}});
+        {"imports",imports},{"delay_imports",delayed}};
+    if (plan["application_windows"].isObject())
+        requirement["application_windows"]=plan["application_windows"];
+    return digest(requirement);
+}
+
+bool matchesApplicationWindows(const QString &entry,const QJsonObject &profile)
+{
+    return QFileInfo(entry).fileName().compare(value(profile,"entry"),Qt::CaseInsensitive)==0
+        && sha256(entry)==value(profile,"entry_sha256");
+}
+
+void applyApplicationWindows(const QString &prefix,const QString &arch,const QJsonObject &profile)
+{
+    const auto key=QStringLiteral("HKCU\\Software\\Wine\\AppDefaults\\")+value(profile,"entry");
+    const auto version=value(profile,"version");
+    const auto wine=wineTool("wine",prefix);
+    const auto env=wineEnv(prefix,arch);
+    const QStringList query{"reg","query",key,"/v","Version"};
+    auto current=command(wine,query,10000,env);
+    if (current.exitCode==1 && !current.timedOut) {
+        // Omitting /f protects an existing value even if a separate Wine tool created it after the query.
+        checkedCommand(wine,{"reg","add",key,"/v","Version","/t","REG_SZ","/d",version},10000,env);
+        current=command(wine,query,10000,env);
+    }
+    static const QRegularExpression row(
+        R"(^[ \t]+Version[ \t]+REG_SZ[ \t]+([^\r\n]+)\r?$)",
+        QRegularExpression::CaseInsensitiveOption|QRegularExpression::MultilineOption);
+    const auto verified=row.match(QString::fromUtf8(current.output)).captured(1).trimmed();
+    if (current.timedOut || current.exitCode!=0 || verified.compare(version,Qt::CaseInsensitive)!=0)
+        throw Error(QStringLiteral("无法核实应用级 Windows 版本，保留已有的 Wine 设置。"),1,
+                    {{"reason","application_windows_version_conflict"}});
 }
 
 QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObject &plan,
@@ -2169,8 +2200,16 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
             const auto component=(expectedWindow==DetectWindow || expectedWindow==DetectComponent)
                 ?inspectInstallerComponent(file,installer,arch,env,value(plan,"sha256"),
                     installer=="wix"?readInstallerLog(installerLog.fileName(),{}):QByteArray{}):QJsonObject{};
-            const auto entries=(componentProof(component) || component.contains("reason"))?QStringList{}:portable?QStringList{copied}
+            auto entries=(componentProof(component) || component.contains("reason"))?QStringList{}:portable?QStringList{copied}
                 :waitForInstalledEntries(prefix,plan,&before,expectedWindow==DetectService);
+            const auto applicationWindows=installerApplicationWindows(value(plan,"sha256"));
+            if (!applicationWindows.isEmpty()) {
+                entries.removeIf([&](const QString &entry) { return !matchesApplicationWindows(entry,applicationWindows); });
+                if (!entries.isEmpty()) {
+                    applyApplicationWindows(prefix,arch,applicationWindows);
+                    result["application_windows"]=applicationWindows;
+                }
+            }
             if (componentProof(component)) {
                 for (auto it=component.constBegin();it!=component.constEnd();++it)
                     result.insert(it.key(),it.value());
@@ -2394,6 +2433,8 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
         return *nativePlan;
     };
     const auto outdated = [&](const QJsonObject &plan) {
+        if (plan["application_windows"].toObject()!=installerApplicationWindows(hash))
+            return true;
         const auto profile=silentArguments("manifest-exe",hash);
         if (!profile.isEmpty())
             return plan["installer"]!="manifest-exe" || plan["silent_args"]!=profile || !plan.contains("detected_installer");
@@ -2699,6 +2740,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     const auto version = value(plan,"win_version");
     const auto installer = value(plan,"installer");
     const auto args = options.forceInstaller?QStringList{}:installerArguments(plan);
+    const auto applicationWindows=installerApplicationWindows(hash);
     const bool shared=wineRuntimeWow64() && options.remoteTrialUrl.isEmpty();
     const auto owner=shared?QStringLiteral("shared-wow64"):appid;
     const auto prefixArch=shared?QStringLiteral("x64"):arch;
@@ -2772,6 +2814,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         if (options.acceptInstallerLicense)
             environment["installer_license_authorized"]=true;
         if (!strictTarget.isEmpty()) environment["expected_state"]=requestedState;
+        if (!applicationWindows.isEmpty()) environment["application_windows"]=applicationWindows;
         const auto cacheKey = digest(environment);
         const auto binary = db.one("SELECT id FROM binaries WHERE sha256=?",{hash});
         const auto previous = db.one("SELECT * FROM preinstalls WHERE binary_id=? ORDER BY id DESC LIMIT 1",
@@ -3068,6 +3111,25 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         if (shared && !db.one("SELECT id FROM apps WHERE container_id=? AND lower(entry)=lower(?) AND appid<>?",
                               {containerId,entry,appid}).isEmpty())
             throw Error(QStringLiteral("此安装器会覆盖共用前缀内的其他已安装应用，已停止安装。"));
+        if (shared) {
+            const auto name=QFileInfo(entry).fileName();
+            const auto peers=db.all("SELECT entry,exe_sha256 FROM apps WHERE container_id=? AND appid<>?",{containerId,appid});
+            for (const auto &item : peers) {
+                const auto peer=item.toObject();
+                if (QFileInfo(value(peer,"entry")).fileName().compare(name,Qt::CaseInsensitive)==0
+                        && (!applicationWindows.isEmpty() || !installerApplicationWindows(value(peer,"exe_sha256")).isEmpty()))
+                    throw Error(QStringLiteral("两个应用使用同名入口，共用前缀无法独立设置它们的 Windows 版本。"),1,
+                                {{"reason","application_windows_version_conflict"}});
+            }
+        }
+        if (!applicationWindows.isEmpty()) {
+            if (!matchesApplicationWindows(entry,applicationWindows))
+                throw Error(QStringLiteral("已装入口与审核过的应用级 Windows 版本配置不一致。"),1,
+                            {{"reason","application_windows_entry_unverified"}});
+            applyApplicationWindows(prefix,arch,applicationWindows);
+            dependencyResult["application_windows"]=applicationWindows;
+            db.audit("app.windows_compatibility",appid,applicationWindows);
+        }
         for (const auto &item : applyDependencies(db,paths,prefix,plan,custom,"install",timeout,entry,containerId))
             customResult.append(item);
         if (!custom.isEmpty())

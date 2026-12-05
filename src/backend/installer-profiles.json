@@ -1,4 +1,11 @@
 {
+  "49aa06eaffe431f05687109fee25f66781abbe1108f3f8ca78c79bdec8753420": {
+    "application_windows": {
+      "entry": "ImgBurn.exe",
+      "entry_sha256": "02c74678128a9dfef58eab5abe269382c6b4862440c26c22cde7b83868f478f1",
+      "version": "winxp"
+    }
+  },
   "a54d847bc7da71e7e291ba321c80cf6e2f0345b20e399f11670378912d0db14a": {
     "native_windows_operation": "windows_feature_upgrade"
   },

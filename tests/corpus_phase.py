@@ -144,6 +144,11 @@ def phase(source, expected_hash, login, repair):
     entry = Path(result["entry"])
     with entry.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
+    application_windows = (result.get("deps") or {}).get("application_windows")
+    planned_application_windows = result["plan"].get("application_windows")
+    if planned_application_windows and (application_windows != planned_application_windows
+            or digest != planned_application_windows.get("entry_sha256")):
+        raise ValueError("application_windows_configuration_unverified")
     installer = info.get("plan", {}).get("installer")
     matched_input = digest == expected_hash and installer == "none"
     # The corpus inventory consists of installers. A copied input running from the
@@ -188,7 +193,7 @@ def phase(source, expected_hash, login, repair):
             raise ValueError("login_controls_unverified")
     if mode not in (("login",) if login else ("main", "login", "console", "background")):
         raise ValueError("unexpected readiness evidence "+str(ready)[:1200])
-    return dict(mode=mode, installer_payload=(result.get("deps") or {}).get("installer_payload"),
+    return dict(mode=mode, application_windows=application_windows, installer_payload=(result.get("deps") or {}).get("installer_payload"),
                 runtime_verbs=(result.get("deps") or {}).get("verbs",[]),
                 bootstrap_environment=(result.get("deps") or {}).get("bootstrap_environment"), entry=entry.name, entry_sha256=digest, java_jar_sha256=ready.get("java_jar_sha256"), window=ready.get("window"),
                 registered_process=ready.get("registered_process"), registration=ready.get("registration"), service=ready.get("service"), browser_route=ready.get("browser_route"), registrations=ready.get("installed_records", []), installer=info.get("plan", {}).get("installer"),

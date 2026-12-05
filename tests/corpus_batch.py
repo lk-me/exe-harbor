@@ -173,7 +173,7 @@ def measure(args, row, scratch, prior_repair=None):
             login = login or evidence["mode"]=="login"
             previous = evidence
         else:
-            for key in ("mode", "device_enumeration", "loader_api_version", "shell_fixture", "shell_handlers", "host_profile", "host_sha256", "unpacked_markers", "baseline_has_markers", "plugin_loaded", "package_sha256", "activated_handlers", "lossless_bgr24", "decoded_bytes", "installer_payload", "bootstrap_environment", "entry_sha256", "java_jar_sha256", "console", "browser_route", "registration", "service", "products", "architecture_exclusions", "product_code", "product_name", "declared_entry_scan", "installed_files", "runtime_verbs",
+            for key in ("mode", "application_windows", "device_enumeration", "loader_api_version", "shell_fixture", "shell_handlers", "host_profile", "host_sha256", "unpacked_markers", "baseline_has_markers", "plugin_loaded", "package_sha256", "activated_handlers", "lossless_bgr24", "decoded_bytes", "installer_payload", "bootstrap_environment", "entry_sha256", "java_jar_sha256", "console", "browser_route", "registration", "service", "products", "architecture_exclusions", "product_code", "product_name", "declared_entry_scan", "installed_files", "runtime_verbs",
                         "verified_key_files", "verified_registry_files", "verified_payload_files", "runtime_file_repair", "win_version"):
                 if previous.get(key) != evidence.get(key):
                     return "failed", stage, f"trial/formal {key} mismatch", detail
@@ -220,6 +220,8 @@ def classify(result, stage, reason, detail):
             return cause
         if cause in ("installer_msi_windows_required","installer_windows_version_rejected"):
             return "container_windows_version"
+        if cause in ("application_windows_version_conflict","application_windows_entry_unverified"):
+            return cause
         if cause in ("installer_license_required","installer_host_application_required","plugin_host_unavailable","plugin_function_unverified","shell_handler_unverified","vulkan_runtime_unverified"):
             return cause
         if cause=="installer_msi_summary_invalid":
@@ -266,8 +268,10 @@ def attribution(category):
         return "vendor_package"
     if category=="native_windows_host_required":
         return "external_host"
-    if category in ("container_windows_version","windows_developer_mode_required","local_packages_directory_missing","installer_archive_tool_unavailable"):
+    if category in ("container_windows_version","application_windows_version_conflict","windows_developer_mode_required","local_packages_directory_missing","installer_archive_tool_unavailable"):
         return "container_configuration"
+    if category=="application_windows_entry_unverified":
+        return "acceptance"
     if category in ("first_run_executable_required","managed_assembly_binding_failed","powershell_engine_unavailable","installer_host_application_required","plugin_host_unavailable","container_dependency"):
         return "dependency"
     if category in ("network_name_resolution","startup_download_dns_failed"):
