@@ -1536,9 +1536,14 @@ QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QStri
     if (text.contains("Developer mode is not enabled.",Qt::CaseInsensitive)
             && text.contains("Failed to initialize:",Qt::CaseInsensitive))
         return {{"reason","windows_developer_mode_required"}};
-    if (text.contains("MS.Internal.Invariant.FailFast(")
-            && text.contains("MS.Internal.Shaping.TypefaceMap.MapUnresolvedCharacters("))
-        return {{"reason","missing_font_family"},{"font_evidence","wpf_unresolved_characters"}};
+    const bool wpfFailFast=text.contains("MS.Internal.Invariant.FailFast(")
+        || (text.contains("err:eventlog:ReportEventW") && text.contains("System.Environment.FailFast("));
+    if (wpfFailFast) {
+        if (text.contains("MS.Internal.Shaping.TypefaceMap.MapUnresolvedCharacters("))
+            return {{"reason","missing_font_family"},{"font_evidence","wpf_unresolved_characters"}};
+        if (text.contains("System.Windows.Media.FontFamily.get_FirstFontFamily("))
+            return {{"reason","missing_font_family"},{"font_evidence","wpf_unresolved_font_family"}};
+    }
     static const QRegularExpression missingSystemFont(QStringLiteral(
         R"rx(no usable system font found \(tried [^\r\n)]{0,440}C:\\Windows\\Fonts\\(?:arial|verdana)\.ttf(?:,|\)))rx"),
         QRegularExpression::CaseInsensitiveOption);

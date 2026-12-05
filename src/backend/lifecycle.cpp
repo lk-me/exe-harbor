@@ -1487,7 +1487,8 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
     };
     QProcess application;
     auto logging=env;
-    logging.insert("WINEDEBUG","-all,err+module,err+mscoree,warn+seh");
+    logging.insert("WINEDEBUG",isManagedExecutable(entry)
+        ? "-all,err+module,err+mscoree,warn+seh,err+eventlog" : "-all,err+module,err+mscoree,warn+seh");
     application.setProcessEnvironment(logging);
     application.setWorkingDirectory(QFileInfo(entry).absolutePath());
     application.setStandardInputFile(QProcess::nullDevice());
@@ -1769,7 +1770,8 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
     if (!log.open())
         throw Error(QStringLiteral("无法创建正式启动日志。"));
     auto env=wineEnv(prefix,arch);
-    env.insert("WINEDEBUG","-all,err+module,err+mscoree");
+    env.insert("WINEDEBUG",isManagedExecutable(entry)
+        ? "-all,err+module,err+mscoree,err+eventlog" : "-all,err+module,err+mscoree");
     if (missingJavaGuiRuntime(entry,arch,env))
         throw Error(QStringLiteral("产品图形启动脚本需要 Windows Java 运行时。"),1,{{"reason","windows_java_runtime_missing"}});
     const bool alreadyVisible=reuseRunning && running(prefix,arch)

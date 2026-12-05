@@ -33,6 +33,7 @@
     "package": "SteveTheKiller.KillerShell",
     "version": "1.6.2",
     "architecture": "x64",
+    "minimum_windows": "win10",
     "silent": "/silent"
   },
   "e31454e12de6334584698bf2c1d5e1b4544b8388368f4bdb09a5237a87ad0bf8": {

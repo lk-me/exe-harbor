@@ -836,6 +836,13 @@ private slots:
         QCOMPARE(launchFailure("at MS.Internal.Invariant.FailFast(s)\nat MS.Internal.Shaping.TypefaceMap.MapUnresolvedCharacters(c)")["reason"],
                  QJsonValue("missing_font_family"));
         QVERIFY(launchFailure("at MS.Internal.Invariant.FailFast(s)").isEmpty());
+        const QByteArray wpfEvent="err:eventlog:ReportEventW: at System.Environment.FailFast(System.String)\n"
+            "err:eventlog:ReportEventW: at MS.Internal.Shaping.TypefaceMap.MapUnresolvedCharacters(...)";
+        QCOMPARE(value(launchFailure(wpfEvent),"font_evidence"),QStringLiteral("wpf_unresolved_characters"));
+        QVERIFY(launchFailure("err:eventlog:ReportEventW: at System.Environment.FailFast(System.String)").isEmpty());
+        QCOMPARE(value(launchFailure("at MS.Internal.Invariant.FailFast(System.String, System.String)\n"
+                                      "at System.Windows.Media.FontFamily.get_FirstFontFamily()"),"font_evidence"),
+                 QStringLiteral("wpf_unresolved_font_family"));
         QCOMPARE(value(launchFailure("GDI: [GDI+ status: FontFamilyNotFound]"),"reason"),
             QStringLiteral("missing_font_family"));
         const auto missing=launchFailure("0164:err:module:fixup_imports_ilonly mscoree.dll not found, IL-only binary cannot be loaded\n"
