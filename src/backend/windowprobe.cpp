@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <dlgs.h>
 #include "vfwprobe.h"
 #include "shellprobe.h"
 #include "vulkanprobe.h"
@@ -1104,7 +1105,7 @@ unsigned minimumInternetExplorer(const std::wstring &contents)
     return 0;
 }
 
-std::wstring processExecutableName(DWORD pid)
+std::wstring processImagePath(DWORD pid)
 {
     const auto process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
     if (!process) return {};
@@ -1113,7 +1114,12 @@ std::wstring processExecutableName(DWORD pid)
     const bool read=QueryFullProcessImageNameW(process,0,image,&size);
     CloseHandle(process);
     if (!read) return {};
-    std::wstring path(image,size);
+    return std::wstring(image,size);
+}
+
+std::wstring processExecutableName(DWORD pid)
+{
+    const auto path=processImagePath(pid);
     const auto slash=path.find_last_of(L"\\/");
     return slash==path.npos?path:path.substr(slash+1);
 }
@@ -2200,6 +2206,109 @@ static BOOL CALLBACK advanceFirstRun(HWND window,LPARAM param)
     return FALSE;
 }
 
+struct DataDialogSearch {
+    const wchar_t *entry;
+    DWORD process=0;
+    bool picker=false;
+    HWND window=nullptr;
+    unsigned matches=0;
+};
+
+static BOOL CALLBACK findDataDialog(HWND window,LPARAM argument)
+{
+    auto &search=*reinterpret_cast<DataDialogSearch *>(argument);
+    wchar_t name[32]{};
+    if (!IsWindowVisible(window) || !IsWindowEnabled(window) || !GetClassNameW(window,name,32)
+            || _wcsicmp(name,L"#32770"))
+        return TRUE;
+    const auto title=text(window);
+    const auto recognized=search.picker
+        ?!_wcsicmp(title.c_str(),L"Open") || !_wcsicmp(title.c_str(),L"Locate data file")
+        :!_wcsicmp(title.c_str(),L"Unable to locate data");
+    if (!recognized) return TRUE;
+    DWORD pid=0;
+    GetWindowThreadProcessId(window,&pid);
+    if ((search.process && search.process!=pid) || _wcsicmp(processImagePath(pid).c_str(),search.entry))
+        return TRUE;
+    search.window=window;
+    search.process=pid;
+    ++search.matches;
+    return TRUE;
+}
+
+struct DataRequest { std::wstring filename; bool requested=false; };
+
+static BOOL CALLBACK requestedDataFile(HWND control,LPARAM argument)
+{
+    auto &request=*reinterpret_cast<DataRequest *>(argument);
+    wchar_t kind[32]{};
+    if (!IsWindowVisible(control) || !GetClassNameW(control,kind,32) || _wcsicmp(kind,L"Static"))
+        return TRUE;
+    const auto message=labelText(control);
+    if (contains(message,{L"unable to locate data file"}) && contains(message,{request.filename.c_str()})) {
+        request.requested=true;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+struct FilenameEdit { HWND edit=nullptr; unsigned matches=0; };
+
+static BOOL CALLBACK findFilenameEdit(HWND control,LPARAM argument)
+{
+    auto &result=*reinterpret_cast<FilenameEdit *>(argument);
+    wchar_t kind[32]{};
+    if (!IsWindowVisible(control) || !IsWindowEnabled(control) || !GetClassNameW(control,kind,32)
+            || _wcsicmp(kind,L"Edit"))
+        return TRUE;
+    const auto parent=GetParent(control);
+    if (GetDlgCtrlID(control)==edt1 || GetDlgCtrlID(parent)==cmb13 || GetDlgCtrlID(GetParent(parent))==cmb13) {
+        result.edit=control;
+        ++result.matches;
+    }
+    return TRUE;
+}
+
+static bool confirmDialog(HWND window)
+{
+    const auto ok=GetDlgItem(window,IDOK);
+    return ok && IsWindowVisible(ok) && IsWindowEnabled(ok)
+        && PostMessageW(window,WM_COMMAND,MAKEWPARAM(IDOK,BN_CLICKED),reinterpret_cast<LPARAM>(ok));
+}
+
+static int selectBundledStartupData(const wchar_t *entry,const wchar_t *data)
+{
+    const std::wstring image(entry), file(data);
+    const auto separator=file.find_last_of(L'\\');
+    if (separator==file.npos || _wcsicmp(image.substr(0,image.find_last_of(L'\\')).c_str(),file.substr(0,separator).c_str()))
+        return 2;
+    const auto attributes=GetFileAttributesW(data);
+    if (attributes==INVALID_FILE_ATTRIBUTES || (attributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)))
+        return 2;
+    DataDialogSearch warning{entry};
+    EnumWindows(findDataDialog,reinterpret_cast<LPARAM>(&warning));
+    if (warning.matches!=1) return 1;
+    DataRequest request{buttonLabel(file.substr(separator+1))};
+    EnumChildWindows(warning.window,requestedDataFile,reinterpret_cast<LPARAM>(&request));
+    if (!request.requested || !confirmDialog(warning.window)) return 1;
+    for (int attempt=0;attempt<20;++attempt) {
+        Sleep(200);
+        DataDialogSearch picker{entry,warning.process,true};
+        EnumWindows(findDataDialog,reinterpret_cast<LPARAM>(&picker));
+        if (!picker.matches) continue;
+        if (picker.matches!=1) return 1;
+        FilenameEdit filename;
+        EnumChildWindows(picker.window,findFilenameEdit,reinterpret_cast<LPARAM>(&filename));
+        if (filename.matches!=1) return 1;
+        DWORD_PTR written=0;
+        if (!SendMessageTimeoutW(filename.edit,WM_SETTEXT,0,reinterpret_cast<LPARAM>(data),SMTO_ABORTIFHUNG,1000,&written)
+                || _wcsicmp(labelText(filename.edit).c_str(),data))
+            return 1;
+        return confirmDialog(picker.window)?0:1;
+    }
+    return 1;
+}
+
 static BOOL CALLBACK openWineCrashDetails(HWND window,LPARAM found)
 {
     // WineDbg 11.x uses command 201 for Show Details in its crash dialog.
@@ -2275,6 +2384,8 @@ int wmain(int argc,wchar_t **argv)
         EnumWindows(advanceFirstRun,reinterpret_cast<LPARAM>(&dialog));
         return dialog.advanced?0:1;
     }
+    if (argc==4 && !std::wcscmp(argv[1],L"--select-bundled-startup-data"))
+        return selectBundledStartupData(argv[2],argv[3]);
     if (argc==2 && !std::wcscmp(argv[1],L"--control-panel-commands")) {
         controlPanelCommands();
         return 0;

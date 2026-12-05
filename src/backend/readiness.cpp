@@ -219,7 +219,8 @@ QString blockingWindowReason(const QJsonObject &window,const QString &entry)
         QRegularExpression::CaseInsensitiveOption);
     if (window["error"]==true || failure.match(caption).hasMatch()) return QStringLiteral("application_error_window");
     if (window["fixed_dialog"]==true && window["editable"]==0
-            && QStringList{"missing requirement","missing requirements","missing prerequisite","missing prerequisites"}.contains(caption.toCaseFolded()))
+            && QStringList{"missing requirement","missing requirements","missing prerequisite","missing prerequisites",
+                           "error connecting"}.contains(caption.toCaseFolded()))
         return QStringLiteral("application_error_window");
     if (window["vault_creation"]==true) return QStringLiteral("first_run_vault_creation");
     if (QStringList{"language","select language",QStringLiteral("选择语言")}.contains(caption.toCaseFolded()))
@@ -991,7 +992,31 @@ static QString javaWindowImage(const QString &jar,const JavaClassLauncher &recip
     return image;
 }
 
-QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QProcessEnvironment &environment,QSet<QString> *attemptedPages)
+static QJsonObject selectVerifiedStartupData(const QString &installerSha,const QString &entry,const QString &target,
+                                             const QString &wine,const QString &probe,const QProcessEnvironment &env)
+{
+    const auto profile=reviewedStartupData(installerSha);
+    const auto name=value(profile,"filename");
+    static const QRegularExpression basename(QStringLiteral(R"(\A[A-Za-z0-9][A-Za-z0-9_.+-]{0,125}\z)"));
+    if (!basename.match(name).hasMatch()) return {};
+    const auto prefix=env.value("WINEPREFIX");
+    const auto path=QFileInfo(entry).absolutePath()+'/'+name;
+    const QFileInfo data(path), image(entry);
+    if (!data.isFile() || !image.isFile() || data.canonicalFilePath()!=path
+            || image.canonicalFilePath()!=entry || !containedPath(path,prefix))
+        return {};
+    try {
+        if (sha256(entry)!=value(profile,"entry_sha256") || sha256(path)!=value(profile,"sha256")) return {};
+        const auto result=command(wine,{probe,"--select-bundled-startup-data",target,windowsEntry(prefix,path)},6500,env);
+        if (!result.timedOut && result.exitCode==0) return profile;
+    } catch (const Error &) {
+        // A changed or unavailable artifact leaves the explicit product page available for manual review.
+    }
+    return {};
+}
+
+QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QProcessEnvironment &environment,
+                             ReadinessActions *actions)
 {
     const auto prefix=environment.value("WINEPREFIX");
     const auto probe=windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?QStringLiteral("x86"):QStringLiteral("x64"));
@@ -1045,10 +1070,20 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
     bool information=false;
     for (const auto &item : windows) {
         const auto window=item.toObject();
+        const auto caption=value(window,"title").trimmed();
         const auto blocked=blockingWindowReason(window,entry);
+        if (actions && actions->attemptedPages.contains("bundled_startup_data")
+                && QStringList{"open","locate data file"}.contains(caption.toCaseFolded()))
+            return {{"reason","first_run_review_required"},{"windows",windows}};
         if (!blocked.isEmpty()) {
-            if (jar.isEmpty() && attemptedPages && !attemptedPages->contains(blocked) && (blocked=="first_run_language" || blocked=="first_run_trial_notice")) {
-                attemptedPages->insert(blocked);
+            if (jar.isEmpty() && actions && blocked=="first_run_review_required"
+                    && caption.compare("Unable to locate data",Qt::CaseInsensitive)==0
+                    && !actions->attemptedPages.contains("bundled_startup_data")) {
+                actions->attemptedPages.insert("bundled_startup_data");
+                actions->selectedData=selectVerifiedStartupData(actions->installerSha,entry,target,executable,probe,environment);
+            }
+            if (jar.isEmpty() && actions && !actions->attemptedPages.contains(blocked) && (blocked=="first_run_language" || blocked=="first_run_trial_notice")) {
+                actions->attemptedPages.insert(blocked);
                 const auto action=blocked=="first_run_language"?"--confirm-default-language":"--acknowledge-trial-notice";
                 command(executable,{probe,action,target},3500,environment);
             }
@@ -1060,6 +1095,8 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
                          {"installer_log_evidence",QJsonObject{{"framework_version",declaredFramework}}}};
             }
             if (failure.isEmpty()) failure["reason"]=blocked;
+            if (blocked=="application_error_window" && caption.compare("Error Connecting",Qt::CaseInsensitive)==0)
+                failure["startup_connection_dialog"]=true;
             if (blocked=="first_run_executable_required") failure["required_executable"]=window["required_executable"];
             failure["windows"]=windows;
             return failure;

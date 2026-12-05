@@ -553,6 +553,11 @@ QString silentArguments(const QString &installer, const QString &sha256)
         .value(installer);
 }
 
+QJsonObject reviewedStartupData(const QString &sha256)
+{
+    return installerProfiles().value(sha256).toObject()["reviewed_startup_data"].toObject();
+}
+
 QJsonObject reviewedVisualWizard(const QString &sha256)
 {
     return installerProfiles().value(sha256).toObject()["reviewed_visual_wizard"].toObject();

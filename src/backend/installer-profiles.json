@@ -158,7 +158,12 @@
     "package": "Lascar.WiFiSensorSoftware",
     "version": "1.40.15",
     "architecture": "x86",
-    "silent": "/S /V/quiet /V/norestart"
+    "silent": "/S /V/quiet /V/norestart",
+    "reviewed_startup_data": {
+      "entry_sha256": "603d741132b25a329824a949932847c7c1fe51b2d5f92824163c95d9c00b12b7",
+      "filename": "corewifidata.bdf",
+      "sha256": "552b497ca1afdac65056a29c1191818a5149595bd8b11da77d4b297183c9be28"
+    }
   },
   "d750b1a8df45e61cbdad96a6b346781c90dc3dbaa24ec2df521f66648ced5e91": {
     "package": "Lakes.SCREENView",

@@ -1499,7 +1499,7 @@ bool missingJavaGuiRuntime(const QString &entry,const QString &arch,const QProce
 }
 
 QJsonObject observeTrialWindow(const QString &entry,const QString &title,const QString &arch,const QProcessEnvironment &env,
-                               int deadline=18000)
+                               int deadline,const QString &installerSha)
 {
     // Windows apps under Wine can expect inherited standard error to be a file or console.
     const auto prefix=env.value("WINEPREFIX");
@@ -1534,7 +1534,7 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
     QStringList titles;
     QJsonObject readiness;
     WindowObservation observation;
-    QSet<QString> attemptedPages;
+    ReadinessActions actions{installerSha,{},{}};
     QByteArray startup;
     QJsonObject failure;
     while (wait.elapsed()<deadline && !observed) {
@@ -1543,7 +1543,7 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
             failure=launchFailure(startup,entry,prefix);
             if (!failure.isEmpty())
                 break;
-            readiness=inspectReadiness(entry,arch,env,&attemptedPages);
+            readiness=inspectReadiness(entry,arch,env,&actions);
             observation.observe(readiness,wait.elapsed());
             observed=(title!=DetectLogin || readiness["mode"]=="login") && observation.stable(readiness,wait.elapsed());
             if (readiness["reason"]=="application_error_window" || readiness["reason"]=="managed_entry_framework_required" || readiness["reason"]=="webview2_runtime_missing" || readiness["reason"]=="first_run_vault_creation")
@@ -1586,6 +1586,8 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
             readiness["launch_log_tail"]=QString::fromUtf8(startup).trimmed().right(1200);
         const auto jar=javaGuiJar(entry);
         if (readiness["window_observed"]==true && !jar.isEmpty()) readiness["java_jar_sha256"]=sha256(jar);
+        if (readiness["window_observed"]==true && !actions.selectedData.isEmpty())
+            readiness["selected_startup_data"]=actions.selectedData;
         return readiness;
     }
     if (observed)
@@ -1814,9 +1816,9 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
     wait.start();
     QJsonObject evidence;
     WindowObservation observation;
-    QSet<QString> attemptedPages;
+    ReadinessActions actions{packageSha,{},{}};
     while (wait.elapsed()<45000) {
-        evidence=inspectReadiness(entry,arch,env,&attemptedPages);
+        evidence=inspectReadiness(entry,arch,env,&actions);
         observation.observe(evidence,wait.elapsed());
         const auto output=startupLogSample(log);
         auto failure=launchFailure(output,entry,prefix);
@@ -1826,6 +1828,9 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
                 if (evidence.contains("required_executable")) failure.insert("required_executable",evidence["required_executable"]);
                 if (evidence.contains("installer_log_evidence"))
                     failure.insert("installer_log_evidence",evidence["installer_log_evidence"]);
+                if (evidence["startup_connection_dialog"]==true)
+                    failure["startup_connection_dialog"]=true;
+                if (!actions.selectedData.isEmpty()) failure["selected_startup_data"]=actions.selectedData;
             }
             appendLog(paths,"launch.log",output);
             QString message=QStringLiteral("正式启动失败（%1）。请检查 launch.log。").arg(value(failure,"reason"));
@@ -1846,6 +1851,7 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
             appendLog(paths,"launch.log",output);
             const auto jar=javaGuiJar(entry);
             if (!jar.isEmpty()) evidence["java_jar_sha256"]=sha256(jar);
+            if (!actions.selectedData.isEmpty()) evidence["selected_startup_data"]=actions.selectedData;
             return evidence;
         }
         QThread::msleep(350);
@@ -2278,7 +2284,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                             observation["reason"]="service_evidence_missing";
                     } else if (observation.isEmpty())
                         observation=observeTrialWindow(entry,expectedWindow,arch,env,
-                                                       index==0?limits.startupMilliseconds:limits.startupMilliseconds-8000);
+                            index==0?limits.startupMilliseconds:limits.startupMilliseconds-8000,value(plan,"sha256"));
                     if (!portable && observation["reason"]=="interactive_installer_window")
                         observation["reason"]=startupSetupReason(value(observation,"reason"),value(plan,"sha256"),entrySha);
                     observation["attempted_entry"]=relative;

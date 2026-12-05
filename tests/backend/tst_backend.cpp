@@ -264,6 +264,9 @@ private slots:
         QCOMPARE(blockingWindowReason({{"title",missingData},{"fixed_dialog",true},{"editable",0}}),
                  QStringLiteral("first_run_review_required"));
         QVERIFY(blockingWindowReason({{"title",missingData},{"fixed_dialog",false},{"editable",0}}).isEmpty());
+        QCOMPARE(blockingWindowReason({{"title","Error Connecting"},{"fixed_dialog",true},{"editable",0}}),
+                 QStringLiteral("application_error_window"));
+        QVERIFY(blockingWindowReason({{"title","Error Connecting"},{"fixed_dialog",false},{"editable",0}}).isEmpty());
         QVERIFY(blockingWindowReason({{"title","Error Lookup"}}).isEmpty());
         QCOMPARE(blockingWindowReason({{"title","Missing Requirement"},{"fixed_dialog",true},{"editable",0}}),
                  QStringLiteral("application_error_window"));
@@ -676,6 +679,15 @@ private slots:
         QCOMPARE(installerWindowsVersion(unknown,"x64"),QStringLiteral("win7"));
         qputenv("EXE_MANAGER_WIN_VERSION","win11");
         QCOMPARE(installerWindowsVersion(reviewed,"x64"),QStringLiteral("win11"));
+    }
+
+    void startupDataRequiresTheReviewedPackage()
+    {
+        const auto profile=reviewedStartupData("adaa56618c66142f0c86f0b0530efafc3929b241f77d8ba73772f4ab217f8e54");
+        QCOMPARE(value(profile,"filename"),QStringLiteral("corewifidata.bdf"));
+        QVERIFY(isSha(value(profile,"sha256")));
+        QVERIFY(isSha(value(profile,"entry_sha256")));
+        QVERIFY(reviewedStartupData(QString(64,'0')).isEmpty());
     }
 
     void visualWizardRequiresTheReviewedPackage()

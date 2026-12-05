@@ -72,6 +72,8 @@ def public_detail(detail):
             phase["evidence"] = public = select(receipt, fields)
             if receipt.get("installer_payload"):
                 public["installer_payload"]=select(receipt["installer_payload"],"profile sha256 arch cabinet_sha256")
+            if receipt.get("selected_startup_data"):
+                public["selected_startup_data"]=select(receipt["selected_startup_data"],"filename sha256 entry_sha256")
             if receipt.get("runtime_file_repair"):
                 public["runtime_file_repair"]=select(receipt["runtime_file_repair"],"reason file previous_sha256 installed_sha256 product_code")
             if receipt.get("window"):
@@ -93,7 +95,9 @@ def public_detail(detail):
                 phase["installation"] = context
             phase["diagnostics"] = []
             for record in receipts(attempt):
-                facts = select(record, "reason native_windows_operation required_host_application module_interface plugin_sha256 host_files_present probe_arch exception_code exception_kind network_evidence font_evidence missing_dlls wine_mono_missing assembly assembly_version assembly_public_key_token wine_missing_api window_observations")
+                facts = select(record, "reason native_windows_operation required_host_application module_interface plugin_sha256 host_files_present probe_arch exception_code exception_kind network_evidence font_evidence missing_dlls wine_mono_missing assembly assembly_version assembly_public_key_token wine_missing_api window_observations startup_connection_dialog")
+                if record.get("selected_startup_data"):
+                    facts["selected_startup_data"]=select(record["selected_startup_data"],"filename sha256 entry_sha256")
                 state = record.get("state_type", "")
                 if (record.get("reason") == "application_state_uninitialized" and isinstance(state, str)
                         and len(state) <= 512 and re.fullmatch(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*){1,12}", state, re.ASCII)):

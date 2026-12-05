@@ -64,20 +64,26 @@ def sandbox(args, row, login, folder, repair=None):
     return result
 
 
-def framework_download_repair(failure):
+def observed_framework_repair(failure):
     log = failure.get("installer_log_evidence", {})
     version = log.get("framework_version")
-    if (failure.get("reason") != "installer_framework_missing" or log.get("framework_download_dialog") is not True
+    if (failure.get("reason") != "installer_framework_missing"
             or version not in ("4.5", "4.5.1", "4.5.2", "4.6", "4.6.1", "4.6.2", "4.7", "4.7.1", "4.7.2", "4.8")):
         return None
+    if log.get("framework_download_dialog") is True:
+        provenance = {"framework_download_dialog": True}
+    elif log.get("framework_extraction_observed") is True and log.get("framework_unregistered_at_timeout") is True:
+        provenance = {"framework_extraction_observed": True, "framework_unregistered_at_timeout": True}
+    else:
+        return None
     return {"reason": "installer_framework_missing", "installer_log_evidence": {
-        "framework_version": version, "framework_download_dialog": True}}
+        "framework_version": version, **provenance}}
 
 
 def can_retry_silent_framework(row, detail, failure):
     previous = detail.get("before_wizard") or {}
     return (row.get("installer") == "inno" and previous.get("reason") == "安装程序执行超时。"
-            and bool(framework_download_repair(failure)))
+            and bool(observed_framework_repair(failure)))
 
 
 def repair_dependencies(args, row, login, scratch, result, repair, detail):
@@ -202,7 +208,7 @@ def measure(args, row, scratch, prior_repair=None):
             login = login or evidence["mode"]=="login"
             previous = evidence
         else:
-            for key in ("mode", "application_windows", "native_messaging", "device_enumeration", "loader_api_version", "shell_fixture", "shell_handlers", "host_profile", "host_sha256", "unpacked_markers", "baseline_has_markers", "plugin_loaded", "package_sha256", "activated_handlers", "lossless_bgr24", "decoded_bytes", "installer_payload", "bootstrap_environment", "entry_sha256", "java_jar_sha256", "console", "browser_route", "registration", "service", "products", "architecture_exclusions", "product_code", "product_name", "declared_entry_scan", "installed_files", "runtime_verbs", "reviewed_visual_install",
+            for key in ("mode", "application_windows", "native_messaging", "device_enumeration", "loader_api_version", "shell_fixture", "shell_handlers", "host_profile", "host_sha256", "unpacked_markers", "baseline_has_markers", "plugin_loaded", "package_sha256", "activated_handlers", "lossless_bgr24", "decoded_bytes", "installer_payload", "bootstrap_environment", "entry_sha256", "java_jar_sha256", "console", "browser_route", "registration", "service", "products", "architecture_exclusions", "product_code", "product_name", "declared_entry_scan", "installed_files", "runtime_verbs", "reviewed_visual_install", "selected_startup_data",
                         "verified_key_files", "verified_registry_files", "verified_payload_files", "runtime_file_repair", "win_version"):
                 if previous.get(key) != evidence.get(key):
                     return "failed", stage, f"trial/formal {key} mismatch", detail
@@ -365,7 +371,7 @@ def retest(db, args, rows):
                 and (phase.get("launch_context", {}).get("installed_payload")
                      or (detail.get("repair_evidence", {}).get("wizard")
                          and can_retry_silent_framework(row, detail, history[0])))):
-            prior_repair = framework_download_repair(history[0])
+            prior_repair = observed_framework_repair(history[0])
         targets[row["name"]]=(row,previous,prior_repair)
     with tempfile.TemporaryDirectory(prefix="exeharbor-retest-",dir=CACHE) as scratch, ThreadPoolExecutor(args.jobs) as pool:
         args=pin_stage(args,scratch)
