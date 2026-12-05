@@ -122,15 +122,19 @@ private slots:
         QVERIFY(!componentProof(receipt));
     }
 
-    void shellReceiptBindsBothHandlersAndFixture()
+    void shellReceiptBindsRequiredHandlersAndFixture()
     {
         const auto catalog=parseJson(readFile(":/exeharbor/shell-contracts.json")).toObject();
         QVERIFY(!catalog.isEmpty());
         for (auto it=catalog.begin();it!=catalog.end();++it) {
             const auto item=it.value().toObject();
-            QJsonObject handlers{{"thumbnail",item["thumbnail"]},{"properties",item["properties"]}};
-            QJsonObject fixture{{"sha256",sha256(":/exeharbor/fixtures/shell-preview.ora")},{"width",32},{"height",16},
-                                {"left_rgb","c92a25"},{"right_rgb","21af47"}};
+            const bool legacy=item["thumbnail_interface"]=="iextractimage";
+            QJsonObject handlers{{"thumbnail",item["thumbnail"]}};
+            if (legacy) handlers["thumbnail_interface"]="iextractimage";
+            else handlers["properties"]=item["properties"];
+            const auto resource=legacy?":/exeharbor/fixtures/shell-preview.pspimage":":/exeharbor/fixtures/shell-preview.ora";
+            QJsonObject fixture{{"sha256",sha256(resource)},{"width",32},{"height",16},
+                                {"left_rgb",legacy?"d72825":"c92a25"},{"right_rgb","21af47"}};
             QJsonObject proof{{"mode","shell_extension"},{"package_sha256",it.key()},{"product_name",item["product"]},
                               {"installed_files",item["files"]},{"shell_handlers",handlers},{"shell_fixture",fixture}};
             QVERIFY(targetProof(DetectComponent,proof));
@@ -141,8 +145,12 @@ private slots:
                 incomplete.remove(key);
                 QVERIFY(!componentProof(incomplete));
             }
-            handlers["thumbnail"]=item["properties"];
-            proof["shell_handlers"]=handlers;
+            auto incomplete=proof;
+            handlers.remove(legacy?"thumbnail_interface":"properties");
+            incomplete["shell_handlers"]=handlers;
+            QVERIFY(!componentProof(incomplete));
+            fixture["left_rgb"]="000000";
+            proof["shell_fixture"]=fixture;
             QVERIFY(!componentProof(proof));
         }
     }

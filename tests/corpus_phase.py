@@ -102,11 +102,13 @@ def phase(source, expected_hash, login, repair):
             return {**evidence,"win_version":result["plan"]["win_version"],"installer_path":"exeharbor"}
         if evidence.get("mode")=="shell_extension":
             fixture=evidence.get("shell_fixture",{}); handlers=evidence.get("shell_handlers",{})
+            legacy=handlers.get("thumbnail_interface")=="iextractimage"
+            colors=("d72825","21af47") if legacy else ("c92a25","21af47")
             if (login or result.get("component_verified") is not True or evidence.get("package_sha256")!=expected_hash
-                    or not handlers.get("thumbnail") or not handlers.get("properties")
+                    or not handlers.get("thumbnail") or (not legacy and not handlers.get("properties"))
                     or not re.fullmatch(r"[0-9a-f]{64}",fixture.get("sha256",""))
                     or (fixture.get("width"),fixture.get("height"))!=(32,16)
-                    or (fixture.get("left_rgb"),fixture.get("right_rgb"))!=("c92a25","21af47")
+                    or (fixture.get("left_rgb"),fixture.get("right_rgb"))!=colors
                     or [f.get("arch") for f in evidence.get("installed_files",[])]!=["x86","x64"]):
                 raise ValueError("shell handler registration or fixture evidence incomplete")
             return {**evidence,"win_version":result["plan"]["win_version"],"installer_path":"exeharbor"}

@@ -339,8 +339,13 @@ static QJsonObject shellReceipt(const QString &digest)
     const auto contract=shellExtensionContract(digest);
     if (contract.isEmpty()) return {};
     static const auto fixtureSha=sha256(":/exeharbor/fixtures/shell-preview.ora");
-    const QJsonObject handlers{{"thumbnail",contract["thumbnail"]},{"properties",contract["properties"]}};
-    const QJsonObject sample{{"sha256",fixtureSha},{"width",32},{"height",16},{"left_rgb","c92a25"},{"right_rgb","21af47"}};
+    static const auto legacyFixtureSha=sha256(":/exeharbor/fixtures/shell-preview.pspimage");
+    const bool legacy=contract["thumbnail_interface"]=="iextractimage";
+    QJsonObject handlers{{"thumbnail",contract["thumbnail"]}};
+    if (legacy) handlers["thumbnail_interface"]=contract["thumbnail_interface"];
+    else handlers["properties"]=contract["properties"];
+    const QJsonObject sample{{"sha256",legacy?legacyFixtureSha:fixtureSha},{"width",32},{"height",16},
+        {"left_rgb",legacy?"d72825":"c92a25"},{"right_rgb","21af47"}};
     return {{"mode","shell_extension"},{"package_sha256",digest},{"product_name",contract["product"]},
             {"installed_files",contract["files"]},{"shell_handlers",handlers},{"shell_fixture",sample}};
 }
@@ -354,9 +359,11 @@ static QJsonObject inspectShellExtension(const QString &digest,const QProcessEnv
     if (drive.isEmpty() || drive!=QFileInfo(prefix).canonicalFilePath()+"/drive_c") return incomplete;
     QTemporaryDir work(drive+"/.exeharbor-shell-XXXXXX");
     if (!work.isValid()) return incomplete;
-    const auto document=work.filePath("preview.ora");
-    if (!QFile::copy(":/exeharbor/fixtures/shell-preview.ora",document)) return incomplete;
     const auto handlers=receipt["shell_handlers"].toObject();
+    const bool legacy=handlers["thumbnail_interface"]=="iextractimage";
+    const auto document=work.filePath(legacy?"preview.pspimage":"preview.ora");
+    const auto fixture=legacy?":/exeharbor/fixtures/shell-preview.pspimage":":/exeharbor/fixtures/shell-preview.ora";
+    if (!QFile::copy(fixture,document)) return incomplete;
     for (const auto &item : receipt["installed_files"].toArray()) {
         const auto file=item.toObject();
         const auto path=drive+'/'+value(file,"path");
@@ -365,8 +372,10 @@ static QJsonObject inspectShellExtension(const QString &digest,const QProcessEnv
         const auto arch=value(file,"arch");
         const auto probe=windowProbePath(arch);
         if (probe.isEmpty()) return {{"reason","window_probe_unavailable"}};
-        const auto checked=command(wineTool("wine",prefix),{probe,"--verify-shell",windowsEntry(prefix,document),
-            windowsEntry(prefix,path),value(handlers,"thumbnail"),value(handlers,"properties")},30000,env);
+        QStringList args{probe,legacy?"--verify-shell-legacy":"--verify-shell",windowsEntry(prefix,document),
+                         windowsEntry(prefix,path),value(handlers,"thumbnail")};
+        if (!legacy) args.append(value(handlers,"properties"));
+        const auto checked=command(wineTool("wine",prefix),args,30000,env);
         if (checked.timedOut || checked.exitCode!=0)
             return {{"reason","shell_handler_unverified"},{"probe_arch",arch},{"probe_exit",checked.exitCode}};
     }
@@ -567,8 +576,11 @@ QJsonObject inspectInstallerComponent(const QString &source,const QString &insta
 {
     const auto prefix=environment.value("WINEPREFIX");
     if (!vulkanContract(sourceSha).isEmpty()) return inspectVulkanRuntime(sourceSha,environment);
-    if (!shellExtensionContract(sourceSha).isEmpty())
-        return installer=="nsis"?inspectShellExtension(sourceSha,environment):QJsonObject{{"reason","component_evidence_missing"}};
+    const auto shell=shellExtensionContract(sourceSha);
+    if (!shell.isEmpty()) {
+        const auto expected=shell["installer"].toString("nsis");
+        return installer==expected?inspectShellExtension(sourceSha,environment):QJsonObject{{"reason","component_evidence_missing"}};
+    }
     if (!winMergeContract(sourceSha).isEmpty())
         return installer=="inno"?inspectWinMergePlugin(sourceSha,environment):QJsonObject{{"reason","component_evidence_missing"}};
     if (!codecContract(sourceSha).isEmpty()) {

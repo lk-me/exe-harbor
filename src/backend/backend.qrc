@@ -3,6 +3,7 @@
     <file>winmerge-contracts.json</file>
     <file>shell-contracts.json</file>
     <file>fixtures/shell-preview.ora</file>
+    <file>fixtures/shell-preview.pspimage</file>
     <file>vfw-contracts.json</file>
     <file>console-contracts.json</file>
     <file>browser-contracts.json</file>

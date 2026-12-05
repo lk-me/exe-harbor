@@ -172,6 +172,13 @@
     "silent": "--install",
     "source": "https://github.com/microsoft/winget-pkgs/blob/master/manifests/a/Aweswomedude1234/SteadyCues/1.1.1/Aweswomedude1234.SteadyCues.installer.yaml"
   },
+  "d8429842218b205f5272c722c8bffc5d3d8ac9e9487d9b4a4f40866fda05a95f": {
+    "package": "BotProductions.PSPThumbnailHandler",
+    "version": "2.10.49",
+    "architecture": "x64",
+    "silent": "/quiet",
+    "source": "https://www.botproductions.com/pspthumb/setup.html"
+  },
   "6025544683d851763859e69c14163782ef181992b81fba9edfc2aa8e3178e6e5": {
     "package": "dziemborowicz.hourglass",
     "version": "1.15.0",

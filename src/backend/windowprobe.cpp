@@ -2081,6 +2081,7 @@ int wmain(int argc,wchar_t **argv)
     }
     if (argc==2 && !std::wcscmp(argv[1],L"--verify-vulkan")) return VulkanProbe::verify();
     if (argc==6 && !std::wcscmp(argv[1],L"--verify-shell")) return ShellProbe::verify(argv[2],argv[3],argv[4],argv[5]);
+    if (argc==5 && !std::wcscmp(argv[1],L"--verify-shell-legacy")) return ShellProbe::verifyLegacy(argv[2],argv[3],argv[4]);
     if (argc>=2 && !std::wcscmp(argv[1],L"--verify-vfw")) return VfwProbe::verify(argc,argv);
     if (argc==4 && !std::wcscmp(argv[1],L"--registered-product")) {
         wchar_t name[1024]{};
