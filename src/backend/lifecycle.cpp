@@ -1015,6 +1015,13 @@ DeclaredShortcuts msiDesktopEntries(const QString &prefix,const QJsonObject &pla
     return desktopEntries;
 }
 
+bool installerMaintenanceEntry(const QString &base)
+{
+    static const QStringList excluded{"unins","uninstall","setup.exe","install.exe","update.exe",
+                                      "vc_redist","vcredist_","msiexec","crashpad_handler","crashreporter"};
+    return std::any_of(excluded.cbegin(),excluded.cend(),[&](const auto &name) { return base.contains(name); });
+}
+
 QSet<QString> changedShortcutTargets(const QString &prefix,const QJsonObject &plan,const QMap<QString,QString> &files,
                                     const QMap<QString,QString> *previous)
 {
@@ -1047,7 +1054,8 @@ QSet<QString> changedShortcutTargets(const QString &prefix,const QJsonObject &pl
     if (result.exitCode==0) {
         for (auto path : strings(QJsonDocument::fromJson(result.output).object()["targets"].toArray())) {
             path=path.replace('\\','/').toLower();
-            if (path.startsWith("c:/") && QDir::cleanPath(path)==path && path.endsWith(".exe"))
+            if (path.startsWith("c:/") && QDir::cleanPath(path)==path && path.endsWith(".exe")
+                    && !installerMaintenanceEntry(QFileInfo(path).fileName()))
                 targets.insert("drive_c/"+path.mid(3));
         }
     }
@@ -1081,8 +1089,6 @@ QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const 
     auto normalizedTarget=target;
     normalizedTarget.remove(separator);
     const bool sevenZip = plan["installer"] == "7zip";
-    const QStringList excluded{"unins","uninstall","setup.exe","install.exe","update.exe",
-                               "vc_redist","vcredist_","msiexec","crashpad_handler","crashreporter"};
     QList<QPair<int,QString>> ranked,desktopRanked,serviceRanked;
     const auto desktopEntries=msiDesktopEntries(prefix,plan);
     QMap<QString,QString> icons;
@@ -1110,7 +1116,7 @@ QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const 
                 || (sevenZip && base != "7zfm.exe")
                 || (previous && previous->value(file.key()) == file.value()))
             continue;
-        if (std::any_of(excluded.begin(), excluded.end(), [&](const auto &text) { return base.contains(text); }))
+        if (installerMaintenanceEntry(base))
             continue;
         const auto stem = QFileInfo(base).completeBaseName();
         auto normalizedStem=stem;
