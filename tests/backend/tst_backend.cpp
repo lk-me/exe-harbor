@@ -858,6 +858,18 @@ private slots:
         QCOMPARE(icons.value("drive_c/program files/sample/program.exe"),QStringLiteral("Sample Program"));
     }
 
+    void controlPanelProgramRequiresAnExactLocalExecutable()
+    {
+        QCOMPARE(controlPanelProgram(R"(C:\Program Files (x86)\Sample\Options.exe)"),
+                 QStringLiteral("drive_c/program files (x86)/sample/options.exe"));
+        QCOMPARE(controlPanelProgram("\"C:\\Program Files\\Sample\\Settings.exe\""),
+                 QStringLiteral("drive_c/program files/sample/settings.exe"));
+        QVERIFY(controlPanelProgram("\"C:\\Program Files\\Sample\\Helper.exe\" /wizard").isEmpty());
+        QVERIFY(controlPanelProgram(R"(C:\Program Files\..\Windows\Helper.exe)").isEmpty());
+        QVERIFY(controlPanelProgram(R"(%ProgramFiles%\Sample\Settings.exe)").isEmpty());
+        QVERIFY(controlPanelProgram(R"(Z:\Program Files\Sample\Settings.exe)").isEmpty());
+    }
+
     void msiExitRetainsFullWindowsStatus()
     {
         QCOMPARE(nativeInstallerExit({194,"exeharbor msiexec exit=3010\r\n",{},false}),3010);

@@ -53,5 +53,6 @@ QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObje
                                       const QByteArray &diagnostics);
 bool startupError(const QByteArray &log);
 QStringList installationRecords(const QString &prefix,QMap<QString,QString> *productIcons=nullptr);
+QString controlPanelProgram(QString command);
 
 }

@@ -1890,4 +1890,18 @@ QStringList installationRecords(const QString &prefix,QMap<QString,QString> *pro
     return records;
 }
 
+QString controlPanelProgram(QString command)
+{
+    static const QRegularExpression executable(
+        QStringLiteral(R"reg(^C:/(Program Files(?: \(x86\))?/[^"<>:|?*%\x00-\x1f]+\.exe)$)reg"),
+        QRegularExpression::CaseInsensitiveOption);
+    auto path=command.trimmed().replace('\\','/');
+    if (path.startsWith('"') && path.endsWith('"'))
+        path=path.mid(1,path.size()-2);
+    const auto target=executable.match(path);
+    if (!target.hasMatch() || QDir::cleanPath(path)!=path || path.contains(QStringLiteral(".exe "),Qt::CaseInsensitive))
+        return {};
+    return "drive_c/"+target.captured(1).toLower();
+}
+
 }

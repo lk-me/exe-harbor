@@ -1064,6 +1064,23 @@ QSet<QString> changedShortcutTargets(const QString &prefix,const QJsonObject &pl
     return targets;
 }
 
+QSet<QString> registeredControlPanelEntries(const QString &prefix,const QString &arch)
+{
+    const auto probe=windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?"x86":"x64");
+    if (probe.isEmpty())
+        return {};
+    const auto result=command(wineTool("wine",prefix),{probe,"--control-panel-commands"},5000,wineEnv(prefix,arch));
+    if (result.exitCode!=0 || result.timedOut || result.output.size()>32768)
+        return {};
+    QSet<QString> targets;
+    for (const auto &item : QJsonDocument::fromJson(result.output).array()) {
+        const auto path=controlPanelProgram(item.toString());
+        if (!path.isEmpty())
+            targets.insert(path);
+    }
+    return targets;
+}
+
 QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const QMap<QString,QString> *previous,bool servicesFirst=false)
 {
     if (plan["installer"]=="cabinet-setup") {
@@ -1106,6 +1123,8 @@ QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const 
     }
     const bool hasGuiShortcut=std::any_of(desktopEntries.cbegin(),desktopEntries.cend(),[](int priority){return priority>1;});
     const auto targets=hasGuiShortcut?QSet<QString>{}:changedShortcutTargets(prefix,plan,files,previous);
+    const auto controlPanels=previous && !servicesFirst && !hasGuiShortcut
+        ? registeredControlPanelEntries(prefix,archFor(plan)) : QSet<QString>{};
     for (auto file = files.cbegin(); file != files.cend(); ++file) {
         const auto relative = file.key().toLower();
         const auto base = QFileInfo(relative).fileName();
@@ -1130,7 +1149,7 @@ QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const 
         const auto folder=QFileInfo(QFileInfo(relative).path()).fileName().remove(separator);
         const auto registeredName=icons.value(relative).toCaseFolded().remove(separator);
         const bool productIcon=registeredName.size()>=4 && normalizedTarget.contains(registeredName);
-        const int priority=qMax(targets.contains(relative)?20:(productIcon?3:0),
+        const int priority=qMax(controlPanels.contains(relative)?24:(targets.contains(relative)?20:(productIcon?3:0)),
             desktopEntries.value(qMakePair(base,file.value().section(':',0,0).toLongLong())));
         const int score = 32*priority + (suiteCommands.contains(relative)?3:0) + (stem == target ? 8 : stem.contains(target) ? 5 : 0)
             + (productStem.size()>=4 && normalizedTarget.contains(productStem)?4:0)

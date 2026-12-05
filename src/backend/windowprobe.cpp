@@ -503,6 +503,45 @@ void registrations()
     std::putchar(']');
 }
 
+void controlPanelCommands()
+{
+    std::set<std::wstring> commands;
+    for (const auto hive : {HKEY_CURRENT_USER,HKEY_LOCAL_MACHINE}) {
+        for (const auto view : {KEY_WOW64_32KEY,KEY_WOW64_64KEY}) {
+            HKEY panels=nullptr;
+            if (RegOpenKeyExW(hive,L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ControlPanel\\NameSpace",
+                              0,KEY_ENUMERATE_SUB_KEYS|view,&panels)!=ERROR_SUCCESS)
+                continue;
+            const auto valueView=view==KEY_WOW64_32KEY?RRF_SUBKEY_WOW6432KEY:RRF_SUBKEY_WOW6464KEY;
+            for (DWORD index=0;index<128;++index) {
+                wchar_t child[256]{};
+                DWORD length=std::size(child);
+                if (RegEnumKeyExW(panels,index,child,&length,nullptr,nullptr,nullptr,nullptr)!=ERROR_SUCCESS)
+                    break;
+                CLSID classId{};
+                if (length!=38 || child[0]!=L'{' || CLSIDFromString(child,&classId)!=S_OK)
+                    continue;
+                const auto key=std::wstring(L"Software\\Classes\\CLSID\\")+child+L"\\Shell\\Open\\Command";
+                wchar_t command[1025]{};
+                DWORD size=sizeof(command)-sizeof(wchar_t);
+                if (RegGetValueW(hive,key.c_str(),nullptr,RRF_RT_REG_SZ|RRF_RT_REG_EXPAND_SZ|RRF_NOEXPAND|valueView,
+                                 nullptr,command,&size)==ERROR_SUCCESS && *command)
+                    commands.emplace(command);
+            }
+            RegCloseKey(panels);
+        }
+    }
+    std::putchar('[');
+    bool first=true;
+    for (const auto &command : commands) {
+        if (!first)
+            std::putchar(',');
+        first=false;
+        jsonText(command);
+    }
+    std::puts("]");
+}
+
 // Match the executable itself. A similarly named Run value or a live helper is insufficient.
 bool registeredBackgroundEntry(const wchar_t *entry)
 {
@@ -2096,6 +2135,10 @@ int wmain(int argc,wchar_t **argv)
         FirstRunDialog dialog{argv[2],!std::wcscmp(argv[1],L"--acknowledge-trial-notice")};
         EnumWindows(advanceFirstRun,reinterpret_cast<LPARAM>(&dialog));
         return dialog.advanced?0:1;
+    }
+    if (argc==2 && !std::wcscmp(argv[1],L"--control-panel-commands")) {
+        controlPanelCommands();
+        return 0;
     }
     if (argc>=4 && argc<=18 && !std::wcscmp(argv[1],L"--product-descriptions"))
         return productDescriptions(argc,argv);
