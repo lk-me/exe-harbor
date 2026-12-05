@@ -172,6 +172,16 @@
     "silent": "--install",
     "source": "https://github.com/microsoft/winget-pkgs/blob/master/manifests/a/Aweswomedude1234/SteadyCues/1.1.1/Aweswomedude1234.SteadyCues.installer.yaml"
   },
+  "6025544683d851763859e69c14163782ef181992b81fba9edfc2aa8e3178e6e5": {
+    "package": "dziemborowicz.hourglass",
+    "version": "1.15.0",
+    "architecture": "x86",
+    "framework_prerequisite": "4.8",
+    "framework_payload": "NetFx48Web",
+    "verified_framework_runtime": "wine-mono",
+    "verified_framework_wine": "wine-11.16",
+    "source": "https://github.com/dziemborowicz/hourglass/releases/tag/v1.15.0"
+  },
   "749432b8857034d8f9084e5818f70a3d94fc9563368e7acc5e6329c9cced4cb4": {
     "package": "HHDSoftware.DupeCare",
     "version": "1.19.00.0248",

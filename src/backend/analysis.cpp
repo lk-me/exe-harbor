@@ -567,7 +567,8 @@ QStringList runtimeHints(const QStringList &imports)
     return names;
 }
 
-QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch,const QString &sha256)
+QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch,const QString &sha256,
+                                  const QString &wine)
 {
     const auto reason=value(failure,"reason");
     if (reason=="shader_compiler_resource_array" && (arch=="x64" || arch=="x86") && cachedShaderCompiler47())
@@ -663,6 +664,11 @@ QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch
             return cachedDotnet48()?QStringList{"dotnet48"}:QStringList{};
         const auto required=classicFrameworkVersion(log);
         const auto profile=installerProfiles().value(sha256).toObject();
+        if (reason=="installer_framework_missing" && log["framework_installer_missing"]==true
+                && profile["verified_framework_runtime"]=="wine-mono" && profile["framework_prerequisite"]==required
+                && profile["architecture"]==arch && profile["verified_framework_wine"]==wine
+                && profile["framework_payload"]==log["framework_payload"] && !cachedWineMono(wine).isEmpty())
+            return {"wine-mono"};
         if (required=="4.0" && profile["framework_prerequisite"]==required
                 && profile["verified_framework_runtime"]=="dotnet48" && cachedDotnet48())
             return {"dotnet48"};

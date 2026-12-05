@@ -53,7 +53,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 65;
+constexpr int RulesVersion = 66;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -779,7 +779,7 @@ private:
             const auto current=runtimeVerbs(plan);
             QStringList offlineRepairs;
             if (attempt<MaxAttempts) {
-                for (const auto &verb : offlineStartupRepairs(evidence,value(plan,"arch"),value(plan,"sha256")))
+                for (const auto &verb : offlineStartupRepairs(evidence,value(plan,"arch"),value(plan,"sha256"),wine))
                     if (!current.contains(verb))
                         offlineRepairs.append(verb);
             }

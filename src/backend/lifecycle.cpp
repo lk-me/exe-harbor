@@ -2648,7 +2648,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         QJsonArray reasons;
         for (const auto &item : options.offlineRetry) {
             const auto failure=item.toObject();
-            auto proposed=offlineStartupRepairs(failure,arch,hash);
+            auto proposed=offlineStartupRepairs(failure,arch,hash,wine);
             const auto log=failure["installer_log_evidence"].toObject();
             const bool missingMono=failure["reason"]=="missing_runtime" && failure["wine_mono_missing"]==true;
             const auto framework=classicFrameworkVersion(log);
@@ -2792,9 +2792,10 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                 const bool monoStore=evidence["msi_mono_certificate_store_unimplemented"]==true;
                 if (framework.isEmpty() && !monoStore && evidence["custom_action_clr_missing"]!=true && evidence["framework_installer_missing"]!=true)
                     break;
-                const auto native=offlineStartupRepairs({{"reason","installer_framework_missing"},{"installer_log_evidence",evidence}},arch);
-                const QString repair=native.isEmpty()?QStringLiteral("wine-mono"):native.first();
-                if (attemptedFrameworks.contains(repair) || (native.isEmpty()
+                const auto matching=offlineStartupRepairs(
+                    {{"reason","installer_framework_missing"},{"installer_log_evidence",evidence}},arch,hash,wine);
+                const QString repair=matching.isEmpty()?QStringLiteral("wine-mono"):matching.first();
+                if (attemptedFrameworks.contains(repair) || (matching.isEmpty()
                         && (monoStore || framework.startsWith("4.8") || cachedWineMono(wine).isEmpty())))
                     break;
                 for (const auto &previous : {QStringLiteral("dotnet40"),QStringLiteral("dotnet48"),QStringLiteral("wine-mono")})

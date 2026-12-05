@@ -23,7 +23,8 @@ QString modelName(const Paths &paths);
 QJsonObject modelSuggestions(const Paths &paths, const QString &model, const QJsonObject &evidence,
                              int timeoutMs = 45000);
 QSet<QString> allowedRuntimes();
-QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch,const QString &sha256={});
+QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch,const QString &sha256={},
+                                  const QString &wine={});
 QStringList runtimeHints(const QStringList &imports);
 QStringList declaredFontFileRepairs(const QString &path);
 QStringList fontRuntimeHints(const QString &path);
