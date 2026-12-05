@@ -1378,6 +1378,21 @@ private slots:
         QVERIFY(!supportsDotnet48Repair("4.0"));
     }
 
+    void cabinetMsiRequiresTheReviewedParentAndArchitecture()
+    {
+        const QString package="4cfa3809a6e3e0cb73376eaba2d1bf6fdec398325406cc4e9d9d2d9e20365c79";
+        const auto profile=embeddedInstaller(package,"x64");
+        QCOMPARE(profile["kind"],QJsonValue("msi"));
+        QCOMPARE(profile["format"],QJsonValue("cab"));
+        QVERIFY(isSha(value(profile,"sha256")));
+        const auto cabinet=profile["cabinet"].toObject();
+        QVERIFY(isSha(value(cabinet,"sha256")));
+        QVERIFY(cabinet["offset"].toInteger()>0 && cabinet["size"].toInteger()>36);
+        QCOMPARE(installerWindowsVersion(package,"x64"),QStringLiteral("win10"));
+        QVERIFY(embeddedInstaller(package,"x86").isEmpty());
+        QVERIFY(embeddedInstaller(QString(64,'0'),"x64").isEmpty());
+    }
+
     void embeddedArchiveUsesTheExecutableWrapper()
     {
         QTemporaryDir directory;

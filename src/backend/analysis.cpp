@@ -1276,7 +1276,8 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         const auto profile=installerProfiles().value(hash).toObject();
         const auto source=value(profile,"source");
         evidence.append(source=="installer-help"?"installer-help:sha256":
-                        source=="publisher-documentation"?"publisher-docs:sha256":"winget:sha256");
+                        source=="publisher-documentation"?"publisher-docs:sha256":
+                        source=="verified-embedded-msi"?"installer:verified-embedded-msi-profile":"winget:sha256");
     }
     if (installer != "none")
         evidence.append("installer:" + installer);

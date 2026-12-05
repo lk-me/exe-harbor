@@ -11,6 +11,28 @@
       "runtime": "wine-mono"
     }
   },
+  "4cfa3809a6e3e0cb73376eaba2d1bf6fdec398325406cc4e9d9d2d9e20365c79": {
+    "package": "Altova.SchemaAgentServer.2026",
+    "version": "2026.02.00",
+    "architecture": "x64",
+    "minimum_windows": "win10",
+    "source": "verified-embedded-msi",
+    "silent": "/qn /norestart",
+    "embedded_installers": {
+      "x64": {
+        "kind": "msi",
+        "format": "cab",
+        "member": "Altova SchemaAgent 2026 rel. 2 (x64) Server.msi",
+        "sha256": "02e10506d51fb71c9936975ab9b3ca4f374b221d1260eaea9fb5c368ebfc5ba5",
+        "arguments": ["/qn", "/norestart"],
+        "cabinet": {
+          "offset": 4388172,
+          "size": 26468760,
+          "sha256": "37eca9e0c77b7250eb0a774b78f4e3819385700394667e54616d035cf64a4618"
+        }
+      }
+    }
+  },
   "49aa06eaffe431f05687109fee25f66781abbe1108f3f8ca78c79bdec8753420": {
     "application_windows": {
       "entry": "ImgBurn.exe",

@@ -71,7 +71,7 @@ def public_detail(detail):
                       "loader_api_version device_enumeration shell_handlers shell_fixture host_profile host_sha256 unpacked_markers baseline_has_markers plugin_loaded package_sha256 activated_handlers lossless_bgr24 decoded_bytes products architecture_exclusions installed_files verified_key_files verified_registry_files verified_payload_files registry_view restart_completed registered_process registration service registrations")
             phase["evidence"] = public = select(receipt, fields)
             if receipt.get("installer_payload"):
-                public["installer_payload"]=select(receipt["installer_payload"],"profile sha256 arch")
+                public["installer_payload"]=select(receipt["installer_payload"],"profile sha256 arch cabinet_sha256")
             if receipt.get("runtime_file_repair"):
                 public["runtime_file_repair"]=select(receipt["runtime_file_repair"],"reason file previous_sha256 installed_sha256 product_code")
             if receipt.get("window"):

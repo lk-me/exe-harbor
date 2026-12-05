@@ -20,6 +20,7 @@
 #include <QUuid>
 #include <QTemporaryFile>
 #include <QThread>
+#include <QtEndian>
 #include <algorithm>
 #include <memory>
 #include <optional>
@@ -527,16 +528,35 @@ QString stageEmbeddedMsi(const QString &file,const QString &hash,const QTemporar
     const auto member=value(profile,"member");
     const auto rejected=Error(QStringLiteral("原包中的内置 MSI 未通过摘要校验。"),1,
                               {{"reason","installer_payload_unverified"}});
-    if (profile["format"]!="rar" || !safeArchiveMember(member) || !member.endsWith(".msi",Qt::CaseInsensitive))
+    const auto format=value(profile,"format");
+    if ((format!="rar" && format!="cab") || !safeArchiveMember(member) || !member.endsWith(".msi",Qt::CaseInsensitive))
         throw rejected;
-    if (QStandardPaths::findExecutable("unar").isEmpty())
-        throw Error(QStringLiteral("缺少解包工具 unar，无法提取已审阅的 RAR 安装器。"),1,
+    const auto tool=format=="cab"?QStringLiteral("7z"):QStringLiteral("unar");
+    if (QStandardPaths::findExecutable(tool).isEmpty())
+        throw Error(QStringLiteral("缺少解包工具 %1，无法提取已审阅的内置 MSI。").arg(tool),1,
                     {{"reason","installer_archive_tool_unavailable"}});
     const auto source=work.filePath("source.exe");
     const auto output=work.filePath("payload");
     if (!QFile::copy(file,source) || sha256(source)!=hash) throw rejected;
     makeDirectory(output);
-    const auto extracted=command("unar",{"-f","-o",output,source,member},30000);
+    QStringList arguments{"-f","-o",output,source,member};
+    if (format=="cab") {
+        const auto cabinet=profile["cabinet"].toObject();
+        const auto offset=cabinet["offset"].toInteger(-1);
+        const auto size=cabinet["size"].toInteger(-1);
+        QFile wrapper(source);
+        if (offset<0 || size<36 || size>128*1024*1024 || !wrapper.open(QIODevice::ReadOnly)
+                || offset>wrapper.size() || size>wrapper.size()-offset || !wrapper.seek(offset))
+            throw rejected;
+        const auto bytes=wrapper.read(size);
+        if (bytes.size()!=size || !bytes.startsWith("MSCF")
+                || qFromLittleEndian<quint32>(bytes.constData()+8)!=size || digest(bytes)!=value(cabinet,"sha256"))
+            throw rejected;
+        const auto path=work.filePath("source.cab");
+        writeFile(path,bytes);
+        arguments={"x","-y","-spd","-o"+output,"--",path,member};
+    }
+    const auto extracted=command(tool,arguments,30000);
     const auto msi=output+'/'+member;
     const QFileInfo verified(msi);
     if (extracted.timedOut || extracted.exitCode!=0 || !verified.isFile() || verified.canonicalFilePath()!=msi
@@ -606,6 +626,8 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
         const auto receiptProfile=embeddedBatch?"embedded-batch-installer":embeddedMsi?"embedded-msi-installer":"embedded-installer";
         payloadReceipt={{"profile",receiptProfile},
                         {"sha256",embeddedBatch?digest(embedded):value(embedded,"sha256")},{"arch",payloadArch}};
+        if (embeddedMsi && embedded["format"]=="cab")
+            payloadReceipt["cabinet_sha256"]=embedded["cabinet"].toObject()["sha256"];
         appendLog(paths,"container.log","embedded installer verified against the original package\n");
     }
     const bool msi=installer=="msi" || embeddedMsi;
