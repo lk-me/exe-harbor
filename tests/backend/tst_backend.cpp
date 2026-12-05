@@ -260,6 +260,10 @@ private slots:
                  QStringLiteral("first_run_review_required"));
         QVERIFY(blockingWindowReason({{"title",question},{"fixed_dialog",false},{"editable",0}}).isEmpty());
         QVERIFY(blockingWindowReason({{"title",question},{"fixed_dialog",true},{"editable",1}}).isEmpty());
+        const QString missingData="Unable to locate data";
+        QCOMPARE(blockingWindowReason({{"title",missingData},{"fixed_dialog",true},{"editable",0}}),
+                 QStringLiteral("first_run_review_required"));
+        QVERIFY(blockingWindowReason({{"title",missingData},{"fixed_dialog",false},{"editable",0}}).isEmpty());
         QVERIFY(blockingWindowReason({{"title","Error Lookup"}}).isEmpty());
         QCOMPARE(blockingWindowReason({{"title","Missing Requirement"},{"fixed_dialog",true},{"editable",0}}),
                  QStringLiteral("application_error_window"));
@@ -643,6 +647,19 @@ private slots:
         const auto resumed=syncAppDb(paths,4,fetch);
         QCOMPARE(resumed["last_round"].toObject()["requests"].toInt(),1);
         QVERIFY(resumed["completed_at"].toDouble()>0);
+    }
+
+    void activeFrameworkExtractionAtInstallerTimeout()
+    {
+        const QByteArray started="exeharbor framework extraction=NDP45\r\n";
+        const QByteArray finished="exeharbor framework extraction=finished\r\n";
+        const auto active=installerLogEvidence({},started,true);
+        QCOMPARE(active["framework_extraction_observed"],QJsonValue(true));
+        QCOMPARE(classicFrameworkVersion(active),QStringLiteral("4.5"));
+        QCOMPARE(installerExecutionFailure(true,-1,active,started)["reason"],QJsonValue("installer_framework_missing"));
+        QVERIFY(!installerLogEvidence({},started).contains("framework_extraction_observed"));
+        QVERIFY(!installerLogEvidence({},started+finished,true).contains("framework_extraction_observed"));
+        QVERIFY(!installerLogEvidence({},"unowned warning: "+started,true).contains("framework_extraction_observed"));
     }
 
     void reviewedInstallerWindowsFloor()

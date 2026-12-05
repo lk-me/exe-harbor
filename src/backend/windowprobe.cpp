@@ -1104,12 +1104,28 @@ unsigned minimumInternetExplorer(const std::wstring &contents)
     return 0;
 }
 
+std::wstring processExecutableName(DWORD pid)
+{
+    const auto process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+    if (!process) return {};
+    wchar_t image[32768]{};
+    DWORD size=std::size(image);
+    const bool read=QueryFullProcessImageNameW(process,0,image,&size);
+    CloseHandle(process);
+    if (!read) return {};
+    std::wstring path(image,size);
+    const auto slash=path.find_last_of(L"\\/");
+    return slash==path.npos?path:path.substr(slash+1);
+}
+
 struct InstallerWindows {
     const std::set<DWORD> &processes;
     HWND window = nullptr;
     DWORD owner = 0;
     unsigned count = 0;
     std::wstring frameworkDownload;
+    std::set<DWORD> installShieldOwners;
+    std::set<DWORD> frameworkExtractionOwners;
     unsigned internetExplorerMinimum=0;
     HWND missingRequirement=nullptr;
 };
@@ -1148,6 +1164,12 @@ BOOL CALLBACK installerWindow(HWND window,LPARAM argument)
         windows.owner=pid;
         ++windows.count;
         const auto title=text(window);
+        const std::wstring suffix=L" - InstallShield Wizard";
+        if (title.size()>suffix.size() && !_wcsicmp(title.c_str()+title.size()-suffix.size(),suffix.c_str()))
+            windows.installShieldOwners.insert(pid);
+        if (!_wcsicmp(title.c_str(),L"Extracting files")
+                && !_wcsicmp(processExecutableName(pid).c_str(),L"dotnetfx45_full_setup.exe"))
+            windows.frameworkExtractionOwners.insert(pid);
         WizardPage page;
         EnumChildWindows(window,wizardControl,reinterpret_cast<LPARAM>(&page));
         wchar_t kind[32]{};
@@ -1179,6 +1201,34 @@ BOOL CALLBACK installerWindow(HWND window,LPARAM argument)
         }
     }
     return TRUE;
+}
+
+bool nativeFramework45Registered()
+{
+    for (const REGSAM view : {KEY_WOW64_32KEY,KEY_WOW64_64KEY}) {
+        HKEY key=nullptr;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,L"Software\\Microsoft\\NET Framework Setup\\NDP\\v4\\Full",
+                          0,KEY_QUERY_VALUE|view,&key)!=ERROR_SUCCESS)
+            continue;
+        DWORD release=0, type=0, size=sizeof(release);
+        const auto result=RegQueryValueExW(key,L"Release",nullptr,&type,reinterpret_cast<BYTE *>(&release),&size);
+        RegCloseKey(key);
+        if (result==ERROR_SUCCESS && type==REG_DWORD && release>=378389) return true;
+    }
+    return false;
+}
+
+void reportFrameworkExtraction(const InstallerWindows &windows,DWORD root,bool &waiting)
+{
+    const bool wrapperVisible=windows.installShieldOwners.count(root);
+    const bool extractionSeen=std::any_of(windows.frameworkExtractionOwners.cbegin(),windows.frameworkExtractionOwners.cend(),
+                                         [root](DWORD owner) { return owner!=root; });
+    // The extraction splash closes before its prerequisite setup has finished.
+    const bool observed=wrapperVisible && (extractionSeen || waiting) && !nativeFramework45Registered();
+    if (observed==waiting) return;
+    waiting=observed;
+    std::puts(observed?"exeharbor framework extraction=NDP45":"exeharbor framework extraction=finished");
+    std::fflush(stdout);
 }
 
 std::wstring quoteArgument(const std::wstring &argument)
@@ -1280,10 +1330,12 @@ int runSetup(int argc,wchar_t **argv,bool msi,bool licenseConsent=false,bool nsi
     CloseHandle(process.hThread);
     DWORD wait=WAIT_TIMEOUT;
     bool reported=false;
+    bool frameworkExtraction=false;
     HWND prerequisite=nullptr;
     while ((wait=WaitForSingleObject(process.hProcess,msi || reported?INFINITE:1000))==WAIT_TIMEOUT) {
         InstallerWindows windows{installerProcesses(process.dwProcessId)};
         EnumWindows(installerWindow,reinterpret_cast<LPARAM>(&windows));
+        reportFrameworkExtraction(windows,process.dwProcessId,frameworkExtraction);
         if (windows.missingRequirement && windows.missingRequirement==prerequisite && argc>3) {
             std::puts("exeharbor installer prerequisite=missing-requirement");
             CloseHandle(process.hProcess);
@@ -1345,16 +1397,7 @@ HWND matchingVisualButton(const InstallerWindows &windows,const ReviewedVisualWi
             || bounds.right-bounds.left!=static_cast<LONG>(profile.width)
             || bounds.bottom-bounds.top!=static_cast<LONG>(profile.height))
         return nullptr;
-    const auto process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,windows.owner);
-    if (!process) return nullptr;
-    wchar_t image[32768]{};
-    DWORD size=std::size(image);
-    const bool read=QueryFullProcessImageNameW(process,0,image,&size);
-    CloseHandle(process);
-    if (!read) return nullptr;
-    const std::wstring path(image,size);
-    const auto slash=path.find_last_of(L"\\/");
-    if (_wcsicmp(path.c_str()+(slash==path.npos?0:slash+1),profile.owner.c_str()))
+    if (_wcsicmp(processExecutableName(windows.owner).c_str(),profile.owner.c_str()))
         return nullptr;
 
     const POINT button{bounds.left+profile.button.x,bounds.top+profile.button.y};
@@ -1420,11 +1463,13 @@ int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent,const s
     unsigned actions=0;
     bool paused=false;
     std::wstring reportedDownload;
+    bool frameworkExtraction=false;
     unsigned reportedInternetExplorer=0;
     while (WaitForSingleObject(process.hProcess,300)==WAIT_TIMEOUT) {
         const auto processes=installerProcesses(process.dwProcessId);
         InstallerWindows windows{processes};
         EnumWindows(installerWindow,reinterpret_cast<LPARAM>(&windows));
+        reportFrameworkExtraction(windows,process.dwProcessId,frameworkExtraction);
         if (windows.missingRequirement && windows.missingRequirement==prerequisite) {
             std::puts("exeharbor installer prerequisite=missing-requirement");
             CloseHandle(process.hProcess);

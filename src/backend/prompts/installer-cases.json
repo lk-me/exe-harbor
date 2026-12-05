@@ -36,7 +36,7 @@
     "reasons": ["installer_failed", "installer_exit_nonzero", "installer_error_log", "installer_restart_failed", "msi_launch_conditions_rejected", "msi_start_services_failed", "msi_custom_action_failed"]
   },
   "timeout": {
-    "handling": "Distinguish installer timeout from startup timeout. Check the last progress, actual window owner and installed architecture-specific entry. Inspect stable rendered content for compact windows.",
+    "handling": "Distinguish installer timeout from startup timeout. Check the last progress, actual window owner and installed architecture-specific entry. If the backend observes an installer-owned native framework extraction followed by a timeout with the prerequisite still unregistered, use its versioned offline repair evidence. Inspect stable rendered content for compact windows.",
     "reasons": ["installer_timeout", "window_timeout", "launch_window_timeout", "isolated_trial_timeout", "dependency_timeout", "timeout_unattributed"]
   },
   "wizard": {

@@ -229,7 +229,7 @@ QString blockingWindowReason(const QJsonObject &window,const QString &entry)
     static const QRegularExpression preferenceQuestion(
         QStringLiteral(R"(^always (?:show|use|enable|allow) .+\?$)"),QRegularExpression::CaseInsensitiveOption);
     if (window["fixed_dialog"]==true && window["editable"].toInt(-1)==0
-            && preferenceQuestion.match(caption).hasMatch())
+            && (preferenceQuestion.match(caption).hasMatch() || caption.compare("Unable to locate data",Qt::CaseInsensitive)==0))
         return QStringLiteral("first_run_review_required");
     if (caption.endsWith(" Options",Qt::CaseInsensitive) && !window.contains("required_executable"))
         return QStringLiteral("first_run_review_required");
@@ -1355,6 +1355,21 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
         evidence["framework_version"]="4."+prerequisite.captured(1)
             +(prerequisite.captured(2).isEmpty()?QString{}:"."+prerequisite.captured(2));
     }
+    if (timedOut) {
+        static const QRegularExpression extraction(
+            QStringLiteral(R"(^exeharbor framework extraction=(NDP45|finished)[\r]*$)"),
+            QRegularExpression::MultilineOption);
+        QString last;
+        for (auto matches=extraction.globalMatch(trace);matches.hasNext();)
+            last=matches.next().captured(1);
+        if (last=="NDP45") {
+            evidence["framework_extraction_observed"]=true;
+            evidence["framework_unregistered_at_timeout"]=true;
+            evidence["framework_installer_missing"]=true;
+            evidence["framework_version"]="4.5";
+            evidence["framework_payload"]="dotNetFx45_Full_Setup.exe";
+        }
+    }
     if (trace.contains("Could not resolve host",Qt::CaseInsensitive)) {
         evidence["network_name_unresolved"]=true;
         static const QRegularExpression failedUrl(R"(download of (https://[^\s<>]{1,1024}) failed)",
@@ -1811,7 +1826,8 @@ QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObje
         if (kind=="input" || kind=="selection")
             return {{"reason","installer_user_input_required"},{"input_type",QString::fromLatin1(kind)}};
     }
-    if (timedOut && (installerLog["framework_download_dialog"]==true || installerLog["inno_framework_wait"]==true))
+    if (timedOut && (installerLog["framework_download_dialog"]==true || installerLog["inno_framework_wait"]==true
+            || installerLog["framework_extraction_observed"]==true))
         return {{"reason","installer_framework_missing"}};
     if (!timedOut && exitCode!=0 && installerLog["burn_min_webview2_major"].toInt()>0)
         return {{"reason","webview2_runtime_missing"}};
