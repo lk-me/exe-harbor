@@ -144,18 +144,22 @@ def phase(source, expected_hash, login, repair):
     entry = Path(result["entry"])
     with entry.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
-    matched_input = digest == expected_hash and info.get("plan", {}).get("installer") == "none"
+    installer = info.get("plan", {}).get("installer")
+    matched_input = digest == expected_hash and installer == "none"
     # The corpus inventory consists of installers. A copied input running from the
     # portable directory only proves that the bootstrapper itself can be launched.
     if matched_input:
         raise ValueError("installer_payload_unverified")
+    # A real installer may place an identical copy of itself in the prefix.
+    # The backend only returns that entry after discovering an installed file.
+    installed_payload = digest != expected_hash or installer not in (None, "", "none", "pyinstaller")
     flags = ["--require-login"] if login else []
     try:
         ready = cli("run", "--exact", "--verify-window", *flags, result["appid"])
     except ValueError:
         # Discover delegated GUI processes without accepting unrelated windows in the prefix.
         _, tree, _ = execute(["xwininfo", "-root", "-tree"], 5)
-        info=dict(entry=entry.name,entry_sha256=digest,installed_payload=digest!=expected_hash,
+        info=dict(entry=entry.name,entry_sha256=digest,installed_payload=installed_payload,
                   windows=[line.strip()[:250] for line in tree.splitlines() if '"' in line][:24])
         prefix=Path(result["container_path"])
         location = wine_crash_location(prefix)
