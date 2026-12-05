@@ -7,6 +7,7 @@
 #include "remote.h"
 #include "readiness.h"
 #include "browserreadiness.h"
+#include "pluginhost.h"
 #include "taskstream.h"
 #include <QStringConverter>
 #include "wineruntime.h"
@@ -686,6 +687,29 @@ private slots:
         QCOMPARE(value(profile,"version"),QStringLiteral("winxp"));
         QVERIFY(installerApplicationWindows(QString(64,'a')).isEmpty());
         QVERIFY(installerApplicationWindows("ImgBurn.exe").isEmpty());
+    }
+
+    void nativeMessagingRequiresAFramedParserErrorAndPinnedReceipt()
+    {
+        const QByteArray response=R"({"IsSuccess":false,"Exception":"LineNumber: 0 | BytePositionInLine: 1."})";
+        const auto framed=[](const QByteArray &body) {
+            QByteArray result(4,'\0');
+            qToLittleEndian<quint32>(quint32(body.size()),result.data());
+            return result+body;
+        };
+        QVERIFY(nativeMessagingParseError(framed(response)));
+        QVERIFY(!nativeMessagingParseError(response));
+        QVERIFY(!nativeMessagingParseError(framed(response)+'x'));
+        QVERIFY(!nativeMessagingParseError(framed(R"({"IsSuccess":false,"Exception":"Could not load DLL"})")));
+        QVERIFY(!nativeMessagingParseError(framed(R"({"IsSuccess":true,"Exception":"LineNumber: 0 BytePositionInLine: 1"})")));
+
+        const QString sha="49a508cfeeba76f057a6751d8172148aedf44e55721a137ef458088a93011ad3";
+        auto proof=nativeMessagingReceipt(sha);
+        QVERIFY(componentProof(proof));
+        QVERIFY(targetProof(DetectComponent,proof));
+        QVERIFY(!targetProof(DetectLogin,proof));
+        proof.remove("native_messaging");
+        QVERIFY(!componentProof(proof));
     }
 
     void exactInstallerProfilesAndLicenseActions()

@@ -404,10 +404,10 @@ public:
                             receipt[key]=evidence[key];
                         installation.verifiedWindow["runtime_receipt"]=receipt;
                     }
-                    if (evidence["mode"]=="winmerge_plugin" || evidence["mode"]=="shell_extension") {
+                    if (evidence["mode"]=="winmerge_plugin" || evidence["mode"]=="shell_extension" || evidence["mode"]=="native_messaging_host") {
                         QJsonObject receipt;
                         for (const auto key : {"mode","package_sha256","product_name","installed_files","host_profile","host_sha256",
-                                               "unpacked_markers","baseline_has_markers","plugin_loaded","shell_handlers","shell_fixture"})
+                                               "unpacked_markers","baseline_has_markers","plugin_loaded","shell_handlers","shell_fixture","native_messaging"})
                             if (evidence.contains(key)) receipt[key]=evidence[key];
                         installation.verifiedWindow["plugin_receipt"]=receipt;
                     }

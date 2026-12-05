@@ -534,6 +534,11 @@ QJsonObject installerApplicationWindows(const QString &sha256)
     return profile;
 }
 
+QJsonObject nativeMessagingContract(const QString &sha256)
+{
+    return installerProfiles().value(sha256).toObject()["native_messaging"].toObject();
+}
+
 QJsonObject nativeWindowsHostRequirement(const QString &sha256)
 {
     const auto operation=value(installerProfiles().value(sha256).toObject(),"native_windows_operation");
@@ -1191,7 +1196,10 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
     const auto applicationWindows=installerApplicationWindows(hash);
     if (!applicationWindows.isEmpty())
         plan["application_windows"]=applicationWindows;
-    if (!reviewedObsDirectory(hash).isEmpty() && installer=="inno")
+    if (const auto host=nativeMessagingContract(hash); !host.isEmpty()) {
+        plan["readiness_hint"]="native_messaging_host";
+        addRuntimeRepairs(plan,{value(host,"runtime")});
+    } else if (!reviewedObsDirectory(hash).isEmpty() && installer=="inno")
         plan["readiness_hint"]="obs_module";
     else if (!vulkanContract(hash).isEmpty())
         plan["readiness_hint"]="vulkan_runtime";

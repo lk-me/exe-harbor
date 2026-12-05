@@ -1,4 +1,16 @@
 {
+  "49a508cfeeba76f057a6751d8172148aedf44e55721a137ef458088a93011ad3": {
+    "native_messaging": {
+      "product": "ClaudeToZenn",
+      "installer": "inno",
+      "browser": "chrome",
+      "host": "jp.nuits.claude_to_zenn",
+      "origin": "chrome-extension://fggohcicgpmlagnaglfdkggcmlgihnam/",
+      "entry": "ClaudeToZenn.exe",
+      "entry_sha256": "88e97d2959f8775650dedbc1c74c738d9020b30d0628689f63303fd485b252f6",
+      "runtime": "wine-mono"
+    }
+  },
   "49aa06eaffe431f05687109fee25f66781abbe1108f3f8ca78c79bdec8753420": {
     "application_windows": {
       "entry": "ImgBurn.exe",

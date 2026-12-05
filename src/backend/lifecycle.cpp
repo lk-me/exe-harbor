@@ -2435,6 +2435,8 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
     const auto outdated = [&](const QJsonObject &plan) {
         if (plan["application_windows"].toObject()!=installerApplicationWindows(hash))
             return true;
+        if (!nativeMessagingContract(hash).isEmpty() && plan["readiness_hint"]!="native_messaging_host")
+            return true;
         const auto profile=silentArguments("manifest-exe",hash);
         if (!profile.isEmpty())
             return plan["installer"]!="manifest-exe" || plan["silent_args"]!=profile || !plan.contains("detected_installer");
@@ -2750,7 +2752,12 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         sharedLock.emplace(applicationLockPath(paths,owner),false);
     const auto custom = reviewDependencies(options.custom,arch);
     auto verbs = options.dependencies && (options.reviewed.modelOperated || value(provider(paths),"provider") != "offline")
-        ? runtimeVerbs(plan) : repairs;    const bool portable = !options.forceInstaller && value(plan,"kind")=="executable"
+        ? runtimeVerbs(plan) : repairs;
+    if (const auto host=nativeMessagingContract(hash); options.dependencies && !host.isEmpty()) {
+        const auto runtime=value(host,"runtime");
+        if (!verbs.contains(runtime)) verbs.append(runtime);
+    }
+    const bool portable = !options.forceInstaller && value(plan,"kind")=="executable"
         && (installer=="none" || installer=="pyinstaller");
     if (!portable && options.runInstaller && args.isEmpty() && !options.interactive)
         throw Error(QStringLiteral("无已知的静默安装参数，请使用交互安装。"));
@@ -3016,7 +3023,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                     && startupError(execution.process.output+execution.process.error))
                 throw Error(QStringLiteral("安装器退出后仍检测到错误。请检查 container.log。"));
             if (!options.requireLogin && !serviceOnly && (handoff.isEmpty() || componentOnly) && custom.isEmpty()
-                    && (options.verifiedWindow.isEmpty() || readinessMode=="component_registry" || readinessMode=="vulkan_runtime" || readinessMode=="vfw_codec" || readinessMode=="winmerge_plugin" || readinessMode=="shell_extension")) {
+                    && (options.verifiedWindow.isEmpty() || readinessMode=="component_registry" || readinessMode=="vulkan_runtime" || readinessMode=="vfw_codec" || readinessMode=="winmerge_plugin" || readinessMode=="shell_extension" || readinessMode=="native_messaging_host")) {
                 auto component=inspectInstallerComponent(path,installer,arch,wineEnv(prefix,arch),hash,
                     installer=="wix"?readInstallerLog(logPath,{}):QByteArray{});
                 if (component.contains("reason"))
@@ -3030,10 +3037,12 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                 if (readinessMode=="vulkan_runtime" && (!componentProof(component) || component["mode"]!=readinessMode
                         || component!=options.verifiedWindow["runtime_receipt"].toObject()))
                     throw Error(QStringLiteral("正式安装的 Vulkan 加载器或设备枚举结果与试装不一致。"),1,{{"reason","vulkan_runtime_unverified"}});
-                if ((readinessMode=="winmerge_plugin" || readinessMode=="shell_extension")
+                if ((readinessMode=="winmerge_plugin" || readinessMode=="shell_extension" || readinessMode=="native_messaging_host")
                         && (!componentProof(component) || component["mode"]!=readinessMode
                         || component!=options.verifiedWindow["plugin_receipt"].toObject()))
-                    throw Error(QStringLiteral("正式安装的插件或宿主功能与试装不一致。"),1,{{"reason",readinessMode=="shell_extension"?"shell_handler_unverified":"plugin_function_unverified"}});
+                    throw Error(QStringLiteral("正式安装的插件或宿主功能与试装不一致。"),1,
+                                {{"reason",readinessMode=="native_messaging_host"?"native_messaging_protocol_unverified":
+                                    readinessMode=="shell_extension"?"shell_handler_unverified":"plugin_function_unverified"}});
                 if (readinessMode=="vfw_codec" && (!componentProof(component)
                         || component["mode"]!="vfw_codec" || component["package_sha256"]!=options.verifiedWindow["package_sha256"]
                         || component["installed_files"]!=options.verifiedWindow["installed_files"]
@@ -3061,6 +3070,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                     if (component["mode"]=="vfw_codec") componentKey="vfw:"+hash;
                     if (component["mode"]=="winmerge_plugin") componentKey="winmerge:"+hash;
                     if (component["mode"]=="shell_extension") componentKey="shell:"+hash;
+                    if (component["mode"]=="native_messaging_host") componentKey="native-messaging:"+hash;
                     db.query("INSERT INTO local_components(container_id,product_code,sha256,evidence_json,created_at) "
                              "VALUES(?,?,?,?,?) ON CONFLICT(container_id,product_code) DO UPDATE SET sha256=excluded.sha256,"
                              "evidence_json=excluded.evidence_json,created_at=excluded.created_at",

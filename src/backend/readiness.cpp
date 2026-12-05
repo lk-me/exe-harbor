@@ -431,6 +431,13 @@ static QJsonObject inspectVulkanRuntime(const QString &digest,const QProcessEnvi
 bool componentProof(const QJsonObject &proof)
 {
     if (proof["mode"]=="winmerge_plugin") return winMergeProof(proof);
+    if (proof["mode"]=="native_messaging_host") {
+        const auto expected=nativeMessagingReceipt(value(proof,"package_sha256"));
+        if (expected.isEmpty()) return false;
+        for (auto it=expected.begin();it!=expected.end();++it)
+            if (proof.value(it.key())!=it.value()) return false;
+        return true;
+    }
     if (proof["mode"]=="vulkan_runtime" || proof["mode"]=="vfw_codec" || proof["mode"]=="shell_extension") {
         const auto sha=value(proof,"package_sha256");
         const auto expected=proof["mode"]=="vulkan_runtime"?vulkanReceipt(sha):
@@ -575,6 +582,9 @@ QJsonObject inspectInstallerComponent(const QString &source,const QString &insta
                                       const QProcessEnvironment &environment,const QString &sourceSha,const QByteArray &bundleLog)
 {
     const auto prefix=environment.value("WINEPREFIX");
+    if (const auto host=nativeMessagingContract(sourceSha); !host.isEmpty())
+        return host["installer"]==installer?inspectNativeMessagingHost(sourceSha,environment)
+            :QJsonObject{{"reason","native_messaging_registration_unverified"}};
     if (!vulkanContract(sourceSha).isEmpty()) return inspectVulkanRuntime(sourceSha,environment);
     const auto shell=shellExtensionContract(sourceSha);
     if (!shell.isEmpty()) {
@@ -689,7 +699,8 @@ bool targetProof(const QString &target,const QJsonObject &proof)
     if (target==DetectService)
         return backgroundProof(proof) && proof["registration"]=="service" && !value(proof,"service").isEmpty();
     if (target==DetectComponent) {
-        if (proof["mode"]=="vulkan_runtime" || proof["mode"]=="vfw_codec" || proof["mode"]=="winmerge_plugin" || proof["mode"]=="shell_extension") return componentProof(proof);
+        if (proof["mode"]=="vulkan_runtime" || proof["mode"]=="vfw_codec" || proof["mode"]=="winmerge_plugin"
+                || proof["mode"]=="shell_extension" || proof["mode"]=="native_messaging_host") return componentProof(proof);
         const int keys=proof["verified_key_files"].toInt();
         const int registryFiles=proof["verified_registry_files"].toInt();
         const int payload=proof["verified_payload_files"].toInt();
