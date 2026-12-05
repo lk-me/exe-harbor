@@ -2432,7 +2432,7 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
     const auto id = identifier(binary);
     const auto version = installerWindowsVersion(hash,value(binary,"arch"));
     const auto remoteSource = "remote:" + digest(url.toUtf8());
-    std::optional<bool> sevenZip,installBuilder;
+    std::optional<bool> sevenZip,installBuilder,squirrelSetup;
     std::optional<Analysis> nativePlan;
     const auto localRules = [&]() -> const Analysis & {
         if (!nativePlan)
@@ -2450,6 +2450,10 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
         if (plan["installer_rules_revision"].toInt()<2 && (plan["installer"]=="nsis" || plan["installer"]=="none")) {
             if (!installBuilder.has_value()) installBuilder=isInstallBuilderInstaller(path);
             if (*installBuilder) return true;
+        }
+        if (plan["installer_rules_revision"].toInt()<3) {
+            if (!squirrelSetup.has_value()) squirrelSetup=isSquirrelSetup(path);
+            if (*squirrelSetup) return true;
         }
         if (plan["installer"] != "none" && plan["installer"] != "7z-sfx")
             return false;

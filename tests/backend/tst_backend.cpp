@@ -1783,6 +1783,76 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         QCOMPARE(value(backend.prepare(second),"hit"),QString("key_hash"));
     }
 
+    void embeddedSquirrelDirectoryOverridesWeakMarkersAndInvalidatesOldPlan()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto paths=Paths::under(temp.filePath("state"));
+        auto fixture=[](const QList<QByteArray> &names) {
+            QByteArray bundle,directory;
+            for (const auto &name : names) {
+                QByteArray local(30,'\0'),central(46,'\0');
+                qToLittleEndian<quint32>(0x04034b50,local.data());
+                qToLittleEndian<quint32>(1,local.data()+18);
+                qToLittleEndian<quint32>(1,local.data()+22);
+                qToLittleEndian<quint16>(name.size(),local.data()+26);
+                qToLittleEndian<quint32>(0x02014b50,central.data());
+                qToLittleEndian<quint32>(1,central.data()+20);
+                qToLittleEndian<quint32>(1,central.data()+24);
+                qToLittleEndian<quint16>(name.size(),central.data()+28);
+                qToLittleEndian<quint32>(bundle.size(),central.data()+42);
+                bundle+=local+name+'x';
+                directory+=central+name;
+            }
+            QByteArray end(22,'\0');
+            qToLittleEndian<quint32>(0x06054b50,end.data());
+            qToLittleEndian<quint16>(names.size(),end.data()+8);
+            qToLittleEndian<quint16>(names.size(),end.data()+10);
+            qToLittleEndian<quint32>(directory.size(),end.data()+12);
+            qToLittleEndian<quint32>(bundle.size(),end.data()+16);
+            return minimalPe(25)+"Squirrel nsis Failed to install the .NET Framework, try installing .NET 4.5 or higher manually"
+                +bundle+directory+end;
+        };
+        const auto file=temp.filePath("renamed.exe");
+        const QList<QByteArray> files{"Example-1.0-full.nupkg","RELEASES","Update.exe"};
+        const auto image=fixture(files);
+        writeFile(file,image);
+        QVERIFY(isSquirrelSetup(file));
+        const auto plan=analyze(paths,file,false,false).plan;
+        QCOMPARE(plan["installer"],QJsonValue("squirrel"));
+        QVERIFY(plan["evidence"].toArray().contains("installer:squirrel-embedded-bundle"));
+        QVERIFY(plan["evidence"].toArray().contains("installer:squirrel-classic-framework"));
+        QVERIFY(runtimeVerbs(plan).contains("dotnet48"));
+        QCOMPARE(installerArguments(plan),QStringList{"--silent"});
+        const auto incomplete=temp.filePath("incomplete.exe");
+        writeFile(incomplete,fixture({"Example-1.0-full.nupkg","RELEASES","helper.exe"}));
+        QVERIFY(!isSquirrelSetup(incomplete));
+        const auto unrelated=analyze(paths,incomplete,false,false).plan;
+        QCOMPARE(unrelated["installer"],QJsonValue("nsis"));
+        QVERIFY(!runtimeVerbs(unrelated).contains("dotnet48"));
+        auto corrupt=image;
+        const auto central=corrupt.lastIndexOf(QByteArray::fromHex("504b0102"));
+        QVERIFY(central>=0);
+        qToLittleEndian<quint32>(0xffffffff,corrupt.data()+central+42);
+        const auto malformed=temp.filePath("malformed.exe");
+        writeFile(malformed,corrupt);
+        QVERIFY(!isSquirrelSetup(malformed));
+
+        saveProvider(paths,{{"provider","offline"},{"url",QString{}}});
+        Lifecycle backend(paths);
+        const auto original=backend.prepare(file);
+        auto cached=original["plan"].toObject();
+        cached["installer"]="nsis";
+        cached["silent_args"]="/S";
+        cached["installer_rules_revision"]=2;
+        Database db(paths.database(),":/exeharbor/manager.sql");
+        db.query("UPDATE plans SET plan_json=? WHERE id=?",{compact(cached),original["plan_id"].toInteger()});
+        PrepareOptions lookup;
+        lookup.cacheOnly=true;
+        QCOMPARE(backend.prepare(file,lookup)["hit"],QJsonValue("miss"));
+        QCOMPARE(backend.prepare(file)["plan"].toObject()["installer"],QJsonValue("squirrel"));
+    }
+
     void sevenZipInstallerReplacesOldPortablePlan()
     {
         QTemporaryDir temp;

@@ -143,6 +143,89 @@ bool sevenZipInstaller(const Image &image)
         && (stub.contains("7zfm.exe") || stub.contains(QByteArrayLiteral("7\0z\0f\0m\0.\0e\0x\0e\0")));
 }
 
+bool squirrelZipDirectory(const Image &image,quint64 begin,quint64 end)
+{
+    constexpr quint64 eocdSize=22, centralHeader=46, localHeader=30;
+    if (end<begin || end-begin<eocdSize || !image.has(begin,end-begin))
+        return false;
+    const auto tailStart=end-std::min<quint64>(end-begin,1024*1024);
+    const auto tail=image.slice(tailStart,end-tailStart);
+    const auto endSignature=QByteArray::fromHex("504b0506");
+    for (auto at=tail.indexOf(endSignature);at>=0;at=tail.indexOf(endSignature,at+1)) {
+        const auto record=tailStart+at;
+        if (end-record<eocdSize || image.number<quint16>(record+4) || image.number<quint16>(record+6)
+                || image.number<quint16>(record+20)>end-record-eocdSize)
+            continue;
+        const auto count=image.number<quint16>(record+10);
+        const auto size=image.number<quint32>(record+12);
+        const auto offset=image.number<quint32>(record+16);
+        if (count<3 || count>32 || count!=image.number<quint16>(record+8)
+                || size>record-begin || offset>record-begin-size)
+            continue;
+        const auto directory=record-size;
+        const auto archive=directory-offset;
+        if (image.number<quint32>(archive)!=0x04034b50)
+            continue;
+        quint64 position=directory;
+        QSet<QByteArray> names, payloads;
+        int packages=0;
+        quint16 processed=0;
+        for (;processed<count;++processed) {
+            if (record-position<centralHeader || image.number<quint32>(position)!=0x02014b50)
+                break;
+            const auto length=image.number<quint16>(position+28);
+            const auto itemSize=centralHeader+length+image.number<quint16>(position+30)+image.number<quint16>(position+32);
+            const auto localOffset=image.number<quint32>(position+42);
+            if (!length || length>256 || itemSize>record-position || localOffset>directory-archive
+                    || directory-archive-localOffset<localHeader)
+                break;
+            const auto name=image.slice(position+centralHeader,length);
+            const auto local=archive+localOffset;
+            const auto dataOffset=localHeader+image.number<quint16>(local+26)+image.number<quint16>(local+28);
+            const auto compressed=image.number<quint32>(position+20);
+            if (image.number<quint32>(local)!=0x04034b50 || image.number<quint16>(local+26)!=length
+                    || dataOffset>directory-local || compressed>directory-local-dataOffset
+                    || image.slice(local+localHeader,length)!=name || names.contains(name)
+                    || (image.number<quint16>(position+8)&1) || (image.number<quint16>(local+6)&1))
+                break;
+            names.insert(name);
+            if (compressed && !name.contains('/') && !name.contains('\\') && name.endsWith("-full.nupkg"))
+                ++packages;
+            if (compressed)
+                payloads.insert(name);
+            position+=itemSize;
+        }
+        if (processed==count && position==record && packages==1 && payloads.contains("Update.exe") && payloads.contains("RELEASES"))
+            return true;
+    }
+    return false;
+}
+
+bool embeddedSquirrelInstaller(const Image &image)
+{
+    const auto nt=image.header();
+    if (!nt)
+        return false;
+    const auto stub=image.slice(0,std::min<quint64>(image.size(),256*1024)).toLower();
+    if (!stub.contains("squirrel") && !stub.contains(QByteArrayLiteral("s\0q\0u\0i\0r\0r\0e\0l\0")))
+        return false;
+    const auto sectionTable=nt+24+image.number<quint16>(nt+20);
+    quint64 sectionEnd=sectionTable;
+    for (quint16 index=0;index<image.number<quint16>(nt+6);++index) {
+        const auto section=sectionTable+index*40;
+        if (!image.has(section,40))
+            return false;
+        const auto start=image.number<quint32>(section+20);
+        const auto size=image.number<quint32>(section+16);
+        if (!image.has(start,size))
+            return false;
+        sectionEnd=std::max(sectionEnd,quint64(start)+size);
+        if (image.cString(section,8)==".rsrc" && squirrelZipDirectory(image,start,quint64(start)+size))
+            return true;
+    }
+    return squirrelZipDirectory(image,sectionEnd,image.size());
+}
+
 bool embeddedSfxWrapper(const Image &image,quint64 sectionEnd)
 {
     if (!sectionEnd || sectionEnd>image.size())
@@ -872,6 +955,11 @@ bool isInstallBuilderInstaller(const QString &path)
     return image.header() && installBuilderMarkers(featureStrings(image));
 }
 
+bool isSquirrelSetup(const QString &path)
+{
+    return QFileInfo(path).suffix().compare("exe",Qt::CaseInsensitive)==0 && embeddedSquirrelInstaller(Image(path));
+}
+
 bool isSevenZipInstaller(const QString &path)
 {
     return sevenZipInstaller(Image(path));
@@ -997,7 +1085,11 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
     bool importsComplete = false;
     bool obsModule=false;
     const auto blob=pe ? featureStrings(image) : QString{};
-    QString installer = pe && sevenZipInstaller(image) ? QStringLiteral("7zip")
+    const bool squirrelBundle=pe && embeddedSquirrelInstaller(image);
+    if (squirrelBundle)
+        evidence.append("installer:squirrel-embedded-bundle");
+    QString installer = squirrelBundle ? QStringLiteral("squirrel")
+                      : pe && sevenZipInstaller(image) ? QStringLiteral("7zip")
                       : archive.isEmpty() ? installerType(suffix,blob) : archive;
     if (pe) {
         const auto option = nt + 24;
@@ -1129,6 +1221,15 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         signatures.sort();
         sectionNames.sort();
         runtime = framework(dataDirectory(14), runtimeLibraries, blob, deps, notes);
+        if (squirrelBundle && blob.contains("failed to install the .net framework")
+                && blob.contains("try installing .net 4.5 or higher manually")) {
+            evidence.append("installer:squirrel-classic-framework");
+            if (!std::any_of(deps.begin(),deps.end(),[](const QJsonValue &item) {
+                    return item.toObject()["name"]=="dotnet48";
+                }))
+                deps.append(dependency("dotnet48","winetricks","dotnet48",
+                    QStringLiteral("Squirrel 引导程序明确要求经典 .NET Framework 4.5 或更高"),"runtime",true));
+        }
         if (runtime == "Win32/C++" && runtimeLibraries.isEmpty()
                 && QStringList{"nsis","inno","installshield","msi","wix"}.contains(installer))
             runtime = QStringLiteral("Win32 安装器");
@@ -1192,7 +1293,7 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         {"kind",kind},{"installer",installer},{"framework",runtime},{"silent_args",silentArguments(installer,hash)},
         {"dependencies",deps},{"imports",jsonArray(libraries)},{"notes",notes},{"evidence",evidence},
         {"confidence",pe ? (libraries.isEmpty() ? .6 : .85) : .4},
-        {"backend","rules"},{"installer_rules_revision",2},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
+        {"backend","rules"},{"installer_rules_revision",3},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
     const auto applicationWindows=installerApplicationWindows(hash);
     if (!applicationWindows.isEmpty())
         plan["application_windows"]=applicationWindows;
