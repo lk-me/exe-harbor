@@ -203,7 +203,14 @@ def phase(source, expected_hash, login, repair):
             raise ValueError("login_controls_unverified")
     if mode not in (("login",) if login else ("main", "login", "console", "background")):
         raise ValueError("unexpected readiness evidence "+str(ready)[:1200])
-    return dict(mode=mode, application_windows=application_windows, installer_payload=(result.get("deps") or {}).get("installer_payload"),
+    visual_action = False
+    container_log = Path("/work/state/logs/container.log")
+    if wizard and container_log.is_file() and not container_log.is_symlink():
+        with container_log.open("rb") as log:
+            log.seek(max(0, container_log.stat().st_size - 65536))
+            visual_action = b"wizard action=reviewed_visual_install" in log.read().splitlines()
+    return dict(mode=mode, application_windows=application_windows, reviewed_visual_install=True if visual_action else None,
+                installer_payload=(result.get("deps") or {}).get("installer_payload"),
                 runtime_verbs=(result.get("deps") or {}).get("verbs",[]),
                 bootstrap_environment=(result.get("deps") or {}).get("bootstrap_environment"), entry=entry.name, entry_sha256=digest, java_jar_sha256=ready.get("java_jar_sha256"), window=ready.get("window"),
                 registered_process=ready.get("registered_process"), registration=ready.get("registration"), service=ready.get("service"), browser_route=ready.get("browser_route"), registrations=ready.get("installed_records", []), installer=info.get("plan", {}).get("installer"),

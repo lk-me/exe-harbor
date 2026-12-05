@@ -661,6 +661,16 @@ private slots:
         QCOMPARE(installerWindowsVersion(reviewed,"x64"),QStringLiteral("win11"));
     }
 
+    void visualWizardRequiresTheReviewedPackage()
+    {
+        const QString reviewed="f02a8ccde914d7371c09dba30f2f1a082ccdb1736a1097daa47fae487e3000de";
+        const auto profile=reviewedVisualWizard(reviewed);
+        QCOMPARE(value(profile,"owner"),QStringLiteral("setup.exe"));
+        QCOMPARE(profile["samples"].toArray().size(),4);
+        QVERIFY(reviewedVisualWizard(QString(64,'0')).isEmpty());
+        QVERIFY(reviewedVisualWizard("TheWorld.exe").isEmpty());
+    }
+
     void nativeWindowsHostRequiresAReviewedDigest()
     {
         const QString reviewed="a54d847bc7da71e7e291ba321c80cf6e2f0345b20e399f11670378912d0db14a";

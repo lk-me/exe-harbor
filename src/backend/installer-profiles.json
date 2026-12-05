@@ -1,4 +1,12 @@
 {
+  "f02a8ccde914d7371c09dba30f2f1a082ccdb1736a1097daa47fae487e3000de": {
+    "reviewed_visual_wizard": {
+      "window_title": "the world 7 - install",
+      "owner": "setup.exe",
+      "geometry": "480,480,240,318",
+      "samples": ["120,120,8db6ed", "220,110,ffffff", "240,301,b9d4f5", "240,335,d9e9fa"]
+    }
+  },
   "49a508cfeeba76f057a6751d8172148aedf44e55721a137ef458088a93011ad3": {
     "native_messaging": {
       "product": "ClaudeToZenn",

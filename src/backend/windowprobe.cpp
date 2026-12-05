@@ -1303,7 +1303,84 @@ int runSetup(int argc,wchar_t **argv,bool msi,bool licenseConsent=false,bool nsi
     return installerExitCode(process.hProcess,msi);
 }
 
-int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent,const std::wstring &log,const std::wstring &directory,bool extract)
+struct ReviewedVisualWizard {
+    struct Sample { unsigned x, y; unsigned long rgb; };
+
+    std::wstring title;
+    std::wstring owner;
+    unsigned width=0;
+    unsigned height=0;
+    POINT button{};
+    std::array<Sample,4> samples{};
+};
+
+bool parseVisualWizard(wchar_t *const *args,ReviewedVisualWizard &profile)
+{
+    profile.title=args[0];
+    profile.owner=args[1];
+    if (profile.title.empty() || profile.owner.empty() || profile.owner.find_first_of(L"\\/:")!=profile.owner.npos)
+        return false;
+    unsigned x=0, y=0;
+    int end=0;
+    if (std::swscanf(args[2],L"%u,%u,%u,%u%n",&profile.width,&profile.height,&x,&y,&end)!=4
+            || args[2][end] || profile.width<64 || profile.height<40 || profile.width>8192
+            || profile.height>8192 || x>=profile.width || y>=profile.height)
+        return false;
+    profile.button={static_cast<LONG>(x),static_cast<LONG>(y)};
+    for (size_t i=0;i<profile.samples.size();++i) {
+        auto &sample=profile.samples[i];
+        end=0;
+        if (std::swscanf(args[3+i],L"%u,%u,%6lx%n",&sample.x,&sample.y,&sample.rgb,&end)!=3
+                || args[3+i][end] || sample.x>=profile.width || sample.y>=profile.height || sample.rgb>0xffffff)
+            return false;
+    }
+    return true;
+}
+
+HWND matchingVisualButton(const InstallerWindows &windows,const ReviewedVisualWizard &profile,POINT &local)
+{
+    const auto window=windows.window;
+    RECT bounds{};
+    if (text(window)!=profile.title || !GetWindowRect(window,&bounds)
+            || bounds.right-bounds.left!=static_cast<LONG>(profile.width)
+            || bounds.bottom-bounds.top!=static_cast<LONG>(profile.height))
+        return nullptr;
+    const auto process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,windows.owner);
+    if (!process) return nullptr;
+    wchar_t image[32768]{};
+    DWORD size=std::size(image);
+    const bool read=QueryFullProcessImageNameW(process,0,image,&size);
+    CloseHandle(process);
+    if (!read) return nullptr;
+    const std::wstring path(image,size);
+    const auto slash=path.find_last_of(L"\\/");
+    if (_wcsicmp(path.c_str()+(slash==path.npos?0:slash+1),profile.owner.c_str()))
+        return nullptr;
+
+    const POINT button{bounds.left+profile.button.x,bounds.top+profile.button.y};
+    const auto target=WindowFromPoint(button);
+    DWORD owner=0;
+    GetWindowThreadProcessId(target,&owner);
+    if (!target || owner!=windows.owner || GetAncestor(target,GA_ROOT)!=window || !IsWindowEnabled(target))
+        return nullptr;
+    const auto screen=GetDC(nullptr);
+    if (!screen) return nullptr;
+    const bool rendered=std::all_of(profile.samples.cbegin(),profile.samples.cend(),[&](const auto &sample) {
+        const POINT at{bounds.left+static_cast<LONG>(sample.x),bounds.top+static_cast<LONG>(sample.y)};
+        if (GetAncestor(WindowFromPoint(at),GA_ROOT)!=window) return false;
+        const auto color=GetPixel(screen,at.x,at.y);
+        return color!=CLR_INVALID
+            && std::abs(int(GetRValue(color))-int((sample.rgb>>16)&255))<=12
+            && std::abs(int(GetGValue(color))-int((sample.rgb>>8)&255))<=12
+            && std::abs(int(GetBValue(color))-int(sample.rgb&255))<=12;
+    });
+    ReleaseDC(nullptr,screen);
+    local=button;
+    return rendered && ScreenToClient(target,&local)?target:nullptr;
+}
+
+int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent,const std::wstring &log,const std::wstring &directory,
+                   bool extract,const ReviewedVisualWizard *visual = nullptr)
 {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     if (file.empty() || file.find_first_of(L"\"\r\n")!=file.npos)
@@ -1336,6 +1413,8 @@ int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent,const s
     }
     CloseHandle(process.hThread);
     HWND previous=nullptr, clicked=nullptr;
+    HWND previousVisual=nullptr;
+    bool visualClicked=false;
     HWND prerequisite=nullptr;
     std::wstring lastPage, clickedPage;
     unsigned actions=0;
@@ -1366,7 +1445,22 @@ int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent,const s
             continue;
         if (windows.count!=1 || !IsWindowEnabled(windows.window)) {
             previous=nullptr;
+            previousVisual=nullptr;
             continue;
+        }
+        if (visual && !visualClicked) {
+            POINT local{};
+            const auto button=matchingVisualButton(windows,*visual,local);
+            if (button && button==previousVisual) {
+                const auto position=MAKELPARAM(local.x,local.y);
+                visualClicked=true;
+                if (PostMessageW(button,WM_MOUSEMOVE,0,position)
+                        && PostMessageW(button,WM_LBUTTONDOWN,MK_LBUTTON,position)
+                        && PostMessageW(button,WM_LBUTTONUP,0,position))
+                    std::puts("wizard action=reviewed_visual_install");
+            }
+            previousVisual=button;
+            if (button) continue;
         }
         wchar_t name[64]{};
         GetClassNameW(windows.window,name,64);
@@ -2173,6 +2267,13 @@ int wmain(int argc,wchar_t **argv)
         return msiWebViewBootstrap(argv[2],argv[3]);
     if (argc==3 && std::wcscmp(argv[1],L"--msi-launch-conditions")==0)
         return msiLaunchConditions(argv[2]);
+    if (argc==10 && (!std::wcscmp(argv[1],L"--drive-reviewed-visual-wizard")
+                     || !std::wcscmp(argv[1],L"--drive-reviewed-visual-wizard-with-license"))) {
+        ReviewedVisualWizard profile;
+        if (!parseVisualWizard(argv+3,profile)) return 2;
+        const bool license=!std::wcscmp(argv[1],L"--drive-reviewed-visual-wizard-with-license");
+        return driveInstaller(argv[2],false,license,L"",L"",false,&profile);
+    }
     if (argc>=3 && argc<=5 && (std::wcscmp(argv[1],L"--drive-wizard")==0 || std::wcscmp(argv[1],L"--drive-wizard-with-license")==0)) {
         const bool msi=argc>=4 && !std::wcscmp(argv[3],L"--msi");
         const bool directory=argc==5 && !std::wcscmp(argv[3],L"--inno-directory");

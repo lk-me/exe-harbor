@@ -679,7 +679,16 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
         extraction=std::make_unique<QTemporaryDir>(drivePath(prefix,prefix+"/drive_c/.exeharbor-cab-XXXXXX"));
         if (!extraction->isValid()) throw Error(QStringLiteral("无法创建工具包解包目录。"));
     }
-    if (autoWizard) {
+    const auto visual=autoWizard && !msi && !extraction && hostDirectory.isEmpty()
+        ?reviewedVisualWizard(installerSha):QJsonObject{};
+    if (!visual.isEmpty()) {
+        if (sha256(installerFile)!=installerSha)
+            throw Error(QStringLiteral("无法校验已审阅自绘向导的原始安装包。"),1,
+                        {{"reason","installer_payload_unverified"}});
+        commandLine[1]=acceptLicense?"--drive-reviewed-visual-wizard-with-license":"--drive-reviewed-visual-wizard";
+        commandLine << value(visual,"window_title") << value(visual,"owner") << value(visual,"geometry");
+        commandLine << strings(visual["samples"].toArray());
+    } else if (autoWizard) {
         if (extraction) commandLine << "--extract-directory" << windowsEntry(prefix,extraction->path());
         if (!hostDirectory.isEmpty()) commandLine << "--inno-directory" << hostDirectory;
         if (msi) {

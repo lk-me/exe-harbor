@@ -40,7 +40,7 @@
     "reasons": ["installer_timeout", "window_timeout", "launch_window_timeout", "isolated_trial_timeout", "dependency_timeout", "timeout_unattributed"]
   },
   "wizard": {
-    "handling": "Identify the blocking page or required user input. The wizard can confirm an already selected language in a recognized installer language dialog. Check the next page independently and use supported interaction or handoff with the same acceptance target.",
+    "handling": "Identify the blocking page or required user input. The wizard can confirm an already selected language in a recognized installer language dialog. For a custom-drawn wizard, use an existing backend-reviewed visual action for the exact installer digest when it is available. Unmatched windows need user interaction. Check the next page independently and use supported interaction or handoff with the same acceptance target.",
     "reasons": ["no_silent_arguments", "interactive_installer_window", "installer_user_input_required", "manual_input", "first_run_vault_creation", "first_run_language", "first_run_review_required", "first_run_trial_notice", "introductory_window_only", "information_window_only"]
   },
   "license": {
