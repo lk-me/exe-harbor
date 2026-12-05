@@ -669,6 +669,10 @@ private slots:
         QCOMPARE(value(result,"failure_owner"),QStringLiteral("external_host"));
         QCOMPARE(value(result,"native_windows_operation"),QStringLiteral("windows_feature_upgrade"));
         QCOMPARE(value(installationCase(value(result,"reason")),"category"),QStringLiteral("native_windows_host"));
+        const auto wsl=nativeWindowsHostRequirement("473d25f2416bf6b01b1ba9ba8853f15dd2f2f3480f576bcef35480414119d68a");
+        QCOMPARE(value(wsl,"reason"),QStringLiteral("native_windows_host_required"));
+        QCOMPARE(value(wsl,"failure_owner"),QStringLiteral("external_host"));
+        QCOMPARE(value(wsl,"native_windows_operation"),QStringLiteral("windows_subsystem_for_linux"));
         QVERIFY(nativeWindowsHostRequirement(QString(64,'a')).isEmpty());
         QVERIFY(nativeWindowsHostRequirement("Windows10UpgraderApp.exe").isEmpty());
     }

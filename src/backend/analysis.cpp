@@ -525,11 +525,16 @@ QString installerWindowsVersion(const QString &sha256, const QString &arch)
 QJsonObject nativeWindowsHostRequirement(const QString &sha256)
 {
     const auto operation=value(installerProfiles().value(sha256).toObject(),"native_windows_operation");
-    if (operation!="windows_feature_upgrade")
+    QString message;
+    if (operation=="windows_feature_upgrade")
+        message=QStringLiteral("此安装包执行 Windows 功能更新，需要原生 Windows 系统。");
+    else if (operation=="windows_subsystem_for_linux")
+        message=QStringLiteral("此程序需要 Windows 的 WSL 和已注册的 Linux 发行版。");
+    if (message.isEmpty())
         return {};
     return {{"reason","native_windows_host_required"},{"failure_owner","external_host"},
             {"native_windows_operation",operation},{"sha256",sha256},
-            {"message",QStringLiteral("此安装包执行 Windows 功能更新，需要原生 Windows 系统。")}};
+            {"message",message}};
 }
 
 QString installerFrameworkPrerequisite(const QString &sha256)

@@ -2,6 +2,9 @@
   "a54d847bc7da71e7e291ba321c80cf6e2f0345b20e399f11670378912d0db14a": {
     "native_windows_operation": "windows_feature_upgrade"
   },
+  "473d25f2416bf6b01b1ba9ba8853f15dd2f2f3480f576bcef35480414119d68a": {
+    "native_windows_operation": "windows_subsystem_for_linux"
+  },
   "f1516d44208b27c5fdd204022b80fdd7a56c2364f9da2602b79a60d126e55638": {
     "embedded_installers": {
       "x64": {
