@@ -72,6 +72,20 @@ class BackendTest : public QObject
     Q_OBJECT
 
 private slots:
+    void powerShellStubEvidence()
+    {
+        const auto stub=installerLogEvidence({},"01d0:fixme:powershell:wmain stub.\n");
+        QVERIFY(stub["wine_powershell_stub_observed"]==true);
+        QVERIFY(!installerLogEvidence({},"01d0:fixme:powershell:wmain stubbed.\n").contains("wine_powershell_stub_observed"));
+        QVERIFY(!installerLogEvidence({},"untrusted prefix 01d0:fixme:powershell:wmain stub.\n").contains("wine_powershell_stub_observed"));
+        QVERIFY(!installerLogEvidence({},"01d0:fixme:other:wmain stub.\n").contains("wine_powershell_stub_observed"));
+        const auto redacted=redactPowerShellArguments("01d0:fixme:powershell:wmain stub.\n01d0:fixme:powershell:wmain argv[4] L\"private\"\nother\n");
+        QVERIFY(!redacted.contains("private"));
+        QVERIFY(redacted.contains("01d0:fixme:powershell:wmain stub."));
+        QVERIFY(redacted.contains("other\n"));
+        QCOMPARE(installerExecutionFailure(false,2,stub,{})["reason"].toString(),
+                 installerExecutionFailure(false,2,{}, {})["reason"].toString());
+    }
     void obsModuleRequiresImportsAndNamedExports()
     {
         QTemporaryDir temp;

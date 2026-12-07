@@ -594,7 +594,7 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
     const auto wine = wineTool("wine",prefix);
     auto environment = wineEnv(prefix,arch,trace);
     if (!trace)
-        environment.insert("WINEDEBUG","-all,err+module,err+msi,err+mscoree");
+        environment.insert("WINEDEBUG","-all,err+module,err+msi,err+mscoree,fixme+powershell");
     const auto payloadArch=installerPrefixArch(prefix,arch);
     const auto embedded=!autoWizard?embeddedInstaller(installerSha,payloadArch):QJsonObject{};
     const bool embeddedBatch=value(embedded,"kind")=="batch";
@@ -764,6 +764,8 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
     const bool newEdgeLog=!QFileInfo::exists(edgeLogPath);
     const auto workingDirectory=embeddedBatch?embeddedWork->path():(hostDirectory.isEmpty()?QString{}:drivePath(prefix));
     auto result=command(wine,commandLine,timeout * 1000,environment,workingDirectory);
+    result.output=redactPowerShellArguments(result.output);
+    result.error=redactPowerShellArguments(result.error);
     bool webViewDnsFailure=false;
     if (newEdgeLog && (result.timedOut || result.exitCode!=0)) {
         const QFileInfo log(edgeLogPath);

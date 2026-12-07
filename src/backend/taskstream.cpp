@@ -840,6 +840,8 @@ private:
             if (!canSatisfyAssemblySupport && offlineRepairs.isEmpty())
                 actions.append("stop_trial");
             auto message=trialFailureMessage(reason);
+            if (installerLog["wine_powershell_stub_observed"]==true)
+                message+=QStringLiteral(" 安装日志观察到 Wine PowerShell 桩实现，可能影响安装；请核对所需运行时，尚不能确定其为失败原因。 ");
             if (!dotnetHost.isEmpty())
                 message+=QStringLiteral("应用宿主版本 %1，架构 %2。")
                     .arg(value(dotnetHost,"version"),value(dotnetHost,"arch"));

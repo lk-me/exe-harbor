@@ -1224,6 +1224,22 @@ QJsonObject installShieldPrerequisiteFailure(const QByteArray &log)
         {"framework_version","4.8"},{"installshield_prerequisite_result",2}}}};
 }
 
+QByteArray redactPowerShellArguments(const QByteArray &log)
+{
+    static const QRegularExpression arguments(
+        QStringLiteral(R"(^[0-9a-fA-F]+:fixme:powershell:wmain argv\[[0-9]+\])"));
+    QByteArray result;
+    const auto lines=log.split('\n');
+    for (qsizetype i=0;i<lines.size();++i) {
+        if (arguments.match(QString::fromLatin1(lines[i])).hasMatch())
+            result+="[Wine PowerShell argument redacted]";
+        else
+            result+=lines[i];
+        if (i+1<lines.size()) result+='\n';
+    }
+    return result;
+}
+
 QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnostics,bool timedOut,const QString &installerSha)
 {
     const auto encoding=QStringConverter::encodingForData(log).value_or(QStringConverter::Utf8);
@@ -1315,6 +1331,11 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
     for (auto results=msiResult.globalMatch(text);results.hasNext();)
         evidence["msi_result"]=results.next().captured(1).toInt();
     const auto trace=QString::fromUtf8(diagnostics);
+    static const QRegularExpression powerShellStub(
+        QStringLiteral(R"(^[0-9a-fA-F]+:fixme:powershell:wmain stub\.[ \t\r]*$)"),
+        QRegularExpression::MultilineOption);
+    if (powerShellStub.match(trace).hasMatch())
+        evidence["wine_powershell_stub_observed"]=true;
     const auto action=failedMsiAction.match(trace);
     if (!timedOut) {
         // A deferred action can fail while the Wine trace names only InstallFinalize.
