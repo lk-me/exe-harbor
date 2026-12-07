@@ -91,6 +91,16 @@ def phase(source, expected_hash, login, repair):
                  "--no-launch", *repair_args, str(source), data=payload)
     if result.get("status")=="installed-component":
         evidence=result.get("readiness",{})
+        if evidence.get("mode")=="native_messaging_host":
+            receipt=evidence.get("native_messaging",{})
+            files=evidence.get("installed_files",[])
+            if (login or result.get("component_verified") is not True or evidence.get("package_sha256")!=expected_hash
+                    or receipt.get("transport")!="stdio" or receipt.get("response")!="json_parse_error"
+                    or receipt.get("registry_view")!=32
+                    or not re.fullmatch(r"chrome-extension://[a-p]{32}/",receipt.get("origin",""))
+                    or len(files)!=1 or not re.fullmatch(r"[0-9a-f]{64}",files[0].get("sha256",""))):
+                raise ValueError("native messaging registration or protocol evidence incomplete")
+            return {**evidence,"win_version":result["plan"]["win_version"],"installer_path":"exeharbor"}
         if evidence.get("mode")=="vulkan_runtime":
             files=evidence.get("installed_files",[])
             if (login or result.get("component_verified") is not True or evidence.get("package_sha256")!=expected_hash
@@ -102,11 +112,13 @@ def phase(source, expected_hash, login, repair):
             return {**evidence,"win_version":result["plan"]["win_version"],"installer_path":"exeharbor"}
         if evidence.get("mode")=="shell_extension":
             fixture=evidence.get("shell_fixture",{}); handlers=evidence.get("shell_handlers",{})
+            legacy=handlers.get("thumbnail_interface")=="iextractimage"
+            colors=("d72825","21af47") if legacy else ("c92a25","21af47")
             if (login or result.get("component_verified") is not True or evidence.get("package_sha256")!=expected_hash
-                    or not handlers.get("thumbnail") or not handlers.get("properties")
+                    or not handlers.get("thumbnail") or (not legacy and not handlers.get("properties"))
                     or not re.fullmatch(r"[0-9a-f]{64}",fixture.get("sha256",""))
                     or (fixture.get("width"),fixture.get("height"))!=(32,16)
-                    or (fixture.get("left_rgb"),fixture.get("right_rgb"))!=("c92a25","21af47")
+                    or (fixture.get("left_rgb"),fixture.get("right_rgb"))!=colors
                     or [f.get("arch") for f in evidence.get("installed_files",[])]!=["x86","x64"]):
                 raise ValueError("shell handler registration or fixture evidence incomplete")
             return {**evidence,"win_version":result["plan"]["win_version"],"installer_path":"exeharbor"}
@@ -142,18 +154,27 @@ def phase(source, expected_hash, login, repair):
     entry = Path(result["entry"])
     with entry.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
-    matched_input = digest == expected_hash and info.get("plan", {}).get("installer") == "none"
+    application_windows = (result.get("deps") or {}).get("application_windows")
+    planned_application_windows = result["plan"].get("application_windows")
+    if planned_application_windows and (application_windows != planned_application_windows
+            or digest != planned_application_windows.get("entry_sha256")):
+        raise ValueError("application_windows_configuration_unverified")
+    installer = info.get("plan", {}).get("installer")
+    matched_input = digest == expected_hash and installer == "none"
     # The corpus inventory consists of installers. A copied input running from the
     # portable directory only proves that the bootstrapper itself can be launched.
     if matched_input:
         raise ValueError("installer_payload_unverified")
+    # A real installer may place an identical copy of itself in the prefix.
+    # The backend only returns that entry after discovering an installed file.
+    installed_payload = digest != expected_hash or installer not in (None, "", "none", "pyinstaller")
     flags = ["--require-login"] if login else []
     try:
         ready = cli("run", "--exact", "--verify-window", *flags, result["appid"])
     except ValueError:
         # Discover delegated GUI processes without accepting unrelated windows in the prefix.
         _, tree, _ = execute(["xwininfo", "-root", "-tree"], 5)
-        info=dict(entry=entry.name,entry_sha256=digest,installed_payload=digest!=expected_hash,
+        info=dict(entry=entry.name,entry_sha256=digest,installed_payload=installed_payload,
                   windows=[line.strip()[:250] for line in tree.splitlines() if '"' in line][:24])
         prefix=Path(result["container_path"])
         location = wine_crash_location(prefix)
@@ -182,9 +203,18 @@ def phase(source, expected_hash, login, repair):
             raise ValueError("login_controls_unverified")
     if mode not in (("login",) if login else ("main", "login", "console", "background")):
         raise ValueError("unexpected readiness evidence "+str(ready)[:1200])
-    return dict(mode=mode, installer_payload=(result.get("deps") or {}).get("installer_payload"),
+    visual_action = False
+    container_log = Path("/work/state/logs/container.log")
+    if wizard and container_log.is_file() and not container_log.is_symlink():
+        with container_log.open("rb") as log:
+            log.seek(max(0, container_log.stat().st_size - 65536))
+            visual_action = b"wizard action=reviewed_visual_install" in log.read().splitlines()
+    return dict(mode=mode, application_windows=application_windows, reviewed_visual_install=True if visual_action else None,
+                selected_startup_data=ready.get("selected_startup_data"),
+                installer_payload=(result.get("deps") or {}).get("installer_payload"),
+                runtime_verbs=(result.get("deps") or {}).get("verbs",[]),
                 bootstrap_environment=(result.get("deps") or {}).get("bootstrap_environment"), entry=entry.name, entry_sha256=digest, java_jar_sha256=ready.get("java_jar_sha256"), window=ready.get("window"),
-                registered_process=ready.get("registered_process"), registration=ready.get("registration"), service=ready.get("service"), registrations=ready.get("installed_records", []), installer=info.get("plan", {}).get("installer"),
+                registered_process=ready.get("registered_process"), registration=ready.get("registration"), service=ready.get("service"), browser_route=ready.get("browser_route"), registrations=ready.get("installed_records", []), installer=info.get("plan", {}).get("installer"),
                 console=ready.get("console_probe"), installer_exit=0, win_version=result["plan"].get("win_version"))
 
 

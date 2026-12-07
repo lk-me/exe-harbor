@@ -1,10 +1,12 @@
 #include "pluginhost.h"
+#include "analysis.h"
 #include "readiness.h"
 #include "wineruntime.h"
 
 #include <QDirIterator>
 #include <QRegularExpression>
 #include <QTemporaryDir>
+#include <QtEndian>
 
 namespace ExeHarbor {
 
@@ -12,6 +14,85 @@ QJsonObject winMergeContract(const QString &digest)
 {
     static const auto contracts=parseJson(readFile(":/exeharbor/winmerge-contracts.json")).toObject();
     return contracts.value(digest).toObject();
+}
+
+QJsonObject nativeMessagingReceipt(const QString &digest)
+{
+    const auto contract=nativeMessagingContract(digest);
+    if (contract.isEmpty()) return {};
+    return {{"mode","native_messaging_host"},{"package_sha256",digest},{"product_name",contract["product"]},
+            {"installed_files",QJsonArray{QJsonObject{{"name",contract["entry"]},{"sha256",contract["entry_sha256"]}}}},
+            {"native_messaging",QJsonObject{{"browser",contract["browser"]},{"host",contract["host"]},
+                 {"origin",contract["origin"]},{"transport","stdio"},{"registry_view",32},{"response","json_parse_error"}}}};
+}
+
+bool nativeMessagingParseError(const QByteArray &response)
+{
+    if (response.size()<5 || response.size()>16384
+            || qFromLittleEndian<quint32>(response.constData())!=quint32(response.size()-4))
+        return false;
+    QJsonParseError error{};
+    const auto report=QJsonDocument::fromJson(response.mid(4),&error).object();
+    const auto diagnostic=value(report,"Exception");
+    return error.error==QJsonParseError::NoError && report["IsSuccess"]==false
+        && diagnostic.contains("LineNumber:") && diagnostic.contains("BytePositionInLine:");
+}
+
+QJsonObject inspectNativeMessagingHost(const QString &digest,const QProcessEnvironment &environment)
+{
+    const auto contract=nativeMessagingContract(digest);
+    const QJsonObject registrationFailure{{"reason","native_messaging_registration_unverified"}};
+    const QJsonObject protocolFailure{{"reason","native_messaging_protocol_unverified"}};
+    const auto browser=value(contract,"browser");
+    const auto vendor=browser=="chrome"?QStringLiteral("Google\\Chrome"):
+        browser=="edge"?QStringLiteral("Microsoft\\Edge"):QString{};
+    const auto host=value(contract,"host");
+    static const QRegularExpression hostName(R"(\A[a-z0-9_]+(?:\.[a-z0-9_]+)+\z)");
+    if (vendor.isEmpty() || !hostName.match(host).hasMatch()) return registrationFailure;
+    const auto prefix=environment.value("WINEPREFIX");
+    const auto drive=QFileInfo(prefix+"/drive_c").canonicalFilePath();
+    if (drive.isEmpty() || drive!=QFileInfo(prefix).canonicalFilePath()+"/drive_c") return registrationFailure;
+    const auto wine=wineTool("wine",prefix);
+    const auto key=QStringLiteral("HKCU\\Software\\")+vendor+"\\NativeMessagingHosts\\"+host;
+    const auto registration=command(wine,{"reg","query",key,"/ve","/reg:32"},8000,environment);
+    static const QRegularExpression registryPath(R"([ \t]REG_SZ[ \t]+(C:\\[^\r\n]+))",QRegularExpression::CaseInsensitiveOption);
+    const auto path=registryPath.match(QString::fromUtf8(registration.output)).captured(1).trimmed().replace('\\','/');
+    if (registration.exitCode!=0 || registration.timedOut || path.isEmpty() || QDir::cleanPath(path)!=path)
+        return registrationFailure;
+    const auto manifest=drive+path.mid(2);
+    const QFileInfo file(manifest);
+    if (!containedPath(manifest,drive) || file.canonicalFilePath()!=manifest || !file.isFile() || file.size()>8192)
+        return registrationFailure;
+    auto manifestText=readFile(manifest,8192);
+    if (manifestText.startsWith("\xef\xbb\xbf")) manifestText.remove(0,3);
+    const auto data=QJsonDocument::fromJson(manifestText).object();
+    const auto entry=file.absolutePath()+'/'+value(contract,"entry");
+    if (data["name"]!=host || data["type"]!="stdio" || data["allowed_origins"]!=QJsonArray{contract["origin"]}
+            || QFileInfo(entry).canonicalFilePath()!=entry || !QFileInfo(entry).isFile()
+            || value(data,"path").compare(windowsEntry(prefix,entry),Qt::CaseInsensitive)!=0
+            || sha256(entry)!=value(contract,"entry_sha256"))
+        return registrationFailure;
+
+    // Invalid JSON reaches the framing/parser code and cannot enter the publisher's action handler.
+    QProcess process;
+    auto logging=environment;
+    logging.insert("WINEDEBUG","-all,err+module,err+mscoree");
+    process.setProcessEnvironment(logging);
+    process.setWorkingDirectory(file.absolutePath());
+    process.start(wine,{entry});
+    if (!process.waitForStarted(5000)) return protocolFailure;
+    process.write(QByteArray::fromHex("010000007b"));
+    process.closeWriteChannel();
+    if (!process.waitForFinished(10000)) {
+        process.kill();
+        process.waitForFinished(2000);
+        return protocolFailure;
+    }
+    if (process.exitStatus()!=QProcess::NormalExit || process.exitCode()!=0) {
+        const auto failure=launchFailure(process.readAllStandardError(),entry,prefix);
+        return failure.isEmpty()?protocolFailure:failure;
+    }
+    return nativeMessagingParseError(process.readAllStandardOutput())?nativeMessagingReceipt(digest):protocolFailure;
 }
 
 static QJsonObject expectedPlugin(const QString &digest)

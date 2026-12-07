@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <dlgs.h>
 #include "vfwprobe.h"
 #include "shellprobe.h"
 #include "vulkanprobe.h"
@@ -29,6 +30,7 @@ namespace {
 struct Controls {
     bool settings=false;
     std::wstring requiredExecutable;
+    std::wstring requiredFramework;
     bool missingRuntime=false;
     bool missingWebView=false;
     bool account = false;
@@ -37,6 +39,8 @@ struct Controls {
     bool login = false;
     bool accessible = false;
     bool installButton = false;
+    bool signWithCertificate = false;
+    bool verifySignature = false;
     std::vector<HWND> signInButtons;
     std::vector<HWND> passwordEdits;
     bool accountCaption = false;
@@ -113,8 +117,11 @@ BOOL CALLBACK nativeControl(HWND window, LPARAM argument)
     wchar_t name[64]{};
     GetClassNameW(window,name,64);
     const bool button=!_wcsicmp(name,L"Button");
-    const auto caption=button?buttonLabel(labelText(window)):std::wstring{};
-    if (button && controls.signInButtons.size()<8
+    const bool commandButton=button || !_wcsicmp(name,L"ThunderRT6CommandButton");
+    const auto caption=commandButton?buttonLabel(labelText(window)):std::wstring{};
+    controls.signWithCertificate|=caption==L"sign with digital signature";
+    controls.verifySignature|=caption==L"verify signature" || caption==L"verify digital signature";
+    if (commandButton && controls.signInButtons.size()<8
             && (caption==L"sign in" || caption==L"log in" || caption==L"login" || caption==L"登录" || caption==L"登陆"))
         controls.signInButtons.push_back(window);
     if (button && (caption==L"create vault" || caption==L"criar cofre" || caption==L"创建密码库"))
@@ -137,6 +144,11 @@ BOOL CALLBACK nativeControl(HWND window, LPARAM argument)
         controls.login |= loginLabel(label);
         controls.missingRuntime |= contains(label,{L"you must install .net to run this application",
             L"you must install or update .net to run this application"});
+        static const std::wregex framework(
+            LR"(^\s*(?:warning:\s*)?you appear to be missing the \.net framework (4\.[0-8](?:\.[0-9])?) or (?:higher|later)\b)",
+            std::regex_constants::icase);
+        std::wsmatch match;
+        if (std::regex_search(label,match,framework)) controls.requiredFramework=match[1].str();
     } else if (button) {
         controls.login |= loginLabel(caption);
         controls.installButton |= caption==L"install" || caption==L"安装";
@@ -492,6 +504,45 @@ void registrations()
     std::putchar(']');
 }
 
+void controlPanelCommands()
+{
+    std::set<std::wstring> commands;
+    for (const auto hive : {HKEY_CURRENT_USER,HKEY_LOCAL_MACHINE}) {
+        for (const auto view : {KEY_WOW64_32KEY,KEY_WOW64_64KEY}) {
+            HKEY panels=nullptr;
+            if (RegOpenKeyExW(hive,L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ControlPanel\\NameSpace",
+                              0,KEY_ENUMERATE_SUB_KEYS|view,&panels)!=ERROR_SUCCESS)
+                continue;
+            const auto valueView=view==KEY_WOW64_32KEY?RRF_SUBKEY_WOW6432KEY:RRF_SUBKEY_WOW6464KEY;
+            for (DWORD index=0;index<128;++index) {
+                wchar_t child[256]{};
+                DWORD length=std::size(child);
+                if (RegEnumKeyExW(panels,index,child,&length,nullptr,nullptr,nullptr,nullptr)!=ERROR_SUCCESS)
+                    break;
+                CLSID classId{};
+                if (length!=38 || child[0]!=L'{' || CLSIDFromString(child,&classId)!=S_OK)
+                    continue;
+                const auto key=std::wstring(L"Software\\Classes\\CLSID\\")+child+L"\\Shell\\Open\\Command";
+                wchar_t command[1025]{};
+                DWORD size=sizeof(command)-sizeof(wchar_t);
+                if (RegGetValueW(hive,key.c_str(),nullptr,RRF_RT_REG_SZ|RRF_RT_REG_EXPAND_SZ|RRF_NOEXPAND|valueView,
+                                 nullptr,command,&size)==ERROR_SUCCESS && *command)
+                    commands.emplace(command);
+            }
+            RegCloseKey(panels);
+        }
+    }
+    std::putchar('[');
+    bool first=true;
+    for (const auto &command : commands) {
+        if (!first)
+            std::putchar(',');
+        first=false;
+        jsonText(command);
+    }
+    std::puts("]");
+}
+
 // Match the executable itself. A similarly named Run value or a live helper is insufficient.
 bool registeredBackgroundEntry(const wchar_t *entry)
 {
@@ -730,6 +781,27 @@ DWORD uniqueJavaProcess(const wchar_t *target)
     return matched;
 }
 
+bool focusedTkTextSurface(HWND window,DWORD thread)
+{
+    GUITHREADINFO ui{sizeof(ui)};
+    if (!GetGUIThreadInfo(thread,&ui) || ui.hwndActive!=window || !ui.hwndFocus
+            || ui.hwndCaret!=ui.hwndFocus || (ui.flags&(GUI_INMENUMODE|GUI_INMOVESIZE))
+            || !IsChild(window,ui.hwndFocus) || !IsWindowVisible(ui.hwndFocus) || !IsWindowEnabled(ui.hwndFocus)
+            || GetWindowThreadProcessId(ui.hwndFocus,nullptr)!=thread) return false;
+    wchar_t kind[32]{};
+    RECT area{};
+    const auto caret=ui.rcCaret;
+    // Tk also creates an origin caret on generic focus changes. Require a placed caret
+    // inside a substantial, responsive text surface; leave the document untouched.
+    if (!GetClassNameW(ui.hwndFocus,kind,std::size(kind)) || _wcsicmp(kind,L"TkChild")
+            || !GetClientRect(ui.hwndFocus,&area) || area.right<120 || area.bottom<40
+            || (caret.left==0 && caret.top==0) || caret.left<0 || caret.top<0
+            || caret.right<=caret.left || caret.bottom<=caret.top
+            || caret.right>area.right || caret.bottom>area.bottom) return false;
+    DWORD_PTR reply=0;
+    return SendMessageTimeoutW(ui.hwndFocus,WM_NULL,0,0,SMTO_ABORTIFHUNG|SMTO_ERRORONEXIT,150,&reply)!=0;
+}
+
 BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
 {
     auto &search=*reinterpret_cast<Search *>(argument);
@@ -738,7 +810,7 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
             || rect.right-rect.left<64 || rect.bottom-rect.top<20)
         return TRUE;
     DWORD pid=0;
-    GetWindowThreadProcessId(window,&pid);
+    const auto thread=GetWindowThreadProcessId(window,&pid);
     if (search.requiredPid && pid!=search.requiredPid) return TRUE;
     HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
     if (!process)
@@ -766,11 +838,14 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
     controls.account|=controls.accountCaption;
     wchar_t windowClass[64]{};
     GetClassNameW(window,windowClass,64);
-    const bool runtimeDialog=controls.missingRuntime && !_wcsicmp(windowClass,L"#32770");
+    const bool frameworkWarning=!controls.requiredFramework.empty() && !controls.edits && !_wcsicmp(windowClass,L"#32770");
+    const bool runtimeDialog=frameworkWarning || (controls.missingRuntime && !_wcsicmp(windowClass,L"#32770"));
     const bool missingWebView=controls.missingWebView && !_wcsicmp(windowClass,L"#32770");
     const bool namedError=title.size()>6 && !_wcsicmp(title.c_str()+title.size()-6,L" Error");
     const bool error=runtimeDialog || missingWebView || namedError || !_wcsicmp(title.c_str(),L"Error") || contains(title,{L"fatal error",L"application error",L"错误",L"安装失败"});
-    const bool blank=!controls.edits && !controls.editorReady && render==ClientRender::White;
+    const bool tkEditor=!controls.edits && !controls.editorReady && render==ClientRender::White
+        && !_wcsicmp(windowClass,L"TkTopLevel") && focusedTkTextSurface(window,thread);
+    const bool blank=!controls.edits && !controls.editorReady && !tkEditor && render==ClientRender::White;
     const bool loading=contains(title,{L"splash",L"loading",L"正在启动",L"加载中"});
     const bool setup=contains(title,{L"installation wizard",L"setup wizard",L"install wizard",L"安装向导"})
         || (controls.installButton && contains(L' '+title,{L" setup",L" installer",L"安装程序"}));
@@ -786,8 +861,16 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
     if (controls.endpointCaption) std::printf(",\"label_source\":\"adjacent_endpoint_caption\"");
     else if (controls.accountCaption) std::printf(",\"label_source\":\"upper_static_caption\"");
     if (compact) std::printf(",\"compact_render_verified\":true");
+    if (tkEditor) std::printf(",\"editor_surface\":\"tk_caret\"");
     const bool fixedDialog=!(style&WS_MAXIMIZEBOX) && !GetMenu(window) && rect.right-rect.left<=640 && rect.bottom-rect.top<=500;
     std::printf(",\"fixed_dialog\":%s",fixedDialog?"true":"false");
+    if (!fixedDialog && controls.signWithCertificate && controls.verifySignature && controls.signInButtons.empty()
+            && !loginLabel(title) && !controls.account && !controls.endpointCaption)
+        std::printf(",\"credential_scope\":\"certificate\"");
+    if (frameworkWarning) {
+        std::printf(",\"required_framework\":");
+        jsonText(controls.requiredFramework);
+    }
     std::printf(",\"required_executable\":");
     jsonText(controls.requiredExecutable);
     std::printf(",\"editable\":%u,\"account\":%s,\"password\":%s,\"server\":%s,\"login_hint\":%s,"
@@ -834,7 +917,49 @@ struct WizardPage {
     bool hasAgreement = false;
     bool menuFolderOption = false;
     HWND confirmDestination = nullptr;
+    HWND closeCompleted = nullptr;
+    bool ambiguousClose = false;
 };
+
+HWND defaultInstallerLanguage(HWND dialog)
+{
+    const auto title=buttonLabel(text(dialog));
+    if (title!=L"installer language" && title!=L"select setup language")
+        return nullptr;
+    HWND selection=nullptr, confirm=nullptr, cancel=nullptr;
+    bool prompt=false;
+    unsigned controls=0;
+    for (HWND child=GetWindow(dialog,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT)) {
+        if (++controls>16) return nullptr;
+        if (!IsWindowVisible(child)) continue;
+        wchar_t kind[32]{};
+        GetClassNameW(child,kind,std::size(kind));
+        const auto caption=buttonLabel(labelText(child));
+        if (!_wcsicmp(kind,L"Static")) {
+            if (caption.empty()) continue;
+            if (prompt || (caption!=L"please select a language." && caption!=L"please select a language"
+                    && caption!=L"please select the language of the installer"
+                    && caption!=L"please select the language of the installer."
+                    && caption!=L"select the language to use during the installation.")) return nullptr;
+            prompt=true;
+        } else if (!_wcsicmp(kind,L"ComboBox") && !selection && IsWindowEnabled(child)
+                   && (GetWindowLongPtrW(child,GWL_STYLE)&3)==CBS_DROPDOWNLIST) {
+            DWORD_PTR index=0;
+            if (!SendMessageTimeoutW(child,CB_GETCURSEL,0,0,SMTO_ABORTIFHUNG,100,&index)
+                    || index==static_cast<DWORD_PTR>(CB_ERR)) return nullptr;
+            selection=child;
+        } else if (!_wcsicmp(kind,L"Button") && IsWindowEnabled(child)) {
+            const auto type=GetWindowLongPtrW(child,GWL_STYLE)&BS_TYPEMASK;
+            if (type!=BS_PUSHBUTTON && type!=BS_DEFPUSHBUTTON) return nullptr;
+            if (GetDlgCtrlID(child)==IDOK && !confirm && caption==L"ok") confirm=child;
+            else if (GetDlgCtrlID(child)==IDCANCEL && !cancel && caption==L"cancel") cancel=child;
+            else return nullptr;
+        } else {
+            return nullptr;
+        }
+    }
+    return prompt && selection && cancel?confirm:nullptr;
+}
 
 bool defaultInstallDirectory(const WizardPage &page)
 {
@@ -948,6 +1073,10 @@ BOOL CALLBACK wizardControl(HWND window,LPARAM argument)
     }
     if ((type==BS_PUSHBUTTON || type==BS_DEFPUSHBUTTON) && (label==L"ok" || label==L"确定"))
         page.confirmDestination=window;
+    if ((type==BS_PUSHBUTTON || type==BS_DEFPUSHBUTTON) && (label==L"close" || label==L"关闭")) {
+        page.ambiguousClose|=page.closeCompleted!=nullptr;
+        page.closeCompleted=window;
+    }
     const char *action=label==L"next" || label==L"下一步" ? "next"
         : label==L"install" || label==L"安装" ? "install"
         : label==L"finish" || label==L"完成" ? "finish" : nullptr;
@@ -982,13 +1111,37 @@ unsigned minimumInternetExplorer(const std::wstring &contents)
     return 0;
 }
 
+std::wstring processImagePath(DWORD pid)
+{
+    const auto process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+    if (!process) return {};
+    wchar_t image[32768]{};
+    DWORD size=std::size(image);
+    const bool read=QueryFullProcessImageNameW(process,0,image,&size);
+    CloseHandle(process);
+    if (!read) return {};
+    return std::wstring(image,size);
+}
+
+std::wstring processExecutableName(DWORD pid)
+{
+    const auto path=processImagePath(pid);
+    const auto slash=path.find_last_of(L"\\/");
+    return slash==path.npos?path:path.substr(slash+1);
+}
+
 struct InstallerWindows {
     const std::set<DWORD> &processes;
     HWND window = nullptr;
     DWORD owner = 0;
     unsigned count = 0;
     std::wstring frameworkDownload;
+    std::set<DWORD> installShieldOwners;
+    std::set<DWORD> frameworkExtractionOwners;
     unsigned internetExplorerMinimum=0;
+    HWND missingRequirement=nullptr;
+    HWND windows10Requirement=nullptr;
+    HWND windows10Confirm=nullptr;
 };
 
 std::set<DWORD> installerProcesses(DWORD root)
@@ -1025,25 +1178,43 @@ BOOL CALLBACK installerWindow(HWND window,LPARAM argument)
         windows.owner=pid;
         ++windows.count;
         const auto title=text(window);
+        const std::wstring suffix=L" - InstallShield Wizard";
+        if (title.size()>suffix.size() && !_wcsicmp(title.c_str()+title.size()-suffix.size(),suffix.c_str()))
+            windows.installShieldOwners.insert(pid);
+        if (!_wcsicmp(title.c_str(),L"Extracting files")
+                && !_wcsicmp(processExecutableName(pid).c_str(),L"dotnetfx45_full_setup.exe"))
+            windows.frameworkExtractionOwners.insert(pid);
+        WizardPage page;
+        EnumChildWindows(window,wizardControl,reinterpret_cast<LPARAM>(&page));
         wchar_t kind[32]{};
         GetClassNameW(window,kind,std::size(kind));
         if (!_wcsicmp(kind,L"#32770")) {
-            WizardPage page;
-            EnumChildWindows(window,wizardControl,reinterpret_cast<LPARAM>(&page));
-            if (page.confirmDestination && !page.editable && !page.button && !page.navigation)
+            if (page.confirmDestination && !page.editable && !page.button && !page.navigation) {
                 windows.internetExplorerMinimum=minimumInternetExplorer(page.contents);
+                // Only a complete, installer-owned modal with an explicit x64 minimum.
+                static const std::wregex requiredWindows(
+                    LR"((?:^|\n)[^\n]{1,120} requires windows 10 64-bit\.?(?:\n|$))",
+                    std::regex_constants::icase);
+                if (IsWindowEnabled(window) && contains(title,{L"setup",L"install",L"安装"})
+                        && std::regex_search(page.contents,requiredWindows)) {
+                    windows.windows10Requirement=window;
+                    windows.windows10Confirm=page.confirmDestination;
+                }
+            }
+        }
+        if (!_wcsicmp(title.c_str(),L"Missing Requirement")) {
+            static const std::wregex download(LR"((?:^|\n)download[ \t]+install(?:\n|$))");
+            static const std::wregex cancel(LR"((?:^|\n)cancel install(?:\n|$))");
+            if (!page.editable && std::regex_search(page.contents,download) && std::regex_search(page.contents,cancel))
+                windows.missingRequirement=window;
         }
         if (!_wcsicmp(title.c_str(),L"File Download")) {
-            WizardPage page;
-            EnumChildWindows(window,wizardControl,reinterpret_cast<LPARAM>(&page));
             static const std::wregex payload(LR"((?:^|\n)ndp(4[5-8][0-9]?)-kb[0-9]{6,8}-web\.exe(?: |\n|$))",
                                               std::regex_constants::icase);
             std::wsmatch match;
             if (contains(page.contents,{L"download.microsoft.com"}) && std::regex_search(page.contents,match,payload))
                 windows.frameworkDownload=match[1].str();
         } else {
-            WizardPage page;
-            EnumChildWindows(window,wizardControl,reinterpret_cast<LPARAM>(&page));
             static const std::wregex requirement(
                 LR"(this application requires the \.net framework 4\.([5-8])(?:\.([0-9]))?(?: or above)?\. click)",
                 std::regex_constants::icase);
@@ -1054,6 +1225,34 @@ BOOL CALLBACK installerWindow(HWND window,LPARAM argument)
         }
     }
     return TRUE;
+}
+
+bool nativeFramework45Registered()
+{
+    for (const REGSAM view : {KEY_WOW64_32KEY,KEY_WOW64_64KEY}) {
+        HKEY key=nullptr;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,L"Software\\Microsoft\\NET Framework Setup\\NDP\\v4\\Full",
+                          0,KEY_QUERY_VALUE|view,&key)!=ERROR_SUCCESS)
+            continue;
+        DWORD release=0, type=0, size=sizeof(release);
+        const auto result=RegQueryValueExW(key,L"Release",nullptr,&type,reinterpret_cast<BYTE *>(&release),&size);
+        RegCloseKey(key);
+        if (result==ERROR_SUCCESS && type==REG_DWORD && release>=378389) return true;
+    }
+    return false;
+}
+
+void reportFrameworkExtraction(const InstallerWindows &windows,DWORD root,bool &waiting)
+{
+    const bool wrapperVisible=windows.installShieldOwners.count(root);
+    const bool extractionSeen=std::any_of(windows.frameworkExtractionOwners.cbegin(),windows.frameworkExtractionOwners.cend(),
+                                         [root](DWORD owner) { return owner!=root; });
+    // The extraction splash closes before its prerequisite setup has finished.
+    const bool observed=wrapperVisible && (extractionSeen || waiting) && !nativeFramework45Registered();
+    if (observed==waiting) return;
+    waiting=observed;
+    std::puts(observed?"exeharbor framework extraction=NDP45":"exeharbor framework extraction=finished");
+    std::fflush(stdout);
 }
 
 std::wstring quoteArgument(const std::wstring &argument)
@@ -1119,7 +1318,7 @@ std::wstring declaredLicenseArgument(const wchar_t *file)
     return properties.size()==1?*properties.begin()+L"=YES":std::wstring{};
 }
 
-int runSetup(int argc,wchar_t **argv,bool msi,bool licenseConsent=false)
+int runSetup(int argc,wchar_t **argv,bool msi,bool licenseConsent=false,bool nsisDestination=false)
 {
     const auto program=msi?msiExecutable():std::wstring(argv[2]);
     if (program.empty())
@@ -1127,8 +1326,17 @@ int runSetup(int argc,wchar_t **argv,bool msi,bool licenseConsent=false)
     auto arguments=quoteArgument(program);
     if (msi)
         arguments+=L" /i";
-    for (int index=msi?2:3;index<argc;++index)
+    const std::wstring destination=nsisDestination && argc>3?argv[argc-1]:L"";
+    if (nsisDestination && (destination.size()<6 || destination.compare(0,3,L"/D=")!=0
+            || !((destination[3]>=L'A' && destination[3]<=L'Z') || (destination[3]>=L'a' && destination[3]<=L'z'))
+            || destination[4]!=L':' || destination[5]!=L'\\'
+            || destination.find_first_of(L"\t\r\n\"")!=destination.npos))
+        return 2;
+    for (int index=msi?2:3;index<argc-(nsisDestination?1:0);++index)
         arguments+=L' '+quoteArgument(argv[index]);
+    // NSIS consumes the unquoted remainder of the command line after /D=.
+    if (nsisDestination)
+        arguments+=L' '+destination;
     if (msi && licenseConsent) {
         const auto property=declaredLicenseArgument(argv[2]);
         if (!property.empty()) {
@@ -1146,9 +1354,18 @@ int runSetup(int argc,wchar_t **argv,bool msi,bool licenseConsent=false)
     CloseHandle(process.hThread);
     DWORD wait=WAIT_TIMEOUT;
     bool reported=false;
+    bool frameworkExtraction=false;
+    HWND prerequisite=nullptr;
     while ((wait=WaitForSingleObject(process.hProcess,msi || reported?INFINITE:1000))==WAIT_TIMEOUT) {
         InstallerWindows windows{installerProcesses(process.dwProcessId)};
         EnumWindows(installerWindow,reinterpret_cast<LPARAM>(&windows));
+        reportFrameworkExtraction(windows,process.dwProcessId,frameworkExtraction);
+        if (windows.missingRequirement && windows.missingRequirement==prerequisite && argc>3) {
+            std::puts("exeharbor installer prerequisite=missing-requirement");
+            CloseHandle(process.hProcess);
+            return ERROR_INSTALL_FAILURE;
+        }
+        prerequisite=windows.missingRequirement;
         if (!windows.frameworkDownload.empty()) {
             std::printf("exeharbor framework download=NDP%ls\n",windows.frameworkDownload.c_str());
             std::fflush(stdout);
@@ -1162,7 +1379,75 @@ int runSetup(int argc,wchar_t **argv,bool msi,bool licenseConsent=false)
     return installerExitCode(process.hProcess,msi);
 }
 
-int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent,const std::wstring &log,const std::wstring &directory,bool extract)
+struct ReviewedVisualWizard {
+    struct Sample { unsigned x, y; unsigned long rgb; };
+
+    std::wstring title;
+    std::wstring owner;
+    unsigned width=0;
+    unsigned height=0;
+    POINT button{};
+    std::array<Sample,4> samples{};
+};
+
+bool parseVisualWizard(wchar_t *const *args,ReviewedVisualWizard &profile)
+{
+    profile.title=args[0];
+    profile.owner=args[1];
+    if (profile.title.empty() || profile.owner.empty() || profile.owner.find_first_of(L"\\/:")!=profile.owner.npos)
+        return false;
+    unsigned x=0, y=0;
+    int end=0;
+    if (std::swscanf(args[2],L"%u,%u,%u,%u%n",&profile.width,&profile.height,&x,&y,&end)!=4
+            || args[2][end] || profile.width<64 || profile.height<40 || profile.width>8192
+            || profile.height>8192 || x>=profile.width || y>=profile.height)
+        return false;
+    profile.button={static_cast<LONG>(x),static_cast<LONG>(y)};
+    for (size_t i=0;i<profile.samples.size();++i) {
+        auto &sample=profile.samples[i];
+        end=0;
+        if (std::swscanf(args[3+i],L"%u,%u,%6lx%n",&sample.x,&sample.y,&sample.rgb,&end)!=3
+                || args[3+i][end] || sample.x>=profile.width || sample.y>=profile.height || sample.rgb>0xffffff)
+            return false;
+    }
+    return true;
+}
+
+HWND matchingVisualButton(const InstallerWindows &windows,const ReviewedVisualWizard &profile,POINT &local)
+{
+    const auto window=windows.window;
+    RECT bounds{};
+    if (text(window)!=profile.title || !GetWindowRect(window,&bounds)
+            || bounds.right-bounds.left!=static_cast<LONG>(profile.width)
+            || bounds.bottom-bounds.top!=static_cast<LONG>(profile.height))
+        return nullptr;
+    if (_wcsicmp(processExecutableName(windows.owner).c_str(),profile.owner.c_str()))
+        return nullptr;
+
+    const POINT button{bounds.left+profile.button.x,bounds.top+profile.button.y};
+    const auto target=WindowFromPoint(button);
+    DWORD owner=0;
+    GetWindowThreadProcessId(target,&owner);
+    if (!target || owner!=windows.owner || GetAncestor(target,GA_ROOT)!=window || !IsWindowEnabled(target))
+        return nullptr;
+    const auto screen=GetDC(nullptr);
+    if (!screen) return nullptr;
+    const bool rendered=std::all_of(profile.samples.cbegin(),profile.samples.cend(),[&](const auto &sample) {
+        const POINT at{bounds.left+static_cast<LONG>(sample.x),bounds.top+static_cast<LONG>(sample.y)};
+        if (GetAncestor(WindowFromPoint(at),GA_ROOT)!=window) return false;
+        const auto color=GetPixel(screen,at.x,at.y);
+        return color!=CLR_INVALID
+            && std::abs(int(GetRValue(color))-int((sample.rgb>>16)&255))<=12
+            && std::abs(int(GetGValue(color))-int((sample.rgb>>8)&255))<=12
+            && std::abs(int(GetBValue(color))-int(sample.rgb&255))<=12;
+    });
+    ReleaseDC(nullptr,screen);
+    local=button;
+    return rendered && ScreenToClient(target,&local)?target:nullptr;
+}
+
+int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent,const std::wstring &log,const std::wstring &directory,
+                   bool extract,const ReviewedVisualWizard *visual = nullptr)
 {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     if (file.empty() || file.find_first_of(L"\"\r\n")!=file.npos)
@@ -1195,15 +1480,37 @@ int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent,const s
     }
     CloseHandle(process.hThread);
     HWND previous=nullptr, clicked=nullptr;
+    HWND previousVisual=nullptr;
+    bool visualClicked=false;
+    HWND prerequisite=nullptr, previousWindows10Requirement=nullptr;
     std::wstring lastPage, clickedPage;
     unsigned actions=0;
     bool paused=false;
     std::wstring reportedDownload;
+    bool frameworkExtraction=false;
     unsigned reportedInternetExplorer=0;
     while (WaitForSingleObject(process.hProcess,300)==WAIT_TIMEOUT) {
         const auto processes=installerProcesses(process.dwProcessId);
         InstallerWindows windows{processes};
         EnumWindows(installerWindow,reinterpret_cast<LPARAM>(&windows));
+        reportFrameworkExtraction(windows,process.dwProcessId,frameworkExtraction);
+        if (windows.missingRequirement && windows.missingRequirement==prerequisite) {
+            std::puts("exeharbor installer prerequisite=missing-requirement");
+            CloseHandle(process.hProcess);
+            return ERROR_INSTALL_FAILURE;
+        }
+        prerequisite=windows.missingRequirement;
+        if (windows.windows10Requirement && windows.windows10Requirement==previousWindows10Requirement
+                && windows.windows10Confirm && IsWindowEnabled(windows.windows10Confirm)) {
+            std::puts("exeharbor wizard prerequisite=windows10-x64");
+            DWORD_PTR reply=0;
+            SendMessageTimeoutW(windows.windows10Confirm,BM_CLICK,0,0,SMTO_ABORTIFHUNG,1000,&reply);
+            if (WaitForSingleObject(process.hProcess,3000)==WAIT_TIMEOUT)
+                TerminateProcess(process.hProcess,ERROR_INSTALL_FAILURE);
+            CloseHandle(process.hProcess);
+            return ERROR_INSTALL_FAILURE;
+        }
+        previousWindows10Requirement=windows.windows10Requirement;
         if (windows.internetExplorerMinimum && windows.internetExplorerMinimum!=reportedInternetExplorer) {
             reportedInternetExplorer=windows.internetExplorerMinimum;
             std::printf("exeharbor wizard host=internet-explorer minimum=%u\n",reportedInternetExplorer);
@@ -1218,7 +1525,22 @@ int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent,const s
             continue;
         if (windows.count!=1 || !IsWindowEnabled(windows.window)) {
             previous=nullptr;
+            previousVisual=nullptr;
             continue;
+        }
+        if (visual && !visualClicked) {
+            POINT local{};
+            const auto button=matchingVisualButton(windows,*visual,local);
+            if (button && button==previousVisual) {
+                const auto position=MAKELPARAM(local.x,local.y);
+                visualClicked=true;
+                if (PostMessageW(button,WM_MOUSEMOVE,0,position)
+                        && PostMessageW(button,WM_LBUTTONDOWN,MK_LBUTTON,position)
+                        && PostMessageW(button,WM_LBUTTONUP,0,position))
+                    std::puts("wizard action=reviewed_visual_install");
+            }
+            previousVisual=button;
+            if (button) continue;
         }
         wchar_t name[64]{};
         GetClassNameW(windows.window,name,64);
@@ -1247,9 +1569,29 @@ int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent,const s
             page.button=page.confirmDestination;
             page.action="confirm_destination";
         }
+        // Close only a positively identified, unambiguous successful setup page.
+        // Closing the wizard is not itself evidence of product readiness.
+        const bool completed=(contains(page.contents,{L"installation complete"})
+                              && contains(page.contents,{L"setup was completed successfully"}))
+            || (contains(page.contents,{L"安装完成"}) && contains(page.contents,{L"安装成功"}));
+        const bool warning=contains(page.contents,{L"failed",L"error",L"unsuccessful",L"restart",L"reboot",
+                                                   L"失败",L"错误",L"重启",L"重新启动"});
+        if (!page.manual && !page.button && !page.ambiguousClose && page.closeCompleted && completed && !warning
+                && contains(title,{L"setup",L"install",L"安装"})) {
+            page.button=page.closeCompleted;
+            page.action="close_completed";
+        }
         if (page.agreement && terms) {
             page.button=page.agreement;
             page.action="accept_license";
+        }
+        if (page.manual && !license && !terms && !_wcsicmp(name,L"#32770")) {
+            if (const auto confirm=defaultInstallerLanguage(windows.window)) {
+                page.button=confirm;
+                page.action="confirm_default_language";
+                page.navigation=true;
+                page.manual=false;
+            }
         }
         if (page.manual!=paused) {
             if (page.manual) {
@@ -1297,7 +1639,45 @@ int msiSummary(const wchar_t *file)
     MsiCloseHandle(summary);
     if (!x64 || !valid)
         return 2;
-    std::printf("{\"msi_platform\":\"x64\",\"msi_minimum_installer\":%d}\n",minimum);
+    // The Property table is untrusted package metadata. Treat a coherent host
+    // declaration as a candidate, never as proof that the host is installed.
+    std::wstring host, hostVersion, hostExe;
+    MSIHANDLE db=0,view=0;
+    if (MsiOpenDatabaseW(file,MSIDBOPEN_READONLY,&db)==ERROR_SUCCESS) {
+        if (MsiDatabaseOpenViewW(db,L"SELECT `Property`,`Value` FROM `Property`",&view)==ERROR_SUCCESS
+                && MsiViewExecute(view,0)==ERROR_SUCCESS) {
+            for (unsigned i=0;i<4096;++i) {
+                MSIHANDLE row=0;
+                if (MsiViewFetch(view,&row)!=ERROR_SUCCESS) break;
+                wchar_t key[128]{},value[128]{};
+                DWORD keyLen=std::size(key),valueLen=std::size(value);
+                if (MsiRecordGetStringW(row,1,key,&keyLen)==ERROR_SUCCESS
+                        && MsiRecordGetStringW(row,2,value,&valueLen)==ERROR_SUCCESS) {
+                    if (!_wcsicmp(key,L"HostName")) host.assign(value,valueLen);
+                    else if (!_wcsicmp(key,L"MinimumVersion")) hostVersion.assign(value,valueLen);
+                    else if (!_wcsicmp(key,L"TARGETEXE")) hostExe.assign(value,valueLen);
+                }
+                MsiCloseHandle(row);
+            }
+        }
+        if (view) MsiCloseHandle(view);
+        MsiCloseHandle(db);
+    }
+    const auto printable=[](const std::wstring &v) {
+        return !v.empty() && std::none_of(v.begin(),v.end(),[](wchar_t ch) { return std::iswcntrl(ch); });
+    };
+    const bool versionValid=printable(hostVersion) && std::all_of(hostVersion.begin(),hostVersion.end(),
+        [](wchar_t ch) { return (ch>=L'0' && ch<=L'9') || ch==L'.'; });
+    const bool exeValid=printable(hostExe) && hostExe.size()>4
+        && !_wcsicmp(hostExe.c_str()+hostExe.size()-4,L".exe")
+        && hostExe.find_first_of(L"\\/:*?\"<>|")==std::wstring::npos;
+    std::printf("{\"msi_platform\":\"x64\",\"msi_minimum_installer\":%d",minimum);
+    if (printable(host) && versionValid && exeValid) {
+        std::printf(",\"msi_declared_host_candidate\":"); jsonText(host);
+        std::printf(",\"msi_declared_host_minimum\":"); jsonText(hostVersion);
+        std::printf(",\"msi_declared_host_executable\":"); jsonText(hostExe);
+    }
+    std::puts("}");
     return 0;
 }
 
@@ -1905,6 +2285,109 @@ static BOOL CALLBACK advanceFirstRun(HWND window,LPARAM param)
     return FALSE;
 }
 
+struct DataDialogSearch {
+    const wchar_t *entry;
+    DWORD process=0;
+    bool picker=false;
+    HWND window=nullptr;
+    unsigned matches=0;
+};
+
+static BOOL CALLBACK findDataDialog(HWND window,LPARAM argument)
+{
+    auto &search=*reinterpret_cast<DataDialogSearch *>(argument);
+    wchar_t name[32]{};
+    if (!IsWindowVisible(window) || !IsWindowEnabled(window) || !GetClassNameW(window,name,32)
+            || _wcsicmp(name,L"#32770"))
+        return TRUE;
+    const auto title=text(window);
+    const auto recognized=search.picker
+        ?!_wcsicmp(title.c_str(),L"Open") || !_wcsicmp(title.c_str(),L"Locate data file")
+        :!_wcsicmp(title.c_str(),L"Unable to locate data");
+    if (!recognized) return TRUE;
+    DWORD pid=0;
+    GetWindowThreadProcessId(window,&pid);
+    if ((search.process && search.process!=pid) || _wcsicmp(processImagePath(pid).c_str(),search.entry))
+        return TRUE;
+    search.window=window;
+    search.process=pid;
+    ++search.matches;
+    return TRUE;
+}
+
+struct DataRequest { std::wstring filename; bool requested=false; };
+
+static BOOL CALLBACK requestedDataFile(HWND control,LPARAM argument)
+{
+    auto &request=*reinterpret_cast<DataRequest *>(argument);
+    wchar_t kind[32]{};
+    if (!IsWindowVisible(control) || !GetClassNameW(control,kind,32) || _wcsicmp(kind,L"Static"))
+        return TRUE;
+    const auto message=labelText(control);
+    if (contains(message,{L"unable to locate data file"}) && contains(message,{request.filename.c_str()})) {
+        request.requested=true;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+struct FilenameEdit { HWND edit=nullptr; unsigned matches=0; };
+
+static BOOL CALLBACK findFilenameEdit(HWND control,LPARAM argument)
+{
+    auto &result=*reinterpret_cast<FilenameEdit *>(argument);
+    wchar_t kind[32]{};
+    if (!IsWindowVisible(control) || !IsWindowEnabled(control) || !GetClassNameW(control,kind,32)
+            || _wcsicmp(kind,L"Edit"))
+        return TRUE;
+    const auto parent=GetParent(control);
+    if (GetDlgCtrlID(control)==edt1 || GetDlgCtrlID(parent)==cmb13 || GetDlgCtrlID(GetParent(parent))==cmb13) {
+        result.edit=control;
+        ++result.matches;
+    }
+    return TRUE;
+}
+
+static bool confirmDialog(HWND window)
+{
+    const auto ok=GetDlgItem(window,IDOK);
+    return ok && IsWindowVisible(ok) && IsWindowEnabled(ok)
+        && PostMessageW(window,WM_COMMAND,MAKEWPARAM(IDOK,BN_CLICKED),reinterpret_cast<LPARAM>(ok));
+}
+
+static int selectBundledStartupData(const wchar_t *entry,const wchar_t *data)
+{
+    const std::wstring image(entry), file(data);
+    const auto separator=file.find_last_of(L'\\');
+    if (separator==file.npos || _wcsicmp(image.substr(0,image.find_last_of(L'\\')).c_str(),file.substr(0,separator).c_str()))
+        return 2;
+    const auto attributes=GetFileAttributesW(data);
+    if (attributes==INVALID_FILE_ATTRIBUTES || (attributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)))
+        return 2;
+    DataDialogSearch warning{entry};
+    EnumWindows(findDataDialog,reinterpret_cast<LPARAM>(&warning));
+    if (warning.matches!=1) return 1;
+    DataRequest request{buttonLabel(file.substr(separator+1))};
+    EnumChildWindows(warning.window,requestedDataFile,reinterpret_cast<LPARAM>(&request));
+    if (!request.requested || !confirmDialog(warning.window)) return 1;
+    for (int attempt=0;attempt<20;++attempt) {
+        Sleep(200);
+        DataDialogSearch picker{entry,warning.process,true};
+        EnumWindows(findDataDialog,reinterpret_cast<LPARAM>(&picker));
+        if (!picker.matches) continue;
+        if (picker.matches!=1) return 1;
+        FilenameEdit filename;
+        EnumChildWindows(picker.window,findFilenameEdit,reinterpret_cast<LPARAM>(&filename));
+        if (filename.matches!=1) return 1;
+        DWORD_PTR written=0;
+        if (!SendMessageTimeoutW(filename.edit,WM_SETTEXT,0,reinterpret_cast<LPARAM>(data),SMTO_ABORTIFHUNG,1000,&written)
+                || _wcsicmp(labelText(filename.edit).c_str(),data))
+            return 1;
+        return confirmDialog(picker.window)?0:1;
+    }
+    return 1;
+}
+
 static BOOL CALLBACK openWineCrashDetails(HWND window,LPARAM found)
 {
     // WineDbg 11.x uses command 201 for Show Details in its crash dialog.
@@ -1964,6 +2447,7 @@ int wmain(int argc,wchar_t **argv)
     }
     if (argc==2 && !std::wcscmp(argv[1],L"--verify-vulkan")) return VulkanProbe::verify();
     if (argc==6 && !std::wcscmp(argv[1],L"--verify-shell")) return ShellProbe::verify(argv[2],argv[3],argv[4],argv[5]);
+    if (argc==5 && !std::wcscmp(argv[1],L"--verify-shell-legacy")) return ShellProbe::verifyLegacy(argv[2],argv[3],argv[4]);
     if (argc>=2 && !std::wcscmp(argv[1],L"--verify-vfw")) return VfwProbe::verify(argc,argv);
     if (argc==4 && !std::wcscmp(argv[1],L"--registered-product")) {
         wchar_t name[1024]{};
@@ -1978,6 +2462,12 @@ int wmain(int argc,wchar_t **argv)
         FirstRunDialog dialog{argv[2],!std::wcscmp(argv[1],L"--acknowledge-trial-notice")};
         EnumWindows(advanceFirstRun,reinterpret_cast<LPARAM>(&dialog));
         return dialog.advanced?0:1;
+    }
+    if (argc==4 && !std::wcscmp(argv[1],L"--select-bundled-startup-data"))
+        return selectBundledStartupData(argv[2],argv[3]);
+    if (argc==2 && !std::wcscmp(argv[1],L"--control-panel-commands")) {
+        controlPanelCommands();
+        return 0;
     }
     if (argc>=4 && argc<=18 && !std::wcscmp(argv[1],L"--product-descriptions"))
         return productDescriptions(argc,argv);
@@ -2002,6 +2492,8 @@ int wmain(int argc,wchar_t **argv)
         return runSetup(argc,argv,true);
     if (argc>=3 && std::wcscmp(argv[1],L"--run-exe")==0)
         return runSetup(argc,argv,false);
+    if (argc>=4 && std::wcscmp(argv[1],L"--run-nsis-destination")==0)
+        return runSetup(argc,argv,false,false,true);
     if (argc==3 && std::wcscmp(argv[1],L"--msi-desktop-entries")==0)
         return msiDesktopEntries(argv[2]);
     if (argc==3 && std::wcscmp(argv[1],L"--msi-summary")==0)
@@ -2010,6 +2502,13 @@ int wmain(int argc,wchar_t **argv)
         return msiWebViewBootstrap(argv[2],argv[3]);
     if (argc==3 && std::wcscmp(argv[1],L"--msi-launch-conditions")==0)
         return msiLaunchConditions(argv[2]);
+    if (argc==10 && (!std::wcscmp(argv[1],L"--drive-reviewed-visual-wizard")
+                     || !std::wcscmp(argv[1],L"--drive-reviewed-visual-wizard-with-license"))) {
+        ReviewedVisualWizard profile;
+        if (!parseVisualWizard(argv+3,profile)) return 2;
+        const bool license=!std::wcscmp(argv[1],L"--drive-reviewed-visual-wizard-with-license");
+        return driveInstaller(argv[2],false,license,L"",L"",false,&profile);
+    }
     if (argc>=3 && argc<=5 && (std::wcscmp(argv[1],L"--drive-wizard")==0 || std::wcscmp(argv[1],L"--drive-wizard-with-license")==0)) {
         const bool msi=argc>=4 && !std::wcscmp(argv[3],L"--msi");
         const bool directory=argc==5 && !std::wcscmp(argv[3],L"--inno-directory");

@@ -1,0 +1,6 @@
+#include <windows.h>
+#ifndef CASE_ID
+#define CASE_ID 0
+#endif
+LRESULT CALLBACK parentproc(HWND h,UINT m,WPARAM w,LPARAM l){if(m==WM_DESTROY){PostQuitMessage(0);return 0;}return DefWindowProcW(h,m,w,l);}
+int WINAPI WinMain(HINSTANCE h,HINSTANCE,LPSTR,int){WNDCLASSW wc{};wc.hInstance=h;wc.lpszClassName=L"TWizardForm";wc.lpfnWndProc=parentproc;RegisterClassW(&wc);HWND parent=CreateWindowW(L"TWizardForm",L"Test Setup",WS_OVERLAPPEDWINDOW|WS_VISIBLE,120,100,500,380,0,0,h,0);EnableWindow(parent,FALSE);const wchar_t *title=CASE_ID==3?L"Information":L"Test Setup";HWND w=CreateWindowExW(WS_EX_DLGMODALFRAME,L"#32770",title,WS_POPUP|WS_VISIBLE|WS_CAPTION|WS_SYSMENU,200,200,400,150,parent,0,h,0);const wchar_t *message=CASE_ID==1?L"Product requires Windows 10 32-bit.":CASE_ID==2?L"Product recommends Windows 10 64-bit.":L"Product requires Windows 10 64-bit.";CreateWindowW(L"STATIC",message,WS_CHILD|WS_VISIBLE,20,25,350,35,w,0,h,0);CreateWindowW(L"BUTTON",L"OK",WS_CHILD|WS_VISIBLE|BS_DEFPUSHBUTTON,150,80,75,24,w,(HMENU)1,h,0);DWORD end=GetTickCount()+8000;MSG msg{};while(GetTickCount()<end){while(PeekMessageW(&msg,0,0,0,PM_REMOVE)){if(msg.message==WM_QUIT)return 0;TranslateMessage(&msg);DispatchMessageW(&msg);}Sleep(25);}return 9;}

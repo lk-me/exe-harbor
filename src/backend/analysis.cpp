@@ -143,6 +143,89 @@ bool sevenZipInstaller(const Image &image)
         && (stub.contains("7zfm.exe") || stub.contains(QByteArrayLiteral("7\0z\0f\0m\0.\0e\0x\0e\0")));
 }
 
+bool squirrelZipDirectory(const Image &image,quint64 begin,quint64 end)
+{
+    constexpr quint64 eocdSize=22, centralHeader=46, localHeader=30;
+    if (end<begin || end-begin<eocdSize || !image.has(begin,end-begin))
+        return false;
+    const auto tailStart=end-std::min<quint64>(end-begin,1024*1024);
+    const auto tail=image.slice(tailStart,end-tailStart);
+    const auto endSignature=QByteArray::fromHex("504b0506");
+    for (auto at=tail.indexOf(endSignature);at>=0;at=tail.indexOf(endSignature,at+1)) {
+        const auto record=tailStart+at;
+        if (end-record<eocdSize || image.number<quint16>(record+4) || image.number<quint16>(record+6)
+                || image.number<quint16>(record+20)>end-record-eocdSize)
+            continue;
+        const auto count=image.number<quint16>(record+10);
+        const auto size=image.number<quint32>(record+12);
+        const auto offset=image.number<quint32>(record+16);
+        if (count<3 || count>32 || count!=image.number<quint16>(record+8)
+                || size>record-begin || offset>record-begin-size)
+            continue;
+        const auto directory=record-size;
+        const auto archive=directory-offset;
+        if (image.number<quint32>(archive)!=0x04034b50)
+            continue;
+        quint64 position=directory;
+        QSet<QByteArray> names, payloads;
+        int packages=0;
+        quint16 processed=0;
+        for (;processed<count;++processed) {
+            if (record-position<centralHeader || image.number<quint32>(position)!=0x02014b50)
+                break;
+            const auto length=image.number<quint16>(position+28);
+            const auto itemSize=centralHeader+length+image.number<quint16>(position+30)+image.number<quint16>(position+32);
+            const auto localOffset=image.number<quint32>(position+42);
+            if (!length || length>256 || itemSize>record-position || localOffset>directory-archive
+                    || directory-archive-localOffset<localHeader)
+                break;
+            const auto name=image.slice(position+centralHeader,length);
+            const auto local=archive+localOffset;
+            const auto dataOffset=localHeader+image.number<quint16>(local+26)+image.number<quint16>(local+28);
+            const auto compressed=image.number<quint32>(position+20);
+            if (image.number<quint32>(local)!=0x04034b50 || image.number<quint16>(local+26)!=length
+                    || dataOffset>directory-local || compressed>directory-local-dataOffset
+                    || image.slice(local+localHeader,length)!=name || names.contains(name)
+                    || (image.number<quint16>(position+8)&1) || (image.number<quint16>(local+6)&1))
+                break;
+            names.insert(name);
+            if (compressed && !name.contains('/') && !name.contains('\\') && name.endsWith("-full.nupkg"))
+                ++packages;
+            if (compressed)
+                payloads.insert(name);
+            position+=itemSize;
+        }
+        if (processed==count && position==record && packages==1 && payloads.contains("Update.exe") && payloads.contains("RELEASES"))
+            return true;
+    }
+    return false;
+}
+
+bool embeddedSquirrelInstaller(const Image &image)
+{
+    const auto nt=image.header();
+    if (!nt)
+        return false;
+    const auto stub=image.slice(0,std::min<quint64>(image.size(),256*1024)).toLower();
+    if (!stub.contains("squirrel") && !stub.contains(QByteArrayLiteral("s\0q\0u\0i\0r\0r\0e\0l\0")))
+        return false;
+    const auto sectionTable=nt+24+image.number<quint16>(nt+20);
+    quint64 sectionEnd=sectionTable;
+    for (quint16 index=0;index<image.number<quint16>(nt+6);++index) {
+        const auto section=sectionTable+index*40;
+        if (!image.has(section,40))
+            return false;
+        const auto start=image.number<quint32>(section+20);
+        const auto size=image.number<quint32>(section+16);
+        if (!image.has(start,size))
+            return false;
+        sectionEnd=std::max(sectionEnd,quint64(start)+size);
+        if (image.cString(section,8)==".rsrc" && squirrelZipDirectory(image,start,quint64(start)+size))
+            return true;
+    }
+    return squirrelZipDirectory(image,sectionEnd,image.size());
+}
+
 bool embeddedSfxWrapper(const Image &image,quint64 sectionEnd)
 {
     if (!sectionEnd || sectionEnd>image.size())
@@ -470,9 +553,29 @@ QString silentArguments(const QString &installer, const QString &sha256)
         .value(installer);
 }
 
+QJsonObject reviewedManagedInstaller(const QString &sha256)
+{
+    return installerProfiles().value(sha256).toObject()["reviewed_managed_installer"].toObject();
+}
+
+QJsonObject reviewedStartupData(const QString &sha256)
+{
+    return installerProfiles().value(sha256).toObject()["reviewed_startup_data"].toObject();
+}
+
+QJsonObject reviewedVisualWizard(const QString &sha256)
+{
+    return installerProfiles().value(sha256).toObject()["reviewed_visual_wizard"].toObject();
+}
+
 QJsonObject cabinetTool(const QString &sha256)
 {
     return installerProfiles().value(sha256).toObject()["cabinet_tool"].toObject();
+}
+
+QJsonObject embeddedInstaller(const QString &sha256, const QString &arch)
+{
+    return installerProfiles().value(sha256).toObject()["embedded_installers"].toObject()[arch].toObject();
 }
 
 QJsonObject bundledRuntimeFile(const QString &sha256)
@@ -510,6 +613,50 @@ QString installerLogFamily(const QString &installer, const QString &sha256)
     return {};
 }
 
+QString installerWindowsVersion(const QString &sha256, const QString &arch)
+{
+    const auto configured=windowsVersion(arch);
+    const auto minimum=value(installerProfiles().value(sha256).toObject(),"minimum_windows");
+    return configured=="win7" && minimum=="win10"?minimum:configured;
+}
+
+QJsonObject installerApplicationWindows(const QString &sha256)
+{
+    const auto profile=installerProfiles().value(sha256).toObject()["application_windows"].toObject();
+    static const QRegularExpression name(R"(\A[A-Za-z0-9][A-Za-z0-9 _.-]{0,100}\.exe\z)",
+                                         QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression digestPattern(R"(\A[0-9a-f]{64}\z)");
+    if (profile["version"]!="winxp" || !name.match(value(profile,"entry")).hasMatch()
+            || !digestPattern.match(value(profile,"entry_sha256")).hasMatch())
+        return {};
+    return profile;
+}
+
+QJsonObject nativeMessagingContract(const QString &sha256)
+{
+    return installerProfiles().value(sha256).toObject()["native_messaging"].toObject();
+}
+
+QJsonObject nativeWindowsHostRequirement(const QString &sha256)
+{
+    const auto operation=value(installerProfiles().value(sha256).toObject(),"native_windows_operation");
+    QString message;
+    if (operation=="windows_feature_upgrade")
+        message=QStringLiteral("此安装包执行 Windows 功能更新，需要原生 Windows 系统。");
+    else if (operation=="windows_subsystem_for_linux")
+        message=QStringLiteral("此程序需要 Windows 的 WSL 和已注册的 Linux 发行版。");
+    if (message.isEmpty())
+        return {};
+    return {{"reason","native_windows_host_required"},{"failure_owner","external_host"},
+            {"native_windows_operation",operation},{"sha256",sha256},
+            {"message",message}};
+}
+
+QString installerFrameworkPrerequisite(const QString &sha256)
+{
+    return value(installerProfiles().value(sha256).toObject(),"framework_prerequisite");
+}
+
 QStringList installerArguments(const QJsonObject &plan)
 {
     if (plan["installer"]=="manifest-exe")
@@ -522,7 +669,7 @@ QSet<QString> allowedRuntimes()
     QSet<QString> runtimes{"dotnet40","dotnet48","wine-mono",PowerShellRuntime,LocalPackagesFolder,DeveloperMode,"corefonts","d3dcompiler_47"};
     for (const auto &verb : offlineRuntimeCatalog().keys())
         if (const auto kind=offlineRuntimeCatalog().value(verb).toObject().value("kind").toString();
-                kind!="user-bootstrap-cache" && kind!="installer-payload" && kind!="verification-host")
+                kind!="user-bootstrap-cache" && kind!="console-bootstrap-cache" && kind!="installer-payload" && kind!="verification-host")
             runtimes.insert(verb);
     for (const auto &rule : Rules)
         runtimes.insert(rule.verb);
@@ -540,7 +687,8 @@ QStringList runtimeHints(const QStringList &imports)
     return names;
 }
 
-QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch,const QString &sha256)
+QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch,const QString &sha256,
+                                  const QString &wine)
 {
     const auto reason=value(failure,"reason");
     if (reason=="shader_compiler_resource_array" && (arch=="x64" || arch=="x86") && cachedShaderCompiler47())
@@ -635,6 +783,15 @@ QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch
         if (reason=="installer_framework_missing" && log["msi_mono_certificate_store_unimplemented"]==true)
             return cachedDotnet48()?QStringList{"dotnet48"}:QStringList{};
         const auto required=classicFrameworkVersion(log);
+        const auto profile=installerProfiles().value(sha256).toObject();
+        if (reason=="installer_framework_missing" && log["framework_installer_missing"]==true
+                && profile["verified_framework_runtime"]=="wine-mono" && profile["framework_prerequisite"]==required
+                && profile["architecture"]==arch && profile["verified_framework_wine"]==wine
+                && profile["framework_payload"]==log["framework_payload"] && !cachedWineMono(wine).isEmpty())
+            return {"wine-mono"};
+        if (required=="4.0" && profile["framework_prerequisite"]==required
+                && profile["verified_framework_runtime"]=="dotnet48" && cachedDotnet48())
+            return {"dotnet48"};
         if (required=="4.0" && cachedDotnet40())
             return {"dotnet40"};
         // The pinned Winetricks dotnet48 recipe also installs the full .NET 4.0 redistributable.
@@ -813,6 +970,11 @@ bool isInstallBuilderInstaller(const QString &path)
     return image.header() && installBuilderMarkers(featureStrings(image));
 }
 
+bool isSquirrelSetup(const QString &path)
+{
+    return QFileInfo(path).suffix().compare("exe",Qt::CaseInsensitive)==0 && embeddedSquirrelInstaller(Image(path));
+}
+
 bool isSevenZipInstaller(const QString &path)
 {
     return sevenZipInstaller(Image(path));
@@ -835,6 +997,40 @@ bool isManagedExecutable(const QString &path)
             && image.number<quint32>(clr)!=0 && image.number<quint32>(clr+4)>=72;
     } catch (const Error &) {
         return false;
+    }
+}
+
+static QJsonObject managedInstallerFramework(const QString &source,const QString &hash,const QString &installer)
+{
+    const auto profile=reviewedManagedInstaller(hash);
+    if (value(profile,"installer")!=installer || profile.isEmpty()) return {};
+    const auto member=value(profile,"entry");
+    const auto entryDigest=value(profile,"entry_sha256");
+    const auto configDigest=value(profile,"configuration_sha256");
+    static const QRegularExpression pathPattern(QStringLiteral(R"(\A(?:[A-Za-z0-9_.+-]+/)*[A-Za-z0-9_.+-]+\.exe\z)"));
+    if (!pathPattern.match(member).hasMatch() || member.split('/').contains("..")
+            || !isSha(entryDigest) || !isSha(configDigest) || QStandardPaths::findExecutable("7z").isEmpty())
+        return {};
+    QTemporaryDir workspace;
+    if (!workspace.isValid()) return {};
+    const auto package=workspace.filePath("installer.exe");
+    try {
+        if (!QFile::copy(source,package) || sha256(package)!=hash) return {};
+        const auto config=command("7z",{"x","-so","-spd","--",package,member+".config"},20000);
+        if (config.timedOut || config.exitCode!=0 || config.output.size()>64*1024
+                || digest(config.output)!=configDigest)
+            return {};
+        const auto version=declaredClassicFramework(config.output);
+        if (version.isEmpty()) return {};
+        const auto entry=command("7z",{"x","-so","-spd","--",package,member},20000);
+        if (entry.timedOut || entry.exitCode!=0 || entry.output.size()>16*1024*1024 || digest(entry.output)!=entryDigest)
+            return {};
+        const auto entryPath=workspace.filePath("product.exe");
+        writeFile(entryPath,entry.output);
+        if (!isManagedExecutable(entryPath)) return {};
+        return {{"framework_version",version},{"entry_sha256",entryDigest},{"configuration_sha256",configDigest}};
+    } catch (const Error &) {
+        return {};
     }
 }
 
@@ -938,7 +1134,11 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
     bool importsComplete = false;
     bool obsModule=false;
     const auto blob=pe ? featureStrings(image) : QString{};
-    QString installer = pe && sevenZipInstaller(image) ? QStringLiteral("7zip")
+    const bool squirrelBundle=pe && embeddedSquirrelInstaller(image);
+    if (squirrelBundle)
+        evidence.append("installer:squirrel-embedded-bundle");
+    QString installer = squirrelBundle ? QStringLiteral("squirrel")
+                      : pe && sevenZipInstaller(image) ? QStringLiteral("7zip")
                       : archive.isEmpty() ? installerType(suffix,blob) : archive;
     if (pe) {
         const auto option = nt + 24;
@@ -1070,6 +1270,15 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         signatures.sort();
         sectionNames.sort();
         runtime = framework(dataDirectory(14), runtimeLibraries, blob, deps, notes);
+        if (squirrelBundle && blob.contains("failed to install the .net framework")
+                && blob.contains("try installing .net 4.5 or higher manually")) {
+            evidence.append("installer:squirrel-classic-framework");
+            if (!std::any_of(deps.begin(),deps.end(),[](const QJsonValue &item) {
+                    return item.toObject()["name"]=="dotnet48";
+                }))
+                deps.append(dependency("dotnet48","winetricks","dotnet48",
+                    QStringLiteral("Squirrel 引导程序明确要求经典 .NET Framework 4.5 或更高"),"runtime",true));
+        }
         if (runtime == "Win32/C++" && runtimeLibraries.isEmpty()
                 && QStringList{"nsis","inno","installshield","msi","wix"}.contains(installer))
             runtime = QStringLiteral("Win32 安装器");
@@ -1114,7 +1323,10 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
     if (pe && !silentArguments("manifest-exe",hash).isEmpty()) {
         installer="manifest-exe";
         const auto profile=installerProfiles().value(hash).toObject();
-        evidence.append(value(profile,"source")=="installer-help" ? "installer-help:sha256" : "winget:sha256");
+        const auto source=value(profile,"source");
+        evidence.append(source=="installer-help"?"installer-help:sha256":
+                        source=="publisher-documentation"?"publisher-docs:sha256":
+                        source=="verified-embedded-msi"?"installer:verified-embedded-msi-profile":"winget:sha256");
     }
     if (installer != "none")
         evidence.append("installer:" + installer);
@@ -1124,13 +1336,28 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
     const bool manual = std::any_of(deps.begin(), deps.end(), [](const auto &entry) {
         return value(entry.toObject(), "source") == "manual";
     });
+    const auto targetWindows=installerWindowsVersion(hash,arch);
+    if (targetWindows!=windowsVersion(arch)) evidence.append("installer:minimum-windows="+targetWindows);
     QJsonObject plan{{"schema_version",1},{"appid",slug+'-'+hash.left(8)},{"name",name},{"sha256",hash},
-        {"size",double(image.size())},{"source_exe",path},{"win_version",windowsVersion(arch)},{"arch",arch},
+        {"size",double(image.size())},{"source_exe",path},{"win_version",targetWindows},{"arch",arch},
         {"kind",kind},{"installer",installer},{"framework",runtime},{"silent_args",silentArguments(installer,hash)},
         {"dependencies",deps},{"imports",jsonArray(libraries)},{"notes",notes},{"evidence",evidence},
         {"confidence",pe ? (libraries.isEmpty() ? .6 : .85) : .4},
-        {"backend","rules"},{"installer_rules_revision",2},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
-    if (!reviewedObsDirectory(hash).isEmpty() && installer=="inno")
+        {"backend","rules"},{"installer_rules_revision",4},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
+    const auto applicationWindows=installerApplicationWindows(hash);
+    if (!applicationWindows.isEmpty())
+        plan["application_windows"]=applicationWindows;
+    if (const auto declared=managedInstallerFramework(path,hash,detectedInstaller); !declared.isEmpty()) {
+        plan["managed_installer_framework"]=declared;
+        evidence.append("installer:embedded-managed-config="+value(declared,"framework_version"));
+        plan["evidence"]=evidence;
+        if (cachedDotnet48())
+            addRuntimeRepairs(plan,{"dotnet48"});
+    }
+    if (const auto host=nativeMessagingContract(hash); !host.isEmpty()) {
+        plan["readiness_hint"]="native_messaging_host";
+        addRuntimeRepairs(plan,{value(host,"runtime")});
+    } else if (!reviewedObsDirectory(hash).isEmpty() && installer=="inno")
         plan["readiness_hint"]="obs_module";
     else if (!vulkanContract(hash).isEmpty())
         plan["readiness_hint"]="vulkan_runtime";

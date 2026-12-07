@@ -6,6 +6,8 @@
 #include "lifecycle.h"
 #include "remote.h"
 #include "readiness.h"
+#include "browserreadiness.h"
+#include "pluginhost.h"
 #include "taskstream.h"
 #include <QStringConverter>
 #include "wineruntime.h"
@@ -121,15 +123,19 @@ private slots:
         QVERIFY(!componentProof(receipt));
     }
 
-    void shellReceiptBindsBothHandlersAndFixture()
+    void shellReceiptBindsRequiredHandlersAndFixture()
     {
         const auto catalog=parseJson(readFile(":/exeharbor/shell-contracts.json")).toObject();
         QVERIFY(!catalog.isEmpty());
         for (auto it=catalog.begin();it!=catalog.end();++it) {
             const auto item=it.value().toObject();
-            QJsonObject handlers{{"thumbnail",item["thumbnail"]},{"properties",item["properties"]}};
-            QJsonObject fixture{{"sha256",sha256(":/exeharbor/fixtures/shell-preview.ora")},{"width",32},{"height",16},
-                                {"left_rgb","c92a25"},{"right_rgb","21af47"}};
+            const bool legacy=item["thumbnail_interface"]=="iextractimage";
+            QJsonObject handlers{{"thumbnail",item["thumbnail"]}};
+            if (legacy) handlers["thumbnail_interface"]="iextractimage";
+            else handlers["properties"]=item["properties"];
+            const auto resource=legacy?":/exeharbor/fixtures/shell-preview.pspimage":":/exeharbor/fixtures/shell-preview.ora";
+            QJsonObject fixture{{"sha256",sha256(resource)},{"width",32},{"height",16},
+                                {"left_rgb",legacy?"d72825":"c92a25"},{"right_rgb","21af47"}};
             QJsonObject proof{{"mode","shell_extension"},{"package_sha256",it.key()},{"product_name",item["product"]},
                               {"installed_files",item["files"]},{"shell_handlers",handlers},{"shell_fixture",fixture}};
             QVERIFY(targetProof(DetectComponent,proof));
@@ -140,8 +146,12 @@ private slots:
                 incomplete.remove(key);
                 QVERIFY(!componentProof(incomplete));
             }
-            handlers["thumbnail"]=item["properties"];
-            proof["shell_handlers"]=handlers;
+            auto incomplete=proof;
+            handlers.remove(legacy?"thumbnail_interface":"properties");
+            incomplete["shell_handlers"]=handlers;
+            QVERIFY(!componentProof(incomplete));
+            fixture["left_rgb"]="000000";
+            proof["shell_fixture"]=fixture;
             QVERIFY(!componentProof(proof));
         }
     }
@@ -237,7 +247,7 @@ private slots:
 
     void blockingProductWindows()
     {
-        for (const auto &caption : {"Error running pdflatex","cx_Freeze: Python error in main script"})
+        for (const auto &caption : {"Error running pdflatex","Error Updating","cx_Freeze: Python error in main script"})
             QCOMPARE(blockingWindowReason({{"title",caption}}),QStringLiteral("application_error_window"));
         for (const auto &caption : {"Register Office Tab Enterprise","Activate License"})
             QCOMPARE(blockingWindowReason({{"title",caption}},"OfficeTabCenter.exe"),QStringLiteral("product_activation_required"));
@@ -250,7 +260,17 @@ private slots:
                  QStringLiteral("first_run_review_required"));
         QVERIFY(blockingWindowReason({{"title",question},{"fixed_dialog",false},{"editable",0}}).isEmpty());
         QVERIFY(blockingWindowReason({{"title",question},{"fixed_dialog",true},{"editable",1}}).isEmpty());
+        const QString missingData="Unable to locate data";
+        QCOMPARE(blockingWindowReason({{"title",missingData},{"fixed_dialog",true},{"editable",0}}),
+                 QStringLiteral("first_run_review_required"));
+        QVERIFY(blockingWindowReason({{"title",missingData},{"fixed_dialog",false},{"editable",0}}).isEmpty());
+        QCOMPARE(blockingWindowReason({{"title","Error Connecting"},{"fixed_dialog",true},{"editable",0}}),
+                 QStringLiteral("application_error_window"));
+        QVERIFY(blockingWindowReason({{"title","Error Connecting"},{"fixed_dialog",false},{"editable",0}}).isEmpty());
         QVERIFY(blockingWindowReason({{"title","Error Lookup"}}).isEmpty());
+        QCOMPARE(blockingWindowReason({{"title","Missing Requirement"},{"fixed_dialog",true},{"editable",0}}),
+                 QStringLiteral("application_error_window"));
+        QVERIFY(blockingWindowReason({{"title","Missing Requirement"},{"fixed_dialog",false},{"editable",0}}).isEmpty());
     }
 
     void rejectBundledHelpers()
@@ -390,8 +410,42 @@ private slots:
         QVERIFY(msiDiagnosisCode(fields).isEmpty());
         fields["msi_service_result"]=1053;
         QCOMPARE(msiDiagnosisCode(fields),QStringLiteral("msi_start_services_failed"));
+        fields["msi_action_result"]=1603;
+        QCOMPARE(msiDiagnosisCode(fields),QStringLiteral("msi_start_services_failed"));
         fields["msi_action_result"]=0;
         QVERIFY(msiDiagnosisCode(fields).isEmpty());
+    }
+
+    void msiDeferredActionCarriesItsOwnFailure()
+    {
+        const QByteArray customAction=
+            "Action start 4:38:59: WixCreateInternetShortcuts.\r\n"
+            "WixCreateInternetShortcuts:  Creating IUniformResourceLocatorW shortcut\r\n"
+            "WixCreateInternetShortcuts:  Error 0x80030005: failed to save shortcut\r\n"
+            "Action ended 4:38:59: WixCreateInternetShortcuts. Return value 0.\r\n"
+            "Action start 4:38:59: WixRollbackInternetShortcuts.\r\n"
+            "WixRemoveInternetShortcuts:  Error 0x80070103: failed to read attributes\r\n"
+            "Action ended 4:38:59: WixRollbackInternetShortcuts. Return value 0.\r\n";
+        const QByteArray status="MSI (s) (30:BC): MainEngineThread is returning 1603\r\n";
+        const QByteArray trace="0230:err:msi:ITERATE_Actions Execution halted, action L\"InstallFinalize\" returned 1603\n";
+        const auto evidence=installerLogEvidence(customAction+status,trace);
+        QCOMPARE(value(evidence,"msi_failed_action"),QStringLiteral("InstallFinalize"));
+        QCOMPARE(value(evidence,"msi_custom_action"),QStringLiteral("WixCreateInternetShortcuts"));
+        QCOMPARE(value(evidence,"msi_custom_action_hresult"),QStringLiteral("0x80030005"));
+        QCOMPARE(msiDiagnosisCode(evidence),QStringLiteral("msi_custom_action_failed"));
+        QCOMPARE(value(installerExecutionFailure(false,1603,evidence,trace),"reason"),QStringLiteral("installer_failed"));
+        const QByteArray wineEnd="Action ended 4:38:59: INSTALL. Return value 0.\r\n";
+        QCOMPARE(msiDiagnosisCode(installerLogEvidence(customAction+wineEnd,trace)),QStringLiteral("msi_custom_action_failed"));
+        QVERIFY(!installerLogEvidence(customAction+wineEnd).contains("msi_custom_action"));
+        QVERIFY(!installerLogEvidence(customAction+"\n\f\n"+wineEnd,trace).contains("msi_custom_action"));
+        QVERIFY(!installerLogEvidence(customAction,trace).contains("msi_custom_action"));
+        QVERIFY(!installerLogEvidence(customAction+status,trace,true).contains("msi_custom_action"));
+        QVERIFY(!installerLogEvidence(QByteArray(customAction).replace("Return value 0.","Return value 1.")+status,trace)
+            .contains("msi_custom_action"));
+        QVERIFY(!installerLogEvidence(customAction+QByteArray(customAction).replace("80030005","80070057")+status,trace)
+            .contains("msi_custom_action"));
+        QVERIFY(!installerLogEvidence(customAction+QByteArray(status).replace("1603","0")+"\n\f\n"+status,trace)
+            .contains("msi_custom_action"));
     }
 
     void appDbRoundClassificationsPreserveAndResolveEvidence()
@@ -598,6 +652,124 @@ private slots:
         QVERIFY(resumed["completed_at"].toDouble()>0);
     }
 
+    void classicFrameworkComesFromTheProductStartupDeclaration()
+    {
+        const auto config=QByteArrayLiteral(
+            "<configuration><startup><supportedRuntime version='v4.0' sku='.NETFramework,Version=v4.6.2'/>"
+            "</startup></configuration>");
+        QCOMPARE(declaredClassicFramework(config),QStringLiteral("4.6.2"));
+        QVERIFY(declaredClassicFramework(QByteArray(config).replace("startup","appSettings")).isEmpty());
+        QVERIFY(declaredClassicFramework(QByteArray(config).replace(".NETFramework",".NETCoreApp")).isEmpty());
+        QVERIFY(declaredClassicFramework(QByteArrayLiteral(
+            "<configuration><startup><supportedRuntime version='v2.0.50727'/>"
+            "<supportedRuntime version='v4.0'/></startup></configuration>")).isEmpty());
+        QVERIFY(declaredClassicFramework(config+"<configuration/>").isEmpty());
+        const auto contract=reviewedManagedInstaller("bf51712c02cf9ccc90453d80f4620e5182b3c144df2ac1857aeb3b4d5dd937ab");
+        QCOMPARE(value(contract,"installer"),QStringLiteral("nsis"));
+        QVERIFY(isSha(value(contract,"entry_sha256")));
+        QVERIFY(isSha(value(contract,"configuration_sha256")));
+        QVERIFY(reviewedManagedInstaller(QString(64,'0')).isEmpty());
+    }
+
+    void activeFrameworkExtractionAtInstallerTimeout()
+    {
+        const QByteArray started="exeharbor framework extraction=NDP45\r\n";
+        const QByteArray finished="exeharbor framework extraction=finished\r\n";
+        const auto active=installerLogEvidence({},started,true);
+        QCOMPARE(active["framework_extraction_observed"],QJsonValue(true));
+        QCOMPARE(classicFrameworkVersion(active),QStringLiteral("4.5"));
+        QCOMPARE(installerExecutionFailure(true,-1,active,started)["reason"],QJsonValue("installer_framework_missing"));
+        QVERIFY(!installerLogEvidence({},started).contains("framework_extraction_observed"));
+        QVERIFY(!installerLogEvidence({},started+finished,true).contains("framework_extraction_observed"));
+        QVERIFY(!installerLogEvidence({},"unowned warning: "+started,true).contains("framework_extraction_observed"));
+    }
+
+    void reviewedInstallerWindowsFloor()
+    {
+        const QString reviewed="749432b8857034d8f9084e5818f70a3d94fc9563368e7acc5e6329c9cced4cb4";
+        const QString unknown(64,'0');
+        const auto previous=qgetenv("EXE_MANAGER_WIN_VERSION");
+        const auto restore=qScopeGuard([&] {
+            if (previous.isNull()) qunsetenv("EXE_MANAGER_WIN_VERSION");
+            else qputenv("EXE_MANAGER_WIN_VERSION",previous);
+        });
+        qputenv("EXE_MANAGER_WIN_VERSION","win7");
+        QCOMPARE(installerWindowsVersion(reviewed,"x64"),QStringLiteral("win10"));
+        QCOMPARE(installerWindowsVersion(unknown,"x64"),QStringLiteral("win7"));
+        qputenv("EXE_MANAGER_WIN_VERSION","win11");
+        QCOMPARE(installerWindowsVersion(reviewed,"x64"),QStringLiteral("win11"));
+    }
+
+    void startupDataRequiresTheReviewedPackage()
+    {
+        const auto profile=reviewedStartupData("adaa56618c66142f0c86f0b0530efafc3929b241f77d8ba73772f4ab217f8e54");
+        QCOMPARE(value(profile,"filename"),QStringLiteral("corewifidata.bdf"));
+        QVERIFY(isSha(value(profile,"sha256")));
+        QVERIFY(isSha(value(profile,"entry_sha256")));
+        QVERIFY(reviewedStartupData(QString(64,'0')).isEmpty());
+    }
+
+    void visualWizardRequiresTheReviewedPackage()
+    {
+        const QString reviewed="f02a8ccde914d7371c09dba30f2f1a082ccdb1736a1097daa47fae487e3000de";
+        const auto profile=reviewedVisualWizard(reviewed);
+        QCOMPARE(value(profile,"owner"),QStringLiteral("setup.exe"));
+        QCOMPARE(profile["samples"].toArray().size(),4);
+        QVERIFY(reviewedVisualWizard(QString(64,'0')).isEmpty());
+        QVERIFY(reviewedVisualWizard("TheWorld.exe").isEmpty());
+    }
+
+    void nativeWindowsHostRequiresAReviewedDigest()
+    {
+        const QString reviewed="a54d847bc7da71e7e291ba321c80cf6e2f0345b20e399f11670378912d0db14a";
+        const auto result=nativeWindowsHostRequirement(reviewed);
+        QCOMPARE(value(result,"reason"),QStringLiteral("native_windows_host_required"));
+        QCOMPARE(value(result,"sha256"),reviewed);
+        QCOMPARE(value(result,"failure_owner"),QStringLiteral("external_host"));
+        QCOMPARE(value(result,"native_windows_operation"),QStringLiteral("windows_feature_upgrade"));
+        QCOMPARE(value(installationCase(value(result,"reason")),"category"),QStringLiteral("native_windows_host"));
+        const auto wsl=nativeWindowsHostRequirement("473d25f2416bf6b01b1ba9ba8853f15dd2f2f3480f576bcef35480414119d68a");
+        QCOMPARE(value(wsl,"reason"),QStringLiteral("native_windows_host_required"));
+        QCOMPARE(value(wsl,"failure_owner"),QStringLiteral("external_host"));
+        QCOMPARE(value(wsl,"native_windows_operation"),QStringLiteral("windows_subsystem_for_linux"));
+        QVERIFY(nativeWindowsHostRequirement(QString(64,'a')).isEmpty());
+        QVERIFY(nativeWindowsHostRequirement("Windows10UpgraderApp.exe").isEmpty());
+    }
+
+    void applicationWindowsRuleIsBoundToTheInstallerAndProduct()
+    {
+        const auto profile=installerApplicationWindows("49aa06eaffe431f05687109fee25f66781abbe1108f3f8ca78c79bdec8753420");
+        QCOMPARE(value(profile,"entry"),QStringLiteral("ImgBurn.exe"));
+        QCOMPARE(value(profile,"entry_sha256"),
+                 QStringLiteral("02c74678128a9dfef58eab5abe269382c6b4862440c26c22cde7b83868f478f1"));
+        QCOMPARE(value(profile,"version"),QStringLiteral("winxp"));
+        QVERIFY(installerApplicationWindows(QString(64,'a')).isEmpty());
+        QVERIFY(installerApplicationWindows("ImgBurn.exe").isEmpty());
+    }
+
+    void nativeMessagingRequiresAFramedParserErrorAndPinnedReceipt()
+    {
+        const QByteArray response=R"({"IsSuccess":false,"Exception":"LineNumber: 0 | BytePositionInLine: 1."})";
+        const auto framed=[](const QByteArray &body) {
+            QByteArray result(4,'\0');
+            qToLittleEndian<quint32>(quint32(body.size()),result.data());
+            return result+body;
+        };
+        QVERIFY(nativeMessagingParseError(framed(response)));
+        QVERIFY(!nativeMessagingParseError(response));
+        QVERIFY(!nativeMessagingParseError(framed(response)+'x'));
+        QVERIFY(!nativeMessagingParseError(framed(R"({"IsSuccess":false,"Exception":"Could not load DLL"})")));
+        QVERIFY(!nativeMessagingParseError(framed(R"({"IsSuccess":true,"Exception":"LineNumber: 0 BytePositionInLine: 1"})")));
+
+        const QString sha="49a508cfeeba76f057a6751d8172148aedf44e55721a137ef458088a93011ad3";
+        auto proof=nativeMessagingReceipt(sha);
+        QVERIFY(componentProof(proof));
+        QVERIFY(targetProof(DetectComponent,proof));
+        QVERIFY(!targetProof(DetectLogin,proof));
+        proof.remove("native_messaging");
+        QVERIFY(!componentProof(proof));
+    }
+
     void exactInstallerProfilesAndLicenseActions()
     {
         const QString hash="5ebe8ffa3e2a78b521ec3502e8f07df344c48fb04f00ce492e9319aef16c84f6";
@@ -670,12 +842,42 @@ private slots:
         QCOMPARE(installerExecutionFailure(false,67,log,{})["reason"],QJsonValue("installer_failed"));
     }
 
+    void browserSetupRequiresRenderedControlsAndMatchingRoute()
+    {
+        const QJsonObject spec{{"title","Local Application"},{"rendered_text",QJsonArray{"set up access","password","continue"}}};
+        QVERIFY(browserRenderMatches(spec,"Local Application","Set up access\n Password\t Continue"));
+        QVERIFY(!browserRenderMatches(spec,"Other Application","Set up access Password Continue"));
+        QVERIFY(!browserRenderMatches(spec,"Local Application","Set up access"));
+        QVERIFY(!browserRenderMatches(QJsonObject{},"Local Application","Set up access Password Continue"));
+        const QJsonObject proof{{"browser_route",QJsonObject{{"url","http://127.0.0.1:8080/"},{"kind","publisher_setup"}}}};
+        QVERIFY(sameBrowserRoute(proof,proof));
+        QVERIFY(!sameBrowserRoute(proof,{}));
+        QVERIFY(browserContract(QString(64,'0'),QStringLiteral("/tmp/program.exe"),QStringLiteral("/tmp")).isEmpty());
+    }
+
     void startupVerificationDetectsErrorsAndRealUninstallRecords()
     {
         QCOMPARE(launchFailure("error: License has expired.\n")["reason"],QJsonValue("application_license_expired"));
         QVERIFY(launchFailure("License has expired in an example sentence").isEmpty());
         QCOMPARE(launchFailure("Error: download failed\nCaused by: dns error")["reason"],QJsonValue("startup_download_dns_failed"));
+        QCOMPARE(launchFailure("Error: download failed: release.tar.gz\r\n\r\nCaused by:\r\n"
+                               "    0: error sending request for url (https://example.org/release.tar.gz)\r\n"
+                               "    1: client error (Connect)\r\n    2: dns error\r\n    3: host not found")["reason"],
+                 QJsonValue("startup_download_dns_failed"));
+        const QByteArray optionalNetwork=
+            "{\"level\":\"WARN\",\"fields\":{\"message\":\"background enrollment failed\",\"error\":\"error sending request\"}}\n";
+        QVERIFY(launchFailure(optionalNetwork+"another component: host not found\n").isEmpty());
+        QVERIFY(launchFailure(optionalNetwork+"{\"level\":\"WARN\",\"message\":\"error sending request: dns error\"}\n").isEmpty());
+        QVERIFY(launchFailure("Error: download failed: release.tar.gz\nOther task: host not found\n").isEmpty());
         QVERIFY(launchFailure("dns error").isEmpty());
+        const QByteArray embeddedBrowserMissing=
+            "desktop launcher: the WebView2 runtime could not be started: File not found. (0x80070002); opening the browser instead\r\n";
+        const auto webViewFailure=launchFailure(embeddedBrowserMissing+"Error: download failed\nCaused by: dns error");
+        QCOMPARE(webViewFailure["reason"],QJsonValue("webview2_runtime_candidate"));
+        QCOMPARE(launchFailure(embeddedBrowserMissing+"wine: Unhandled page fault on read access to 00000ABC at address 00001234")["reason"],
+                 QJsonValue("startup_access_violation"));
+        QVERIFY(launchFailure("desktop launcher: the application runtime could not be started: File not found. (0x80070002)").isEmpty());
+        QVERIFY(launchFailure("desktop launcher: the WebView2 runtime could not be started: Access denied. (0x80070005)").isEmpty());
         QCOMPARE(launchFailure("Developer mode is not enabled. Enable it through Settings.\r\nFailed to initialize: 0x80004005")["reason"],
                  QJsonValue("windows_developer_mode_required"));
         QByteArray mixed="Wine diagnostic\n";
@@ -727,6 +929,13 @@ private slots:
         QCOMPARE(launchFailure("at MS.Internal.Invariant.FailFast(s)\nat MS.Internal.Shaping.TypefaceMap.MapUnresolvedCharacters(c)")["reason"],
                  QJsonValue("missing_font_family"));
         QVERIFY(launchFailure("at MS.Internal.Invariant.FailFast(s)").isEmpty());
+        const QByteArray wpfEvent="err:eventlog:ReportEventW: at System.Environment.FailFast(System.String)\n"
+            "err:eventlog:ReportEventW: at MS.Internal.Shaping.TypefaceMap.MapUnresolvedCharacters(...)";
+        QCOMPARE(value(launchFailure(wpfEvent),"font_evidence"),QStringLiteral("wpf_unresolved_characters"));
+        QVERIFY(launchFailure("err:eventlog:ReportEventW: at System.Environment.FailFast(System.String)").isEmpty());
+        QCOMPARE(value(launchFailure("at MS.Internal.Invariant.FailFast(System.String, System.String)\n"
+                                      "at System.Windows.Media.FontFamily.get_FirstFontFamily()"),"font_evidence"),
+                 QStringLiteral("wpf_unresolved_font_family"));
         QCOMPARE(value(launchFailure("GDI: [GDI+ status: FontFamilyNotFound]"),"reason"),
             QStringLiteral("missing_font_family"));
         const auto missing=launchFailure("0164:err:module:fixup_imports_ilonly mscoree.dll not found, IL-only binary cannot be loaded\n"
@@ -751,6 +960,29 @@ private slots:
         QMap<QString,QString> icons;
         QCOMPARE(installationRecords(temp.path(),&icons),QStringList{digest(QByteArray("sample program"))});
         QCOMPARE(icons.value("drive_c/program files/sample/program.exe"),QStringLiteral("Sample Program"));
+        writeFile(temp.filePath("user.reg"),
+            R"reg([Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Unicode] 0
+"DisplayName"="360\x6e05\x7406\x5927\x5e08"
+"UninstallString"="C:\\uninstall.exe"
+[Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Literal] 0
+"DisplayName"="Literal \\x0041"
+"UninstallString"="C:\\uninstall.exe"
+)reg");
+        auto expected=QStringList{digest(QStringLiteral("360清理大师").toUtf8()),digest(QByteArray("literal \\x0041"))};
+        expected.sort();
+        QCOMPARE(installationRecords(temp.path()),expected);
+    }
+
+    void controlPanelProgramRequiresAnExactLocalExecutable()
+    {
+        QCOMPARE(controlPanelProgram(R"(C:\Program Files (x86)\Sample\Options.exe)"),
+                 QStringLiteral("drive_c/program files (x86)/sample/options.exe"));
+        QCOMPARE(controlPanelProgram("\"C:\\Program Files\\Sample\\Settings.exe\""),
+                 QStringLiteral("drive_c/program files/sample/settings.exe"));
+        QVERIFY(controlPanelProgram("\"C:\\Program Files\\Sample\\Helper.exe\" /wizard").isEmpty());
+        QVERIFY(controlPanelProgram(R"(C:\Program Files\..\Windows\Helper.exe)").isEmpty());
+        QVERIFY(controlPanelProgram(R"(%ProgramFiles%\Sample\Settings.exe)").isEmpty());
+        QVERIFY(controlPanelProgram(R"(Z:\Program Files\Sample\Settings.exe)").isEmpty());
     }
 
     void msiExitRetainsFullWindowsStatus()
@@ -983,6 +1215,8 @@ private slots:
         QVERIFY(installerCachePath("drive_c/users/service/AppData/Roaming/Microsoft/Installer/program.exe"));
         QVERIFY(!installerCachePath("drive_c/users/service/AppData/Local/Tools/overwatch-helper.exe"));
         QVERIFY(informationWindow({{"title"," Information "},{"editable",0}}));
+        QVERIFY(informationWindow({{"title","Quick Start Help"},{"editable",0}}));
+        QVERIFY(!informationWindow({{"title","Quick Start Help"},{"editable",1}}));
         QVERIFY(!informationWindow({{"title","Information"},{"editable",2}}));
         QVERIFY(!informationWindow({{"title","Document Manager"},{"editable",0}}));
         QVERIFY(!componentProof({{"mode","component_registry"},{"product_name","Dependency"}}));
@@ -994,6 +1228,12 @@ private slots:
         QVERIFY(installerWindow({{"title","Setup Notepad2"}}));
         QVERIFY(installerWindow({{"title","Free Window Registry Repair Installation"}}));
         QVERIFY(!installerWindow({{"title","Notepad2 - Untitled"}}));
+        const QString packageSha(64,'a');
+        const QString entrySha(64,'b');
+        QCOMPARE(startupSetupReason("interactive_installer_window",packageSha,entrySha),QStringLiteral("first_run_review_required"));
+        QCOMPARE(startupSetupReason("interactive_installer_window",packageSha,packageSha),QStringLiteral("interactive_installer_window"));
+        QCOMPARE(startupSetupReason("interactive_installer_window",{},entrySha),QStringLiteral("interactive_installer_window"));
+        QCOMPARE(startupSetupReason("window_timeout",packageSha,entrySha),QStringLiteral("window_timeout"));
         const auto bundle=installerLogEvidence("e000: Error 0x80070057: confidential property\n"
                                                "i399: Apply complete, result: 0x80070057\n"
                                                "i500: Shutting down, exit code: 0x80070057");
@@ -1083,10 +1323,31 @@ private slots:
             "wine: Call from 0000 to unimplemented function example.dll.RequiredApi, aborting");
         QCOMPARE(unsupported["reason"],QJsonValue("wine_unimplemented_api"));
         QCOMPARE(unsupported["wine_missing_api"],QJsonValue("example.dll.RequiredApi"));
+        const auto debuggerTimeout=installerExecutionFailure(true,-1,{},
+            "wine: Call from 00006FFFFFC34A28 to unimplemented function KERNEL32.dll.CopyFileTransactedW, aborting\n"
+            "wine: Unimplemented function KERNEL32.dll.CopyFileTransactedW called, starting debugger...");
+        QCOMPARE(debuggerTimeout["reason"],QJsonValue("wine_unimplemented_api"));
+        QCOMPARE(debuggerTimeout["wine_missing_api"],QJsonValue("KERNEL32.dll.CopyFileTransactedW"));
+        QCOMPARE(installerExecutionFailure(true,-1,{},"setup: unimplemented function example.dll.RequiredApi, aborting")["reason"],
+                 QJsonValue("installer_timeout"));
         QCOMPARE(installerExecutionFailure(false,1,{},"Unhandled exception in thread")["reason"],
                  QJsonValue("installer_failed"));
         QCOMPARE(installerExecutionFailure(false,0,{},"Unhandled exception in thread")["reason"],
                  QJsonValue("installer_error_log"));
+    }
+
+    void installerPrerequisiteDialogRequiresReviewedPackageIdentity()
+    {
+        const QByteArray marker("exeharbor installer prerequisite=missing-requirement\r\n");
+        const auto unknown=installerLogEvidence({},marker);
+        QCOMPARE(installerExecutionFailure(false,67,unknown,marker)["reason"],
+                 QJsonValue("installer_prerequisite_unidentified"));
+        QVERIFY(!unknown.contains("framework_version"));
+        const auto seen=installerLogEvidence({},marker,false,
+            "4dc5b828166d76fcb4a176afa8faa75d9a61bb1782c0dff0df7c21a821699b0e");
+        QCOMPARE(seen["framework_version"],QJsonValue("4.0"));
+        QCOMPARE(installerExecutionFailure(false,67,seen,marker)["reason"],QJsonValue("installer_framework_missing"));
+        QVERIFY(!installerLogEvidence({},"quote of "+marker).contains("installer_prerequisite_dialog"));
     }
 
     void failedMsiUsesTheObservedActionAndRuntimeMessage()
@@ -1108,12 +1369,24 @@ private slots:
                                         "action L\"LaunchConditions\" returned 1603");
         QVERIFY(!installerLogEvidence(requirement,genericFailure).contains("framework_installer_missing"));
         const auto service=installerLogEvidence({},
+            "00a0:err:msi:ITERATE_StartService failed to start service L\"Other Service\" (1067)\n"
             "00f4:err:msi:ITERATE_StartService failed to start service L\"Sample Service\" (1053)\n"
             "00f4:err:msi:execute_script Execution of script 0 halted; action L\"StartServices\" returned 1627\n"
             "00f4:err:msi:ITERATE_Actions Execution halted, action L\"InstallFinalize\" returned 1627");
         QCOMPARE(service["msi_failed_action"],QJsonValue("StartServices"));
         QCOMPARE(service["msi_action_result"],QJsonValue(1627));
         QCOMPARE(service["msi_service_result"],QJsonValue(1053));
+        QCOMPARE(service["msi_failed_service"],QJsonValue("Sample Service"));
+        const auto unrelated=installerLogEvidence({},
+            "00a0:err:msi:ITERATE_StartService failed to start service L\"Other Service\" (1067)\n"
+            "00f4:err:msi:execute_script Execution of script 0 halted; action L\"StartServices\" returned 1627\n");
+        QVERIFY(!unrelated.contains("msi_failed_service"));
+        QVERIFY(!unrelated.contains("msi_service_result"));
+        const auto wizardWindows=installerLogEvidence({},"exeharbor wizard prerequisite=windows10-x64\r\n");
+        QCOMPARE(wizardWindows["installer_required_windows"],QJsonValue("win10"));
+        QCOMPARE(installerExecutionFailure(false,67,wizardWindows,{})["reason"],QJsonValue("installer_windows_version_rejected"));
+        QVERIFY(!installerLogEvidence({},"exeharbor wizard prerequisite=windows10-x86\n").contains("installer_required_windows"));
+        QVERIFY(!installerLogEvidence({},"exeharbor wizard prerequisite=windows10-x64\n",true).contains("installer_required_windows"));
         QCOMPARE(installerExecutionFailure(false,84,{{"msi_platform","x64"},{"msi_minimum_installer",150}}, {})["reason"],
                  QJsonValue("installer_msi_summary_invalid"));
         QCOMPARE(installerExecutionFailure(false,84,{{"msi_platform","x64"},{"msi_minimum_installer",200}}, {})["reason"],
@@ -1155,6 +1428,9 @@ private slots:
         form["window"]=QJsonObject{{"editable",1},{"server",true}};
         QVERIFY(loginProof(form));
         QVERIFY(!targetProof(DetectService,form));
+        form["window"]=QJsonObject{{"editable",3},{"server",true},{"password",true},{"credential_scope","certificate"}};
+        QVERIFY(!loginProof(form));
+        QVERIFY(!targetProof(DetectLogin,form));
         form["window"]=QJsonObject{{"editable",4},{"password",true},{"account",true},{"vault_creation",true}};
         QVERIFY(!loginProof(form));
         QCOMPARE(blockingWindowReason(form["window"].toObject()),QStringLiteral("first_run_vault_creation"));
@@ -1174,6 +1450,21 @@ private slots:
         QVERIFY(supportsDotnet48Repair("4.8"));
         QVERIFY(!supportsDotnet48Repair("4.8.1"));
         QVERIFY(!supportsDotnet48Repair("4.0"));
+    }
+
+    void cabinetMsiRequiresTheReviewedParentAndArchitecture()
+    {
+        const QString package="4cfa3809a6e3e0cb73376eaba2d1bf6fdec398325406cc4e9d9d2d9e20365c79";
+        const auto profile=embeddedInstaller(package,"x64");
+        QCOMPARE(profile["kind"],QJsonValue("msi"));
+        QCOMPARE(profile["format"],QJsonValue("cab"));
+        QVERIFY(isSha(value(profile,"sha256")));
+        const auto cabinet=profile["cabinet"].toObject();
+        QVERIFY(isSha(value(cabinet,"sha256")));
+        QVERIFY(cabinet["offset"].toInteger()>0 && cabinet["size"].toInteger()>36);
+        QCOMPARE(installerWindowsVersion(package,"x64"),QStringLiteral("win10"));
+        QVERIFY(embeddedInstaller(package,"x86").isEmpty());
+        QVERIFY(embeddedInstaller(QString(64,'0'),"x64").isEmpty());
     }
 
     void embeddedArchiveUsesTheExecutableWrapper()
@@ -1448,6 +1739,9 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         auto mismatched=pairedHelp;
         QVERIFY(consoleProbeOutput("/?",mismatched.replace("Deploy /plan","Other /plan")).isEmpty());
         QCOMPARE(consoleProbeOutput("--version","sample 3.0.11\n"),QStringLiteral("version"));
+        QCOMPARE(consoleProbeOutput("--version","ag version 2.2.7 ; Windows port 2026-05-03 Win64 >= Server2003 amd64\n"),
+                 QStringLiteral("version"));
+        QVERIFY(consoleProbeOutput("--version","error: sample 2.2.7 ; unsupported platform\n").isEmpty());
         QCOMPARE(consoleProbeOutput("--help","\x1b[32m[1] Check\x1b[0m\n[2] Exit\nChoose >> "),
             QStringLiteral("menu"));
         const auto colors=QByteArray("\x1b[38;2;100;150;200m*").repeated(480);
@@ -1576,6 +1870,76 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         Lifecycle backend(paths);
         QCOMPARE(value(backend.prepare(first),"hit"),QString("new"));
         QCOMPARE(value(backend.prepare(second),"hit"),QString("key_hash"));
+    }
+
+    void embeddedSquirrelDirectoryOverridesWeakMarkersAndInvalidatesOldPlan()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto paths=Paths::under(temp.filePath("state"));
+        auto fixture=[](const QList<QByteArray> &names) {
+            QByteArray bundle,directory;
+            for (const auto &name : names) {
+                QByteArray local(30,'\0'),central(46,'\0');
+                qToLittleEndian<quint32>(0x04034b50,local.data());
+                qToLittleEndian<quint32>(1,local.data()+18);
+                qToLittleEndian<quint32>(1,local.data()+22);
+                qToLittleEndian<quint16>(name.size(),local.data()+26);
+                qToLittleEndian<quint32>(0x02014b50,central.data());
+                qToLittleEndian<quint32>(1,central.data()+20);
+                qToLittleEndian<quint32>(1,central.data()+24);
+                qToLittleEndian<quint16>(name.size(),central.data()+28);
+                qToLittleEndian<quint32>(bundle.size(),central.data()+42);
+                bundle+=local+name+'x';
+                directory+=central+name;
+            }
+            QByteArray end(22,'\0');
+            qToLittleEndian<quint32>(0x06054b50,end.data());
+            qToLittleEndian<quint16>(names.size(),end.data()+8);
+            qToLittleEndian<quint16>(names.size(),end.data()+10);
+            qToLittleEndian<quint32>(directory.size(),end.data()+12);
+            qToLittleEndian<quint32>(bundle.size(),end.data()+16);
+            return minimalPe(25)+"Squirrel nsis Failed to install the .NET Framework, try installing .NET 4.5 or higher manually"
+                +bundle+directory+end;
+        };
+        const auto file=temp.filePath("renamed.exe");
+        const QList<QByteArray> files{"Example-1.0-full.nupkg","RELEASES","Update.exe"};
+        const auto image=fixture(files);
+        writeFile(file,image);
+        QVERIFY(isSquirrelSetup(file));
+        const auto plan=analyze(paths,file,false,false).plan;
+        QCOMPARE(plan["installer"],QJsonValue("squirrel"));
+        QVERIFY(plan["evidence"].toArray().contains("installer:squirrel-embedded-bundle"));
+        QVERIFY(plan["evidence"].toArray().contains("installer:squirrel-classic-framework"));
+        QVERIFY(runtimeVerbs(plan).contains("dotnet48"));
+        QCOMPARE(installerArguments(plan),QStringList{"--silent"});
+        const auto incomplete=temp.filePath("incomplete.exe");
+        writeFile(incomplete,fixture({"Example-1.0-full.nupkg","RELEASES","helper.exe"}));
+        QVERIFY(!isSquirrelSetup(incomplete));
+        const auto unrelated=analyze(paths,incomplete,false,false).plan;
+        QCOMPARE(unrelated["installer"],QJsonValue("nsis"));
+        QVERIFY(!runtimeVerbs(unrelated).contains("dotnet48"));
+        auto corrupt=image;
+        const auto central=corrupt.lastIndexOf(QByteArray::fromHex("504b0102"));
+        QVERIFY(central>=0);
+        qToLittleEndian<quint32>(0xffffffff,corrupt.data()+central+42);
+        const auto malformed=temp.filePath("malformed.exe");
+        writeFile(malformed,corrupt);
+        QVERIFY(!isSquirrelSetup(malformed));
+
+        saveProvider(paths,{{"provider","offline"},{"url",QString{}}});
+        Lifecycle backend(paths);
+        const auto original=backend.prepare(file);
+        auto cached=original["plan"].toObject();
+        cached["installer"]="nsis";
+        cached["silent_args"]="/S";
+        cached["installer_rules_revision"]=2;
+        Database db(paths.database(),":/exeharbor/manager.sql");
+        db.query("UPDATE plans SET plan_json=? WHERE id=?",{compact(cached),original["plan_id"].toInteger()});
+        PrepareOptions lookup;
+        lookup.cacheOnly=true;
+        QCOMPARE(backend.prepare(file,lookup)["hit"],QJsonValue("miss"));
+        QCOMPARE(backend.prepare(file)["plan"].toObject()["installer"],QJsonValue("squirrel"));
     }
 
     void sevenZipInstallerReplacesOldPortablePlan()

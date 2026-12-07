@@ -45,7 +45,7 @@ public:
     QJsonObject prepare(const QString &source, const PrepareOptions &options = {});
     QJsonObject install(const QString &source, const InstallOptions &options);
     QJsonArray list(bool status);
-    QJsonObject verifyLaunch(const QString &appid,bool requireLogin=false,bool serviceOnly=false);
+    QJsonObject verifyLaunch(const QString &appid,bool requireLogin=false,bool serviceOnly=false,bool presentBrowser=false);
     int runConsole(const QString &appid, const QStringList &arguments);
     QJsonObject installedProof(const QString &appid,bool requireLogin);
     int repairShortcuts();

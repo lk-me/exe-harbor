@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (( $# < 1 || $# > 2 )); then
+    printf 'Usage: %s manifest.json [output-directory]\n' "$0" >&2
+    exit 2
+fi
+manifest=$1
+destination=${2:-.}
+filename=$(jq -er '.filename | select(test("^[a-zA-Z0-9._-]+[.]tar[.]gz$"))' "$manifest")
+digest=$(jq -er '.sha512 | select(test("^[0-9a-f]{128}$"))' "$manifest")
+mkdir -p -- "$destination"
+output=$destination/$filename
+
+verify() {
+    local file=$1 expected=$2 utility=$3
+    printf '%s  %s\n' "$expected" "$file" | "$utility" -c --status -
+}
+
+if [[ -e "$output" ]]; then
+    verify "$output" "$digest" sha512sum
+    printf '%s\n' "$output"
+    exit 0
+fi
+
+work=$(mktemp -d -- "$destination/.console-bootstrap-XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+mkdir -p -- "$work/payload/cache" "$work/payload/wheels"
+
+mapfile -t files < <(jq -ec '.files[]' "$manifest")
+(( ${#files[@]} > 0 ))
+for item in "${files[@]}"; do
+    relative=$(jq -er '.path | select(test("^(cache|wheels)/[A-Za-z0-9_.+/-]+$"))' <<<"$item")
+    url=$(jq -er '.url' <<<"$item")
+    expected=$(jq -er '.sha256 | select(test("^[0-9a-f]{64}$"))' <<<"$item")
+    case "/$relative/" in */../*|*/./*|*//*) exit 2 ;; esac
+    case "$url" in
+        https://*) ;;
+        *) exit 2 ;;
+    esac
+    target=$work/payload/$relative
+    mkdir -p -- "$(dirname -- "$target")"
+    test ! -e "$target"
+    curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+        --connect-timeout 15 --max-time 180 --retry 2 "$url" -o "$work/content"
+    verify "$work/content" "$expected" sha256sum
+    member=$(jq -r '.member // empty' <<<"$item")
+    if [[ -n "$member" ]]; then
+        [[ "$member" =~ ^[a-zA-Z0-9_.-]+$ ]]
+        expected=$(jq -er '.member_sha256 | select(test("^[0-9a-f]{64}$"))' <<<"$item")
+        unzip -p "$work/content" "$member" > "$target"
+        verify "$target" "$expected" sha256sum
+    else
+        mv -- "$work/content" "$target"
+    fi
+done
+
+find "$work/payload" -type d -exec chmod 0755 {} +
+find "$work/payload" -type f -exec chmod 0644 {} +
+(
+    cd -- "$work/payload"
+    tar --format=gnu --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - cache wheels | gzip -n
+) > "$work/$filename"
+verify "$work/$filename" "$digest" sha512sum
+ln -- "$work/$filename" "$output"
+printf '%s\n' "$output"

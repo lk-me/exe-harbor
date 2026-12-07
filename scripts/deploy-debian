@@ -32,7 +32,7 @@ winetricks_available() {
 packages=(build-essential cmake qt6-base-dev libqt6sql6-sqlite zlib1g-dev libxml2-dev libvulkan-dev
           g++-mingw-w64-i686-posix g++-mingw-w64-x86-64-posix
           wine wine64 wine32:i386 desktop-file-utils shared-mime-info xdg-utils
-          bubblewrap xvfb tesseract-ocr tesseract-ocr-eng x11-utils libnotify-bin msitools unzip)
+          bubblewrap xvfb tesseract-ocr tesseract-ocr-eng x11-utils x11-apps firefox-esr libnotify-bin msitools unzip 7zip unar)
 missing=()
 for package in "${packages[@]}"; do
     if [[ $(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null || true) != installed ]]; then

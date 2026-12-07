@@ -1,4 +1,76 @@
 {
+  "bf51712c02cf9ccc90453d80f4620e5182b3c144df2ac1857aeb3b4d5dd937ab": {
+    "reviewed_managed_installer": {
+      "installer": "nsis",
+      "entry": "Bin/FSLControl.exe",
+      "entry_sha256": "126b7cb7ceadc4615d62731d4c460c874e31610d48d6131db9b458876d3b12b9",
+      "configuration_sha256": "e3c5e6bfd24dbdf2928a699a0ce92635db6a2aade193b2059aed252e8f892dd8"
+    }
+  },
+  "f02a8ccde914d7371c09dba30f2f1a082ccdb1736a1097daa47fae487e3000de": {
+    "reviewed_visual_wizard": {
+      "window_title": "the world 7 - install",
+      "owner": "setup.exe",
+      "geometry": "480,480,240,318",
+      "samples": ["120,120,8db6ed", "220,110,ffffff", "240,301,b9d4f5", "240,335,d9e9fa"]
+    }
+  },
+  "49a508cfeeba76f057a6751d8172148aedf44e55721a137ef458088a93011ad3": {
+    "native_messaging": {
+      "product": "ClaudeToZenn",
+      "installer": "inno",
+      "browser": "chrome",
+      "host": "jp.nuits.claude_to_zenn",
+      "origin": "chrome-extension://fggohcicgpmlagnaglfdkggcmlgihnam/",
+      "entry": "ClaudeToZenn.exe",
+      "entry_sha256": "88e97d2959f8775650dedbc1c74c738d9020b30d0628689f63303fd485b252f6",
+      "runtime": "wine-mono"
+    }
+  },
+  "4cfa3809a6e3e0cb73376eaba2d1bf6fdec398325406cc4e9d9d2d9e20365c79": {
+    "package": "Altova.SchemaAgentServer.2026",
+    "version": "2026.02.00",
+    "architecture": "x64",
+    "minimum_windows": "win10",
+    "source": "verified-embedded-msi",
+    "silent": "/qn /norestart",
+    "embedded_installers": {
+      "x64": {
+        "kind": "msi",
+        "format": "cab",
+        "member": "Altova SchemaAgent 2026 rel. 2 (x64) Server.msi",
+        "sha256": "02e10506d51fb71c9936975ab9b3ca4f374b221d1260eaea9fb5c368ebfc5ba5",
+        "arguments": ["/qn", "/norestart"],
+        "cabinet": {
+          "offset": 4388172,
+          "size": 26468760,
+          "sha256": "37eca9e0c77b7250eb0a774b78f4e3819385700394667e54616d035cf64a4618"
+        }
+      }
+    }
+  },
+  "49aa06eaffe431f05687109fee25f66781abbe1108f3f8ca78c79bdec8753420": {
+    "application_windows": {
+      "entry": "ImgBurn.exe",
+      "entry_sha256": "02c74678128a9dfef58eab5abe269382c6b4862440c26c22cde7b83868f478f1",
+      "version": "winxp"
+    }
+  },
+  "a54d847bc7da71e7e291ba321c80cf6e2f0345b20e399f11670378912d0db14a": {
+    "native_windows_operation": "windows_feature_upgrade"
+  },
+  "473d25f2416bf6b01b1ba9ba8853f15dd2f2f3480f576bcef35480414119d68a": {
+    "native_windows_operation": "windows_subsystem_for_linux"
+  },
+  "f1516d44208b27c5fdd204022b80fdd7a56c2364f9da2602b79a60d126e55638": {
+    "embedded_installers": {
+      "x64": {
+        "member": "$TEMP/Installer/photosync_setup_x64.exe",
+        "sha256": "ae1ed96414154a7a21e6518a3d82ef989cafa5876ba29dd76745073aecf5c677",
+        "arguments": ["/S", "/CurrentUser"]
+      }
+    }
+  },
   "28bc762075c758b5ef841fe94487565168deeed59f78ded5d5dfdfb08a9e827a": {
     "cabinet_tool": {
       "entry": "setup.exe",
@@ -18,6 +90,7 @@
     "package": "SteveTheKiller.KillerShell",
     "version": "1.6.2",
     "architecture": "x64",
+    "minimum_windows": "win10",
     "silent": "/silent"
   },
   "e31454e12de6334584698bf2c1d5e1b4544b8388368f4bdb09a5237a87ad0bf8": {
@@ -93,7 +166,12 @@
     "package": "Lascar.WiFiSensorSoftware",
     "version": "1.40.15",
     "architecture": "x86",
-    "silent": "/S /V/quiet /V/norestart"
+    "silent": "/S /V/quiet /V/norestart",
+    "reviewed_startup_data": {
+      "entry_sha256": "603d741132b25a329824a949932847c7c1fe51b2d5f92824163c95d9c00b12b7",
+      "filename": "corewifidata.bdf",
+      "sha256": "552b497ca1afdac65056a29c1191818a5149595bd8b11da77d4b297183c9be28"
+    }
   },
   "d750b1a8df45e61cbdad96a6b346781c90dc3dbaa24ec2df521f66648ced5e91": {
     "package": "Lakes.SCREENView",
@@ -122,6 +200,8 @@
   },
   "4dc5b828166d76fcb4a176afa8faa75d9a61bb1782c0dff0df7c21a821699b0e": {
     "package": "ChrisLong.EZSignIt",
+    "framework_prerequisite": "4.0",
+    "verified_framework_runtime": "dotnet48",
     "version": "4.1",
     "architecture": "x86",
     "silent": "/SILENT"
@@ -158,12 +238,39 @@
     "silent": "--install",
     "source": "https://github.com/microsoft/winget-pkgs/blob/master/manifests/a/Aweswomedude1234/SteadyCues/1.1.1/Aweswomedude1234.SteadyCues.installer.yaml"
   },
+  "d8429842218b205f5272c722c8bffc5d3d8ac9e9487d9b4a4f40866fda05a95f": {
+    "package": "BotProductions.PSPThumbnailHandler",
+    "version": "2.10.49",
+    "architecture": "x64",
+    "silent": "/quiet",
+    "source": "https://www.botproductions.com/pspthumb/setup.html"
+  },
+  "6025544683d851763859e69c14163782ef181992b81fba9edfc2aa8e3178e6e5": {
+    "package": "dziemborowicz.hourglass",
+    "version": "1.15.0",
+    "architecture": "x86",
+    "framework_prerequisite": "4.8",
+    "framework_payload": "NetFx48Web",
+    "verified_framework_runtime": "wine-mono",
+    "verified_framework_wine": "wine-11.16",
+    "source": "https://github.com/dziemborowicz/hourglass/releases/tag/v1.15.0"
+  },
   "749432b8857034d8f9084e5818f70a3d94fc9563368e7acc5e6329c9cced4cb4": {
     "package": "HHDSoftware.DupeCare",
     "version": "1.19.00.0248",
     "architecture": "x64",
     "silent": "-silent",
+    "minimum_windows": "win10",
     "source": "https://github.com/microsoft/winget-pkgs/blob/master/manifests/h/HHDSoftware/DupeCare/1.19.00.0248/HHDSoftware.DupeCare.installer.yaml"
+  },
+  "b17e371bb9346929d06a252bf86fa13a66a2ae8bb5df39a80e1e683360ef4b42": {
+    "package": "HHDSoftware.FreeHexEditorNeo",
+    "version": "8.30.00.9631",
+    "architecture": "x64",
+    "silent": "-user -silent",
+    "minimum_windows": "win10",
+    "source": "publisher-documentation",
+    "documentation": "https://hhdsoftwaredocs.online/hex/getting-started/what%27s-new.html"
   },
   "dafa7ff85b6d6bd6b119a94ddad4809af2e748e59b88227ba8dc7bb85bc72af2": {
     "package": "FastCopy.IPMsg",
@@ -268,6 +375,25 @@
     "version": "2.2.7",
     "architecture": "neutral",
     "silent": "-y",
+    "embedded_installers": {
+      "x64": {
+        "kind": "batch",
+        "member": "setup.bat",
+        "arguments": ["-y"],
+        "environment": {"bindir": "C:\\Ag"},
+        "files": {
+          "setup.bat": "9ecfbd5e390884d697733c52ceb928a5fa4a25fd53014f4dea055e717ddd25f8",
+          "ARM/ag.exe": "a9920f5e45720e0270c5dca431a025b992a17a5dadec0b9c928cbcd63155ce75",
+          "ARM64/ag.exe": "6e94d01053fbde595f666aa6fdfaa7ed19cf22cf210588f17cbd6c8afc59380f",
+          "WIN32/ag.exe": "afad333830f47bd3ff5e84627181fefbc618a13896ac9dd6b623abf1d7316f08",
+          "WIN64/ag.exe": "6aa8f7aeaad158841462119727ec7fad287624d826913ac7ec0199b89074cd0d",
+          "LICENSE.txt": "3ddf9be5c28fe27dad143a5dc76eea25222ad1dd68934a047064e56ed2fa40c5",
+          "MsgBox.exe": "ea1f42166920f948fc21fbc919880cc1321cefd2b5f865cccf2b9b2da7c03cb9",
+          "NEWS.txt": "8c15a3f51d28ad95d9b95662bce604ac076922a3f7197d017c0271ecb64646b4",
+          "README.txt": "aeecb7fa7e65bf2272578a238181038c0b0d1ae0a4306cb16e287c76840d7beb"
+        }
+      }
+    },
     "manifest": "manifests/j/JFLarvoire/Ag/2.2.7/JFLarvoire.Ag.installer.yaml"
   },
   "1516f906dbf858491f83375300691b50c7b7d9e47ec4a4f8921baaeaa153c2d4": {
@@ -337,6 +463,15 @@
     "version": "3.1.1",
     "architecture": "x86",
     "silent": "-sp/passive",
+    "embedded_installers": {
+      "x64": {
+        "kind": "msi",
+        "format": "rar",
+        "member": "Installer/PNGGauntletSetup.msi",
+        "sha256": "6fdb26ea1e32d62d59d90ed8590b371769ccc29f32555941fc8016ffd4c5bdf3",
+        "arguments": ["/qn"]
+      }
+    },
     "manifest": "manifests/b/BenHollis/PNGGauntlet/3.1.1/BenHollis.PNGGauntlet.installer.yaml"
   },
   "89220a7865076b342892f98865f3499fb7c4cfd673159e89d352c360fd014c6a": {

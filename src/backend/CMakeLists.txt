@@ -56,6 +56,8 @@ add_library(exeharbor_backend STATIC
     pluginhost.h
     readiness.cpp
     readiness.h
+    browserreadiness.cpp
+    browserreadiness.h
     ${backend_resources}
 )
 add_dependencies(exeharbor_backend exeharbor_window_probes)

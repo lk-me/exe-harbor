@@ -209,7 +209,7 @@ QString blockingWindowReason(const QJsonObject &window,const QString &entry)
 {
     const auto caption=value(window,"title").trimmed();
     static const QRegularExpression failure(
-        R"(^(?:error (?:running|starting|loading|launching)\b|cx_Freeze:\s*Python error in main script\b))",
+        R"(^(?:error (?:running|starting|loading|launching|updating)\b|cx_Freeze:\s*Python error in main script\b))",
         QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression activation(
         R"(^(?:activate (?:your |a )?(?:licen[cs]e|subscription)|licen[cs]e activation)$)",
@@ -218,6 +218,10 @@ QString blockingWindowReason(const QJsonObject &window,const QString &entry)
         R"(^(?:welcome|please wait while (?:the |this )?application opens[. …]*|disclaimer(?:\s+[-–—]\s+.*)?)$)",
         QRegularExpression::CaseInsensitiveOption);
     if (window["error"]==true || failure.match(caption).hasMatch()) return QStringLiteral("application_error_window");
+    if (window["fixed_dialog"]==true && window["editable"]==0
+            && QStringList{"missing requirement","missing requirements","missing prerequisite","missing prerequisites",
+                           "error connecting"}.contains(caption.toCaseFolded()))
+        return QStringLiteral("application_error_window");
     if (window["vault_creation"]==true) return QStringLiteral("first_run_vault_creation");
     if (QStringList{"language","select language",QStringLiteral("选择语言")}.contains(caption.toCaseFolded()))
         return QStringLiteral("first_run_language");
@@ -226,7 +230,7 @@ QString blockingWindowReason(const QJsonObject &window,const QString &entry)
     static const QRegularExpression preferenceQuestion(
         QStringLiteral(R"(^always (?:show|use|enable|allow) .+\?$)"),QRegularExpression::CaseInsensitiveOption);
     if (window["fixed_dialog"]==true && window["editable"].toInt(-1)==0
-            && preferenceQuestion.match(caption).hasMatch())
+            && (preferenceQuestion.match(caption).hasMatch() || caption.compare("Unable to locate data",Qt::CaseInsensitive)==0))
         return QStringLiteral("first_run_review_required");
     if (caption.endsWith(" Options",Qt::CaseInsensitive) && !window.contains("required_executable"))
         return QStringLiteral("first_run_review_required");
@@ -253,9 +257,16 @@ bool installerWindow(const QJsonObject &window)
     return window["setup"]==true || caption.match(value(window,"title").trimmed()).hasMatch();
 }
 
+QString startupSetupReason(const QString &reason,const QString &packageSha,const QString &entrySha)
+{
+    if (reason=="interactive_installer_window" && isSha(packageSha) && isSha(entrySha) && entrySha!=packageSha)
+        return QStringLiteral("first_run_review_required");
+    return reason;
+}
+
 bool informationWindow(const QJsonObject &window)
 {
-    static const QStringList titles{"information","notice","message","notification","提示","信息","通知"};
+    static const QStringList titles{"information","notice","message","notification","quick start help","提示","信息","通知"};
     return window["editable"].toInt()==0 && titles.contains(value(window,"title").trimmed().toCaseFolded());
 }
 
@@ -336,8 +347,13 @@ static QJsonObject shellReceipt(const QString &digest)
     const auto contract=shellExtensionContract(digest);
     if (contract.isEmpty()) return {};
     static const auto fixtureSha=sha256(":/exeharbor/fixtures/shell-preview.ora");
-    const QJsonObject handlers{{"thumbnail",contract["thumbnail"]},{"properties",contract["properties"]}};
-    const QJsonObject sample{{"sha256",fixtureSha},{"width",32},{"height",16},{"left_rgb","c92a25"},{"right_rgb","21af47"}};
+    static const auto legacyFixtureSha=sha256(":/exeharbor/fixtures/shell-preview.pspimage");
+    const bool legacy=contract["thumbnail_interface"]=="iextractimage";
+    QJsonObject handlers{{"thumbnail",contract["thumbnail"]}};
+    if (legacy) handlers["thumbnail_interface"]=contract["thumbnail_interface"];
+    else handlers["properties"]=contract["properties"];
+    const QJsonObject sample{{"sha256",legacy?legacyFixtureSha:fixtureSha},{"width",32},{"height",16},
+        {"left_rgb",legacy?"d72825":"c92a25"},{"right_rgb","21af47"}};
     return {{"mode","shell_extension"},{"package_sha256",digest},{"product_name",contract["product"]},
             {"installed_files",contract["files"]},{"shell_handlers",handlers},{"shell_fixture",sample}};
 }
@@ -351,9 +367,11 @@ static QJsonObject inspectShellExtension(const QString &digest,const QProcessEnv
     if (drive.isEmpty() || drive!=QFileInfo(prefix).canonicalFilePath()+"/drive_c") return incomplete;
     QTemporaryDir work(drive+"/.exeharbor-shell-XXXXXX");
     if (!work.isValid()) return incomplete;
-    const auto document=work.filePath("preview.ora");
-    if (!QFile::copy(":/exeharbor/fixtures/shell-preview.ora",document)) return incomplete;
     const auto handlers=receipt["shell_handlers"].toObject();
+    const bool legacy=handlers["thumbnail_interface"]=="iextractimage";
+    const auto document=work.filePath(legacy?"preview.pspimage":"preview.ora");
+    const auto fixture=legacy?":/exeharbor/fixtures/shell-preview.pspimage":":/exeharbor/fixtures/shell-preview.ora";
+    if (!QFile::copy(fixture,document)) return incomplete;
     for (const auto &item : receipt["installed_files"].toArray()) {
         const auto file=item.toObject();
         const auto path=drive+'/'+value(file,"path");
@@ -362,8 +380,10 @@ static QJsonObject inspectShellExtension(const QString &digest,const QProcessEnv
         const auto arch=value(file,"arch");
         const auto probe=windowProbePath(arch);
         if (probe.isEmpty()) return {{"reason","window_probe_unavailable"}};
-        const auto checked=command(wineTool("wine",prefix),{probe,"--verify-shell",windowsEntry(prefix,document),
-            windowsEntry(prefix,path),value(handlers,"thumbnail"),value(handlers,"properties")},30000,env);
+        QStringList args{probe,legacy?"--verify-shell-legacy":"--verify-shell",windowsEntry(prefix,document),
+                         windowsEntry(prefix,path),value(handlers,"thumbnail")};
+        if (!legacy) args.append(value(handlers,"properties"));
+        const auto checked=command(wineTool("wine",prefix),args,30000,env);
         if (checked.timedOut || checked.exitCode!=0)
             return {{"reason","shell_handler_unverified"},{"probe_arch",arch},{"probe_exit",checked.exitCode}};
     }
@@ -419,6 +439,13 @@ static QJsonObject inspectVulkanRuntime(const QString &digest,const QProcessEnvi
 bool componentProof(const QJsonObject &proof)
 {
     if (proof["mode"]=="winmerge_plugin") return winMergeProof(proof);
+    if (proof["mode"]=="native_messaging_host") {
+        const auto expected=nativeMessagingReceipt(value(proof,"package_sha256"));
+        if (expected.isEmpty()) return false;
+        for (auto it=expected.begin();it!=expected.end();++it)
+            if (proof.value(it.key())!=it.value()) return false;
+        return true;
+    }
     if (proof["mode"]=="vulkan_runtime" || proof["mode"]=="vfw_codec" || proof["mode"]=="shell_extension") {
         const auto sha=value(proof,"package_sha256");
         const auto expected=proof["mode"]=="vulkan_runtime"?vulkanReceipt(sha):
@@ -563,9 +590,15 @@ QJsonObject inspectInstallerComponent(const QString &source,const QString &insta
                                       const QProcessEnvironment &environment,const QString &sourceSha,const QByteArray &bundleLog)
 {
     const auto prefix=environment.value("WINEPREFIX");
+    if (const auto host=nativeMessagingContract(sourceSha); !host.isEmpty())
+        return host["installer"]==installer?inspectNativeMessagingHost(sourceSha,environment)
+            :QJsonObject{{"reason","native_messaging_registration_unverified"}};
     if (!vulkanContract(sourceSha).isEmpty()) return inspectVulkanRuntime(sourceSha,environment);
-    if (!shellExtensionContract(sourceSha).isEmpty())
-        return installer=="nsis"?inspectShellExtension(sourceSha,environment):QJsonObject{{"reason","component_evidence_missing"}};
+    const auto shell=shellExtensionContract(sourceSha);
+    if (!shell.isEmpty()) {
+        const auto expected=shell["installer"].toString("nsis");
+        return installer==expected?inspectShellExtension(sourceSha,environment):QJsonObject{{"reason","component_evidence_missing"}};
+    }
     if (!winMergeContract(sourceSha).isEmpty())
         return installer=="inno"?inspectWinMergePlugin(sourceSha,environment):QJsonObject{{"reason","component_evidence_missing"}};
     if (!codecContract(sourceSha).isEmpty()) {
@@ -674,7 +707,8 @@ bool targetProof(const QString &target,const QJsonObject &proof)
     if (target==DetectService)
         return backgroundProof(proof) && proof["registration"]=="service" && !value(proof,"service").isEmpty();
     if (target==DetectComponent) {
-        if (proof["mode"]=="vulkan_runtime" || proof["mode"]=="vfw_codec" || proof["mode"]=="winmerge_plugin" || proof["mode"]=="shell_extension") return componentProof(proof);
+        if (proof["mode"]=="vulkan_runtime" || proof["mode"]=="vfw_codec" || proof["mode"]=="winmerge_plugin"
+                || proof["mode"]=="shell_extension" || proof["mode"]=="native_messaging_host") return componentProof(proof);
         const int keys=proof["verified_key_files"].toInt();
         const int registryFiles=proof["verified_registry_files"].toInt();
         const int payload=proof["verified_payload_files"].toInt();
@@ -763,7 +797,7 @@ QString consoleProbeOutput(const QString &argument,const QByteArray &output)
     static const QRegularExpression parameters(R"((?:^|\n)[ \t]*(?:required|optional)[ \t]+parameters[ \t]*:)",
                                                QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression windowsOption(R"((?:^|\n)[ \t]+/[A-Za-z][A-Za-z0-9?-]*(?:[: \t\r\n]|$))");
-    static const QRegularExpression version(R"((?:^|\n)\s*(?:[^\n:]{1,70}\s+)?v?\d+\.\d+(?:[.\-]\w+)*\s*(?:\r?\n|$))",
+    static const QRegularExpression version(R"((?:^|\n)[ \t]*(?:[^\n:;]{1,70}[ \t]+)?v?\d+\.\d+(?:[.\-]\w+)*(?:[ \t]+;[ \t]+[^\r\n]{1,100})?[ \t]*(?:\r?\n|$))",
                                             QRegularExpression::CaseInsensitiveOption);
     static const auto menuOptions=QRegularExpression(
         R"((?:^|\n)[ \t]*(?:\[\d{1,3}\]|\d{1,3}[.)])[ \t]+([^\r\n]{1,100}))");
@@ -819,7 +853,8 @@ bool loginProof(const QJsonObject &proof)
 {
     const auto w=proof["window"].toObject();
     return proof["mode"]=="login" && w["editable"].toInt()>0 && w["error"]!=true && w["setup"]!=true
-        && w["blank"]!=true && w["vault_creation"]!=true && (w["server"]==true || (w["account"]==true && w["password"]==true));
+        && w["blank"]!=true && w["vault_creation"]!=true && w["credential_scope"]!="certificate"
+        && (w["server"]==true || (w["account"]==true && w["password"]==true));
 }
 
 // Only short label images next to non-password controls reach the local OCR process.
@@ -872,19 +907,9 @@ static QJsonObject readCaptionLabels(const QJsonArray &strips)
     return fields;
 }
 
-static QJsonObject missingManagedFramework(const QString &entry,const QProcessEnvironment &env)
+QString declaredClassicFramework(const QByteArray &configuration)
 {
-    const QFileInfo config(entry+".config");
-    const auto prefix=env.value("WINEPREFIX");
-    if (!config.isFile() || config.isSymLink() || config.size()>512*1024
-            || !containedPath(config.canonicalFilePath(),prefix) || !isManagedExecutable(entry)) return {};
-    QFile file(config.filePath());
-    if (!file.open(QIODevice::ReadOnly)) return {};
-    QXmlStreamReader xml(&file);
-    // Minimum Release DWORD values published by Microsoft for .NET Framework 4.5 through 4.8.
-    static const QHash<QString,int> minimum{{"4.5",378389},{"4.5.1",378675},{"4.5.2",379893},
-        {"4.6",393295},{"4.6.1",394254},{"4.6.2",394802},{"4.7",460798},{"4.7.1",461308},
-        {"4.7.2",461808},{"4.8",528040}};
+    QXmlStreamReader xml(configuration);
     QString version;
     if (!xml.readNextStartElement() || xml.name()!=u"configuration") return {};
     while (xml.readNextStartElement()) {
@@ -900,8 +925,25 @@ static QJsonObject missingManagedFramework(const QString &entry,const QProcessEn
             }
         } else xml.skipCurrentElement();
     }
+    while (!xml.atEnd()) xml.readNext();
+    return xml.hasError() || !supportsDotnet48Repair(version)?QString{}:version;
+}
+
+static QJsonObject missingManagedFramework(const QString &entry,const QProcessEnvironment &env)
+{
+    const QFileInfo config(entry+".config");
+    const auto prefix=env.value("WINEPREFIX");
+    if (!config.isFile() || config.isSymLink() || config.size()>512*1024
+            || !containedPath(config.canonicalFilePath(),prefix) || !isManagedExecutable(entry)) return {};
+    QFile file(config.filePath());
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    // Minimum Release DWORD values published by Microsoft for .NET Framework 4.5 through 4.8.
+    static const QHash<QString,int> minimum{{"4.5",378389},{"4.5.1",378675},{"4.5.2",379893},
+        {"4.6",393295},{"4.6.1",394254},{"4.6.2",394802},{"4.7",460798},{"4.7.1",461308},
+        {"4.7.2",461808},{"4.8",528040}};
+    const auto version=declaredClassicFramework(file.readAll());
     const int threshold=minimum.value(version);
-    if (xml.hasError() || threshold==0) return {};
+    if (threshold==0) return {};
     const auto key=QStringLiteral(R"(HKLM\Software\Microsoft\NET Framework Setup\NDP\v4\Full)");
     static const QRegularExpression install(R"(\bInstall\s+REG_DWORD\s+0x0*1\b)",QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression release(R"(\bRelease\s+REG_DWORD\s+0x([0-9a-f]+)\b)",QRegularExpression::CaseInsensitiveOption);
@@ -957,7 +999,31 @@ static QString javaWindowImage(const QString &jar,const JavaClassLauncher &recip
     return image;
 }
 
-QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QProcessEnvironment &environment,QSet<QString> *attemptedPages)
+static QJsonObject selectVerifiedStartupData(const QString &installerSha,const QString &entry,const QString &target,
+                                             const QString &wine,const QString &probe,const QProcessEnvironment &env)
+{
+    const auto profile=reviewedStartupData(installerSha);
+    const auto name=value(profile,"filename");
+    static const QRegularExpression basename(QStringLiteral(R"(\A[A-Za-z0-9][A-Za-z0-9_.+-]{0,125}\z)"));
+    if (!basename.match(name).hasMatch()) return {};
+    const auto prefix=env.value("WINEPREFIX");
+    const auto path=QFileInfo(entry).absolutePath()+'/'+name;
+    const QFileInfo data(path), image(entry);
+    if (!data.isFile() || !image.isFile() || data.canonicalFilePath()!=path
+            || image.canonicalFilePath()!=entry || !containedPath(path,prefix))
+        return {};
+    try {
+        if (sha256(entry)!=value(profile,"entry_sha256") || sha256(path)!=value(profile,"sha256")) return {};
+        const auto result=command(wine,{probe,"--select-bundled-startup-data",target,windowsEntry(prefix,path)},6500,env);
+        if (!result.timedOut && result.exitCode==0) return profile;
+    } catch (const Error &) {
+        // A changed or unavailable artifact leaves the explicit product page available for manual review.
+    }
+    return {};
+}
+
+QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QProcessEnvironment &environment,
+                             ReadinessActions *actions)
 {
     const auto prefix=environment.value("WINEPREFIX");
     const auto probe=windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?QStringLiteral("x86"):QStringLiteral("x64"));
@@ -1000,6 +1066,7 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
     for (const auto &record : report["registrations"].toArray())
         records.append(digest(record.toString().trimmed().toCaseFolded().toUtf8()));
     QJsonObject mainWindow;
+    QJsonObject untitledDialog;
     QJsonObject loginWindow;
     for (const auto &item : windows)
         if (item.toObject()["missing_webview2"]==true)
@@ -1010,15 +1077,33 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
     bool information=false;
     for (const auto &item : windows) {
         const auto window=item.toObject();
+        const auto caption=value(window,"title").trimmed();
         const auto blocked=blockingWindowReason(window,entry);
+        if (actions && actions->attemptedPages.contains("bundled_startup_data")
+                && QStringList{"open","locate data file"}.contains(caption.toCaseFolded()))
+            return {{"reason","first_run_review_required"},{"windows",windows}};
         if (!blocked.isEmpty()) {
-            if (jar.isEmpty() && attemptedPages && !attemptedPages->contains(blocked) && (blocked=="first_run_language" || blocked=="first_run_trial_notice")) {
-                attemptedPages->insert(blocked);
+            if (jar.isEmpty() && actions && blocked=="first_run_review_required"
+                    && caption.compare("Unable to locate data",Qt::CaseInsensitive)==0
+                    && !actions->attemptedPages.contains("bundled_startup_data")) {
+                actions->attemptedPages.insert("bundled_startup_data");
+                actions->selectedData=selectVerifiedStartupData(actions->installerSha,entry,target,executable,probe,environment);
+            }
+            if (jar.isEmpty() && actions && !actions->attemptedPages.contains(blocked) && (blocked=="first_run_language" || blocked=="first_run_trial_notice")) {
+                actions->attemptedPages.insert(blocked);
                 const auto action=blocked=="first_run_language"?"--confirm-default-language":"--acknowledge-trial-notice";
                 command(executable,{probe,action,target},3500,environment);
             }
             auto failure=blocked=="application_error_window"?missingManagedFramework(entry,environment):QJsonObject{};
+            const auto declaredFramework=value(window,"required_framework");
+            static const QRegularExpression framework(QStringLiteral(R"(\A4\.[0-8](?:\.[0-9])?\z)"));
+            if (failure.isEmpty() && blocked=="application_error_window" && framework.match(declaredFramework).hasMatch()) {
+                failure={{"reason","managed_entry_framework_required"},
+                         {"installer_log_evidence",QJsonObject{{"framework_version",declaredFramework}}}};
+            }
             if (failure.isEmpty()) failure["reason"]=blocked;
+            if (blocked=="application_error_window" && caption.compare("Error Connecting",Qt::CaseInsensitive)==0)
+                failure["startup_connection_dialog"]=true;
             if (blocked=="first_run_executable_required") failure["required_executable"]=window["required_executable"];
             failure["windows"]=windows;
             return failure;
@@ -1029,13 +1114,19 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
         }
         if (loginProof({{"mode","login"},{"window",window}}))
             loginWindow=window;
-        loginHint|=window["login_hint"]==true || window["password"]==true;
+        loginHint|=window["credential_scope"]!="certificate" && (window["login_hint"]==true || window["password"]==true);
         blank|=window["blank"]==true;
         if (informationWindow(window))
             information=true;
-        else if (window["blank"]!=true && window["loading"]!=true)
-            mainWindow=window;
+        else if (window["blank"]!=true && window["loading"]!=true) {
+            if (value(window,"title").isEmpty() && window["fixed_dialog"]==true && window["editable"].toInt()==0)
+                untitledDialog=window;
+            else
+                mainWindow=window;
+        }
     }
+    if (mainWindow.isEmpty() && !information)
+        mainWindow=untitledDialog;
     if (!loginWindow.isEmpty())
         return {{"mode","login"},{"window",loginWindow},{"windows",windows},{"installed_records",records}};
     if (blank && mainWindow.isEmpty())
@@ -1133,7 +1224,7 @@ QJsonObject installShieldPrerequisiteFailure(const QByteArray &log)
         {"framework_version","4.8"},{"installshield_prerequisite_result",2}}}};
 }
 
-QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnostics,bool timedOut)
+QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnostics,bool timedOut,const QString &installerSha)
 {
     const auto encoding=QStringConverter::encodingForData(log).value_or(QStringConverter::Utf8);
     QStringDecoder decoder(encoding);
@@ -1151,7 +1242,7 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
     static const QRegularExpression failedMsiAction(
         R"rea(:err:msi:(?:ITERATE_Actions Execution halted,|execute_script Execution of script [01] halted;) action L"([A-Za-z_][A-Za-z0-9_.]{0,71})" returned (\d{1,5})\b)rea");
     static const QRegularExpression failedMsiService(
-        R"rea(:err:msi:ITERATE_StartService failed to start service L"[^"\r\n]{1,128}" \((\d{1,5})\))rea");
+        R"rea(:err:msi:ITERATE_StartService failed to start service L"([^"\\/\x00-\x1f]{1,128})" \((\d{1,5})\))rea");
     static const QRegularExpression unimplementedFirewallLookup(
         R"rea(^[ \t]*ExecFirewallExceptions:[ \t]+Error 0x80004001:[ \t]+failed trying to find existing (?:app|port rule|firewall exception '[^'\r\n]{1,128}')[ \t\r]*$)rea",
         QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
@@ -1223,6 +1314,49 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
     }
     for (auto results=msiResult.globalMatch(text);results.hasNext();)
         evidence["msi_result"]=results.next().captured(1).toInt();
+    const auto trace=QString::fromUtf8(diagnostics);
+    const auto action=failedMsiAction.match(trace);
+    if (!timedOut) {
+        // A deferred action can fail while the Wine trace names only InstallFinalize.
+        // Keep an error only when the verbose log brackets it with the same failed action.
+        static const QRegularExpression customAction(
+            R"(^Action start [0-9:]{4,12}: ([A-Za-z_][A-Za-z0-9_.]{0,71})\.[ \t]*\r?\n)"
+            R"((?:(?!Action (?:start|ended) )[^\r\n]{0,2048}\r?\n){0,32}?)"
+            R"(\1:[ \t]+Error (0x[89a-fA-F][0-9a-fA-F]{7}):[^\r\n]{0,2048}\r?\n)"
+            R"((?:(?!Action (?:start|ended) )[^\r\n]{0,2048}\r?\n){0,32}?)"
+            R"(Action ended [0-9:]{4,12}: \1\. Return value [03]\.[ \t\r]*$)",
+            QRegularExpression::MultilineOption);
+        static const QRegularExpression failedInstall(
+            R"(^Action ended [0-9:]{4,12}: INSTALL\. Return value [03]\.[ \t\r]*$)",
+            QRegularExpression::MultilineOption);
+        QRegularExpressionMatch failure;
+        bool ambiguous=false;
+        const auto nativeResult=action.captured(2).toInt();
+        for (const auto part : QStringView(text).split(u'\f')) {
+            int msiExit=0;
+            for (auto results=msiResult.globalMatchView(part);results.hasNext();)
+                msiExit=results.next().captured(1).toInt();
+            // Wine's child MSI log can omit MainEngineThread. Correlate its failed
+            // INSTALL action with the actual native failure in the same attempt.
+            const bool wineFailure=!msiExit && (nativeResult==1603 || nativeResult==1627)
+                && failedInstall.matchView(part).hasMatch();
+            if (msiExit!=1603 && msiExit!=1627 && !wineFailure)
+                continue;
+            for (auto matches=customAction.globalMatchView(part);matches.hasNext();) {
+                const auto candidate=matches.next();
+                if (failure.hasMatch() && (failure.captured(1)!=candidate.captured(1)
+                        || failure.captured(2).compare(candidate.captured(2),Qt::CaseInsensitive)!=0)) {
+                    ambiguous=true;
+                    break;
+                }
+                failure=candidate;
+            }
+        }
+        if (!ambiguous && failure.hasMatch()) {
+            evidence["msi_custom_action"]=failure.captured(1);
+            evidence["msi_custom_action_hresult"]=failure.captured(2).toLower();
+        }
+    }
     QJsonArray codes;
     for (auto matches=errors.globalMatch(text);matches.hasNext() && codes.size()<16;) {
         const auto code=matches.next().captured(1).toLower();
@@ -1247,7 +1381,16 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
     }
     if (!observedReleases.isEmpty())
         evidence["msi_framework_releases"]=observedReleases;
-    const auto trace=QString::fromUtf8(diagnostics);
+    static const QRegularExpression prerequisiteDialog(
+        QStringLiteral(R"((?:^|\n)exeharbor installer prerequisite=missing-requirement\r?(?:\n|$))"));
+    if (prerequisiteDialog.match(trace).hasMatch()) {
+        evidence["installer_prerequisite_dialog"]=true;
+        const auto framework=installerFrameworkPrerequisite(installerSha);
+        if (!framework.isEmpty()) {
+            evidence["framework_installer_missing"]=true;
+            evidence["framework_version"]=framework;
+        }
+    }
     static const QRegularExpression wizardDownload(QStringLiteral(R"((?:^|\n)exeharbor framework download=NDP4([5-8])([0-9]?)[\r]*(?:\n|$))"));
     const auto prerequisite=wizardDownload.match(trace);
     if (prerequisite.hasMatch()) {
@@ -1255,6 +1398,21 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
         evidence["framework_download_dialog"]=true;
         evidence["framework_version"]="4."+prerequisite.captured(1)
             +(prerequisite.captured(2).isEmpty()?QString{}:"."+prerequisite.captured(2));
+    }
+    if (timedOut) {
+        static const QRegularExpression extraction(
+            QStringLiteral(R"(^exeharbor framework extraction=(NDP45|finished)[\r]*$)"),
+            QRegularExpression::MultilineOption);
+        QString last;
+        for (auto matches=extraction.globalMatch(trace);matches.hasNext();)
+            last=matches.next().captured(1);
+        if (last=="NDP45") {
+            evidence["framework_extraction_observed"]=true;
+            evidence["framework_unregistered_at_timeout"]=true;
+            evidence["framework_installer_missing"]=true;
+            evidence["framework_version"]="4.5";
+            evidence["framework_payload"]="dotNetFx45_Full_Setup.exe";
+        }
     }
     if (trace.contains("Could not resolve host",Qt::CaseInsensitive)) {
         evidence["network_name_unresolved"]=true;
@@ -1268,7 +1426,6 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
             evidence["download_file"]=source.fileName();
         }
     }
-    const auto action=failedMsiAction.match(trace);
     if (action.hasMatch()) {
         evidence["msi_failed_action"]=action.captured(1);
         evidence["msi_action_result"]=action.captured(2).toInt();
@@ -1295,9 +1452,23 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
                 && (monoStore.match(trace).hasMatch() || monoStore.match(text).hasMatch()))
             evidence["msi_mono_certificate_store_unimplemented"]=true;
         if (action.captured(1)=="StartServices") {
-            const auto service=failedMsiService.match(trace);
-            if (service.hasMatch())
-                evidence["msi_service_result"]=service.captured(1).toInt();
+            const auto producer=[&trace](qsizetype position) {
+                const auto start=trace.lastIndexOf(u'\n',position)+1;
+                return QStringView(trace).sliced(start,position-start);
+            };
+            const auto source=producer(action.capturedStart());
+            QRegularExpressionMatch named;
+            for (auto items=failedMsiService.globalMatch(trace);items.hasNext();) {
+                const auto candidate=items.next();
+                if (candidate.capturedStart()>=action.capturedStart())
+                    break;
+                if (!source.isEmpty() && source==producer(candidate.capturedStart()))
+                    named=candidate;
+            }
+            if (named.hasMatch()) {
+                evidence["msi_failed_service"]=named.captured(1);
+                evidence["msi_service_result"]=named.captured(2).toInt();
+            }
         }
         const auto requirement=msiFrameworkRequirement.match(text);
         if (action.captured(1)=="VSDCA_VsdLaunchConditions" && requirement.hasMatch()) {
@@ -1325,6 +1496,10 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
         evidence["custom_action_clr_missing"]=true;
         evidence["framework_installer_missing"]=true;
     }
+    static const QRegularExpression windows10Dialog(
+        R"(^exeharbor wizard prerequisite=windows10-x64\r?$)",QRegularExpression::MultilineOption);
+    if (!timedOut && windows10Dialog.match(trace).hasMatch())
+        evidence["installer_required_windows"]="win10";
     static const QRegularExpression ieDialog(
         R"(^exeharbor wizard host=internet-explorer minimum=(6|7|8|9|10|11)\r?$)",
         QRegularExpression::MultilineOption);
@@ -1442,9 +1617,14 @@ QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QStri
     if (text.contains("Developer mode is not enabled.",Qt::CaseInsensitive)
             && text.contains("Failed to initialize:",Qt::CaseInsensitive))
         return {{"reason","windows_developer_mode_required"}};
-    if (text.contains("MS.Internal.Invariant.FailFast(")
-            && text.contains("MS.Internal.Shaping.TypefaceMap.MapUnresolvedCharacters("))
-        return {{"reason","missing_font_family"},{"font_evidence","wpf_unresolved_characters"}};
+    const bool wpfFailFast=text.contains("MS.Internal.Invariant.FailFast(")
+        || (text.contains("err:eventlog:ReportEventW") && text.contains("System.Environment.FailFast("));
+    if (wpfFailFast) {
+        if (text.contains("MS.Internal.Shaping.TypefaceMap.MapUnresolvedCharacters("))
+            return {{"reason","missing_font_family"},{"font_evidence","wpf_unresolved_characters"}};
+        if (text.contains("System.Windows.Media.FontFamily.get_FirstFontFamily("))
+            return {{"reason","missing_font_family"},{"font_evidence","wpf_unresolved_font_family"}};
+    }
     static const QRegularExpression missingSystemFont(QStringLiteral(
         R"rx(no usable system font found \(tried [^\r\n)]{0,440}C:\\Windows\\Fonts\\(?:arial|verdana)\.ttf(?:,|\)))rx"),
         QRegularExpression::CaseInsensitiveOption);
@@ -1471,7 +1651,8 @@ QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QStri
     if (missingPackages.match(text).hasMatch())
         return {{"reason","local_packages_directory_missing"}};
     static const QRegularExpression unimplemented(QStringLiteral(
-        R"rea(\bunimplemented function ([A-Za-z0-9_.@+-]{1,160}), aborting)rea"),QRegularExpression::CaseInsensitiveOption);
+        R"rea((?:^|[\r\n])wine: Call from (?:0x)?[0-9a-f]+ to unimplemented function ([A-Za-z0-9_.@+-]{1,160}), aborting)rea"),
+        QRegularExpression::CaseInsensitiveOption);
     const auto api=unimplemented.match(text);
     if (api.hasMatch())
         return {{"reason","wine_unimplemented_api"},{"wine_missing_api",api.captured(1)}};
@@ -1486,9 +1667,19 @@ QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QStri
         QRegularExpression::CaseInsensitiveOption);
     if (expired.match(text).hasMatch())
         return {{"reason","application_license_expired"}};
-    if ((text.contains("download failed",Qt::CaseInsensitive) || text.contains("error sending request",Qt::CaseInsensitive))
-            && (text.contains("dns error",Qt::CaseInsensitive) || text.contains("host not found",Qt::CaseInsensitive)))
-        return {{"reason","startup_download_dns_failed"}};
+    static const QRegularExpression missingWebViewRuntime(
+        QStringLiteral(R"rx(^(?:[\w.+ -]{1,80}:[ \t]*)?(?:the[ \t]+)?WebView2 runtime could not be started:[ \t]+File not found\.[ \t]*\(0x80070002\)(?:[ \t]*;[^\r\n]{1,160})?[ \t]*\r?$)rx"),
+        QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
+    if (missingWebViewRuntime.match(text).hasMatch())
+        return {{"reason","webview2_runtime_candidate"}};
+    static const QRegularExpression downloadFailure(
+        QStringLiteral(R"rx(^[ \t]*(?:error:[ \t]*)?(?:download failed|error sending request)\b[^\r\n]*(?:\r?\n(?:[ \t]*\r?\n)?[ \t]*(?:Caused by:|[0-9]{1,2}:)[^\r\n]*){0,8})rx"),
+        QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
+    for (auto matches=downloadFailure.globalMatch(text);matches.hasNext();) {
+        const auto failure=matches.next().captured();
+        if (failure.contains("dns error",Qt::CaseInsensitive) || failure.contains("host not found",Qt::CaseInsensitive))
+            return {{"reason","startup_download_dns_failed"}};
+    }
     static const QRegularExpression resolverError(
         QStringLiteral(R"rx(^socket\.gaierror: \[(?:Errno|WinError) 1100[12]\] getaddrinfo failed\r?$)rx"),
         QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
@@ -1672,6 +1863,9 @@ QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObje
             && installerLog["installer_host_minimum_version"].toInt()>0)
         return {{"reason","installer_host_application_required"},{"required_host_application","Internet Explorer"},
             {"installer_host_minimum_version",installerLog["installer_host_minimum_version"]}};
+    if ((timedOut || exitCode!=0) && installerLog["installer_prerequisite_dialog"]==true)
+        return {{"reason",installerLog["framework_installer_missing"]==true
+            ?"installer_framework_missing":"installer_prerequisite_unidentified"}};
     const auto paused=diagnostics.lastIndexOf("wizard paused=manual_input reason=");
     if (timedOut && paused>=0 && paused>diagnostics.lastIndexOf("wizard resumed")) {
         const auto kind=diagnostics.mid(paused+sizeof("wizard paused=manual_input reason=")-1).split('\n').value(0).trimmed();
@@ -1680,7 +1874,8 @@ QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObje
         if (kind=="input" || kind=="selection")
             return {{"reason","installer_user_input_required"},{"input_type",QString::fromLatin1(kind)}};
     }
-    if (timedOut && (installerLog["framework_download_dialog"]==true || installerLog["inno_framework_wait"]==true))
+    if (timedOut && (installerLog["framework_download_dialog"]==true || installerLog["inno_framework_wait"]==true
+            || installerLog["framework_extraction_observed"]==true))
         return {{"reason","installer_framework_missing"}};
     if (!timedOut && exitCode!=0 && installerLog["burn_min_webview2_major"].toInt()>0)
         return {{"reason","webview2_runtime_missing"}};
@@ -1692,17 +1887,18 @@ QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObje
         return {{"reason","installer_windows_version_rejected"}};
     const auto failure=launchFailure(diagnostics);
     const auto reason=value(failure,"reason");
+    if (reason=="wine_unimplemented_api")
+        return failure;
     if (timedOut && reason=="missing_runtime" && diagnostics.contains("__wine_msi_call_dll_function failed to load dll"))
         return failure;
-    if (installerLog["webview2_bootstrap_dns_failure"]==true && (timedOut || exitCode!=0)
-            && reason!="wine_unimplemented_api")
+    if (installerLog["webview2_bootstrap_dns_failure"]==true && (timedOut || exitCode!=0))
         return {{"reason","webview2_runtime_candidate"}};
     if (timedOut)
         return {{"reason","installer_timeout"}};
     const int minimum=installerLog["msi_minimum_installer"].toInt();
     if (installerLog["msi_platform"]=="x64" && minimum>0 && minimum<200)
         return {{"reason","installer_msi_summary_invalid"}};
-    if (reason=="wine_unimplemented_api" || reason=="dotnet_host_missing")
+    if (reason=="dotnet_host_missing")
         return failure;
     const auto missingApi=value(installerLog,"wine_missing_api");
     if (!missingApi.isEmpty())
@@ -1732,6 +1928,26 @@ QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObje
     return {{"reason",exitCode==0?"installer_error_log":"installer_failed"}};
 }
 
+static QString decodeWineRegistryString(const QString &input)
+{
+    QString decoded;
+    for (qsizetype i=0;i<input.size();++i) {
+        if (input[i]=='\\' && i+1<input.size()) {
+            const auto next=input[i+1];
+            if (next=='\\' || next=='"') { decoded+=next; ++i; continue; }
+            if (next=='x' && i+5<input.size()) {
+                const auto digits=input.mid(i+2,4);
+                static const QRegularExpression hex(QStringLiteral("^[0-9a-fA-F]{4}$"));
+                bool valid=false;
+                const auto code=digits.toUShort(&valid,16);
+                if (valid && code && hex.match(digits).hasMatch()) { decoded+=QChar(code); i+=5; continue; }
+            }
+        }
+        decoded+=input[i];
+    }
+    return decoded;
+}
+
 QStringList installationRecords(const QString &prefix,QMap<QString,QString> *productIcons)
 {
     QStringList records;
@@ -1758,7 +1974,7 @@ QStringList installationRecords(const QString &prefix,QMap<QString,QString> *pro
                 icon.clear();
                 command=false;
             } else if (uninstall && line.startsWith("\"DisplayName\"=\"",Qt::CaseInsensitive) && line.endsWith('"')) {
-                name=line.mid(15,line.size()-16).trimmed();
+                name=decodeWineRegistryString(line.mid(15,line.size()-16)).trimmed();
             } else if (productIcons && uninstall && line.startsWith("\"DisplayIcon\"=\"",Qt::CaseInsensitive) && line.endsWith('"')) {
                 auto value=line.mid(15,line.size()-16).trimmed();
                 value.replace("\\\\","/").replace("\\\"","\"");
@@ -1779,6 +1995,20 @@ QStringList installationRecords(const QString &prefix,QMap<QString,QString> *pro
     records.removeDuplicates();
     records.sort();
     return records;
+}
+
+QString controlPanelProgram(QString command)
+{
+    static const QRegularExpression executable(
+        QStringLiteral(R"reg(^C:/(Program Files(?: \(x86\))?/[^"<>:|?*%\x00-\x1f]+\.exe)$)reg"),
+        QRegularExpression::CaseInsensitiveOption);
+    auto path=command.trimmed().replace('\\','/');
+    if (path.startsWith('"') && path.endsWith('"'))
+        path=path.mid(1,path.size()-2);
+    const auto target=executable.match(path);
+    if (!target.hasMatch() || QDir::cleanPath(path)!=path || path.contains(QStringLiteral(".exe "),Qt::CaseInsensitive))
+        return {};
+    return "drive_c/"+target.captured(1).toLower();
 }
 
 }

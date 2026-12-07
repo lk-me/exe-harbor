@@ -15,10 +15,17 @@ QString windowsEntry(const QString &prefix, const QString &entry);
 QString javaGuiJar(const QString &entry);
 bool javaConsoleLauncher(const QString &entry);
 QStringList entryArguments(const QString &prefix,const QString &entry,const QStringList &arguments={});
-QJsonObject inspectReadiness(const QString &entry, const QString &arch, const QProcessEnvironment &environment, QSet<QString> *attemptedPages=nullptr);
+struct ReadinessActions {
+    QString installerSha;
+    QSet<QString> attemptedPages;
+    QJsonObject selectedData;
+};
+QJsonObject inspectReadiness(const QString &entry, const QString &arch, const QProcessEnvironment &environment,
+                             ReadinessActions *actions = nullptr);
 QString blockingWindowReason(const QJsonObject &window,const QString &entry = {});
 QString squirrelMachineRun(const QString &value);
 bool installerWindow(const QJsonObject &window);
+QString startupSetupReason(const QString &reason,const QString &packageSha,const QString &entrySha);
 bool informationWindow(const QJsonObject &window);
 bool bundledHelperEntry(const QString &path,const QString &product);
 bool installerCachePath(const QString &relative);
@@ -38,7 +45,8 @@ bool consoleProof(const QJsonObject &proof);
 QString consoleProbeOutput(const QString &argument,const QByteArray &output);
 QJsonObject burnApplyFailure(const QByteArray &log);
 QJsonObject installShieldPrerequisiteFailure(const QByteArray &log);
-QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnostics = {},bool timedOut=false);
+QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnostics = {},bool timedOut=false,
+                                const QString &installerSha = {});
 bool installerRejectedWin7(const QByteArray &previous,const QByteArray &current);
 bool webViewBootstrapDnsFailure(const QByteArray &log);
 qint64 nativeInstallerExit(const CommandResult &result);
@@ -46,11 +54,13 @@ QString requiredMsiFramework(const QJsonArray &conditions,const QJsonObject &obs
 QStringList requiredMsiComponents(const QJsonArray &conditions);
 bool requiresNewerMsiWindows(const QJsonArray &conditions);
 QString classicFrameworkVersion(const QJsonObject &installerLog);
+QString declaredClassicFramework(const QByteArray &configuration);
 bool supportsDotnet48Repair(const QString &version);
 QJsonObject launchFailure(const QByteArray &log, const QString &entry = {}, const QString &prefix = {});
 QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObject &installerLog,
                                       const QByteArray &diagnostics);
 bool startupError(const QByteArray &log);
 QStringList installationRecords(const QString &prefix,QMap<QString,QString> *productIcons=nullptr);
+QString controlPanelProgram(QString command);
 
 }

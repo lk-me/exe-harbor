@@ -1,4 +1,5 @@
 #include "remote.h"
+#include "analysis.h"
 #include "lifecycle.h"
 #include "network.h"
 #include "readiness.h"
@@ -23,6 +24,8 @@
 #include <QTimer>
 #include <QUrl>
 #include <algorithm>
+#include <optional>
+#include <unistd.h>
 
 namespace ExeHarbor {
 namespace {
@@ -266,8 +269,15 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
                     const QString &window = {}, const QStringList &verbs = {},
                     TrialExtension extension = TrialExtension::None)
 {
-    if (sha256(path)!=value(request,"sha256"))
+    const auto hash=sha256(path);
+    if (hash!=value(request,"sha256"))
         throw Error("installer_hash_mismatch");
+    auto nativeHost=nativeWindowsHostRequirement(hash);
+    if (!nativeHost.isEmpty()) {
+        nativeHost["status"]="failed";
+        nativeHost["failure_stage"]="analysis";
+        return nativeHost;
+    }
     const auto host=QCoreApplication::applicationFilePath();
     const auto name=QFileInfo(path).fileName();
     const auto target="/input/"+(!window.isEmpty() && safeFilename(name) ? name : "setup."+kind);
@@ -277,8 +287,8 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
     const bool dotnet=hasOfflineDotnet(verbs);
     const bool webview=verbs.contains(WebView2Runtime);
     const bool classicFramework=verbs.contains("dotnet48") || verbs.contains("dotnet40");
-    // Mono and the native .NET runtime can coexist; the standard WoW64 limit leaves too little staging space.
-    const auto workLimit=webview?QStringLiteral("4294967296"):classicFramework?QStringLiteral("3221225472"):dotnet?QStringLiteral("2684354560"):
+    // The initialized WoW64 prefix and native Framework staging share the same filesystem.
+    const auto workLimit=classicFramework?QStringLiteral("5368709120"):webview?QStringLiteral("4294967296"):dotnet?QStringLiteral("2684354560"):
         widePrefix?QStringLiteral("2147483648"):QStringLiteral("1610612736");
     // A multiarch Wine prefix needs more descriptors while populating its 32- and 64-bit system DLLs.
     const auto descriptors=widePrefix?QStringLiteral("--nofile=1024"):QStringLiteral("--nofile=256");
@@ -299,11 +309,26 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
     // CoreCLR can install correctly yet fail during GC initialization when they are absent.
     for (const auto *topology : {"/sys/devices/system/cpu","/sys/devices/system/node"})
         args << "--ro-bind-try" << topology << topology;
+    std::optional<QTemporaryDir> decoderIdentity;
+    const auto child=embeddedInstaller(value(request,"sha256"),widePrefix?"x64":"x86");
+    if (child["kind"]=="msi" && child["format"]=="rar") {
+        // GNUstep needs a local account record when unar extracts an archive member.
+        decoderIdentity.emplace();
+        if (!decoderIdentity->isValid()) throw Error("sandbox_account_setup_failed");
+        const auto passwd=decoderIdentity->filePath("passwd");
+        const auto group=decoderIdentity->filePath("group");
+        const auto uid=QByteArray::number(geteuid());
+        const auto gid=QByteArray::number(getegid());
+        writeFile(passwd,"harbor:x:"+uid+':'+gid+":Harbor:/work/home:/bin/sh\n");
+        writeFile(group,"harbor:x:"+gid+":\n");
+        args << "--ro-bind" << passwd << "/etc/passwd" << "--ro-bind" << group << "/etc/group";
+    }
     if (!verbs.isEmpty()) {
         const auto packages=winetricksCache();
         if (!packages.isEmpty())
             args << "--ro-bind" << packages << "/opt/harbor-runtime-cache"
-                 << "--setenv" << "W_CACHE" << "/opt/harbor-runtime-cache";
+                 << "--setenv" << "W_CACHE" << "/opt/harbor-runtime-cache"
+                 << "--setenv" << "EXEHARBOR_RUNTIME_CACHE" << "/opt/harbor-runtime-cache";
     }
     // appwiz.cpl discovers Gecko in the Wine user's cache on the first MSHTML request.
     for (const auto &addon : cachedWineGecko(value(request["environment"].toObject(),"wine")))
@@ -317,13 +342,16 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
              << "--setenv" << "EXEHARBOR_WINE_ADDON_CACHE" << directory;
     }
     const auto bootstrap=installerCacheFor(value(request,"sha256"),"user-bootstrap-cache");
+    const auto consoleBootstrap=installerCacheFor(value(request,"sha256"),"console-bootstrap-cache",
+                                                   value(request["environment"].toObject(),"arch"));
     const auto payload=installerCacheFor(value(request,"sha256"),"installer-payload",widePrefix?"x64":"x86");
     const auto pluginHost=value(winMergeContract(value(request,"sha256")),"host");
     for (const auto &verb : offlineRuntimeCatalog().keys()) {
-        if (!verbs.contains(verb) && verb!=bootstrap && verb!=payload && verb!=pluginHost)
+        const bool optional=verb==bootstrap || verb==consoleBootstrap || verb==payload || verb==pluginHost;
+        if (!verbs.contains(verb) && !optional)
             continue;
         const auto package=cachedOfflineRuntime(verb);
-        if (package.isEmpty() && (verb==bootstrap || verb==payload || verb==pluginHost)) continue;
+        if (package.isEmpty() && optional) continue;
         if (package.isEmpty())
             throw Error(QStringLiteral("离线运行库 %1 缓存校验失败。").arg(verb));
         const auto directory=QStringLiteral("/opt/harbor-offline-installers");
@@ -958,7 +986,7 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
                                "loader_api_version","device_enumeration","probe_step","shell_handlers","shell_fixture","probe_arch","probe_exit",
                                "required_host_application","module_interface","host_files_present","plugin_sha256","host_profile","host_sha256","unpacked_markers","baseline_has_markers","plugin_loaded",
                                "package_sha256","activated_handlers","lossless_bgr24","decoded_bytes",
-                               "mode","window","windows","registered_process","registration","service","product_code","product_name","installed_files","verified_key_files","verified_payload_files","console_probe","entry_managed","font_runtime_hints",
+                               "mode","window","windows","browser_route","registered_process","registration","service","product_code","product_name","installed_files","verified_key_files","verified_payload_files","console_probe","entry_managed","font_runtime_hints",
                                "registry_install_records","install_observation","installer_error_log","failure_stage",
                                "installer_log_evidence"})
             if (outcome.contains(key))

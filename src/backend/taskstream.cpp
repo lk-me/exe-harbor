@@ -35,8 +35,10 @@ QString msiDiagnosisCode(const QJsonObject &log)
     const auto result=log["msi_action_result"].toInt();
     if ((action=="LaunchConditions" || action=="VSDCA_VsdLaunchConditions") && result==1603)
         return QStringLiteral("msi_launch_conditions_rejected");
-    if (action=="StartServices" && result==1627 && log["msi_service_result"].toInt()>0)
+    if (action=="StartServices" && (result==1603 || result==1627) && log["msi_service_result"].toInt()>0)
         return QStringLiteral("msi_start_services_failed");
+    if (!value(log,"msi_custom_action").isEmpty() && !value(log,"msi_custom_action_hresult").isEmpty())
+        return QStringLiteral("msi_custom_action_failed");
     return {};
 }
 
@@ -51,7 +53,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 60;
+constexpr int RulesVersion = 76;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -160,7 +162,13 @@ QString trialFailureMessage(const QString &reason)
 {
     return QHash<QString,QString>{
         {"no_program_entry",QStringLiteral("安装器退出成功，但没有找到可启动的程序。请核对安装包是否包含完整应用。")},
+        {"console_bootstrap_unavailable",QStringLiteral("无法准备已核验的离线命令行引导。")},
+        {"console_bootstrap_version_mismatch",QStringLiteral("命令行版本与已审阅的发行记录不符。")},
+        {"console_bootstrap_unverified",QStringLiteral("未核实同一份离线命令行引导回执。")},
         {"service_evidence_missing",QStringLiteral("未找到与安装入口对应的运行服务。")},
+        {"browser_probe_unavailable",QStringLiteral("缺少独立浏览器验收所需的 Firefox 或窗口探针。")},
+        {"browser_listener_unverified",QStringLiteral("未核实回环端口由本次安装的产品服务监听。")},
+        {"browser_setup_unverified",QStringLiteral("浏览器未呈现已审阅的产品设置界面。")},
         {"vulkan_runtime_unverified",QStringLiteral("未验证厂商 Vulkan 加载器版本、实例或物理设备枚举。")},
         {"shell_handler_unverified",QStringLiteral("未验证文件关联、产品 DLL 或缩略图及文档属性。")},
         {"plugin_host_unavailable",QStringLiteral("缺少可校验的插件宿主，或现有宿主与制品不一致。")},
@@ -202,10 +210,14 @@ QString trialFailureMessage(const QString &reason)
         {"window_timeout",QStringLiteral("程序在观察时限内未显示目标窗口。")},
         {"installer_timeout",QStringLiteral("安装器运行超时。请确认该包支持静默安装。")},
         {"installer_failed",QStringLiteral("安装器执行失败。请查看诊断记录中的退出码。")},
+        {"installer_archive_tool_unavailable",QStringLiteral("本机缺少 unar，无法从原安装包提取已核验的内置 MSI。")},
+        {"installer_payload_unverified",QStringLiteral("未能提取或核验当前安装包中的目标安装文件。")},
         {"installer_restart_failed",QStringLiteral("Windows Installer 已执行完毕，但 Wine 前缀未在时限内完成重启。")},
         {"interactive_installer_window",QStringLiteral("试装只观察到了安装向导，需要继续处理安装步骤。")},
+        {"first_run_review_required",QStringLiteral("已安装程序仍停在首启设置或确认页面，需要核对原验收目标。")},
         {"installer_network_unresolved",QStringLiteral("安装器访问网络时无法解析服务器名称。请核对离线安装包或其依赖。")},
         {"installer_framework_missing",QStringLiteral("安装器未找到所需的 .NET Framework。")},
+        {"installer_prerequisite_unidentified",QStringLiteral("安装器正在等待前置组件。请核对该安装包声明的组件和版本。")},
         {"installer_msi_framework_required",QStringLiteral("MSI 前置条件检查失败，安装包声明需要 .NET Framework。")},
         {"installer_msi_dependency_required",QStringLiteral("MSI 前置条件检查失败，安装包声明需要 Windows PowerShell 或 Visual C++ 运行库。")},
         {"installer_host_application_required",QStringLiteral("安装包需要配套的宿主程序。请核对宿主名称、位宽和已安装路径。")},
@@ -238,6 +250,7 @@ QJsonObject verificationFacts(const QJsonObject &report)
     return {{"mode",report["mode"]},{"editable",window["editable"]},{"account",window["account"]},
         {"password",window["password"]},{"server",window["server"]},{"accessible",window["accessible"]},{"compact_render_verified",window["compact_render_verified"]},
         {"stable_samples",window["stable_samples"]},{"stable_ms",window["stable_ms"]},
+        {"browser_route",report["browser_route"]},
         {"install_observation",report["install_observation"]},{"window_count",report["windows"].toArray().size()},{"console_probe",report["console_probe"]},{"registered_process",backgroundProof(report)},{"registration",report["registration"]},{"verified_key_files",report["verified_key_files"]},{"verified_registry_files",report["verified_registry_files"]},{"verified_payload_files",report["verified_payload_files"]},
         {"runtime_file_repair",report["runtime_file_repair"]},{"component_verified",componentProof(report)},{"component_files",report["installed_files"].toArray().size()},
         {"loader_api_version",report["loader_api_version"]},{"device_enumeration",report["device_enumeration"]},
@@ -384,6 +397,7 @@ public:
                 installation.verifiedWindow["mode"]=evidence["mode"];
                 installation.verifiedWindow["expected_state"]=acceptanceTarget;
                 if (evidence.contains("java_jar_sha256")) installation.verifiedWindow["java_jar_sha256"]=evidence["java_jar_sha256"];
+                if (evidence.contains("browser_route")) installation.verifiedWindow["browser_route"]=evidence["browser_route"];
                 if (componentProof(evidence)) {
                     if (evidence["mode"]=="vulkan_runtime") {
                         QJsonObject receipt;
@@ -391,10 +405,10 @@ public:
                             receipt[key]=evidence[key];
                         installation.verifiedWindow["runtime_receipt"]=receipt;
                     }
-                    if (evidence["mode"]=="winmerge_plugin" || evidence["mode"]=="shell_extension") {
+                    if (evidence["mode"]=="winmerge_plugin" || evidence["mode"]=="shell_extension" || evidence["mode"]=="native_messaging_host") {
                         QJsonObject receipt;
                         for (const auto key : {"mode","package_sha256","product_name","installed_files","host_profile","host_sha256",
-                                               "unpacked_markers","baseline_has_markers","plugin_loaded","shell_handlers","shell_fixture"})
+                                               "unpacked_markers","baseline_has_markers","plugin_loaded","shell_handlers","shell_fixture","native_messaging"})
                             if (evidence.contains(key)) receipt[key]=evidence[key];
                         installation.verifiedWindow["plugin_receipt"]=receipt;
                     }
@@ -475,7 +489,13 @@ public:
                         {failureSha,failureEnvironment,job,stage,message,now()});
                 } catch (const Error &) {}
             }
-            publish("error",stage,{{"message",message},{"reason",error.evidence["reason"]}});
+            QJsonObject failure{{"message",message},{"reason",error.evidence["reason"]}};
+            if (failure["reason"]=="native_windows_host_required") {
+                failure["sha256"]=error.evidence["sha256"];
+                failure["failure_owner"]=error.evidence["failure_owner"];
+                failure["native_windows_operation"]=error.evidence["native_windows_operation"];
+            }
+            publish("error",stage,failure);
             return 1;
         }
     }
@@ -760,7 +780,7 @@ private:
             const auto current=runtimeVerbs(plan);
             QStringList offlineRepairs;
             if (attempt<MaxAttempts) {
-                for (const auto &verb : offlineStartupRepairs(evidence,value(plan,"arch"),value(plan,"sha256")))
+                for (const auto &verb : offlineStartupRepairs(evidence,value(plan,"arch"),value(plan,"sha256"),wine))
                     if (!current.contains(verb))
                         offlineRepairs.append(verb);
             }
@@ -801,6 +821,7 @@ private:
             // NSIS uses exit code 2 for script aborts, including choices unavailable in silent mode.
             const bool abortedNsis=reason=="installer_failed" && plan["installer"]=="nsis" && evidence["exit_code"]==2;
             const bool offerWizard=reason=="interactive_installer_window" || reason=="installer_license_required"
+                || reason=="installer_prerequisite_unidentified"
                 || reason=="installer_user_input_required" || abortedNsis
                 || (reason=="installer_timeout" && plan["kind"]=="installer" && !canExtend);
             if (offerWizard)
@@ -825,6 +846,10 @@ private:
             if (reason=="runtime_setup" && (detail.contains("unable to resolve host",Qt::CaseInsensitive)
                     || detail.contains("read-only file system",Qt::CaseInsensitive)))
                 message+=QStringLiteral("隔离环境未找到所需的离线运行库包。");
+            const auto declaredHost=value(installerLog,"msi_declared_host_candidate");
+            if (!declaredHost.isEmpty())
+                message+=QStringLiteral("安装包属性声明可能需要宿主 %1（最低 %2，入口 %3）；请核实宿主版本和位宽。")
+                    .arg(declaredHost,value(installerLog,"msi_declared_host_minimum"),value(installerLog,"msi_declared_host_executable"));
             const auto installerCodes=strings(installerLog["error_codes"].toArray());
             const auto msiAction=value(installerLog,"msi_failed_action");
             if (!installerCodes.isEmpty() && (reason=="installer_failed" || reason=="installer_network_unresolved"))
@@ -832,6 +857,9 @@ private:
             if (reason=="installer_failed" && !msiAction.isEmpty())
                 message+=QStringLiteral("Windows Installer 操作 %1 返回 %2。").arg(msiAction)
                     .arg(installerLog["msi_action_result"].toInt());
+            if (reason=="installer_failed" && installerLog.contains("msi_custom_action"))
+                message+=QStringLiteral("详细 MSI 日志中的失败自定义操作为 %1，HRESULT 为 %2。")
+                    .arg(value(installerLog,"msi_custom_action"),value(installerLog,"msi_custom_action_hresult"));
             if (reason=="installer_host_application_required" && installerLog["required_host_application"]=="Internet Explorer")
                 message+=QStringLiteral("安装器提示需 Internet Explorer %1 或更高版本。")
                     .arg(installerLog["installer_host_minimum_version"].toInt());
@@ -840,8 +868,12 @@ private:
                 if (installerLog.contains("burn_failed_package"))
                     message+=QStringLiteral("同一错误来自子包 %1。").arg(value(installerLog,"burn_failed_package"));
             }
-            if (reason=="installer_failed" && installerLog.contains("msi_service_result"))
-                message+=QStringLiteral("服务启动错误码 %1。").arg(installerLog["msi_service_result"].toInt());
+            if (reason=="installer_failed" && installerLog.contains("msi_service_result")) {
+                const auto service=value(installerLog,"msi_failed_service");
+                const auto code=installerLog["msi_service_result"].toInt();
+                message+=service.isEmpty() ? QStringLiteral("服务启动错误码 %1。").arg(code)
+                    : QStringLiteral("服务 %1 启动失败，错误码 %2。").arg(service).arg(code);
+            }
             QJsonObject facts{{"reason",reason},{"failure_stage",evidence["failure_stage"]},{"failure_owner",owner},
                 {"architecture",plan["arch"]},{"installer",plan["installer"]},
                 {"attempt",attempt},{"attempt_limit",MaxAttempts},{"installer_execution",evidence["installer_execution"]},

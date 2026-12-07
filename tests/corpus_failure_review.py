@@ -16,6 +16,9 @@ LABELS = {
     "application_error_window": "产品错误窗口", "blank_window": "产品持续白屏",
     "startup_access_violation": "启动访问异常", "needs_diagnosis": "现有日志不足",
     "installer_package_metadata": "原包 MSI 元数据无效", "installer_host_application_required": "缺少宿主应用",
+    "native_windows_host_required": "操作需要原生 Windows 宿主",
+    "application_windows_version_conflict": "应用级 Windows 版本设置冲突",
+    "application_windows_entry_unverified": "已装入口与应用级 Windows 设置不匹配",
     "powershell_engine_unavailable": "缺少可执行的 Windows PowerShell 引擎",
     "network_name_resolution": "安装时域名解析失败", "startup_download_dns_failed": "启动时域名解析失败",
     "container_dependency": "前缀依赖不足", "windows_developer_mode_required": "程序要求开发者模式",
@@ -27,6 +30,8 @@ LABELS = {
     "first_run_executable_required":"首次配置要求外部可执行文件", "managed_assembly_binding_failed": "CLR 程序集加载失败", "managed_pipe_enumeration_failed": "托管运行库枚举命名管道失败",
     "service_not_running": "已注册服务未运行", "dependency_timeout": "运行库安装超时",
     "installer_payload_unverified": "目标产品载荷未验证", "installer_license_required": "安装器等待许可确认",
+    "installer_archive_tool_unavailable": "缺少已审阅安装包的解包工具",
+    "installer_prerequisite_unidentified": "安装器等待未识别的前置组件",
 }
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS batch_failure_reviews(
@@ -62,29 +67,42 @@ def public_detail(detail):
         result["attempts"][stage] = phase
         if attempt.get("ok"):
             receipt = attempt["evidence"]
-            fields = ("mode entry entry_sha256 java_jar_sha256 installer installer_exit win_version declared_entry_scan product_code product_name "
+            fields = ("mode application_windows native_messaging entry entry_sha256 java_jar_sha256 installer installer_exit win_version runtime_verbs reviewed_visual_install declared_entry_scan product_code product_name "
                       "loader_api_version device_enumeration shell_handlers shell_fixture host_profile host_sha256 unpacked_markers baseline_has_markers plugin_loaded package_sha256 activated_handlers lossless_bgr24 decoded_bytes products architecture_exclusions installed_files verified_key_files verified_registry_files verified_payload_files registry_view restart_completed registered_process registration service registrations")
             phase["evidence"] = public = select(receipt, fields)
             if receipt.get("installer_payload"):
-                public["installer_payload"]=select(receipt["installer_payload"],"profile sha256 arch")
+                public["installer_payload"]=select(receipt["installer_payload"],"profile sha256 arch cabinet_sha256")
+            if receipt.get("selected_startup_data"):
+                public["selected_startup_data"]=select(receipt["selected_startup_data"],"filename sha256 entry_sha256")
             if receipt.get("runtime_file_repair"):
                 public["runtime_file_repair"]=select(receipt["runtime_file_repair"],"reason file previous_sha256 installed_sha256 product_code")
             if receipt.get("window"):
-                public["controls"] = select(receipt["window"], "account password server editable blank compact_render_verified stable_samples stable_ms label_source")
+                public["controls"] = select(receipt["window"], "account password server editable blank compact_render_verified stable_samples stable_ms label_source editor_surface credential_scope")
             if receipt.get("console"):
                 public["console"] = select(receipt["console"], "argument evidence exit_code registry_matches_entry")
+                bootstrap=receipt["console"].get("offline_bootstrap") or {}
+                if (re.fullmatch(r"[a-z0-9.-]{1,100}",bootstrap.get("profile",""))
+                        and re.fullmatch(r"[a-f0-9]{128}",bootstrap.get("sha512",""))
+                        and bootstrap.get("entry_sha256")==receipt.get("entry_sha256")):
+                    public["console"]["offline_bootstrap"]=select(bootstrap,"profile sha512 entry_sha256")
+            route=receipt.get("browser_route") or {}
+            if (route.get("kind")=="publisher_setup"
+                    and re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}/",route.get("url",""))):
+                public["browser_route"]=select(route,"kind url package_sha256 entry_sha256 service_sha256")
         else:
             context = select(attempt.get("launch_context", {}), "installed_payload entry entry_sha256 fault_module fault_offset fault_symbol")
             if context:
                 phase["installation"] = context
             phase["diagnostics"] = []
             for record in receipts(attempt):
-                facts = select(record, "reason required_host_application module_interface plugin_sha256 host_files_present probe_arch exception_code exception_kind network_evidence font_evidence missing_dlls wine_mono_missing assembly assembly_version assembly_public_key_token wine_missing_api window_observations")
+                facts = select(record, "reason native_windows_operation required_host_application module_interface plugin_sha256 host_files_present probe_arch exception_code exception_kind network_evidence font_evidence missing_dlls wine_mono_missing assembly assembly_version assembly_public_key_token wine_missing_api window_observations startup_connection_dialog")
+                if record.get("selected_startup_data"):
+                    facts["selected_startup_data"]=select(record["selected_startup_data"],"filename sha256 entry_sha256")
                 state = record.get("state_type", "")
                 if (record.get("reason") == "application_state_uninitialized" and isinstance(state, str)
                         and len(state) <= 512 and re.fullmatch(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*){1,12}", state, re.ASCII)):
                     facts["state_type"] = state
-                msi = select(record.get("installer_log_evidence") or {}, "msi_failed_action msi_last_action msi_action_result msi_mono_certificate_store_unimplemented msi_service_result required_host_application installer_host_minimum_version msi_required_framework msi_required_windows framework_version installshield_prerequisite_result msi_webview2_bootstrap webview2_bootstrap_dns_failure burn_min_windows burn_apply_hresult burn_failed_package inno_windows_rejected installer_required_windows burn_min_webview2_major inno_framework_wait framework_client_profile inno_prerequisite_abort inno_desktop_payload")
+                msi = select(record.get("installer_log_evidence") or {}, "msi_failed_action msi_last_action msi_action_result msi_custom_action msi_custom_action_hresult msi_mono_certificate_store_unimplemented msi_failed_service msi_service_result required_host_application installer_host_minimum_version msi_required_framework msi_required_windows framework_version framework_download_dialog framework_extraction_observed framework_unregistered_at_timeout framework_installer_missing installer_prerequisite_dialog installshield_prerequisite_result msi_webview2_bootstrap webview2_bootstrap_dns_failure burn_min_windows burn_apply_hresult burn_failed_package inno_windows_rejected installer_required_windows burn_min_webview2_major inno_framework_wait framework_client_profile inno_prerequisite_abort inno_desktop_payload")
                 if msi:
                     facts["installer_log_evidence"] = msi
                 if facts and facts not in phase["diagnostics"]:
@@ -93,7 +111,7 @@ def public_detail(detail):
     if history:
         result["repairs"] = [select(item, "reason missing_dlls wine_mono_missing font_runtime_hints") for item in history]
         for source, repair in zip(history, result["repairs"]):
-            evidence = select(source.get("installer_log_evidence") or {}, "msi_webview2_bootstrap msi_failed_action msi_action_result msi_mono_certificate_store_unimplemented burn_min_windows burn_apply_hresult burn_failed_package inno_windows_rejected installer_required_windows burn_min_webview2_major inno_framework_wait framework_client_profile inno_prerequisite_abort framework_version installshield_prerequisite_result inno_desktop_payload")
+            evidence = select(source.get("installer_log_evidence") or {}, "msi_webview2_bootstrap msi_failed_action msi_action_result msi_custom_action msi_custom_action_hresult msi_failed_service msi_service_result msi_required_framework msi_required_windows msi_mono_certificate_store_unimplemented burn_min_windows burn_apply_hresult burn_failed_package inno_windows_rejected installer_required_windows burn_min_webview2_major inno_framework_wait framework_client_profile inno_prerequisite_abort framework_version framework_download_dialog framework_extraction_observed framework_unregistered_at_timeout framework_installer_missing installer_prerequisite_dialog installshield_prerequisite_result inno_desktop_payload")
             if evidence:
                 repair["installer_log_evidence"] = evidence
     return result
@@ -152,7 +170,7 @@ def inspect(row, initial, metadata, prior):
         phases=detail["attempts"]
         assert phases["trial"]["ok"] and phases["formal"]["ok"]
         t,f=(phases[k]["evidence"] for k in ("trial","formal"))
-        assert all(t.get(k)==f.get(k) for k in ("entry_sha256","installer_payload","mode","product_code","installed_files","console","service"))
+        assert all(t.get(k)==f.get(k) for k in ("entry_sha256","installer_payload","mode","product_code","installed_files","console","service","browser_route"))
         if f["mode"]=="vulkan_runtime":
             assert f["package_sha256"]==row["sha256"] and f["device_enumeration"]==["x86","x64"]
             assert all(t.get(k)==f.get(k) for k in ("package_sha256","device_enumeration","loader_api_version"))
@@ -199,10 +217,11 @@ def inspect(row, initial, metadata, prior):
         for record in receipts(attempt):
             facts=record.get("installer_log_evidence") or {}
             for key in ("msi_failed_action","msi_last_action","msi_last_action_completed","msi_action_result",
-                        "msi_service_result","required_host_application","framework_version","msi_required_framework",
+                        "msi_failed_service","msi_service_result","msi_custom_action","msi_custom_action_hresult",
+                        "required_host_application","framework_version","msi_required_framework",
                         "msi_platform","msi_minimum_installer","msi_required_windows"):
                 if facts.get(key) is not None: evidence.setdefault(key,facts[key])
-            for key in ("assembly","assembly_version","assembly_public_key_token","required_executable","wine_missing_api","input_type","missing_dlls","wine_mono_missing"):
+            for key in ("assembly","assembly_version","assembly_public_key_token","required_executable","native_windows_operation","wine_missing_api","input_type","missing_dlls","wine_mono_missing"):
                 if record.get(key): evidence.setdefault(key,record[key])
             if record.get("module_interface")=="obs_module":
                 evidence.update(select(record,"required_host_application module_interface host_files_present probe_arch plugin_sha256"))
@@ -218,7 +237,7 @@ def inspect(row, initial, metadata, prior):
         managed=re.search(r"(?mi)^\s*(System\.[\w.]+Exception):",log.get("launch.log",""))
         if managed:evidence["exception_type"]=managed.group(1)
         if category in ("installer_failed","installer_exit_nonzero") and evidence.get("msi_failed_action"):
-            finding="MSI 操作失败"
+            finding="MSI 自定义操作失败" if evidence.get("msi_custom_action") else "MSI 操作失败"
         if category=="no_installed_entry" and metadata:
             evidence["declared_exes"]=metadata["exe"][:6]
             if metadata["service"]: evidence["declared_services"]=metadata["service"]
@@ -276,7 +295,7 @@ def inspect(row, initial, metadata, prior):
 
 
 def describe(e):
-    parts=[str(e[k]) for k in ("entry","mode","wine_missing_api","required_executable","assembly","exception_type","msi_failed_action","msi_last_action","required_host_application","declared_host") if e.get(k)]
+    parts=[str(e[k]) for k in ("entry","mode","wine_missing_api","required_executable","assembly","exception_type","msi_failed_action","msi_failed_service","msi_custom_action","msi_custom_action_hresult","msi_last_action","required_host_application","declared_host") if e.get(k)]
     for key,label in (("native_exit","Windows 退出码"),("msi_service_result","服务错误"),("msi_required_framework","要求 .NET"),("fault_module","故障记录模块"),("fault_offset","模块偏移"),("fault_symbol","现场函数"),("installer_aborted_api","安装时调用未实现接口")):
         if key in e:parts.append(f"{label} {e[key]}")
     for k in ("missing_dlls","installer_missing_dlls"):

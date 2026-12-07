@@ -9,19 +9,23 @@
   },
   "environment": {
     "handling": "Identify the unavailable Wine runtime, sandbox, display, probe, prefix or required Windows configuration. Repeat the original task after correction.",
-    "reasons": ["wine_unavailable", "prefix_setup", "container_windows_version", "sandbox_unavailable", "isolated_trial_failed", "display_unavailable", "window_probe_unavailable", "coreclr_gc_os_initialization_failed", "local_packages_directory_missing", "windows_developer_mode_required", "installer_msi_windows_required", "installer_windows_version_rejected"]
+    "reasons": ["wine_unavailable", "prefix_setup", "container_windows_version", "sandbox_unavailable", "isolated_trial_failed", "display_unavailable", "window_probe_unavailable", "installer_archive_tool_unavailable", "coreclr_gc_os_initialization_failed", "local_packages_directory_missing", "windows_developer_mode_required", "installer_msi_windows_required", "installer_windows_version_rejected"]
   },
   "package": {
-    "handling": "Check original package identity, platform, MSI metadata and installed payload. Preserve package evidence before proposing an alternative.",
+    "handling": "Check original package identity, platform, MSI metadata and installed payload. Preserve package evidence and signature before proposing an alternative. If MSI metadata declares a host candidate, minimum version and executable, treat them as unverified declarations: verify a trusted matching host and its architecture, then check the component function. Never treat installer exit code or metadata edits as acceptance; do not silently modify the original installer.",
     "reasons": ["installer_or_environment_mismatch", "installer_msi_summary_invalid", "installer_package_metadata", "installer_payload_unverified"]
   },
   "dependency": {
     "handling": "Identify the exact missing dependency, host, font or companion and its architecture. Use an offered verified repair and retest.",
-    "reasons": ["runtime_setup", "shader_compiler_resource_array", "missing_runtime", "missing_font_family", "windows_java_runtime_missing", "dotnet_host_missing", "managed_assembly_binding_failed", "managed_pipe_enumeration_failed", "managed_entry_framework_required", "webview2_runtime_missing", "webview2_runtime_candidate", "installer_msi_dependency_required", "installer_msi_framework_required", "installer_framework_missing", "powershell_engine_unavailable", "first_run_executable_required", "container_dependency"]
+    "reasons": ["runtime_setup", "shader_compiler_resource_array", "missing_runtime", "missing_font_family", "windows_java_runtime_missing", "dotnet_host_missing", "managed_assembly_binding_failed", "managed_pipe_enumeration_failed", "managed_entry_framework_required", "webview2_runtime_missing", "webview2_runtime_candidate", "installer_msi_dependency_required", "installer_msi_framework_required", "installer_framework_missing", "installer_prerequisite_unidentified", "powershell_engine_unavailable", "first_run_executable_required", "container_dependency"]
   },
   "host_component": {
     "handling": "Identify the required host, version and bitness from package evidence. When a verified host is available, compare its clean startup with its startup after installing the original package under the same configuration. Record an owned blocking dialog and its available choices. Use a documented continuation only if authorized and unambiguously identified. Associate a loader or driver error with the specific component and compare it with the baseline. Keep causation open when both runs stop at the same stage. For plug-ins, verify that the installed module initializes and exercise its advertised function. Record missing hardware or runtime prerequisites separately. A mapped library or a running host alone cannot establish acceptance. Repeat the functional check in the formal prefix before reuse.",
     "reasons": ["installer_host_application_required", "plugin_host_unavailable", "plugin_function_unverified"]
+  },
+  "native_windows_host": {
+    "handling": "The identified operation services the Windows operating system and requires a native Windows host. Record the operation and host requirement, then stop the Wine trial.",
+    "reasons": ["native_windows_host_required"]
   },
   "artifact_access": {
     "handling": "Identify which artifact or service the failing stage needed. Use a verified local artifact only when it matches that requirement.",
@@ -29,14 +33,14 @@
   },
   "installer_execution": {
     "handling": "Check the exact-hash installer plan and executed arguments, native exit status, installer log, last failed child action and restart completion. Select the supported intervention from that evidence.",
-    "reasons": ["installer_failed", "installer_exit_nonzero", "installer_error_log", "installer_restart_failed", "msi_launch_conditions_rejected", "msi_start_services_failed"]
+    "reasons": ["installer_failed", "installer_exit_nonzero", "installer_error_log", "installer_restart_failed", "msi_launch_conditions_rejected", "msi_start_services_failed", "msi_custom_action_failed"]
   },
   "timeout": {
-    "handling": "Distinguish installer timeout from startup timeout. Check the last progress, actual window owner and installed architecture-specific entry. Inspect stable rendered content for compact windows.",
+    "handling": "Distinguish installer timeout from startup timeout. Check the last progress, actual window owner and installed architecture-specific entry. If the backend observes an installer-owned native framework extraction followed by a timeout with the prerequisite still unregistered, use its versioned offline repair evidence. Inspect stable rendered content for compact windows.",
     "reasons": ["installer_timeout", "window_timeout", "launch_window_timeout", "isolated_trial_timeout", "dependency_timeout", "timeout_unattributed"]
   },
   "wizard": {
-    "handling": "Identify the blocking page or required user input. Use supported interaction or handoff with the same acceptance target.",
+    "handling": "Identify the blocking page or required user input. The wizard can confirm an already selected language in a recognized installer language dialog. For a custom-drawn wizard, use an existing backend-reviewed visual action for the exact installer digest when it is available. Unmatched windows need user interaction. For a startup prompt requesting a data file, use only a backend-reviewed file delivered next to the exact installed entry. Verify product readiness after the file picker closes. Check the next page independently and use supported interaction or handoff with the same acceptance target.",
     "reasons": ["no_silent_arguments", "interactive_installer_window", "installer_user_input_required", "manual_input", "first_run_vault_creation", "first_run_language", "first_run_review_required", "first_run_trial_notice", "introductory_window_only", "information_window_only"]
   },
   "license": {
@@ -44,7 +48,7 @@
     "reasons": ["installer_license_required", "product_activation_required", "application_license_expired"]
   },
   "entry": {
-    "handling": "Locate the installed product using shortcuts, registered entries and product metadata. For a reviewed codec package use the declared host and driver contract. Other host plug-ins need their own host acceptance.",
+    "handling": "Locate the installed product using shortcuts, registered entries and product metadata. If a bootstrapper exits successfully without an entry, inspect the child installer or observed artifact transfer. Require a publisher-verified offline payload for any offline alternative. For a reviewed codec package use the declared host and driver contract. Other host plug-ins need their own host acceptance.",
     "reasons": ["no_program_entry", "no_installed_entry", "bundled_helper_entry", "installer_cache_entry", "launch_unavailable"]
   },
   "startup": {

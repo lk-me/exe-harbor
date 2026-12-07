@@ -2,7 +2,7 @@
 
 [English](README.en.md)
 
-ExeHarbor 是面向 Debian 桌面的 Windows 应用安装与管理工具。它分析 EXE 和 MSI 安装包及其依赖，在隔离的 Wine 前缀中试装，并在正式安装后验证应用能否启动。已验证的安装方案按安装包指纹和运行环境保存，供后续安装复用。
+在 Linux 上借助 Wine 分析、安装并验证 Windows 应用，目前支持 Debian 13 amd64。双击 EXE 或 MSI 即可打开安装向导。ExeHarbor 分析依赖，在隔离前缀中试装，并在正式安装后验证启动。通过验收的方案可按安装包指纹和运行环境复用。
 
 ## 总体架构
 

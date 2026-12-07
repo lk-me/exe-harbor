@@ -64,6 +64,28 @@ def sandbox(args, row, login, folder, repair=None):
     return result
 
 
+def observed_framework_repair(failure):
+    log = failure.get("installer_log_evidence", {})
+    version = log.get("framework_version")
+    if (failure.get("reason") != "installer_framework_missing"
+            or version not in ("4.5", "4.5.1", "4.5.2", "4.6", "4.6.1", "4.6.2", "4.7", "4.7.1", "4.7.2", "4.8")):
+        return None
+    if log.get("framework_download_dialog") is True:
+        provenance = {"framework_download_dialog": True}
+    elif log.get("framework_extraction_observed") is True and log.get("framework_unregistered_at_timeout") is True:
+        provenance = {"framework_extraction_observed": True, "framework_unregistered_at_timeout": True}
+    else:
+        return None
+    return {"reason": "installer_framework_missing", "installer_log_evidence": {
+        "framework_version": version, **provenance}}
+
+
+def can_retry_silent_framework(row, detail, failure):
+    previous = detail.get("before_wizard") or {}
+    return (row.get("installer") == "inno" and previous.get("reason") == "安装程序执行超时。"
+            and bool(observed_framework_repair(failure)))
+
+
 def repair_dependencies(args, row, login, scratch, result, repair, detail):
     history = list(repair.get("repair_history", []))
     for _ in range(2-len(history)):
@@ -84,6 +106,19 @@ def repair_dependencies(args, row, login, scratch, result, repair, detail):
         repair["repair_history"] = list(history)
         detail.setdefault("initial_trial", result)
         detail["repair_evidence"] = dict(repair)
+        if repair.get("wizard") and can_retry_silent_framework(row, detail, failure):
+            silent = {key: value for key, value in repair.items() if key != "wizard"}
+            with tempfile.TemporaryDirectory(prefix="silent-framework-", dir=scratch) as folder:
+                result = sandbox(args, row, login, folder, silent)
+            if result["ok"]:
+                repair.pop("wizard")
+                detail["repair_evidence"] = dict(repair)
+                break
+            if "未找到与本次启动错误匹配" in result.get("reason", ""):
+                detail["unavailable_repair"] = result
+                result = previous_failure
+                break
+            detail.setdefault("repair_failures", []).append(result)
         with tempfile.TemporaryDirectory(prefix="repair-",dir=scratch) as folder:
             result = sandbox(args,row,login,folder,repair)
         if not result["ok"] and "未找到与本次启动错误匹配" in result.get("reason",""):
@@ -142,8 +177,9 @@ def measure(args, row, scratch, prior_repair=None):
                 record=json.loads(item["detail"])
                 reasons.add(record.get("reason",""))
                 reasons.add(record.get("startup_evidence",{}).get("reason",""))
-            if reasons.intersection({"interactive_installer_window","installer_timeout","installer_payload_unverified","安装程序执行超时。",
-                                     "无已知的静默安装参数，请使用交互安装。"}):
+            if "wine_unimplemented_api" not in reasons and reasons.intersection({
+                    "interactive_installer_window","installer_timeout","installer_payload_unverified","安装程序执行超时。",
+                    "无已知的静默安装参数，请使用交互安装。"}):
                 detail["before_wizard"]=result
                 repair["wizard"]=True
                 with tempfile.TemporaryDirectory(prefix="wizard-",dir=scratch) as folder:
@@ -172,7 +208,7 @@ def measure(args, row, scratch, prior_repair=None):
             login = login or evidence["mode"]=="login"
             previous = evidence
         else:
-            for key in ("mode", "device_enumeration", "loader_api_version", "shell_fixture", "shell_handlers", "host_profile", "host_sha256", "unpacked_markers", "baseline_has_markers", "plugin_loaded", "package_sha256", "activated_handlers", "lossless_bgr24", "decoded_bytes", "installer_payload", "bootstrap_environment", "entry_sha256", "java_jar_sha256", "console", "registration", "service", "products", "architecture_exclusions", "product_code", "product_name", "declared_entry_scan", "installed_files",
+            for key in ("mode", "application_windows", "native_messaging", "device_enumeration", "loader_api_version", "shell_fixture", "shell_handlers", "host_profile", "host_sha256", "unpacked_markers", "baseline_has_markers", "plugin_loaded", "package_sha256", "activated_handlers", "lossless_bgr24", "decoded_bytes", "installer_payload", "bootstrap_environment", "entry_sha256", "java_jar_sha256", "console", "browser_route", "registration", "service", "products", "architecture_exclusions", "product_code", "product_name", "declared_entry_scan", "installed_files", "runtime_verbs", "reviewed_visual_install", "selected_startup_data",
                         "verified_key_files", "verified_registry_files", "verified_payload_files", "runtime_file_repair", "win_version"):
                 if previous.get(key) != evidence.get(key):
                     return "failed", stage, f"trial/formal {key} mismatch", detail
@@ -204,17 +240,23 @@ def classify(result, stage, reason, detail):
             continue
         evidence = item.get("startup_evidence") or item
         cause = evidence.get("reason")
+        if cause=="native_windows_host_required" and record["action"]=="analysis.native_windows_host":
+            return cause
         if cause in ("first_run_executable_required","managed_assembly_binding_failed","managed_pipe_enumeration_failed"):
             return cause
         if cause=="wine_unimplemented_api" and evidence.get("wine_missing_api"):
             return "wine_unimplemented_api"
-        if cause in ("local_packages_directory_missing","webview2_runtime_candidate","startup_access_violation","windows_developer_mode_required","introductory_window_only","product_activation_required","first_run_vault_creation"):
+        if cause in ("local_packages_directory_missing","webview2_runtime_candidate","startup_access_violation","windows_developer_mode_required","introductory_window_only","product_activation_required","first_run_vault_creation","first_run_review_required"):
             return cause
         if cause in ("shader_compiler_resource_array","webview2_runtime_missing","missing_runtime","dotnet_host_missing","missing_font_family","managed_entry_framework_required","installer_framework_missing",
                      "installer_msi_framework_required","installer_msi_dependency_required"):
             return "container_dependency"
+        if cause in ("installer_archive_tool_unavailable","installer_prerequisite_unidentified"):
+            return cause
         if cause in ("installer_msi_windows_required","installer_windows_version_rejected"):
             return "container_windows_version"
+        if cause in ("application_windows_version_conflict","application_windows_entry_unverified"):
+            return cause
         if cause in ("installer_license_required","installer_host_application_required","plugin_host_unavailable","plugin_function_unverified","shell_handler_unverified","vulkan_runtime_unverified"):
             return cause
         if cause=="installer_msi_summary_invalid":
@@ -259,8 +301,12 @@ def attribution(category):
         return "licensing"
     if category=="installer_package_metadata":
         return "vendor_package"
-    if category in ("container_windows_version","windows_developer_mode_required","local_packages_directory_missing"):
+    if category=="native_windows_host_required":
+        return "external_host"
+    if category in ("container_windows_version","application_windows_version_conflict","windows_developer_mode_required","local_packages_directory_missing","installer_archive_tool_unavailable"):
         return "container_configuration"
+    if category=="application_windows_entry_unverified":
+        return "acceptance"
     if category in ("first_run_executable_required","managed_assembly_binding_failed","powershell_engine_unavailable","installer_host_application_required","plugin_host_unavailable","container_dependency"):
         return "dependency"
     if category in ("network_name_resolution","startup_download_dns_failed"):
@@ -321,13 +367,11 @@ def retest(db, args, rows):
             if type(minimum) is int and minimum>0:
                 prior_repair["installer_log_evidence"]={"burn_min_webview2_major":minimum}
         if (args.reuse_framework and detail.get("wine")=="wine-11.16" and detail.get("wow64") is True
-                and phase.get("launch_context",{}).get("installed_payload") and len(history)==1
-                and history[0].get("reason")=="installer_framework_missing" and not detail.get("unavailable_repair")):
-            log=history[0].get("installer_log_evidence",{})
-            version=log.get("framework_version")
-            if log.get("framework_download_dialog") is True and version in ("4.5","4.5.1","4.5.2","4.6","4.6.1","4.6.2","4.7","4.7.1","4.7.2","4.8"):
-                prior_repair={"reason":"installer_framework_missing","installer_log_evidence":{
-                    "framework_version":version,"framework_download_dialog":True}}
+                and len(history) == 1 and not detail.get("unavailable_repair")
+                and (phase.get("launch_context", {}).get("installed_payload")
+                     or (detail.get("repair_evidence", {}).get("wizard")
+                         and can_retry_silent_framework(row, detail, history[0])))):
+            prior_repair = observed_framework_repair(history[0])
         targets[row["name"]]=(row,previous,prior_repair)
     with tempfile.TemporaryDirectory(prefix="exeharbor-retest-",dir=CACHE) as scratch, ThreadPoolExecutor(args.jobs) as pool:
         args=pin_stage(args,scratch)
