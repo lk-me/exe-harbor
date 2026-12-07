@@ -80,3 +80,6 @@ python3 tests/desktop_p0.py "$test_root/desktop" "$test_root/deployment" 'smollm
 4. 使用 `Fails.exe` 验证失败分支。该安装器复制文件后以 17 退出。启用试装时应在创建正式前缀前中止。关闭试装时，正式安装应报告失败并回收本次新建的前缀。程序列表和快捷方式应保持原状。
 
 完整环境矩阵和验收范围见 [测试与验收清单](../docs/05-测试与验收清单.md)。
+
+
+安装范围向导控件的隔离复验使用 `wizard_scope_fixture.cpp` 编译 8 个 `CASE_ID` 变体，再以 `wizard_scope.py --wine <wine> --probe <probe.exe> --fixtures <Windows路径>` 运行；测试需独立临时 Wine 前缀和虚拟显示。该夹具只验证控件行为，不代表真实程序安装通过。

@@ -15,6 +15,7 @@
 #include <array>
 #include <msidefs.h>
 #include <cstdio>
+#include <cstring>
 #include <cwchar>
 #include <cwctype>
 #include <initializer_list>
@@ -905,6 +906,7 @@ std::wstring buttonLabel(std::wstring label)
 }
 
 struct WizardPage {
+    struct ScopeChoice { HWND window; bool currentUser; bool checked; };
     HWND button = nullptr;
     const char *action = nullptr;
     std::wstring contents;
@@ -919,7 +921,25 @@ struct WizardPage {
     HWND confirmDestination = nullptr;
     HWND closeCompleted = nullptr;
     bool ambiguousClose = false;
+    std::vector<ScopeChoice> scopeChoices;
 };
+
+bool defaultCurrentUserScope(const WizardPage &page)
+{
+    if (page.scopeChoices.size()!=2 || page.editable || !page.button || !page.action
+            || std::strcmp(page.action,"install")!=0
+            || !contains(page.contents,{L"who should this application be installed for?"})) return false;
+    const auto &a=page.scopeChoices[0], &b=page.scopeChoices[1];
+    if (GetParent(a.window)!=GetParent(b.window) || a.currentUser==b.currentUser
+            || a.checked==b.checked || !(a.currentUser?a.checked:b.checked)) return false;
+    for (const auto &choice : page.scopeChoices) {
+        DWORD_PTR state=0;
+        if (!IsWindowVisible(choice.window) || !IsWindowEnabled(choice.window)
+                || !SendMessageTimeoutW(choice.window,BM_GETCHECK,0,0,SMTO_ABORTIFHUNG,100,&state)
+                || (state==BST_CHECKED)!=choice.checked || (state!=BST_CHECKED && state!=BST_UNCHECKED)) return false;
+    }
+    return true;
+}
 
 HWND defaultInstallerLanguage(HWND dialog)
 {
@@ -1065,6 +1085,22 @@ BOOL CALLBACK wizardControl(HWND window,LPARAM argument)
             || label==L"do not create a start menu folder" || label==L"不创建开始菜单文件夹")) {
         page.menuFolderOption=true;
         return TRUE;
+    }
+    if (!_wcsicmp(name,L"Button") && (type==BS_RADIOBUTTON || type==BS_AUTORADIOBUTTON)) {
+        wchar_t user[256]{}; DWORD length=std::size(user);
+        std::wstring current;
+        if (GetUserNameW(user,&length)) {
+            current=L"only for me ("+std::wstring(user)+L")";
+            std::transform(current.begin(),current.end(),current.begin(),[](wchar_t c){return std::towlower(c);});
+        }
+        const bool perUser=label==L"only for me" || (!current.empty() && label==current);
+        const bool allUsers=label==L"anyone who uses this computer (all users)";
+        DWORD_PTR state=0;
+        if ((perUser || allUsers) && SendMessageTimeoutW(window,BM_GETCHECK,0,0,SMTO_ABORTIFHUNG,100,&state)
+                && (state==BST_CHECKED || state==BST_UNCHECKED)) {
+            page.scopeChoices.push_back({window,perUser,state==BST_CHECKED});
+            return TRUE;
+        }
     }
     if (type==BS_CHECKBOX || type==BS_AUTOCHECKBOX || type==BS_RADIOBUTTON || type==BS_AUTORADIOBUTTON
             || type==BS_3STATE || type==BS_AUTO3STATE) {
@@ -1556,6 +1592,8 @@ int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent,const s
         page.licenseConsent=licenseConsent;
         page.manual=!licenseConsent && contains(page.contents,{L"license agreement",L"许可协议"});
         EnumChildWindows(windows.window,wizardControl,reinterpret_cast<LPARAM>(&page));
+        if (!page.scopeChoices.empty() && !defaultCurrentUserScope(page))
+            page.manual=true;
         const bool license=contains(page.contents,{L"license agreement",L"terms and conditions",L"i agree",L"i accept",
                                                   L"许可协议",L"使用条款",L"我同意",L"我接受"});
         const bool terms=contains(page.contents,{L"license",L"licence",L"terms and conditions",L"terms of use",
@@ -1607,7 +1645,8 @@ int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent,const s
                 && (page.button!=clicked || page.contents!=clickedPage)) {
             DWORD owner=0;
             GetWindowThreadProcessId(page.button,&owner);
-            if (owner==windows.owner && IsWindowVisible(page.button) && IsWindowEnabled(page.button)) {
+            if (owner==windows.owner && IsWindowVisible(page.button) && IsWindowEnabled(page.button)
+                    && (page.scopeChoices.empty() || defaultCurrentUserScope(page))) {
                 clicked=page.button;
                 clickedPage=page.contents;
                 ++actions;
