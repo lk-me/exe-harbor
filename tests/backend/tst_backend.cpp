@@ -960,6 +960,17 @@ private slots:
         QMap<QString,QString> icons;
         QCOMPARE(installationRecords(temp.path(),&icons),QStringList{digest(QByteArray("sample program"))});
         QCOMPARE(icons.value("drive_c/program files/sample/program.exe"),QStringLiteral("Sample Program"));
+        writeFile(temp.filePath("user.reg"),
+            R"reg([Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Unicode] 0
+"DisplayName"="360\x6e05\x7406\x5927\x5e08"
+"UninstallString"="C:\\uninstall.exe"
+[Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Literal] 0
+"DisplayName"="Literal \\x0041"
+"UninstallString"="C:\\uninstall.exe"
+)reg");
+        auto expected=QStringList{digest(QStringLiteral("360清理大师").toUtf8()),digest(QByteArray("literal \\x0041"))};
+        expected.sort();
+        QCOMPARE(installationRecords(temp.path()),expected);
     }
 
     void controlPanelProgramRequiresAnExactLocalExecutable()

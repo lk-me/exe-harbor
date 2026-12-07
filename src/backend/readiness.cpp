@@ -1928,6 +1928,26 @@ QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObje
     return {{"reason",exitCode==0?"installer_error_log":"installer_failed"}};
 }
 
+static QString decodeWineRegistryString(const QString &input)
+{
+    QString decoded;
+    for (qsizetype i=0;i<input.size();++i) {
+        if (input[i]=='\\' && i+1<input.size()) {
+            const auto next=input[i+1];
+            if (next=='\\' || next=='"') { decoded+=next; ++i; continue; }
+            if (next=='x' && i+5<input.size()) {
+                const auto digits=input.mid(i+2,4);
+                static const QRegularExpression hex(QStringLiteral("^[0-9a-fA-F]{4}$"));
+                bool valid=false;
+                const auto code=digits.toUShort(&valid,16);
+                if (valid && code && hex.match(digits).hasMatch()) { decoded+=QChar(code); i+=5; continue; }
+            }
+        }
+        decoded+=input[i];
+    }
+    return decoded;
+}
+
 QStringList installationRecords(const QString &prefix,QMap<QString,QString> *productIcons)
 {
     QStringList records;
@@ -1954,7 +1974,7 @@ QStringList installationRecords(const QString &prefix,QMap<QString,QString> *pro
                 icon.clear();
                 command=false;
             } else if (uninstall && line.startsWith("\"DisplayName\"=\"",Qt::CaseInsensitive) && line.endsWith('"')) {
-                name=line.mid(15,line.size()-16).trimmed();
+                name=decodeWineRegistryString(line.mid(15,line.size()-16)).trimmed();
             } else if (productIcons && uninstall && line.startsWith("\"DisplayIcon\"=\"",Qt::CaseInsensitive) && line.endsWith('"')) {
                 auto value=line.mid(15,line.size()-16).trimmed();
                 value.replace("\\\\","/").replace("\\\"","\"");

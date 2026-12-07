@@ -3238,7 +3238,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                             evidence=publisherBrowser(paths,hash,entry,prefix,arch,45000);
                         if (evidence.isEmpty())
                             evidence=verifyDetectedWindow(paths,entry,prefix,arch,readinessMode,false,expectedTitle,portable?QString{}:hash);
-                        if (evidence.contains("reason") || !sameBrowserRoute(options.verifiedWindow,evidence))
+                        if (!value(evidence,"reason").isEmpty() || !sameBrowserRoute(options.verifiedWindow,evidence))
                             throw Error(QStringLiteral("正式安装未核实试装时的浏览器界面。"),1,evidence);
                     }
                     if (!value(options.verifiedWindow,"registration").isEmpty()
