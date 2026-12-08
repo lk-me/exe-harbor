@@ -561,6 +561,17 @@ private slots:
         storeAppDbReports(db,{item},AppDbReportOrigin::Catalog);
         classify();
         QCOMPARE(value(db.one("SELECT kind FROM appdb_review_evidence WHERE active=1"),"kind"),QStringLiteral("workaround_candidate_review"));
+        item["runtime_candidates"]=QJsonArray{};
+        item["source_workaround"]=QStringLiteral(" \t�—�\n");
+        storeAppDbReports(db,{item},AppDbReportOrigin::Catalog);
+        classify();
+        const auto unreadable=db.one("SELECT kind,raw_value FROM appdb_review_evidence WHERE active=1");
+        QCOMPARE(value(unreadable,"kind"),QStringLiteral("unreadable_workaround"));
+        QCOMPARE(unreadable["raw_value"],item["source_workaround"]);
+        item["source_workaround"]=QStringLiteral("� A setting without a mapped action");
+        storeAppDbReports(db,{item},AppDbReportOrigin::Catalog);
+        classify();
+        QCOMPARE(value(db.one("SELECT kind FROM appdb_review_evidence WHERE active=1"),"kind"),QStringLiteral("unmapped_workaround"));
         item["rating"]="garbage";
         storeAppDbReports(db,{item},AppDbReportOrigin::Catalog);
         classify();

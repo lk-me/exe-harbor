@@ -105,7 +105,7 @@ bool publicArtifactUrl(const QString &text)
 QJsonObject classifyAppDbReports(Database &db)
 {
     // Callers hold a write transaction. Materialize the input before changing classification rows.
-    const auto rules=digest(reportCodeSelect().toUtf8()+"/review-v3");
+    const auto rules=digest(reportCodeSelect().toUtf8()+"/review-v4");
     db.query("CREATE TEMP TABLE appdb_pending_codes AS WITH report_fields AS ("
              "SELECT h.source_url,h.imported_at,c.source_url IS NULL AS is_new,"
              "json_extract(h.metadata_json,'$.installs') AS installs,json_extract(h.metadata_json,'$.runs') AS runs,"
@@ -117,7 +117,9 @@ QJsonObject classifyAppDbReports(Database &db)
              "FROM compatibility_hints h LEFT JOIN appdb_report_classifications c USING(source_url) "
              "WHERE c.source_url IS NULL OR h.imported_at<>c.source_imported_at OR c.rules_digest<>?), "
              "codes AS ("+reportCodeSelect()+") SELECT report_fields.*,install_code,run_code,workaround_code,"
-             "trim(description,char(9,10,13,32,160,45,8211,8212))<>'' AS has_description "
+             "trim(description,char(9,10,13,32,160,45,8211,8212))<>'' AS has_description,"
+             "instr(description,char(65533))>0 AND trim(description,char(9,10,13,32,160,45,8211,8212,65533))='' "
+             "AS unreadable_description "
              "FROM report_fields JOIN codes USING(source_url)",{rules});
     auto result=db.one("SELECT count(*) AS classified,coalesce(sum(is_new),0) AS newly_classified FROM appdb_pending_codes");
     db.query("INSERT OR REPLACE INTO appdb_report_classifications "
@@ -138,10 +140,11 @@ QJsonObject classifyAppDbReports(Database &db)
         record(field,"coalesce("+field+",'')","CASE WHEN trim(coalesce("+field+",''))='' THEN 'missing_field' ELSE 'unmapped_value' END",
                QStringLiteral("substr(%1,-8)='_unknown'").arg(code));
     }
+    record("source_workaround","description","'unreadable_workaround'","unreadable_description=1");
     record("source_workaround","description","'unmapped_workaround'",
-           "has_description=1 AND candidates=0 AND windows_candidate=''");
+           "has_description=1 AND unreadable_description=0 AND candidates=0 AND windows_candidate=''");
     record("source_workaround","description","'workaround_candidate_review'",
-           "has_description=1 AND (candidates>0 OR windows_candidate<>'')");
+           "has_description=1 AND unreadable_description=0 AND (candidates>0 OR windows_candidate<>'')");
     record("source_workaround","''","CASE WHEN detail_checked=1 THEN 'detail_without_recipe' ELSE 'missing_detail' END",
            "has_description=0 AND candidates=0 AND windows_candidate='' AND "
            "(install_code='appdb_install_workaround' OR run_code='appdb_run_workaround' OR workaround_code='appdb_workaround_used')");
