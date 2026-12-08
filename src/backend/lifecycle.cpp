@@ -2503,6 +2503,9 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
             if (!squirrelSetup.has_value()) squirrelSetup=isSquirrelSetup(path);
             if (*squirrelSetup) return true;
         }
+        if (plan["installer_rules_revision"].toInt()<5 && plan["installer"]=="nsis"
+                && localRules().plan["installer"]!="nsis")
+            return true;
         if (plan["installer"] != "none" && plan["installer"] != "7z-sfx")
             return false;
         if (!sevenZip.has_value())

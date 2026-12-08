@@ -310,8 +310,12 @@ QString installerType(const QString &suffix, const QString &blob)
         return "iexpress";
     if (blob.contains("idc_eulacheck") && blob.contains("/extract:") && blob.contains("/quiet"))
         return "cabinet-setup";
+    if (blob.contains("inno setup") || blob.contains("innosetup"))
+        return "inno";
+    static const QRegularExpression nsisToken(R"((?<![a-z0-9])nsis(?![a-z0-9]))");
+    if (blob.contains("nullsoft") || nsisToken.match(blob).hasMatch())
+        return "nsis";
     const QList<QPair<QStringList, QString>> types = {
-        {{"inno setup","innosetup"},"inno"}, {{"nullsoft","nsis"},"nsis"},
         {{"installshield"},"installshield"}, {{"wixbundle","wix toolset"},"wix"},
         {{"squirrel"},"squirrel"}, {{"pyinstaller"},"pyinstaller"},
         {{"7-zip sfx","7z sfx"},"7z-sfx"},
@@ -1343,7 +1347,7 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         {"kind",kind},{"installer",installer},{"framework",runtime},{"silent_args",silentArguments(installer,hash)},
         {"dependencies",deps},{"imports",jsonArray(libraries)},{"notes",notes},{"evidence",evidence},
         {"confidence",pe ? (libraries.isEmpty() ? .6 : .85) : .4},
-        {"backend","rules"},{"installer_rules_revision",4},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
+        {"backend","rules"},{"installer_rules_revision",5},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
     const auto applicationWindows=installerApplicationWindows(hash);
     if (!applicationWindows.isEmpty())
         plan["application_windows"]=applicationWindows;

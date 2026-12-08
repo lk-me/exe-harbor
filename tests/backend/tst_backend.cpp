@@ -2013,6 +2013,38 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         QCOMPARE(backend.prepare(file)["plan"].toObject()["installer"],QJsonValue("squirrel"));
     }
 
+    void nsisMarkerMustBeAStandaloneToken()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto paths=Paths::under(temp.filePath("state"));
+        const auto ordinary=temp.filePath("ordinary.exe");
+        const auto installer=temp.filePath("setup.exe");
+        writeFile(ordinary,minimalPe(23)+"An application consisting of two components");
+        writeFile(installer,minimalPe(24)+"NSIS-based installer");
+        QCOMPARE(analyze(paths,ordinary,false,false).plan["installer"],QJsonValue("none"));
+        const auto nsis=analyze(paths,installer,false,false).plan;
+        QCOMPARE(nsis["installer"],QJsonValue("nsis"));
+        QCOMPARE(installerArguments(nsis),QStringList{"/S"});
+
+        saveProvider(paths,{{"provider","offline"},{"url",QString{}}});
+        Lifecycle backend(paths);
+        const auto original=backend.prepare(ordinary);
+        auto stale=original["plan"].toObject();
+        stale["installer"]="nsis";
+        stale["kind"]="installer";
+        stale["silent_args"]="/S";
+        stale["installer_rules_revision"]=4;
+        Database db(paths.database(),":/exeharbor/manager.sql");
+        db.query("UPDATE plans SET plan_json=? WHERE id=?",{compact(stale),original["plan_id"].toInteger()});
+        PrepareOptions lookup;
+        lookup.cacheOnly=true;
+        QCOMPARE(backend.prepare(ordinary,lookup)["hit"],QJsonValue("miss"));
+        const auto refreshed=backend.prepare(ordinary)["plan"].toObject();
+        QCOMPARE(refreshed["installer"],QJsonValue("none"));
+        QVERIFY(installerArguments(refreshed).isEmpty());
+    }
+
     void sevenZipInstallerReplacesOldPortablePlan()
     {
         QTemporaryDir temp;
