@@ -492,6 +492,11 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
             dependencies.append(entry.toObject()["name"].toString());
         conversation->appendPlainText(tr("请确认安装 %1\n依赖：%2").arg(plan["name"].toString(),
             dependencies.isEmpty()?tr("无"):dependencies.join(", ")));
+        QStringList omitted;
+        for (const auto &component : payload["omitted_optional_components"].toArray())
+            omitted.append(component.toString());
+        if (!omitted.isEmpty())
+            conversation->appendPlainText(tr("本方案安装核心程序。可选组件 %1 需另行安装。").arg(omitted.join(", ")));
         submit->setText(tr("确认正式安装"));
         submit->setEnabled(true);
         cancel->setEnabled(true);

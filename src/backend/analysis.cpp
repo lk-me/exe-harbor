@@ -1432,8 +1432,23 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         plan["readiness_hint"]="pe_service_dispatcher";
     else if (kind=="executable" && subsystem=="console")
         plan["readiness_hint"]="pe_console_subsystem";
-    if (installer=="manifest-exe")
+    if (installer=="manifest-exe") {
         plan["detected_installer"]=detectedInstaller;
+        const auto profile=installerProfiles().value(hash).toObject();
+        const auto prerequisite=value(profile,"framework_prerequisite");
+        if (profile["source"]=="verified-embedded-msi" && profile["verified_framework_runtime"]=="dotnet48"
+                && supportsDotnet48Repair(prerequisite)) {
+            addRuntimeRepairs(plan,{"dotnet48"});
+            auto notesForPlan=plan["notes"].toArray();
+            notesForPlan.append(QStringLiteral("原安装引导器要求 .NET Framework %1，安装前先准备 .NET Framework 4.8。").arg(prerequisite));
+            for (const auto &candidate : profile["embedded_installers"].toObject()) {
+                const auto omitted=strings(candidate.toObject()["omitted_optional_components"].toArray());
+                if (!omitted.isEmpty())
+                    notesForPlan.append(QStringLiteral("使用已核验的核心 MSI 时不安装可选组件 %1。").arg(omitted.join("、")));
+            }
+            plan["notes"]=notesForPlan;
+        }
+    }
     if (obsModule) plan["module_interface"]="obs_module";
     if (importsComplete)
         plan["delay_imports"] = jsonArray(delayedLibraries);

@@ -259,6 +259,7 @@ QJsonObject verificationFacts(const QJsonObject &report)
         {"uninstall_registry_records",report["registry_install_records"].toArray().size()},
         {"registry_files_changed",report["diff"].toObject()["registry_changed"].toArray().size()},
         {"installer_execution",report["installer_execution"]},
+        {"omitted_optional_components",report["installer_payload"].toObject()["omitted_optional_components"]},
         {"installer_native_exit_code",report["installer_native_exit_code"]},
         {"installer_error_log",report["installer_error_log"]==true}};
 }
@@ -388,7 +389,8 @@ public:
             const auto evidence=verifyTrial(file,scan.expectedSha,plan,wine,window,
                                             reused?compatibility:QJsonObject{},appDbOption);
             const auto token=randomHex();
-            publish("approval_required","review",{{"plan",plan},{"plan_token",token}});
+            publish("approval_required","review",{{"plan",plan},{"plan_token",token},
+                {"omitted_optional_components",evidence["installer_payload"].toObject()["omitted_optional_components"]}});
             if (!constantTimeEqual(value(receive("approve")["payload"].toObject(),"plan_token").toLatin1(),token.toLatin1()))
                 throw Error(QStringLiteral("安装确认与当前计划不匹配。"),1,{{"reason","approval_mismatch"}});
             publish("input_received","review",{{"approved",true}});

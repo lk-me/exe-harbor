@@ -1,4 +1,27 @@
 {
+  "348bd5767d058b6c844e9c9c67df7a6c802d138a14cce73a11eb7feaf100eae9": {
+    "source": "verified-embedded-msi",
+    "silent": "/quiet",
+    "log_family": "wix",
+    "framework_prerequisite": "4.7.2",
+    "verified_framework_runtime": "dotnet48",
+    "embedded_installers": {
+      "x64": {
+        "kind": "msi",
+        "format": "cab",
+        "member": "a29",
+        "filename": "HlaeCore.msi",
+        "sha256": "c9316038e1949c9ca49dfb6995bcaa04684a112b9f2e283d2d1742fdacac89d4",
+        "arguments": ["/qn", "/norestart"],
+        "omitted_optional_components": ["FFmpeg"],
+        "cabinet": {
+          "offset": 969796,
+          "size": 7341486,
+          "sha256": "075d4a7ac9c17f9fb5cf4c6f7842985289c28765055778fbabd2819b0bdbb9f0"
+        }
+      }
+    }
+  },
   "bf51712c02cf9ccc90453d80f4620e5182b3c144df2ac1857aeb3b4d5dd937ab": {
     "reviewed_managed_installer": {
       "installer": "nsis",

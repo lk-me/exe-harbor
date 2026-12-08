@@ -529,7 +529,13 @@ QString stageEmbeddedMsi(const QString &file,const QString &hash,const QTemporar
     const auto rejected=Error(QStringLiteral("原包中的内置 MSI 未通过摘要校验。"),1,
                               {{"reason","installer_payload_unverified"}});
     const auto format=value(profile,"format");
-    if ((format!="rar" && format!="cab") || !safeArchiveMember(member) || !member.endsWith(".msi",Qt::CaseInsensitive))
+    const auto filename=value(profile,"filename");
+    static const QRegularExpression cabinetKey(QStringLiteral(R"(\Aa[0-9]{1,8}\z)"));
+    const bool namedCabinetMember=format=="cab" && cabinetKey.match(member).hasMatch()
+        && safeArchiveMember(filename) && QFileInfo(filename).fileName()==filename;
+    if ((format!="rar" && format!="cab") || !safeArchiveMember(member)
+            || !(filename.isEmpty()?member:filename).endsWith(".msi",Qt::CaseInsensitive)
+            || (!filename.isEmpty() && !namedCabinetMember))
         throw rejected;
     const auto tool=format=="cab"?QStringLiteral("7z"):QStringLiteral("unar");
     if (QStandardPaths::findExecutable(tool).isEmpty())
@@ -561,7 +567,11 @@ QString stageEmbeddedMsi(const QString &file,const QString &hash,const QTemporar
     const QFileInfo verified(msi);
     if (extracted.timedOut || extracted.exitCode!=0 || !verified.isFile() || verified.canonicalFilePath()!=msi
             || sha256(msi)!=value(profile,"sha256")) throw rejected;
-    return msi;
+    if (filename.isEmpty())
+        return msi;
+    const auto named=output+'/'+filename;
+    if (!QFile::rename(msi,named)) throw rejected;
+    return named;
 }
 
 QString stageEmbeddedBatch(const QString &file, const QTemporaryDir &work, const QJsonObject &profile)
@@ -628,6 +638,8 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
                         {"sha256",embeddedBatch?digest(embedded):value(embedded,"sha256")},{"arch",payloadArch}};
         if (embeddedMsi && embedded["format"]=="cab")
             payloadReceipt["cabinet_sha256"]=embedded["cabinet"].toObject()["sha256"];
+        if (!embedded["omitted_optional_components"].toArray().isEmpty())
+            payloadReceipt["omitted_optional_components"]=embedded["omitted_optional_components"];
         appendLog(paths,"container.log","embedded installer verified against the original package\n");
     }
     const bool msi=installer=="msi" || embeddedMsi;

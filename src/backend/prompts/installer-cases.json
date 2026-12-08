@@ -32,7 +32,7 @@
     "reasons": ["installer_network_unresolved", "installer_dotnet_download_failed", "startup_download_dns_failed", "network_name_resolution"]
   },
   "installer_execution": {
-    "handling": "Check the exact-hash installer plan and executed arguments, native exit status, installer log, last failed child action and restart completion. For a tagged Omaha installer, verify what the updater delivered. An embedded updater helper, updater registration or updater window does not verify product installation. Select the supported intervention from that evidence.",
+    "handling": "Check the exact-hash installer plan and executed arguments, native exit status, installer log, last failed child action and restart completion. For a tagged Omaha installer, verify what the updater delivered. An embedded updater helper, updater registration or updater window does not verify product installation. For a Burn failure in a separate optional package, identify the failed package from the apply log. Use an approved embedded core MSI only with its declared prerequisites and retain omitted_optional_components in the receipt. Keep those components pending when verifying the core product. Select the supported intervention from that evidence.",
     "reasons": ["installer_failed", "installer_exit_nonzero", "installer_error_log", "installer_restart_failed", "msi_launch_conditions_rejected", "msi_start_services_failed", "msi_custom_action_failed"]
   },
   "timeout": {
