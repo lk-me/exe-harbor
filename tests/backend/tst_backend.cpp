@@ -72,6 +72,18 @@ class BackendTest : public QObject
     Q_OBJECT
 
 private slots:
+    void emptyPackageTransactionEvidence()
+    {
+        const QByteArray empty="solving: 0 tasks, update: no, use test packages: no\r\n"
+                               "Augmented Transaction List: is empty\r\n";
+        const QByteArray selected="solving: 78 tasks, update: no, use test packages: no\r\n"
+                                  "Augmented Transaction List:\r\n";
+        QCOMPARE(installerLogEvidence({},empty)["empty_package_transaction_observed"],QJsonValue(true));
+        QVERIFY(!installerLogEvidence({},selected).contains("empty_package_transaction_observed"));
+        QVERIFY(!installerLogEvidence({},"Augmented Transaction List: is empty\n").contains("empty_package_transaction_observed"));
+        QVERIFY(!installerLogEvidence({},empty,true).contains("empty_package_transaction_observed"));
+    }
+
     void powerShellStubEvidence()
     {
         const auto stub=installerLogEvidence({},"01d0:fixme:powershell:wmain stub.\n");

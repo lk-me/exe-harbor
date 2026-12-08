@@ -1333,6 +1333,11 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
     for (auto results=msiResult.globalMatch(text);results.hasNext();)
         evidence["msi_result"]=results.next().captured(1).toInt();
     const auto trace=QString::fromUtf8(diagnostics);
+    static const QRegularExpression emptyPackageTransaction(
+        R"(^solving: 0 tasks, update: (?:yes|no), use test packages: (?:yes|no)[ \t]*\r?\nAugmented Transaction List: is empty[ \t\r]*$)",
+        QRegularExpression::MultilineOption);
+    if (!timedOut && emptyPackageTransaction.match(trace).hasMatch())
+        evidence["empty_package_transaction_observed"]=true;
     static const QRegularExpression powerShellStub(
         QStringLiteral(R"(^[0-9a-fA-F]+:fixme:powershell:wmain stub\.[ \t\r]*$)"),
         QRegularExpression::MultilineOption);
