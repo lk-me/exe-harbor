@@ -3794,15 +3794,17 @@ QJsonObject Lifecycle::publishFingerprint(const QString &source, qint64 planId, 
 
 QJsonObject Lifecycle::doctor() const
 {
-    QJsonObject checks{{"wine",wine},{"rea",findRea(paths)},{"display",qEnvironmentVariable("DISPLAY")},
+    const auto rea=findRea(paths);
+    QJsonObject checks{{"wine",wine},{"rea",rea},{"display",qEnvironmentVariable("DISPLAY")},
         {"wine_directory",wineRuntimeDirectory()},{"wine_wow64",wineRuntimeWow64()},
         {"ok",!wine.isEmpty()},{"paths",QJsonObject{{"root",paths.root},{"db",paths.database()},{"containers",paths.containers()}}}};
     const QStorageInfo storage(paths.root);
     checks["disk_free_gb"]=storage.bytesAvailable() / (1024.0*1024.0*1024.0);
-    const auto rea=findRea(paths);
-    checks["rea_version"]=rea.isEmpty()?QString{}:QString::fromUtf8(command(rea,{"--version"},15000).output).trimmed();
+    const auto environment=reaCommandEnvironment(paths,rea);
+    checks["rea_version"]=rea.isEmpty()?QString{}:QString::fromUtf8(command(rea,{"--version"},15000,environment).output).trimmed();
+    const auto searchPaths=environment.value("PATH").split(QDir::listSeparator(),Qt::SkipEmptyParts);
     for (const QString &tool : {QStringLiteral("winetricks"),QStringLiteral("node"),QStringLiteral("npm")})
-        checks.insert(tool,QStandardPaths::findExecutable(tool));
+        checks.insert(tool,QStandardPaths::findExecutable(tool,searchPaths));
     return checks;
 }
 

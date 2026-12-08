@@ -358,15 +358,28 @@ QString framework(bool clr, const QStringList &imports, const QString &blob,
     return "Win32/C++";
 }
 
+const QString ReaRelativePath = QStringLiteral("/npm/node_modules/.bin/rea");
+
+QString bundledAnalysisDirectory()
+{
+#ifdef EXEHARBOR_BUNDLED_ANALYSIS
+    const QString directory=QStringLiteral(EXEHARBOR_BUNDLED_ANALYSIS);
+    if (QFileInfo(directory+ReaRelativePath).isExecutable())
+        return directory;
+#endif
+    return {};
+}
+
 QProcessEnvironment reaEnvironment(const QString &runtime = {})
 {
     auto env = QProcessEnvironment::systemEnvironment();
     env.insert("NO_COLOR", "1");
     if (!runtime.isEmpty()) {
         const auto config = readObject(runtime + "/runtime.json");
-        env.insert("JAVA_HOME", value(config, "java_home"));
-        env.insert("GHIDRA_INSTALL_DIR", QDir(runtime).absoluteFilePath(value(config, "ghidra")));
-        env.insert("PATH", value(config, "node_bin") + ':' + env.value("PATH"));
+        const QDir directory(runtime);
+        env.insert("JAVA_HOME", directory.absoluteFilePath(value(config, "java_home")));
+        env.insert("GHIDRA_INSTALL_DIR", directory.absoluteFilePath(value(config, "ghidra")));
+        env.insert("PATH", directory.absoluteFilePath(value(config, "node_bin")) + ':' + env.value("PATH"));
     }
     if (env.contains("GHIDRA_INSTALL_DIR") && !env.contains("REA_ANALYSIS_PROVIDER"))
         env.insert("REA_ANALYSIS_PROVIDER", "ghidra");
@@ -437,9 +450,8 @@ void enrich(const Paths &paths, const QString &path, Analysis &result, bool useM
     auto evidence = plan["evidence"].toArray();
     auto imports = result.imports;
     const QString rea = findRea(paths);
-    const QString runtime = paths.root + "/analysis-runtime";
     if (!rea.isEmpty()) {
-        const auto env = reaEnvironment(rea.startsWith(runtime + '/') ? runtime : QString{});
+        const auto env = reaCommandEnvironment(paths,rea);
         QStringList arguments = QProcess::splitCommand(qEnvironmentVariable(
             "EXE_MANAGER_REA_ARGS", QStringLiteral("analyze {file} --json")));
         for (auto &argument : arguments)
@@ -1399,8 +1411,20 @@ QString findRea(const Paths &paths)
 {
     if (qEnvironmentVariableIsSet("EXE_MANAGER_REA"))
         return QStandardPaths::findExecutable(qEnvironmentVariable("EXE_MANAGER_REA"));
-    const auto managed = paths.root + "/analysis-runtime/npm/node_modules/.bin/rea";
+    const auto bundled=bundledAnalysisDirectory();
+    if (!bundled.isEmpty())
+        return bundled+ReaRelativePath;
+    const auto managed=paths.root+"/analysis-runtime"+ReaRelativePath;
     return QFileInfo(managed).isExecutable() ? managed : QStandardPaths::findExecutable("rea");
+}
+
+QProcessEnvironment reaCommandEnvironment(const Paths &paths, const QString &rea)
+{
+    for (const auto &candidate : {bundledAnalysisDirectory(), paths.root+"/analysis-runtime"}) {
+        if (!candidate.isEmpty() && rea==candidate+ReaRelativePath)
+            return reaEnvironment(candidate);
+    }
+    return reaEnvironment();
 }
 
 QString modelName(const Paths &paths)
@@ -1488,7 +1512,12 @@ QJsonObject inspectDependency(const QString &source, qint64 maximum)
 QJsonObject setupAnalysis(const Paths &paths, const QString &ghidra, const QString &archive)
 {
     const auto runtime = paths.root + "/analysis-runtime";
-    const QString rea = "/npm/node_modules/.bin/rea";
+    const auto bundled=bundledAnalysisDirectory();
+    if (!bundled.isEmpty() && ghidra.isEmpty() && archive.isEmpty()) {
+        checkedCommand(bundled+ReaRelativePath, {"doctor","--provider","ghidra","--json"}, 180000, reaEnvironment(bundled));
+        return {{"path",bundled},{"ready",true}};
+    }
+    const auto &rea=ReaRelativePath;
     const FileLock lock(paths.root + "/.analysis-setup.lock");
     if (!QFileInfo(runtime).isDir()) {
         const auto node = QStandardPaths::findExecutable("node");

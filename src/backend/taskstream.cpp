@@ -364,6 +364,8 @@ public:
                 compatibility["appdb_verified_option"]=reviewed;
             }
             publish("evidence","compatibility",compatibility);
+            if (wine.isEmpty())
+                throw Error(QStringLiteral("本机分析已完成。请安装系统 Wine，或在「设置 → Wine 运行时」中指定 Wine 路径，再启动试装。"),1,{{"reason","wine_unavailable"}});
             if (needsWizard)
                 throw interactiveHandoff(plan,window,QStringLiteral("no_silent_arguments"));
             if (!reused) {
@@ -383,8 +385,6 @@ public:
                     {"appdb_review_sources",dependencyDecision["appdb_review_sources"].toArray()}});
             }
 
-            if (wine.isEmpty())
-                throw Error(QStringLiteral("找不到可用于试装的 Wine。"),1,{{"reason","wine_unavailable"}});
             const auto evidence=verifyTrial(file,scan.expectedSha,plan,wine,window,
                                             reused?compatibility:QJsonObject{},appDbOption);
             const auto token=randomHex();

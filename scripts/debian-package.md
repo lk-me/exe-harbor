@@ -3,23 +3,29 @@
 The amd64 package targets Debian 10 and newer. The desktop application uses
 the distribution's Qt 5 Widgets. The separate native C++ backend uses a private
 Qt 6 Core, Network and SQLite runtime. The package also contains Windows
-window probes, and a private, non-setuid Bubblewrap. It uses Debian's Wine
-packages by default. A compatible custom Wine installation can be selected in
-ExeHarbor. The optional REA/Ghidra and model services are configured separately.
+window probes, private Bubblewrap, REA 6.10.1, Ghidra 12.2, Node.js 22.23.4
+and Temurin JDK 25. The analysis tools run locally from the installed package.
+Select an AI provider and its model in the wizard. A DeepSeek account and API
+key, or a running local Ollama model, supplies the model decisions.
 
 Install from a Debian desktop account:
 
 ```sh
-sudo apt install ./exeharbor_0.1.0-1_amd64.deb
+sudo apt install ./exeharbor_0.1.0-2_amd64.deb
 exeharbor --register-mime
 ```
 
-The second command makes ExeHarbor the current user's default for EXE and MSI.
-An installation also appears in the system application menu. Start an X11
-session or enable XWayland when using a Wayland desktop.
+ExeHarbor registers its EXE/MSI handler in the system application menu. Use
+the second command to make it the current user's preferred handler. Start an
+X11 session or enable XWayland on a Wayland desktop.
 
-On Debian releases using multiarch Wine, install 32-bit Wine to run 32-bit programs
-and installers:
+Wine is needed for trial installation and launch. ExeHarbor can analyze a
+file before Wine is available. Install Wine from your Debian repository, or
+select an existing installation in **Settings → Wine runtime**. The matching
+CLI command is `exe-manager wine-runtime set /absolute/path/to/wine`.
+Support for 32-bit windows programs depends on the selected Wine runtime.
+
+For Debian multiarch Wine, enable and install the 32-bit runtime if needed:
 
 ```sh
 sudo dpkg --add-architecture i386
@@ -47,11 +53,21 @@ and compiler paths:
 ```
 
 Build Bubblewrap for the same glibc baseline with user namespaces enabled.
-Stage the native binaries and the private shared libraries into a deb with:
+Place the pinned Node.js, Ghidra and Temurin release archives listed in
+[SHA256SUMS](analysis-runtime/SHA256SUMS) in one directory. The preparation
+script verifies the archives and uses npm's committed lockfile to stage REA.
+This requires npm registry access on the build machine.
 
 ```sh
-./scripts/package-debian BUILD SDK BUBBLEWRAP BUBBLEWRAP_SOURCE_ARCHIVE dist
+./scripts/prepare-debian-analysis ARCHIVES ANALYSIS_RUNTIME
+./scripts/package-debian BUILD SDK BUBBLEWRAP BUBBLEWRAP_SOURCE_ARCHIVE ANALYSIS_RUNTIME dist
 ```
+
+Configure the CMake build with
+`-DEXEHARBOR_BUNDLED_ANALYSIS=/usr/lib/exeharbor/analysis-runtime`.
+The analysis toolchain is available right after installation without running
+the preparation command on the target. The built-in tools can be checked with
+`exe-manager setup-analysis`.
 
 The packaging script uses `patchelf` in the SDK, GNU `readelf`, `ldd`,
 `strip`, `jq` and `dpkg-deb`. It expects the SDK to provide Qt 6 backend libraries

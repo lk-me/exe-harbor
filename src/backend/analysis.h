@@ -20,6 +20,7 @@ QString squirrelProductEntry(const QString &launcher);
 bool isConsoleExecutable(const QString &path);
 bool isManagedExecutable(const QString &path);
 QString findRea(const Paths &paths);
+QProcessEnvironment reaCommandEnvironment(const Paths &paths, const QString &rea);
 QString modelName(const Paths &paths);
 QJsonObject modelSuggestions(const Paths &paths, const QString &model, const QJsonObject &evidence,
                              int timeoutMs = 45000);

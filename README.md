@@ -10,15 +10,15 @@
 
 默认部署在本机。Qt 桌面通过 `exe-manager` 调用后端。后端负责指纹匹配、依赖分析、AI 任务和 Wine 环境管理。SQLite 分开存储本机验收记录和 WineHQ AppDB 报告，安装对话统一查询两类证据。按文件名匹配的报告供 AI 复核，精确绑定的报告可由用户选入试装。完成试装和正式验收后才登记可复用的成功结果。
 
-## 使用前提
+## 安装 Debian 包
 
-一键部署支持 Debian 13 amd64。使用桌面账号运行脚本，脚本按需通过 `sudo` 安装 Qt、Wine 和构建依赖。若要启用 REA/Ghidra 分析，还需准备 Node.js、npm 和 64 位 JDK 25 或更高版本。[部署说明](scripts/README.md)
+使用 `sudo apt install ./exeharbor_0.1.0-2_amd64.deb` 安装。双击 EXE 或 MSI 打开安装向导。如果桌面已有其他默认处理器，以桌面用户运行 `exeharbor --register-mime` 切换关联。
 
-## 快速开始
+安装包提供 REA、Ghidra、Node.js 和 JDK 25。在向导中配置 AI 模型即可开始本机逆向分析。试装和启动使用系统 Wine，或在「设置 → Wine 运行时」指定 Wine 路径。[Debian 安装包说明](scripts/debian-package.md)
 
-如果已有 `.deb`，使用 `sudo apt install ./exeharbor_0.1.0-1_amd64.deb` 安装，并以桌面用户运行 `exeharbor --register-mime` 注册双击关联。参见 [Debian 包与 Wine 依赖](scripts/debian-package.md)。
+## 从源码部署
 
-在 Debian 13 上也可以从源码部署：
+一键部署支持 Debian 13 amd64。使用桌面账号运行脚本，脚本按需通过 `sudo` 安装 Qt、Wine 和构建依赖。[部署说明](scripts/README.md)
 
 ```bash
 git clone https://github.com/lk-me/exe-harbor.git
@@ -26,7 +26,7 @@ cd exe-harbor
 ./scripts/deploy-debian
 ```
 
-部署后，双击 EXE 或 MSI 打开安装向导。在应用菜单中打开 ExeHarbor，可启动或卸载已安装的程序。启用 REA/Ghidra 时，将部署命令改为 `./scripts/deploy-debian --with-analysis`。
+如需 REA/Ghidra，将部署命令改为 `./scripts/deploy-debian --with-analysis`，并准备 Node.js、npm 和 64 位 JDK 25 或更高版本。
 
 ## 文档与反馈
 

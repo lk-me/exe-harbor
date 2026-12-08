@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# != 2 ]]; then
+    printf 'Usage: %s ARCHIVES OUTPUT_DIR\n' "${0##*/}" >&2
+    exit 2
+fi
+pins=$(cd "$(dirname -- "$0")/analysis-runtime" && pwd)
+archives=$(realpath "$1")
+output=$(realpath -m "$2")
+if [[ -e "$output" || -L "$output" ]]; then
+    printf 'Output already exists: %s\n' "$output" >&2
+    exit 2
+fi
+mkdir -p "$(dirname -- "$output")"
+work=$(mktemp -d "$(dirname -- "$output")/.analysis-runtime-XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+(cd "$archives" && sha256sum -c "$pins/SHA256SUMS")
+
+mkdir -p "$work/runtime/node" "$work/runtime/jdk" "$work/runtime/npm"
+tar -xJf "$archives/node-v22.23.4-linux-x64.tar.xz" --strip-components=1 -C "$work/runtime/node"
+tar -xzf "$archives/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz" --strip-components=1 -C "$work/runtime/jdk"
+unzip -q "$archives/ghidra_12.2_PUBLIC_20261016.zip" -d "$work/runtime"
+mv "$work/runtime/ghidra_12.2_PUBLIC" "$work/runtime/ghidra"
+cp "$pins"/package*.json "$work/runtime/npm/"
+cp "$pins/SHA256SUMS" "$work/runtime/"
+printf '%s\n' '{"node_bin":"node/bin","java_home":"jdk","ghidra":"ghidra"}' > "$work/runtime/runtime.json"
+PATH="$work/runtime/node/bin:$PATH" npm ci --prefix "$work/runtime/npm" \
+    --cache "$work/npm-cache" --omit=dev --engine-strict --no-audit --no-fund
+mv -T -- "$work/runtime" "$output"

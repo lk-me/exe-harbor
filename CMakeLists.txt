@@ -5,6 +5,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 include(GNUInstallDirs)
 set(EXEHARBOR_PRIVATE_QT_PLUGINS "" CACHE PATH "Optional installed directory for private Qt plugins")
+set(EXEHARBOR_BUNDLED_ANALYSIS "" CACHE PATH "Installed directory for the bundled analysis tools")
 set(EXEHARBOR_BUBBLEWRAP "" CACHE FILEPATH "Optional installed path to a private Bubblewrap executable")
 option(EXEHARBOR_BUILD_GUI "Build the Qt 5 desktop frontend" ON)
 find_package(Qt6 REQUIRED COMPONENTS Core Network Sql)

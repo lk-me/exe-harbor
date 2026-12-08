@@ -10,15 +10,15 @@ Analyze, install, and verify Windows applications on Linux with Wine. The amd64 
 
 ExeHarbor runs locally by default. The Qt desktop calls the backend through `exe-manager`. The backend handles fingerprint matching, dependency analysis, AI tasks and Wine environments. The installation dialogue queries local fingerprint evidence and separately stored WineHQ AppDB reports. Filename matches provide leads for AI review. Users can select an exactly matched report for a trial. Reusable success requires both trial and formal installation verification.
 
-## Prerequisites
+## Install the Debian package
 
-The deployment script supports Debian 13 amd64. Run it as your desktop user. It uses `sudo` to install Qt, Wine and build dependencies as needed. REA/Ghidra analysis also requires Node.js, npm and a 64-bit JDK 25 or later. [Deployment guide](scripts/README.md)
+Run `sudo apt install ./exeharbor_0.1.0-2_amd64.deb`, then double-click an EXE or MSI to open the installation wizard. If your desktop already has another default handler, run `exeharbor --register-mime` as your desktop user.
 
-## Quick start
+The package includes REA, Ghidra, Node.js and JDK 25. Configure an AI model in the wizard to start local reverse engineering. Trials and launches use your distribution's Wine or an existing Wine path selected in **Settings → Wine runtime**. [Debian package guide](scripts/debian-package.md)
 
-Install a built package with `sudo apt install ./exeharbor_0.1.0-1_amd64.deb`. Run `exeharbor --register-mime` as your desktop user to make ExeHarbor the default for EXE and MSI files. See [Debian packaging and Wine dependencies](scripts/debian-package.md).
+## Deploy from source
 
-On Debian 13, you can also deploy from source:
+The deployment script supports Debian 13 amd64. Run it as your desktop user. It uses `sudo` to install Qt, Wine and build dependencies as needed. [Deployment guide](scripts/README.md)
 
 ```bash
 git clone https://github.com/lk-me/exe-harbor.git
@@ -26,7 +26,7 @@ cd exe-harbor
 ./scripts/deploy-debian
 ```
 
-Double-click an EXE or MSI to open the installation wizard. Open ExeHarbor from the application menu to launch or uninstall an installed program. To include REA/Ghidra, use `./scripts/deploy-debian --with-analysis` as the deployment command.
+For REA/Ghidra support, run `./scripts/deploy-debian --with-analysis` with Node.js, npm and a 64-bit JDK 25 or later available.
 
 ## Documentation and feedback
 

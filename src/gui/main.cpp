@@ -1459,7 +1459,10 @@ public:
                     return;
                 }
                 if (value(result.json().object(),"provider") == QStringLiteral("local")) {
-                    AiTaskDialog dialog(file,backendPath(),this);
+                    AiTaskDialog dialog(file,backendPath(),this,[](QWidget *parent) {
+                        WineRuntimeDialog settings(parent);
+                        settings.exec();
+                    });
                     dialog.exec();
                     if (!dialog.useRules()) {
                         refresh();

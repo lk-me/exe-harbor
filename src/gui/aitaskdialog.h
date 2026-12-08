@@ -4,9 +4,11 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QProcess>
+#include <functional>
 
 class QCheckBox;
 class QComboBox;
+class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
 class QPushButton;
@@ -16,7 +18,8 @@ void showAiTaskExport(QWidget *parent, const QString &backend, const QString &ta
 class AiTaskDialog final : public QDialog
 {
 public:
-    AiTaskDialog(const QString &file, const QString &backend, QWidget *parent);
+    AiTaskDialog(const QString &file, const QString &backend, QWidget *parent,
+                 std::function<void(QWidget *)> configureWine);
     bool useRules() const { return useBuiltinRules; }
     bool needsInteractiveInstaller() const { return interactiveInstaller; }
     bool requiresLoginAfterHandoff() const;
@@ -32,6 +35,7 @@ private:
     void handleEvent(const QJsonObject &event);
     void stopWithMessage(const QString &message);
     void queryProfile(const QString &operation);
+    void queryWineRuntime();
     void updateModelFields();
 
     QString file;
@@ -52,6 +56,8 @@ private:
     QPushButton *cancel;
     QPushButton *forgetKey;
     QPushButton *exportDialogue;
+    QLabel *wineNotice;
+    QPushButton *wineSettings;
     QJsonObject modelProfile;
     bool useBuiltinRules = false;
     bool interactiveInstaller = false;

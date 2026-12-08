@@ -9,6 +9,7 @@
 #include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPlainTextEdit>
@@ -63,12 +64,24 @@ void showAiTaskExport(QWidget *parent, const QString &backend, const QString &ta
     save->start(backend,{"export-task","--overwrite","--",task,destination});
 }
 
-AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget *parent)
+AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget *parent,
+                           std::function<void(QWidget *)> configureWine)
     : QDialog(parent), file(file), backend(backend)
 {
     setWindowTitle(tr("AI 安装 · %1").arg(QFileInfo(file).fileName()));
     resize(640,520);
     auto *layout=new QVBoxLayout(this);
+    wineNotice=new QLabel(tr("未检测到可用的 Wine。可以先进行本机分析，试装前请安装系统 Wine 或指定已有路径。"),this);
+    wineNotice->setWordWrap(true);
+    wineNotice->hide();
+    layout->addWidget(wineNotice);
+    wineSettings=new QPushButton(tr("设置 Wine…"),this);
+    wineSettings->hide();
+    layout->addWidget(wineSettings,0,Qt::AlignLeft);
+    connect(wineSettings,&QPushButton::clicked,this,[this,configureWine] {
+        configureWine(this);
+        queryWineRuntime();
+    });
     auto *form=new QFormLayout;
     provider=new QComboBox(this);
     provider->setAccessibleName(tr("AI 模型服务选择"));
@@ -141,6 +154,7 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
     connect(&process,&QProcess::readyReadStandardError,this,[this] { process.readAllStandardError(); });
     connect(&process,&QProcess::stateChanged,this,[this,rules](QProcess::ProcessState state) {
         rules->setEnabled(state==QProcess::NotRunning);
+        wineSettings->setEnabled(state==QProcess::NotRunning);
         if (state==QProcess::NotRunning)
             cancel->setEnabled(true);
     });
@@ -154,7 +168,26 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
             stopWithMessage(tr("本机 AI 安装服务在返回结果前退出。"));
     });
     queryProfile("status");
+    queryWineRuntime();
     provider->setFocus();
+}
+
+void AiTaskDialog::queryWineRuntime()
+{
+    auto *check=new QProcess(this);
+    connect(check,&QProcess::errorOccurred,this,[check](QProcess::ProcessError error) {
+        if (error==QProcess::FailedToStart)
+            check->deleteLater();
+    });
+    connect(check,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[this,check](int code,QProcess::ExitStatus status) {
+        if (code==0 && status==QProcess::NormalExit) {
+            const auto available=QJsonDocument::fromJson(check->readAllStandardOutput()).object().value("available");
+            wineNotice->setVisible(available==false);
+            wineSettings->setVisible(available==false);
+        }
+        check->deleteLater();
+    });
+    check->start(backend,{"wine-runtime","status"});
 }
 
 void AiTaskDialog::queryProfile(const QString &operation)

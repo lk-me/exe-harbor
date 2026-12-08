@@ -2,8 +2,8 @@
 set -euo pipefail
 umask 022
 
-if [[ $# != 5 ]]; then
-    printf 'Usage: %s BUILD SDK BUBBLEWRAP BUBBLEWRAP_SOURCE_ARCHIVE OUTPUT_DIR\n' "${0##*/}" >&2
+if [[ $# != 6 ]]; then
+    printf 'Usage: %s BUILD SDK BUBBLEWRAP BUBBLEWRAP_SOURCE_ARCHIVE ANALYSIS_RUNTIME OUTPUT_DIR\n' "${0##*/}" >&2
     exit 2
 fi
 
@@ -12,8 +12,9 @@ build=$(realpath "$1")
 sdk=$(realpath "$2")
 bwrap=$(realpath "$3")
 bwrap_source=$(realpath "$4")
-mkdir -p -- "$5"
-output=$(realpath "$5")
+analysis=$(realpath "$5")
+mkdir -p -- "$6"
+output=$(realpath "$6")
 private=/usr/lib/exeharbor
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -29,6 +30,16 @@ install -m 755 "$bwrap" "$root$private/bwrap"
 install -D -m 644 "$project/scripts/exe-manager.desktop" "$root/usr/share/applications/exe-manager.desktop"
 install -m 644 "$bwrap_source" "$docs/"
 install -m 644 "$project/scripts/debian-package.md" "$docs/"
+
+test -x "$analysis/node/bin/node"
+test -x "$analysis/jdk/bin/javac"
+test -x "$analysis/ghidra/support/analyzeHeadless"
+test -x "$analysis/npm/node_modules/.bin/rea"
+test -f "$analysis/SHA256SUMS"
+test "$(jq -r .version "$analysis/npm/node_modules/rea-agents/package.json")" = 6.10.1
+jq -e '.node_bin=="node/bin" and .java_home=="jdk" and .ghidra=="ghidra"' "$analysis/runtime.json" >/dev/null
+cp -a "$analysis" "$root$private/analysis-runtime"
+
 
 sqlite_plugin=$(find "$sdk" -path '*/sqldrivers/libqsqlite.so' -print -quit)
 test -n "$sqlite_plugin"
@@ -80,14 +91,25 @@ fi
 
 # The bundle uses the target system's ELF loader and libc. Check every native
 # ELF rather than only the two launcher programs.
-for file in "$frontend" "${entry_points[@]}" "${qt_plugins[@]}" "$runtime/"* "$cxx/"*; do
+check_glibc()
+{
+    local file=$1 highest
     highest=$(readelf --version-info "$file" |
         sed -nE 's/.*Name: GLIBC_([0-9.]+).*/\1/p' | sort -V | tail -1)
     if [[ -n $highest && $(printf '2.28\n%s\n' "$highest" | sort -V | tail -1) != 2.28 ]]; then
         printf '%s requires glibc %s, newer than Debian 10.\n' "$file" "$highest" >&2
         exit 1
     fi
+}
+for file in "$frontend" "${entry_points[@]}" "${qt_plugins[@]}" "$runtime/"* "$cxx/"*; do
+    check_glibc "$file"
 done
+while IFS= read -r -d '' file; do
+    header=$(readelf -h "$file" 2>/dev/null) || continue
+    if [[ $header == *"Advanced Micro Devices X86-64"* ]]; then
+        check_glibc "$file"
+    fi
+done < <(find "$root$private/analysis-runtime" -type f \( -perm /111 -o -name '*.node' -o -name '*.so*' \) -print0)
 
 mkdir "$docs/runtime-licenses"
 if [[ -d "$sdk/conda-meta" ]]; then
@@ -96,7 +118,7 @@ if [[ -d "$sdk/conda-meta" ]]; then
         if [[ -d "$cache/info/licenses" ]]; then
             cp -a "$cache/info/licenses" "$docs/runtime-licenses/${record##*/}"
         fi
-        jq -r 'select(.url and .sha256) | [.name, .version, .build, .url, .sha256] | @tsv' "$record"
+        jq -r 'select(((.url // "")|startswith("https://")) and .sha256) | [.name, .version, .build, .url, .sha256] | @tsv' "$record"
     done | sort > "$docs/runtime-packages.tsv"
 fi
 
@@ -104,7 +126,7 @@ strip --strip-unneeded "$frontend" "${entry_points[@]}" "${qt_plugins[@]}"
 
 version=$(sed -nE 's/^project\(ExeHarbor VERSION ([^ ]+) .*$/\1/p' "$project/CMakeLists.txt")
 test -n "$version"
-version="$version-1"
+version="$version-2"
 cat > "$root/DEBIAN/control" <<EOF
 Package: exeharbor
 Version: $version
@@ -113,18 +135,19 @@ Installed-Size: $(du -sk "$root" | cut -f1)
 Section: utils
 Priority: optional
 Maintainer: ExeHarbor contributors <lk-me@users.noreply.github.com>
-Depends: libc6 (>= 2.28), libcap2, libqt5widgets5 (>= 5.11), ca-certificates, desktop-file-utils, shared-mime-info, xdg-utils, file, xvfb, x11-utils, util-linux, wine
-Recommends: fonts-dejavu-core, msitools, tesseract-ocr, tesseract-ocr-eng, 7zip | p7zip-full, unzip
-Suggests: winetricks
+Depends: libc6 (>= 2.28), libcap2, libqt5widgets5 (>= 5.11), ca-certificates, desktop-file-utils, shared-mime-info, xdg-utils, file, xvfb, x11-utils, util-linux, libstdc++6, procps, fontconfig, fonts-dejavu-core
+Recommends: msitools, tesseract-ocr, tesseract-ocr-eng, 7zip | p7zip-full, unzip
+Suggests: wine, winetricks
 Homepage: https://github.com/lk-me/exe-harbor
 Description: Install and verify Windows programs with Wine
  ExeHarbor is a Qt desktop application and native CLI for analyzing EXE/MSI
  packages, running isolated Wine trials, and verifying installed applications.
+ Includes REA and Ghidra with private Node.js and JDK 25 runtimes.
 EOF
 
 (cd "$root" && find usr -type f -print0 | sort -z | xargs -0 md5sum > DEBIAN/md5sums)
 package="$output/exeharbor_${version}_amd64.deb"
-dpkg-deb --root-owner-group -Zxz --build "$root" "$work/exeharbor.deb"
+dpkg-deb --root-owner-group -Zxz -z3 --threads-max=4 --build "$root" "$work/exeharbor.deb"
 install -m 644 "$work/exeharbor.deb" "$package"
 (cd "$output" && sha256sum "${package##*/}" > "${package##*/}.sha256")
 printf '%s\n' "$package"
