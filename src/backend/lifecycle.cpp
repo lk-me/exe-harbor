@@ -2471,7 +2471,7 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
     const auto id = identifier(binary);
     const auto version = installerWindowsVersion(hash,value(binary,"arch"));
     const auto remoteSource = "remote:" + digest(url.toUtf8());
-    std::optional<bool> sevenZip,installBuilder,squirrelSetup;
+    std::optional<bool> sevenZip,installBuilder,squirrelSetup,omahaSetup;
     std::optional<Analysis> nativePlan;
     const auto localRules = [&]() -> const Analysis & {
         if (!nativePlan)
@@ -2506,6 +2506,10 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
         if (plan["installer_rules_revision"].toInt()<5 && plan["installer"]=="nsis"
                 && localRules().plan["installer"]!="nsis")
             return true;
+        if (plan["installer_rules_revision"].toInt()<6 && plan["installer"]=="none") {
+            if (!omahaSetup.has_value()) omahaSetup=isTaggedOmahaInstaller(path);
+            if (*omahaSetup) return true;
+        }
         if (plan["installer"] != "none" && plan["installer"] != "7z-sfx")
             return false;
         if (!sevenZip.has_value())

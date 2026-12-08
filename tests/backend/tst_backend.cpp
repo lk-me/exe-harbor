@@ -2069,6 +2069,50 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         QVERIFY(installerArguments(refreshed).isEmpty());
     }
 
+    void taggedOmahaInstallerReplacesOldPortablePlan()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto paths=Paths::under(temp.filePath("state"));
+        const auto source=temp.filePath("tagged.exe");
+        const auto bad=temp.filePath("truncated-tag.exe");
+        auto stub=minimalPe(91);
+        const QByteArray marker="Gact2.0Omaha";
+        stub.replace(336,marker.size(),marker);
+        const QByteArray tag="appguid={01234567-0123-0123-0123-0123456789AB}&appname=Example";
+        QByteArray certificate=QByteArray(8,'\0')+marker+QByteArray(2,'\0')+tag;
+        qToBigEndian<quint16>(tag.size(),certificate.data()+8+marker.size());
+        qToLittleEndian<quint32>(certificate.size(),certificate.data());
+        qToLittleEndian<quint16>(0x200,certificate.data()+4);
+        qToLittleEndian<quint16>(2,certificate.data()+6);
+        qToLittleEndian<quint16>(136,stub.data()+84);
+        qToLittleEndian<quint32>(5,stub.data()+180);
+        qToLittleEndian<quint32>(stub.size(),stub.data()+216);
+        qToLittleEndian<quint32>(certificate.size(),stub.data()+220);
+        writeFile(source,stub+certificate);
+        certificate.chop(1);
+        writeFile(bad,stub+certificate);
+        const auto plan=analyze(paths,source,false,false).plan;
+        QCOMPARE(plan["installer"],QJsonValue("omaha"));
+        QCOMPARE(plan["kind"],QJsonValue("installer"));
+        QVERIFY(installerArguments(plan).isEmpty());
+        QCOMPARE(analyze(paths,bad,false,false).plan["installer"],QJsonValue("none"));
+
+        saveProvider(paths,{{"provider","offline"},{"url",QString{}}});
+        Lifecycle backend(paths);
+        const auto original=backend.prepare(source);
+        auto stale=original["plan"].toObject();
+        stale["installer"]="none";
+        stale["kind"]="executable";
+        stale["installer_rules_revision"]=5;
+        Database db(paths.database(),":/exeharbor/manager.sql");
+        db.query("UPDATE plans SET plan_json=? WHERE id=?",{compact(stale),original["plan_id"].toInteger()});
+        PrepareOptions lookup;
+        lookup.cacheOnly=true;
+        QCOMPARE(backend.prepare(source,lookup)["hit"],QJsonValue("miss"));
+        QCOMPARE(backend.prepare(source)["plan"].toObject()["kind"],QJsonValue("installer"));
+    }
+
     void sevenZipInstallerReplacesOldPortablePlan()
     {
         QTemporaryDir temp;

@@ -143,6 +143,39 @@ bool sevenZipInstaller(const Image &image)
         && (stub.contains("7zfm.exe") || stub.contains(QByteArrayLiteral("7\0z\0f\0m\0.\0e\0x\0e\0")));
 }
 
+bool taggedOmahaInstaller(const Image &image)
+{
+    static const auto marker=QByteArrayLiteral("Gact2.0Omaha");
+    const auto header=image.header();
+    if (!header) return false;
+    const auto optional=header+24;
+    const auto magic=image.number<quint16>(optional);
+    const auto directories=optional+(magic==0x20b?112:96);
+    const auto security=directories+4*8;
+    if ((magic!=0x10b && magic!=0x20b) || security+8>optional+image.number<quint16>(header+20)
+            || image.number<quint32>(directories-4)<5)
+        return false;
+    const auto offset=image.number<quint32>(security);
+    const auto size=image.number<quint32>(security+4);
+    if (!offset || size<8 || size>1024*1024 || !image.has(offset,size)
+            || !image.slice(0,std::min<quint64>(offset,256*1024)).contains(marker))
+        return false;
+    const auto certificateSize=image.number<quint32>(offset);
+    if (certificateSize<8 || certificateSize>size || image.number<quint16>(offset+6)!=2)
+        return false;
+    // The Omaha tag is an identity hint in a WIN_CERTIFICATE record, not proof of trust.
+    const auto certificate=image.slice(quint64(offset)+8,certificateSize-8);
+    const auto tag=certificate.indexOf(marker);
+    if (tag<0 || tag+marker.size()+2>certificate.size()) return false;
+    const auto lengthAt=tag+marker.size();
+    const auto length=qFromBigEndian<quint16>(certificate.constData()+lengthAt);
+    if (length>4096 || length>certificate.size()-lengthAt-2) return false;
+    static const QRegularExpression appId(QStringLiteral(
+        R"((?:\A|&)appguid=\{[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\}(?:&|\z))"),
+        QRegularExpression::CaseInsensitiveOption);
+    return appId.match(QString::fromLatin1(certificate.mid(lengthAt+2,length))).hasMatch();
+}
+
 bool squirrelZipDirectory(const Image &image,quint64 begin,quint64 end)
 {
     constexpr quint64 eocdSize=22, centralHeader=46, localHeader=30;
@@ -991,6 +1024,11 @@ bool isSquirrelSetup(const QString &path)
     return QFileInfo(path).suffix().compare("exe",Qt::CaseInsensitive)==0 && embeddedSquirrelInstaller(Image(path));
 }
 
+bool isTaggedOmahaInstaller(const QString &path)
+{
+    return taggedOmahaInstaller(Image(path));
+}
+
 bool isSevenZipInstaller(const QString &path)
 {
     return sevenZipInstaller(Image(path));
@@ -1156,6 +1194,10 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
     QString installer = squirrelBundle ? QStringLiteral("squirrel")
                       : pe && sevenZipInstaller(image) ? QStringLiteral("7zip")
                       : archive.isEmpty() ? installerType(suffix,blob) : archive;
+    if (pe && installer=="none" && taggedOmahaInstaller(image)) {
+        installer=QStringLiteral("omaha");
+        evidence.append("installer:omaha-certificate-tag");
+    }
     if (pe) {
         const auto option = nt + 24;
         const auto optionSize = image.number<quint16>(nt + 20);
@@ -1296,7 +1338,7 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
                     QStringLiteral("Squirrel 引导程序明确要求经典 .NET Framework 4.5 或更高"),"runtime",true));
         }
         if (runtime == "Win32/C++" && runtimeLibraries.isEmpty()
-                && QStringList{"nsis","inno","installshield","msi","wix"}.contains(installer))
+                && QStringList{"nsis","inno","installshield","msi","wix","omaha"}.contains(installer))
             runtime = QStringLiteral("Win32 安装器");
         for (const auto &verb : runtimeHints(runtimeLibraries)) {
             const auto rule = std::find_if(std::begin(Rules), std::end(Rules),
@@ -1359,7 +1401,7 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         {"kind",kind},{"installer",installer},{"framework",runtime},{"silent_args",silentArguments(installer,hash)},
         {"dependencies",deps},{"imports",jsonArray(libraries)},{"notes",notes},{"evidence",evidence},
         {"confidence",pe ? (libraries.isEmpty() ? .6 : .85) : .4},
-        {"backend","rules"},{"installer_rules_revision",5},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
+        {"backend","rules"},{"installer_rules_revision",6},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
     const auto applicationWindows=installerApplicationWindows(hash);
     if (!applicationWindows.isEmpty())
         plan["application_windows"]=applicationWindows;

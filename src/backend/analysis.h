@@ -15,6 +15,7 @@ Analysis analyze(const Paths &paths, const QString &path, bool enriched = true, 
 bool isInstallBuilderInstaller(const QString &path);
 bool isSevenZipInstaller(const QString &path);
 bool isSquirrelSetup(const QString &path);
+bool isTaggedOmahaInstaller(const QString &path);
 bool declaresWow64Entry(const QString &launcher,const QString &candidate);
 QString squirrelProductEntry(const QString &launcher);
 bool isConsoleExecutable(const QString &path);
