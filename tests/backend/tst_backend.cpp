@@ -539,11 +539,14 @@ private slots:
         QCOMPARE(db.one("SELECT count(*) AS n FROM appdb_review_evidence WHERE active=1")["n"].toInt(),2);
         QCOMPARE(classify()["classified"].toInt(),0);
         item["workaround_detail_checked"]=true;
+        item["source_workaround"]=QStringLiteral(" \t—-\n");
         storeAppDbReports(db,{item},AppDbReportOrigin::Catalog);
         classify();
         QCOMPARE(db.one("SELECT count(*) AS n FROM appdb_review_evidence WHERE active=1 AND kind='detail_without_recipe'")["n"].toInt(),1);
+        const auto raw=db.one("SELECT json_extract(metadata_json,'$.source_workaround') AS description FROM compatibility_hints");
+        QCOMPARE(value(raw,"description"),QStringLiteral(" \t—-\n"));
         item["installs"]="Yes";
-        item["source_workaround"]="A setting without a mapped action";
+        item["source_workaround"]="- A setting without a mapped action";
         storeAppDbReports(db,{item},AppDbReportOrigin::Catalog);
         const auto repeated=classify();
         QCOMPARE(repeated["newly_classified"].toInt(),0);
