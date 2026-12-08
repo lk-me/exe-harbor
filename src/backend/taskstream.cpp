@@ -49,11 +49,15 @@ QString installerObservation(const QJsonObject &evidence)
     auto log=evidence["installer_log_evidence"].toObject();
     if (log.isEmpty())
         log=evidence["startup_evidence"].toObject()["installer_log_evidence"].toObject();
-    return msiDiagnosisCode(log);
+    const auto msiCode=msiDiagnosisCode(log);
+    if (!msiCode.isEmpty())
+        return msiCode;
+    return log["empty_package_transaction_observed"]==true
+        ?QStringLiteral("empty_package_transaction"):QString{};
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 78;
+constexpr int RulesVersion = 79;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)

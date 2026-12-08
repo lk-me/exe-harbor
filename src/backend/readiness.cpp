@@ -1242,6 +1242,36 @@ QByteArray redactPowerShellArguments(const QByteArray &log)
     return result;
 }
 
+static bool burnEmptyInstallPlan(const QString &log)
+{
+    const auto primary=log.section(u'\f',0,0);
+    static const QRegularExpression begin(R"(\]i200: Plan begin, ([1-9][0-9]{0,3}) packages, action: Install\b)");
+    static const QRegularExpression end(R"(\]i299: Plan complete, result: 0x0\b)");
+    static const QRegularExpression apply(R"(\]i399: Apply complete, result: 0x0\b)");
+    static const QRegularExpression executed(R"(\]i301: Applying execute package:)");
+    static const QRegularExpression packageLine(R"(\]i201: Planned package:)");
+    static const QRegularExpression unselectedPackage(
+        R"(\]i201: Planned package: ([A-Za-z0-9_.-]{1,128}), state: Absent, default requested: Present, ba requested: None, execute: None,)");
+    const auto start=begin.match(primary);
+    if (!start.hasMatch() || begin.match(primary,start.capturedEnd()).hasMatch())
+        return false;
+    const auto finish=end.match(primary,start.capturedEnd());
+    if (!finish.hasMatch() || !apply.match(primary,finish.capturedEnd()).hasMatch()
+            || executed.match(primary,start.capturedEnd()).hasMatch())
+        return false;
+    const auto plan=QStringView(primary).mid(start.capturedEnd(),finish.capturedStart()-start.capturedEnd());
+    QSet<QString> unselected;
+    for (auto packages=packageLine.globalMatchView(plan);packages.hasNext();) {
+        const auto line=packages.next();
+        const auto item=unselectedPackage.matchView(plan,line.capturedStart(),QRegularExpression::NormalMatch,
+                                                   QRegularExpression::AnchorAtOffsetMatchOption);
+        if (!item.hasMatch() || unselected.contains(item.captured(1)))
+            return false;
+        unselected.insert(item.captured(1));
+    }
+    return unselected.size()==start.captured(1).toInt();
+}
+
 QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnostics,bool timedOut,const QString &installerSha)
 {
     const auto encoding=QStringConverter::encodingForData(log).value_or(QStringConverter::Utf8);
@@ -1336,7 +1366,7 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
     static const QRegularExpression emptyPackageTransaction(
         R"(^solving: 0 tasks, update: (?:yes|no), use test packages: (?:yes|no)[ \t]*\r?\nAugmented Transaction List: is empty[ \t\r]*$)",
         QRegularExpression::MultilineOption);
-    if (!timedOut && emptyPackageTransaction.match(trace).hasMatch())
+    if (!timedOut && (emptyPackageTransaction.match(trace).hasMatch() || burnEmptyInstallPlan(text)))
         evidence["empty_package_transaction_observed"]=true;
     static const QRegularExpression powerShellStub(
         QStringLiteral(R"(^[0-9a-fA-F]+:fixme:powershell:wmain stub\.[ \t\r]*$)"),

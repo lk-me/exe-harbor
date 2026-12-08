@@ -72,6 +72,31 @@ class BackendTest : public QObject
     Q_OBJECT
 
 private slots:
+    void emptyBurnInstallPlan()
+    {
+        const QByteArray header="[0123:0456][2026-12-08T21:42:57]";
+        const auto plan=header+"i200: Plan begin, 2 packages, action: Install\r\n";
+        const auto package=[&](const QByteArray &name) {
+            return header+"i201: Planned package: "+name
+                +", state: Absent, default requested: Present, ba requested: None, execute: None, rollback: None\r\n";
+        };
+        const auto done=header+"i299: Plan complete, result: 0x0\r\n"
+            +header+"i399: Apply complete, result: 0x0, restart: None\r\n";
+        const auto complete=plan+package("Core")+package("Resources")+done;
+        QCOMPARE(installerLogEvidence(complete)["empty_package_transaction_observed"],QJsonValue(true));
+        QVERIFY(!installerLogEvidence(complete,{},true).contains("empty_package_transaction_observed"));
+        QVERIFY(!installerLogEvidence(QByteArray("primary log\f")+complete).contains("empty_package_transaction_observed"));
+        QVERIFY(!installerLogEvidence(complete+complete).contains("empty_package_transaction_observed"));
+        QVERIFY(!installerLogEvidence(plan+package("Core")+done).contains("empty_package_transaction_observed"));
+        QVERIFY(!installerLogEvidence(plan+package("Core")+package("Core")+done).contains("empty_package_transaction_observed"));
+        QVERIFY(!installerLogEvidence(QByteArray(complete).replace("ba requested: None","ba requested: Present"))
+            .contains("empty_package_transaction_observed"));
+        QVERIFY(!installerLogEvidence(complete+header+"i301: Applying execute package: Core, action: Install\r\n")
+            .contains("empty_package_transaction_observed"));
+        QVERIFY(!installerLogEvidence(QByteArray(complete).replace("Apply complete, result: 0x0","Apply complete, result: 0x80070643"))
+            .contains("empty_package_transaction_observed"));
+    }
+
     void emptyPackageTransactionEvidence()
     {
         const QByteArray empty="solving: 0 tasks, update: no, use test packages: no\r\n"
