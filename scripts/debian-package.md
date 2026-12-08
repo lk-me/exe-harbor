@@ -11,19 +11,25 @@ key, or a running local Ollama model, supplies the model decisions.
 Install from a Debian desktop account:
 
 ```sh
-sudo apt install ./exeharbor_0.1.0-2_amd64.deb
-exeharbor --register-mime
+sha256sum -c exeharbor_0.1.0-3_amd64.deb.sha256
+sudo apt install ./exeharbor_0.1.0-3_amd64.deb
 ```
 
-ExeHarbor registers its EXE/MSI handler in the system application menu. Use
-the second command to make it the current user's preferred handler. Start an
-X11 session or enable XWayland on a Wayland desktop.
+Keep the checksum file and deb in the same directory. APT installs the required
+Debian desktop libraries and a font for the Chinese interface. Double-click
+an EXE or MSI in an X11 or XWayland
+session to open the wizard. To change an existing desktop default, run
+`exeharbor --register-mime` as the desktop user.
+
+Use `exe-manager --json setup-analysis` to check the installed analysis tools.
+A ready package reports the private directory `/usr/lib/exeharbor/analysis-runtime`.
 
 Wine is needed for trial installation and launch. ExeHarbor can analyze a
 file before Wine is available. Install Wine from your Debian repository, or
 select an existing installation in **Settings → Wine runtime**. The matching
-CLI command is `exe-manager wine-runtime set /absolute/path/to/wine`.
-Support for 32-bit windows programs depends on the selected Wine runtime.
+CLI command is `exe-manager wine-runtime set /absolute/path/to/bin/wine`.
+Use `exe-manager wine-runtime status` to check the selected path and version.
+Support for 32-bit Windows programs depends on the selected Wine runtime.
 
 For Debian multiarch Wine, enable and install the 32-bit runtime if needed:
 
@@ -33,8 +39,10 @@ sudo apt update
 sudo apt install wine32:i386
 ```
 
-Debian 10 uses the official archive. Configure the archive before installing system
-dependencies there. The isolated trial needs unprivileged user namespaces enabled.
+On Debian 10, use the official `buster` archive and the `buster/updates`
+security archive. A minimal installation can need both repositories to resolve
+dependencies at the versions used by its base system. The isolated Wine trial
+needs unprivileged user namespaces enabled.
 The package's compatibility target describes ExeHarbor itself. Windows applications
 remain subject to the selected Wine version, architecture and dependencies.
 
@@ -65,9 +73,8 @@ This requires npm registry access on the build machine.
 
 Configure the CMake build with
 `-DEXEHARBOR_BUNDLED_ANALYSIS=/usr/lib/exeharbor/analysis-runtime`.
-The analysis toolchain is available right after installation without running
-the preparation command on the target. The built-in tools can be checked with
-`exe-manager setup-analysis`.
+The preparation command runs on the build machine. The resulting analysis
+toolchain is available on the target after APT installs the deb.
 
 The packaging script uses `patchelf` in the SDK, GNU `readelf`, `ldd`,
 `strip`, `jq` and `dpkg-deb`. It expects the SDK to provide Qt 6 backend libraries

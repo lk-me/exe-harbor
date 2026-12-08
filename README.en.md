@@ -12,9 +12,9 @@ ExeHarbor runs locally by default. The Qt desktop calls the backend through `exe
 
 ## Install the Debian package
 
-Run `sudo apt install ./exeharbor_0.1.0-2_amd64.deb`, then double-click an EXE or MSI to open the installation wizard. If your desktop already has another default handler, run `exeharbor --register-mime` as your desktop user.
+Run `sudo apt install ./exeharbor_0.1.0-3_amd64.deb`, then double-click an EXE or MSI to open the installation wizard. If your desktop already has another default handler, run `exeharbor --register-mime` as your desktop user.
 
-The package includes REA, Ghidra, Node.js and JDK 25. Configure an AI model in the wizard to start local reverse engineering. Trials and launches use your distribution's Wine or an existing Wine path selected in **Settings → Wine runtime**. [Debian package guide](scripts/debian-package.md)
+The package includes REA, Ghidra, Node.js and JDK 25. Configure an AI model in the wizard to start local reverse engineering. When Wine is missing, the wizard can still analyze the file and asks you to install Wine or select an existing path in **Settings → Wine runtime** before a trial. [Debian package guide](scripts/debian-package.md)
 
 ## Deploy from source
 

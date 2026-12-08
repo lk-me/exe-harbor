@@ -126,7 +126,7 @@ strip --strip-unneeded "$frontend" "${entry_points[@]}" "${qt_plugins[@]}"
 
 version=$(sed -nE 's/^project\(ExeHarbor VERSION ([^ ]+) .*$/\1/p' "$project/CMakeLists.txt")
 test -n "$version"
-version="$version-2"
+version="$version-3"
 cat > "$root/DEBIAN/control" <<EOF
 Package: exeharbor
 Version: $version
@@ -135,7 +135,7 @@ Installed-Size: $(du -sk "$root" | cut -f1)
 Section: utils
 Priority: optional
 Maintainer: ExeHarbor contributors <lk-me@users.noreply.github.com>
-Depends: libc6 (>= 2.28), libcap2, libqt5widgets5 (>= 5.11), ca-certificates, desktop-file-utils, shared-mime-info, xdg-utils, file, xvfb, x11-utils, util-linux, libstdc++6, procps, fontconfig, fonts-dejavu-core
+Depends: libc6 (>= 2.28), libcap2, libqt5widgets5 (>= 5.11), ca-certificates, desktop-file-utils, shared-mime-info, xdg-utils, file, xvfb, x11-utils, util-linux, libstdc++6, procps, fontconfig, fonts-dejavu-core, fonts-wqy-zenhei | fonts-noto-cjk
 Recommends: msitools, tesseract-ocr, tesseract-ocr-eng, 7zip | p7zip-full, unzip
 Suggests: wine, winetricks
 Homepage: https://github.com/lk-me/exe-harbor
