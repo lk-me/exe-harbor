@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 022
+
+if [[ $# != 5 ]]; then
+    printf 'Usage: %s BUILD SDK BUBBLEWRAP BUBBLEWRAP_SOURCE_ARCHIVE OUTPUT_DIR\n' "${0##*/}" >&2
+    exit 2
+fi
+
+project=$(cd -- "$(dirname -- "$0")/.." && pwd)
+build=$(realpath "$1")
+sdk=$(realpath "$2")
+bwrap=$(realpath "$3")
+bwrap_source=$(realpath "$4")
+mkdir -p -- "$5"
+output=$(realpath "$5")
+private=/usr/lib/exeharbor
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+root=$work/root
+runtime=$root$private/runtime
+plugins=$root$private/plugins
+cxx=$root$private/cxx
+docs=$root/usr/share/doc/exeharbor
+mkdir -p "$runtime" "$plugins" "$cxx" "$docs" "$root/DEBIAN"
+
+DESTDIR="$root" cmake --install "$build" --prefix /usr
+install -m 755 "$bwrap" "$root$private/bwrap"
+install -D -m 644 "$project/scripts/exe-manager.desktop" "$root/usr/share/applications/exe-manager.desktop"
+install -m 644 "$bwrap_source" "$docs/"
+install -m 644 "$project/scripts/debian-package.md" "$docs/"
+
+sqlite_plugin=$(find "$sdk" -path '*/sqldrivers/libqsqlite.so' -print -quit)
+test -n "$sqlite_plugin"
+plugin_root=${sqlite_plugin%/sqldrivers/libqsqlite.so}
+for name in sqldrivers/libqsqlite.so tls/libqopensslbackend.so; do
+    install -D -m 755 "$plugin_root/$name" "$plugins/$name"
+done
+
+declare -A runtime_files=()
+frontend="$root/usr/bin/exeharbor"
+declare -a entry_points=("$root/usr/bin/exe-manager"
+    "$root/usr/libexec/exeharbor/scripts/exe-manager" "$root$private/bwrap")
+mapfile -t qt_plugins < <(find "$plugins" -type f)
+for file in "${entry_points[@]}" "${qt_plugins[@]}" "$sdk/lib/libcrypto.so.3" "$sdk/lib/libssl.so.3"; do
+    dependencies=$(LD_LIBRARY_PATH="$sdk/lib" ldd "$file")
+    if [[ $dependencies == *'=> not found'* ]]; then
+        printf '%s\n%s\n' "$file" "$dependencies" >&2
+        exit 1
+    fi
+    while read -r soname arrow path _; do
+        if [[ $arrow == '=>' && $path == "$sdk/lib/"* ]]; then
+            runtime_files[$soname]=$path
+        fi
+    done <<< "$dependencies"
+done
+# Qt loads OpenSSL by SONAME at runtime.
+runtime_files[libcrypto.so.3]="$sdk/lib/libcrypto.so.3"
+runtime_files[libssl.so.3]="$sdk/lib/libssl.so.3"
+for soname in "${!runtime_files[@]}"; do
+    install -m 755 "${runtime_files[$soname]}" "$runtime/$soname"
+    "$sdk/bin/patchelf" --force-rpath --set-rpath '$ORIGIN' "$runtime/$soname"
+done
+for file in "${entry_points[@]}"; do
+    "$sdk/bin/patchelf" --force-rpath --set-rpath "$private/runtime" "$file"
+done
+for file in "${qt_plugins[@]}"; do
+    "$sdk/bin/patchelf" --force-rpath --set-rpath '$ORIGIN/../../runtime' "$file"
+done
+for soname in libstdc++.so.6 libgcc_s.so.1; do
+    install -m 755 "$sdk/lib/$soname" "$cxx/$soname"
+    "$sdk/bin/patchelf" --force-rpath --set-rpath '$ORIGIN' "$cxx/$soname"
+done
+"$sdk/bin/patchelf" --force-rpath --set-rpath "$private/cxx" "$frontend"
+readelf -d "$frontend" | grep -Fq '[libQt5Widgets.so.5]'
+if readelf -d "$frontend" | grep -Fq '[libQt6'; then
+    printf 'The desktop frontend must link Qt 5 only.\n' >&2
+    exit 1
+fi
+
+# The bundle uses the target system's ELF loader and libc. Check every native
+# ELF rather than only the two launcher programs.
+for file in "$frontend" "${entry_points[@]}" "${qt_plugins[@]}" "$runtime/"* "$cxx/"*; do
+    highest=$(readelf --version-info "$file" |
+        sed -nE 's/.*Name: GLIBC_([0-9.]+).*/\1/p' | sort -V | tail -1)
+    if [[ -n $highest && $(printf '2.28\n%s\n' "$highest" | sort -V | tail -1) != 2.28 ]]; then
+        printf '%s requires glibc %s, newer than Debian 10.\n' "$file" "$highest" >&2
+        exit 1
+    fi
+done
+
+mkdir "$docs/runtime-licenses"
+if [[ -d "$sdk/conda-meta" ]]; then
+    for record in "$sdk"/conda-meta/*.json; do
+        cache=$(jq -r '.link.source // empty' "$record")
+        if [[ -d "$cache/info/licenses" ]]; then
+            cp -a "$cache/info/licenses" "$docs/runtime-licenses/${record##*/}"
+        fi
+        jq -r 'select(.url and .sha256) | [.name, .version, .build, .url, .sha256] | @tsv' "$record"
+    done | sort > "$docs/runtime-packages.tsv"
+fi
+
+strip --strip-unneeded "$frontend" "${entry_points[@]}" "${qt_plugins[@]}"
+
+version=$(sed -nE 's/^project\(ExeHarbor VERSION ([^ ]+) .*$/\1/p' "$project/CMakeLists.txt")
+test -n "$version"
+version="$version-1"
+cat > "$root/DEBIAN/control" <<EOF
+Package: exeharbor
+Version: $version
+Architecture: amd64
+Installed-Size: $(du -sk "$root" | cut -f1)
+Section: utils
+Priority: optional
+Maintainer: ExeHarbor contributors <lk-me@users.noreply.github.com>
+Depends: libc6 (>= 2.28), libcap2, libqt5widgets5 (>= 5.11), ca-certificates, desktop-file-utils, shared-mime-info, xdg-utils, file, xvfb, x11-utils, util-linux, wine
+Recommends: fonts-dejavu-core, msitools, tesseract-ocr, tesseract-ocr-eng, 7zip | p7zip-full, unzip
+Suggests: winetricks
+Homepage: https://github.com/lk-me/exe-harbor
+Description: Install and verify Windows programs with Wine
+ ExeHarbor is a Qt desktop application and native CLI for analyzing EXE/MSI
+ packages, running isolated Wine trials, and verifying installed applications.
+EOF
+
+(cd "$root" && find usr -type f -print0 | sort -z | xargs -0 md5sum > DEBIAN/md5sums)
+package="$output/exeharbor_${version}_amd64.deb"
+dpkg-deb --root-owner-group -Zxz --build "$root" "$work/exeharbor.deb"
+install -m 644 "$work/exeharbor.deb" "$package"
+(cd "$output" && sha256sum "${package##*/}" > "${package##*/}.sha256")
+printf '%s\n' "$package"

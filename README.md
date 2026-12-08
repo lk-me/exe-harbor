@@ -2,7 +2,7 @@
 
 [English](README.en.md)
 
-在 Linux 上借助 Wine 分析、安装并验证 Windows 应用，目前支持 Debian 13 amd64。双击 EXE 或 MSI 即可打开安装向导。ExeHarbor 分析依赖，在隔离前缀中试装，并在正式安装后验证启动。通过验收的方案可按安装包指纹和运行环境复用。
+在 Linux 上借助 Wine 分析、安装并验证 Windows 应用。Debian 安装包面向 Debian 10 及以上的 amd64 系统，桌面界面使用 Qt 5。双击 EXE 或 MSI 可打开安装向导，分析依赖、隔离试装并验证正式启动。通过验收的方案可按安装包指纹和运行环境复用。
 
 ## 总体架构
 
@@ -15,6 +15,10 @@
 一键部署支持 Debian 13 amd64。使用桌面账号运行脚本，脚本按需通过 `sudo` 安装 Qt、Wine 和构建依赖。若要启用 REA/Ghidra 分析，还需准备 Node.js、npm 和 64 位 JDK 25 或更高版本。[部署说明](scripts/README.md)
 
 ## 快速开始
+
+如果已有 `.deb`，使用 `sudo apt install ./exeharbor_0.1.0-1_amd64.deb` 安装，并以桌面用户运行 `exeharbor --register-mime` 注册双击关联。参见 [Debian 包与 Wine 依赖](scripts/debian-package.md)。
+
+在 Debian 13 上也可以从源码部署：
 
 ```bash
 git clone https://github.com/lk-me/exe-harbor.git

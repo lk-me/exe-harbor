@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=ExeHarbor
+Comment=Install and verify Windows applications with Wine
+Exec=/usr/bin/exeharbor %f
+TryExec=/usr/bin/exeharbor
+Icon=wine
+Terminal=false
+Categories=Utility;
+MimeType=application/vnd.microsoft.portable-executable;application/x-ms-dos-executable;application/x-msdownload;application/x-dosexec;application/x-msi;application/x-msi-file;

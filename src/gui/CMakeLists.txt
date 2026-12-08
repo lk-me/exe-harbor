@@ -3,7 +3,7 @@ file(RELATIVE_PATH backend_from_bin "${CMAKE_INSTALL_FULL_BINDIR}"
 
 add_executable(exeharbor main.cpp aitaskdialog.cpp aitaskdialog.h)
 target_compile_features(exeharbor PRIVATE cxx_std_17)
-target_link_libraries(exeharbor PRIVATE Qt6::Widgets)
+target_link_libraries(exeharbor PRIVATE Qt5::Widgets)
 target_compile_definitions(exeharbor PRIVATE
     EXEHARBOR_VERSION="${PROJECT_VERSION}"
     EXEHARBOR_BACKEND_FROM_BIN="${backend_from_bin}")

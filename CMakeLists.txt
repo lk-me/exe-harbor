@@ -4,19 +4,27 @@ project(ExeHarbor VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 include(GNUInstallDirs)
-find_package(Qt6 REQUIRED COMPONENTS Core Network Sql Widgets)
+set(EXEHARBOR_PRIVATE_QT_PLUGINS "" CACHE PATH "Optional installed directory for private Qt plugins")
+set(EXEHARBOR_BUBBLEWRAP "" CACHE FILEPATH "Optional installed path to a private Bubblewrap executable")
+option(EXEHARBOR_BUILD_GUI "Build the Qt 5 desktop frontend" ON)
+find_package(Qt6 REQUIRED COMPONENTS Core Network Sql)
 find_package(ZLIB REQUIRED)
 
 add_subdirectory(src/backend)
-add_subdirectory(src/gui)
+if(EXEHARBOR_BUILD_GUI)
+    find_package(Qt5 5.11 REQUIRED COMPONENTS Widgets)
+    add_subdirectory(src/gui)
+endif()
 
 include(CTest)
 if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
     add_subdirectory(tests/backend)
-    add_test(NAME exeharbor_version COMMAND exeharbor --version)
     add_test(NAME exe_manager_version COMMAND exe-manager --version)
-    set_tests_properties(exeharbor_version PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
-        PASS_REGULAR_EXPRESSION "ExeHarbor ${PROJECT_VERSION}")
+    if(EXEHARBOR_BUILD_GUI)
+        add_test(NAME exeharbor_version COMMAND exeharbor --version)
+        set_tests_properties(exeharbor_version PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+            PASS_REGULAR_EXPRESSION "ExeHarbor ${PROJECT_VERSION}")
+    endif()
 endif()

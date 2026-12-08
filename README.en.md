@@ -2,7 +2,7 @@
 
 [简体中文](README.md)
 
-Analyze, install, and verify Windows applications on Linux with Wine. ExeHarbor currently supports Debian 13 amd64. Open an EXE or MSI to analyze its dependencies, test it in an isolated prefix, and verify the application after installation. Verified plans can be reused for matching package fingerprints and runtime environments.
+Analyze, install, and verify Windows applications on Linux with Wine. The amd64 package targets Debian 10 and newer and uses a Qt 5 desktop interface. Open an EXE or MSI to analyze its dependencies, test it in an isolated prefix, and verify the application after installation. Verified plans can be reused for matching package fingerprints and runtime environments.
 
 ## Architecture
 
@@ -15,6 +15,10 @@ ExeHarbor runs locally by default. The Qt desktop calls the backend through `exe
 The deployment script supports Debian 13 amd64. Run it as your desktop user. It uses `sudo` to install Qt, Wine and build dependencies as needed. REA/Ghidra analysis also requires Node.js, npm and a 64-bit JDK 25 or later. [Deployment guide](scripts/README.md)
 
 ## Quick start
+
+Install a built package with `sudo apt install ./exeharbor_0.1.0-1_amd64.deb`. Run `exeharbor --register-mime` as your desktop user to make ExeHarbor the default for EXE and MSI files. See [Debian packaging and Wine dependencies](scripts/debian-package.md).
+
+On Debian 13, you can also deploy from source:
 
 ```bash
 git clone https://github.com/lk-me/exe-harbor.git

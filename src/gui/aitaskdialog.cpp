@@ -53,7 +53,7 @@ void showAiTaskExport(QWidget *parent, const QString &backend, const QString &ta
             save->deleteLater();
         }
     });
-    QObject::connect(save,&QProcess::finished,parent,[save,parent,destination](int code,QProcess::ExitStatus status) {
+    QObject::connect(save,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),parent,[save,parent,destination](int code,QProcess::ExitStatus status) {
         if (code==0 && status==QProcess::NormalExit)
             QMessageBox::information(parent,QObject::tr("AI 对话已导出"),destination);
         else
@@ -99,7 +99,7 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
     expectedState->addItem(tr("无界面组件已注册并写入文件"),"component");
     form->addRow(tr("安装后预期状态"),expectedState);
     form->addRow(requireLogin);
-    connect(expectedState,&QComboBox::currentIndexChanged,this,[this] {
+    connect(expectedState,qOverload<int>(&QComboBox::currentIndexChanged),this,[this] {
         const bool automatic=expectedState->currentData()=="automatic";
         if (!automatic) requireLogin->setChecked(false);
         requireLogin->setEnabled(automatic);
@@ -123,7 +123,7 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
     actions->addWidget(cancel);
     layout->addLayout(actions);
 
-    connect(provider,&QComboBox::currentIndexChanged,this,[this] {
+    connect(provider,qOverload<int>(&QComboBox::currentIndexChanged),this,[this] {
         model->clear();
         updateModelFields();
     });
@@ -148,7 +148,7 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
         if (error==QProcess::FailedToStart)
             stopWithMessage(tr("无法启动本机 AI 安装服务。"));
     });
-    connect(&process,&QProcess::finished,this,[this] {
+    connect(&process,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[this] {
         readFrames();
         if (!terminal)
             stopWithMessage(tr("本机 AI 安装服务在返回结果前退出。"));

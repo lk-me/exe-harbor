@@ -521,6 +521,9 @@ int dispatch(const QCommandLineParser &parser)
 int main(int argc, char **argv)
 {
     QCoreApplication application(argc,argv);
+#ifdef EXEHARBOR_PRIVATE_QT_PLUGINS
+    QCoreApplication::addLibraryPath(QStringLiteral(EXEHARBOR_PRIVATE_QT_PLUGINS));
+#endif
     QCoreApplication::setApplicationName("exe-manager");
     QCoreApplication::setApplicationVersion(EXEHARBOR_VERSION);
     Q_INIT_RESOURCE(backend);

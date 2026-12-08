@@ -32,6 +32,30 @@ namespace {
 
 constexpr qint64 ArtifactLimit = 64*1024*1024;
 constexpr qint64 JsonLimit = 24*1024;
+
+QString bubblewrapExecutable()
+{
+#ifdef EXEHARBOR_BUBBLEWRAP
+    const QString bundled=QStringLiteral(EXEHARBOR_BUBBLEWRAP);
+    if (QFileInfo(bundled).isExecutable())
+        return bundled;
+#endif
+    return QStandardPaths::findExecutable("bwrap");
+}
+
+QStringList sandboxSystemPaths()
+{
+    QStringList arguments{"--ro-bind","/usr","/usr"};
+    for (const auto *name : {"bin","lib","lib64"}) {
+        const auto alias=QStringLiteral("/")+QLatin1String(name);
+        const QFileInfo entry(alias);
+        if (entry.isSymLink() && entry.canonicalFilePath().startsWith("/usr/"))
+            arguments << "--symlink" << entry.canonicalFilePath().mid(1) << alias;
+        else if (entry.isDir())
+            arguments << "--ro-bind" << alias << alias;
+    }
+    return arguments;
+}
 constexpr int TrialRuntimeSeconds = 50;
 constexpr int TrialRuntimeRecoverySeconds = 110;
 // The verified offline recipe installs both .NET 4.0 and 4.8 before the application MSI.
@@ -292,11 +316,12 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
         widePrefix?QStringLiteral("2147483648"):QStringLiteral("1610612736");
     // A multiarch Wine prefix needs more descriptors while populating its 32- and 64-bit system DLLs.
     const auto descriptors=widePrefix?QStringLiteral("--nofile=1024"):QStringLiteral("--nofile=256");
+    const auto launcher=bubblewrapExecutable();
     QStringList args{"--cpu=60",webview?"--fsize=536870912":"--fsize=268435456",descriptors,processLimit,"--",
-        "bwrap","--unshare-user","--unshare-pid","--unshare-net","--unshare-ipc","--unshare-uts",
-        "--disable-userns","--die-with-parent","--new-session","--clearenv",
-        "--ro-bind","/usr","/usr","--symlink","usr/bin","/bin","--symlink","usr/lib","/lib",
-        "--symlink","usr/lib64","/lib64","--ro-bind-try","/etc/ld.so.cache","/etc/ld.so.cache",
+        launcher,"--unshare-user","--unshare-pid","--unshare-net","--unshare-ipc","--unshare-uts",
+        "--disable-userns","--die-with-parent","--new-session","--clearenv"};
+    args << sandboxSystemPaths();
+    args << QStringList{"--ro-bind-try","/etc/ld.so.cache","/etc/ld.so.cache",
         "--ro-bind-try","/etc/fonts","/etc/fonts","--ro-bind-try","/etc/alternatives","/etc/alternatives",
         "--dev","/dev","--proc","/proc","--size","67108864","--tmpfs","/tmp",
         "--size",workLimit,"--tmpfs","/work","--dir","/work/home","--dir","/work/run","--dir","/dev/shm",
@@ -383,11 +408,11 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
     const auto loopback=isolatedLoopback();
     if (!loopback.isEmpty()) {
         args.removeOne("--unshare-net");
-        const int launcher=args.indexOf("bwrap");
+        const int launcherIndex=args.indexOf(launcher);
         for (int i=0;i<loopback.size();++i)
-            args.insert(launcher+i,loopback[i]);
-        args.insert(launcher+loopback.size()+1,"--cap-drop");
-        args.insert(launcher+loopback.size()+2,"ALL");
+            args.insert(launcherIndex+i,loopback[i]);
+        args.insert(launcherIndex+loopback.size()+1,"--cap-drop");
+        args.insert(launcherIndex+loopback.size()+2,"ALL");
     }
     args << "/opt/exe-manager" << "_trial-worker" << "--" << target << compact(request) << "/opt/harbor-xvfb";
     if (!window.isEmpty())
@@ -424,7 +449,7 @@ public:
         xvfb(QStandardPaths::findExecutable("Xvfb")), capabilities(BaseCapabilities)
     {
         pool.setMaxThreadCount(1);
-        if (!xvfb.isEmpty() && !QStandardPaths::findExecutable("bwrap").isEmpty()
+        if (!xvfb.isEmpty() && !bubblewrapExecutable().isEmpty()
                 && !QStandardPaths::findExecutable("prlimit").isEmpty() && !wineVersion().isEmpty())
             capabilities.append(TrialCapability);
         db.query("UPDATE jobs SET status='failed' WHERE status IN ('queued','running')");
@@ -882,7 +907,7 @@ QJsonObject runLocalModelTrial(const QString &file, const QJsonObject &plan, con
     if (suffix!="exe" && suffix!="msi")
         throw Error(QStringLiteral("试装文件必须是 EXE 或 MSI。"));
     if (xvfb.isEmpty() || QStandardPaths::findExecutable("xwininfo").isEmpty()
-            || QStandardPaths::findExecutable("xprop").isEmpty() || QStandardPaths::findExecutable("bwrap").isEmpty()
+            || QStandardPaths::findExecutable("xprop").isEmpty() || bubblewrapExecutable().isEmpty()
             || QStandardPaths::findExecutable("prlimit").isEmpty())
         throw Error(QStringLiteral("隔离窗口验证需要 Bubblewrap、Xvfb、x11-utils 和 prlimit。"));
     const auto arch=value(plan,"arch");

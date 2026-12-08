@@ -1,5 +1,7 @@
 # scripts
 
+[`package-debian`](package-debian) 生成面向 Debian 10 及更新版本的 amd64 安装包。界面使用系统 Qt 5 Widgets，后端使用随包提供的 Qt 运行库。安装、关联和构建参数见 [Debian 打包说明](debian-package.md)。
+
 在仓库根目录执行 `cmake -S . -B build` 和 `cmake --build build`，再用 `./build/exe-manager --help` 查看原生命令。[`scripts/exe-manager`](exe-manager) 为既有源码树快捷方式提供兼容入口，直接转交给编译后的程序。
 
 [`deploy-debian`](deploy-debian) 为 Debian 13 amd64 提供一键部署。从仓库根目录使用桌面账号执行 `./scripts/deploy-debian`。缺少依赖时，脚本通过 `sudo` 安装 Qt 构建组件、32/64 位 Wine、桌面集成和隔离试装工具。APT 已有 Winetricks 候选版本时一并安装。程序安装到 `~/.local/bin`，当前用户的 EXE/MSI 默认打开方式会设为 ExeHarbor。脚本会刷新桌面缓存并检查关联结果。

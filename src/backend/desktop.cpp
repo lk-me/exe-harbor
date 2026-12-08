@@ -33,7 +33,8 @@ QString registerMime(const Paths &paths, const QString &gui)
     if (!QFileInfo(gui).isExecutable())
         throw Error(QStringLiteral("找不到 ExeHarbor 桌面程序，请先用 CMake 构建。"), 2);
     const QStringList types{"application/vnd.microsoft.portable-executable",
-                            "application/x-ms-dos-executable","application/x-msi","application/x-msi-file"};
+                            "application/x-ms-dos-executable","application/x-msdownload","application/x-dosexec",
+                            "application/x-msi","application/x-msi-file"};
     const auto entry = paths.applications() + "/exe-manager.desktop";
     const auto content = "[Desktop Entry]\nType=Application\nName=ExeHarbor\nExec="
         + argument(absolutePath(gui)) + " %f\nTerminal=false\nCategories=Utility;\nMimeType="
