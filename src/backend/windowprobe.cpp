@@ -917,6 +917,7 @@ struct WizardPage {
     HWND agreement = nullptr;
     bool licenseConsent = false;
     bool hasAgreement = false;
+    bool linkedLicenseConsent = false;
     bool menuFolderOption = false;
     HWND confirmDestination = nullptr;
     HWND closeCompleted = nullptr;
@@ -1040,6 +1041,13 @@ BOOL CALLBACK wizardControl(HWND window,LPARAM argument)
                  || !_wcsicmp(name,L"SysTreeView32") || !_wcsicmp(name,L"ThunderRT6TextBox")
                  || !_wcsicmp(name,L"ThunderRT6ComboBox") || !_wcsicmp(name,L"ThunderRT6ListBox")))
         page.manual=true;
+    if (!_wcsicmp(name,L"SysLink")) {
+        const auto label=labelText(window);
+        page.linkedLicenseConsent|=contains(label,{L"by installing",L"by clicking",L"安装即",L"点击即"})
+            && contains(label,{L"you agree",L"you accept",L"同意",L"接受"})
+            && contains(label,{L"license",L"licence",L"terms and conditions",L"terms of use",L"许可协议",L"使用条款"});
+        return TRUE;
+    }
     if (!_wcsicmp(name,L"Static") || !_wcsicmp(name,L"TNewStaticText") || !_wcsicmp(name,L"ThunderRT6Label")) {
         const auto label=labelText(window);
         page.contents+=L'\n'+label;
@@ -1594,9 +1602,9 @@ int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent,const s
         EnumChildWindows(windows.window,wizardControl,reinterpret_cast<LPARAM>(&page));
         if (!page.scopeChoices.empty() && !defaultCurrentUserScope(page))
             page.manual=true;
-        const bool license=contains(page.contents,{L"license agreement",L"terms and conditions",L"i agree",L"i accept",
+        const bool license=page.linkedLicenseConsent || contains(page.contents,{L"license agreement",L"terms and conditions",L"i agree",L"i accept",
                                                   L"许可协议",L"使用条款",L"我同意",L"我接受"});
-        const bool terms=contains(page.contents,{L"license",L"licence",L"terms and conditions",L"terms of use",
+        const bool terms=page.linkedLicenseConsent || contains(page.contents,{L"license",L"licence",L"terms and conditions",L"terms of use",
             L"accept the agreement",L"许可协议",L"使用条款",L"接受协议"});
         const bool manualControls=page.manual;
         const bool menuFolder=defaultMenuFolder(page);
