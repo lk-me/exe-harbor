@@ -26,7 +26,7 @@
 
 `--ai-handoff` 用回环模型桩和 Qt 桌面检查 AI 任务转交交互安装时保留登录验收。`--wine` 还使用真实 NSIS 样例验证自动推进下一步、安装和完成，遇到安装选项时暂停，以及登录验收失败时回滚。
 
-`--ai-task` 使用模拟 Ollama 策略服务和真实 NSIS、Wine 窗口执行统一任务流。它需要 `--desktop` 的隔离会话工具、`prlimit` 和 `x11-utils`，并检查同一模型对话、Qt 补充输入和正式确认、缓存命中及验证失败。
+`--ai-task` 使用模拟 Ollama 策略服务和真实 NSIS、Wine 窗口执行统一任务流。它需要 `--desktop` 的隔离会话工具、`prlimit` 和 `x11-utils`，并检查同一模型对话、Qt 补充输入和正式确认、缓存命中及验证失败。AppDB 回归同时检查精确绑定的方案选择，以及文件名线索仅进入现有模型请求，模型返回的重复或未提供的来源会被过滤，当前 Windows 目标与运行库配置保持内置方案。
 
 MSI 重启回归使用 `wixl`、`msibuild` 和 x86_64 MinGW。在一次性构建目录内，先用 `-DLOGIN_FIELDS -mwindows` 将 `fixtures/p0/program.c` 编译为 `RestartLogin.exe`，再用 `wixl -a x64 -o normal.msi restart.wxs` 构建普通对照包。复制为 `Restart Login with spaces.msi`，执行以下命令加入 Windows Installer 的重启动作。
 

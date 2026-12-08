@@ -53,7 +53,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 76;
+constexpr int RulesVersion = 77;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -350,10 +350,22 @@ public:
             const bool reused=prepared["hit"]=="sha256" || prepared["hit"]=="signature";
             auto plan=prepared["plan"].toObject();
             publish("evidence","analyze",{{"plan",plan},{"hit",prepared["hit"]}});
-            if (plan["kind"]=="installer" && installerArguments(plan).isEmpty())
-                throw interactiveHandoff(plan,window,QStringLiteral("no_silent_arguments"));
             if (plan["kind"]!="installer" && plan["kind"]!="executable")
                 throw Error(QStringLiteral("请先解压文件，再选择其中的 Windows 安装器或程序。"),1,{{"reason","unsupported_input"}});
+            const auto wine=wineVersion();
+            const bool needsWizard=plan["kind"]=="installer" && installerArguments(plan).isEmpty();
+            auto compatibility=compatibilityEvidence(*audit,plan,value(prepared,"hit"),needsWizard?QString{}:wine);
+            auto appDbOption=compatibility.take("appdb_trial_option").toObject();
+            if (!appDbOption.isEmpty()) {
+                QJsonObject reviewed;
+                for (const auto key : {"source_url","rating","wine_version","win_version","runtime_verbs","reported_codes"})
+                    reviewed[key]=appDbOption[key];
+                reviewed["reuse_scope"]="trial_after_user_selection";
+                compatibility["appdb_verified_option"]=reviewed;
+            }
+            publish("evidence","compatibility",compatibility);
+            if (needsWizard)
+                throw interactiveHandoff(plan,window,QStringLiteral("no_silent_arguments"));
             if (!reused) {
                 QJsonArray names;
                 for (const auto &item : plan["dependencies"].toArray()) {
@@ -364,15 +376,17 @@ public:
                         names.append(name);
                 }
                 const QJsonObject facts{{"architecture",plan["arch"]},{"installer",plan["installer"]},
-                    {"framework",plan["framework"]},{"readiness_hint",plan["readiness_hint"]},{"dependency_candidates",names}};
+                    {"framework",plan["framework"]},{"readiness_hint",plan["readiness_hint"]},{"dependency_candidates",names},
+                    {"compatibility_evidence",compatibility}};
                 const auto dependencyDecision=choose("review_dependencies",facts);
-                publish("evidence","review_dependencies",{{"user_review",dependencyDecision["review"].toArray()}});
+                publish("evidence","review_dependencies",{{"user_review",dependencyDecision["review"].toArray()},
+                    {"appdb_review_sources",dependencyDecision["appdb_review_sources"].toArray()}});
             }
 
-            const auto wine=wineVersion();
             if (wine.isEmpty())
                 throw Error(QStringLiteral("找不到可用于试装的 Wine。"),1,{{"reason","wine_unavailable"}});
-            const auto evidence=verifyTrial(file,scan.expectedSha,plan,wine,window);
+            const auto evidence=verifyTrial(file,scan.expectedSha,plan,wine,window,
+                                            reused?compatibility:QJsonObject{},appDbOption);
             const auto token=randomHex();
             publish("approval_required","review",{{"plan",plan},{"plan_token",token}});
             if (!constantTimeEqual(value(receive("approve")["payload"].toObject(),"plan_token").toLatin1(),token.toLatin1()))
@@ -584,8 +598,8 @@ private:
                                          value(plan,"arch"),value(plan,"win_version")});
     }
 
-    QJsonObject verifyTrial(const QString &file,const QString &sha,QJsonObject &plan,
-                            const QString &wine,QString &window)
+    QJsonObject verifyTrial(const QString &file,const QString &sha,QJsonObject &plan,const QString &wine,
+                            QString &window,const QJsonObject &compatibility,const QJsonObject &appDbOption)
     {
         constexpr int MaxAttempts=3;
         const bool canTryX64=plan["arch"]=="x86" && plan["installer"]=="nsis"
@@ -687,7 +701,7 @@ private:
         auto extension=TrialExtension::None;
         QStringList appliedRepairs;
         QJsonObject appliedAppDb;
-        const auto option=appDbTrialOption(*audit,plan,wine);
+        const auto &option=appDbOption;
         if (!option.isEmpty()) {
             const QJsonObject builtin{{"wine_version",wine},{"win_version",plan["win_version"]},
                                       {"runtime_verbs",jsonArray(runtimeVerbs(plan))}};
@@ -716,6 +730,8 @@ private:
                 {"plan_source",appliedAppDb.isEmpty()?"builtin":"appdb"},{"runtime_verbs",jsonArray(runtimeVerbs(plan))}};
             if (!appliedAppDb.isEmpty())
                 attemptContext["reported_codes"]=appliedAppDb["reported_codes"];
+            if (attempt==1 && !compatibility.isEmpty())
+                attemptContext["compatibility_evidence"]=compatibility;
             if (attempt==1)
                 choose("trial",attemptContext);
             else
@@ -1031,6 +1047,16 @@ private:
                 if (allowed.size()<8 && candidates.contains(item) && !allowed.contains(item))
                     allowed.append(item);
             accepted.insert("review",allowed);
+        }
+        if (tool=="review_dependencies" && decision["appdb_review_sources"].isArray()) {
+            QJsonArray available;
+            for (const auto &item : facts["compatibility_evidence"].toObject()["appdb_leads"].toArray())
+                available.append(item.toObject()["source_url"]);
+            QJsonArray selected;
+            for (const auto &source : decision["appdb_review_sources"].toArray())
+                if (selected.size()<3 && available.contains(source) && !selected.contains(source))
+                    selected.append(source);
+            accepted["appdb_review_sources"]=selected;
         }
         dialogue(tool,"assistant",compact(accepted));
         if (!pendingProfile.isEmpty()) {

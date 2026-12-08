@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS compatibility_hints (
   imported_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_compatibility_hints_match ON compatibility_hints(sha256,arch,wine_version);
+CREATE INDEX IF NOT EXISTS idx_compatibility_hints_product ON compatibility_hints(product COLLATE NOCASE,product_version COLLATE NOCASE);
 
 CREATE TABLE IF NOT EXISTS appdb_sync_queue (
   kind TEXT NOT NULL CHECK(kind IN ('list','application','version','report')),

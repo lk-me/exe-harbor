@@ -13,5 +13,7 @@ QJsonObject bindAppDb(const Paths &paths, const QString &sample, const QString &
 enum class AppDbReportOrigin { Import, Catalog };
 QJsonObject storeAppDbReports(Database &db, const QJsonArray &reports, AppDbReportOrigin origin);
 QJsonObject appDbTrialOption(Database &db, const QJsonObject &plan, const QString &wine);
+QJsonObject compatibilityEvidence(Database &db, const QJsonObject &plan, const QString &planHit,
+                                  const QString &wine);
 
 }

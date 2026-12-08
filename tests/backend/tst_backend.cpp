@@ -411,6 +411,63 @@ private slots:
         QCOMPARE(importAppDb(paths,file)["total"].toInt(),0);
     }
 
+    void compatibilityEvidenceSeparatesFilenameLeadsFromReusablePlans()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto paths=Paths::under(directory.path());
+        paths.ensure();
+        Database db(paths.database(),":/exeharbor/manager.sql");
+        const QString hash(64,'a');
+        const QString base="https://appdb.winehq.org/objectManager.php?sClass=version&iId=17&iTestingId=";
+        QJsonObject report{{"product","Example Editor"},{"rating","gold"},{"product_version","2.1"},
+            {"source_url",base+"100"},{"wine_version","wine-11.16"},{"runs","Yes"},
+            {"windows_candidate","win10"},{"runtime_candidates",QJsonArray{"dotnet48","external command","dotnet48"}},
+            {"source_workaround","raw text must stay local"},{"notes","private review notes"}};
+        auto otherBinary=report;
+        otherBinary["source_url"]=base+"101";
+        otherBinary["sha256"]=QString(64,'b');
+        auto older=report;
+        older["source_url"]=base+"102";
+        older["product_version"]="2.0";
+        older.remove("runtime_candidates");
+        auto unrelated=report;
+        unrelated["source_url"]=base+"103";
+        unrelated["product"]="Example Editor Tools";
+        storeAppDbReports(db,{report,otherBinary,older,unrelated},AppDbReportOrigin::Import);
+
+        const QJsonObject plan{{"name","0123_Vendor.Example.Editor_2.1_x64"},
+            {"sha256",hash},{"arch","x64"},{"win_version","win7"}};
+        const auto review=compatibilityEvidence(db,plan,"signature","wine-11.16");
+        QCOMPARE(review["local_fingerprint"].toObject()["reuse_scope"],QJsonValue("dependencies"));
+        QVERIFY(!review.contains("appdb_trial_option"));
+        const auto leads=review["appdb_leads"].toArray();
+        QCOMPARE(leads.size(),2);
+        const auto lead=leads.first().toObject();
+        QCOMPARE(lead["source_url"],QJsonValue(base+"100"));
+        QCOMPARE(lead["version_matches_filename"],QJsonValue(true));
+        QCOMPARE(lead["reuse_scope"],QJsonValue("investigate_only"));
+        QCOMPARE(lead["runtime_candidates"].toArray(),QJsonArray{"dotnet48"});
+        QCOMPARE(lead["reported_codes"].toObject()["run_code"],QJsonValue("appdb_run_yes"));
+        QVERIFY(!compact(review).contains("raw text") && !compact(review).contains("private review"));
+        QCOMPARE(leads.last().toObject()["version_matches_filename"],QJsonValue(false));
+        QCOMPARE(leads.last().toObject()["runtime_candidates"].toArray(),QJsonArray{});
+
+        auto bound=report;
+        bound["source_url"]=base+"104";
+        bound["sha256"]=hash;
+        bound["arch"]="x64";
+        bound["win_version"]="win10";
+        bound["artifact_url"]="https://example.org/releases/editor.exe";
+        storeAppDbReports(db,{bound},AppDbReportOrigin::Import);
+        const auto matched=compatibilityEvidence(db,plan,"sha256","wine-11.16");
+        QCOMPARE(matched["local_fingerprint"].toObject()["reuse_scope"],QJsonValue("analysis_plan"));
+        QCOMPARE(matched["appdb_trial_option"].toObject()["source_url"],QJsonValue(base+"104"));
+        QCOMPARE(matched["appdb_leads"].toArray(),leads);
+        QVERIFY(!compatibilityEvidence(db,plan,"new","wine-11.15").contains("appdb_trial_option"));
+        QCOMPARE(db.one("SELECT count(*) AS total FROM verified_installations")["total"].toInt(),0);
+    }
+
     void msiDialogueObservationsRequireFailedActionAndStatus()
     {
         const QJsonObject condition{{"msi_failed_action","LaunchConditions"},{"msi_action_result",1603}};

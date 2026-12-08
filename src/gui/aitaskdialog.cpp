@@ -322,9 +322,16 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
             rea.append(tr("PE 导入表结果"));
         conversation->appendPlainText(rea.isEmpty() ? tr("分析证据来自内置规则。")
             : tr("REA 证据 · %1").arg(rea.join(tr("、"))));
+    } else if (type=="evidence" && stage=="compatibility") {
+        const auto leads=payload["appdb_leads"].toArray();
+        if (!leads.isEmpty())
+            conversation->appendPlainText(tr("WineHQ AppDB 找到 %1 条按文件名匹配的排查线索，仅供参考。")
+                .arg(leads.size()));
     } else if (type=="evidence" && stage=="review_dependencies") {
         for (const auto &candidate : payload["user_review"].toArray())
             conversation->appendPlainText(tr("AI 建议复核依赖 · %1").arg(candidate.toString()));
+        for (const auto &source : payload["appdb_review_sources"].toArray())
+            conversation->appendPlainText(tr("AI 建议复核 AppDB 报告 · %1").arg(source.toString()));
     } else if (type=="evidence" && stage=="trial") {
         const auto report=payload["report"].toObject();
         const auto writes=report["install_observation"].toObject();

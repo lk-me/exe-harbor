@@ -34,9 +34,13 @@ class Model(BaseHTTPRequestHandler):
             and message["evidence"]["installer_exit_code"] == 2
         )
         choice = "run_command" if invalid else message["allowed_actions"][0]
-        if request["model"] == "inspect-trial-plan" and message["stage"] == "trial":
+        if request["model"] in {"inspect-trial-plan", "inspect-compatibility-leads"} and message["stage"] == "trial":
             choice = "cancel"
-        response = json.dumps({"message": {"content": json.dumps({"action": choice})}}).encode()
+        reply = {"action": choice}
+        if request["model"] == "inspect-compatibility-leads" and message["stage"] == "review_dependencies":
+            lead, = message["evidence"]["compatibility_evidence"]["appdb_leads"]
+            reply["appdb_review_sources"] = [lead["source_url"], lead["source_url"], "https://example.invalid"]
+        response = json.dumps({"message": {"content": json.dumps(reply)}}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(response)))
@@ -146,6 +150,33 @@ def verify_trial_source(work, cli, sample):
     with sqlite3.connect(home / "manager.db") as db:
         assert db.execute("SELECT count(*) FROM verified_installations").fetchone()[0] == 0
         assert db.execute("SELECT count(*) FROM installation_failures").fetchone()[0] == 0
+
+
+def verify_compatibility_leads(work, cli, original):
+    home = work / "compatibility-leads"
+    sample = work / "Example Editor-2.1-x86.exe"
+    sample.write_bytes(original.read_bytes())
+    url = "https://appdb.winehq.org/objectManager.php?sClass=version&iId=80&iTestingId=81"
+    bundle = work / "compatibility-report.json"
+    bundle.write_text(json.dumps(dict(format="exeharbor-winehq-appdb", schema_version=1, reports=[
+        dict(source_url=url, product="Example Editor", product_version="2.1", rating="silver",
+             runtime_candidates=["dotnet48"], windows_candidate="win10",
+             source_workaround="Fixture raw report text stays local.")
+    ])))
+    subprocess.run([cli, "--home", home, "import-appdb", bundle], check=True, capture_output=True, timeout=20)
+    with task(cli, sample, home, model="inspect-compatibility-leads") as (_, until, events, process):
+        assert until("result")["status"] == "cancelled" and process.wait(timeout=5) == 0
+        assert not any(e["type"] == "input_required" for e in events)
+        reviews = [e["payload"] for e in events if e["stage"] == "review_dependencies" and e["type"] == "evidence"]
+        assert [review["appdb_review_sources"] for review in reviews] == [[url]]
+        turns = [json.loads(e["payload"]["content"])["evidence"] for e in events
+                 if e["stage"] == "trial" and e["type"] == "dialogue" and e["payload"]["role"] == "user"]
+        trial, = turns
+        assert trial["plan_source"] == "builtin" and trial["windows_target"] == "win7"
+        assert "dotnet48" not in trial["runtime_verbs"]
+        assert "Fixture raw report text" not in json.dumps(events)
+    with sqlite3.connect(home / "manager.db") as db:
+        assert db.execute("SELECT count(*) FROM verified_installations").fetchone()[0] == 0
 
 
 def verify_cached_results(work, cli, app, sample):
@@ -313,6 +344,7 @@ esac
     home = work / "task-profile"
     try:
         verify_trial_source(work, cli, sample)
+        verify_compatibility_leads(work, cli, sample)
         no_rea = dict(os.environ, EXE_MANAGER_REA=str(work / "absent"))
         with task(cli, sample, work / "missing-rea", "missing-rea", title, no_rea) as (_, until, events, process):
             error = until("error")
@@ -391,7 +423,7 @@ esac
         cancelled_export = work / "cancelled AI task.json"
         subprocess.run([cli, "--home", home, "export-task", first_id, cancelled_export], check=True, timeout=10)
         transcript = json.loads(cancelled_export.read_text())
-        assert transcript["rules_version"] == 60 and transcript["task_id"] == first_id
+        assert transcript["rules_version"] == events[0]["payload"]["rules_version"] and transcript["task_id"] == first_id
         assert transcript["messages"][0]["role"] == "system"
         assert transcript["events"][-1]["payload"]["status"] == "cancelled"
         assert approval["plan_token"] not in cancelled_export.read_text()
@@ -448,7 +480,7 @@ esac
             subprocess.run(["xdotool", "key", "Return"], check=True)
             wait_window("^AI 对话已导出$", process)
             exported = json.loads(destination.read_text())
-            assert exported["task_id"] != first_id and exported["rules_version"] == 60
+            assert exported["task_id"] != first_id and exported["rules_version"] == transcript["rules_version"]
             assert exported["messages"][0]["content"] == transcript["messages"][0]["content"]
             assert exported["events"][-1]["payload"]["window_verified"] is True
 

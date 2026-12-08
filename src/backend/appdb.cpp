@@ -423,4 +423,70 @@ QJsonObject appDbTrialOption(Database &db,const QJsonObject &plan,const QString 
     return repair;
 }
 
+QJsonObject compatibilityEvidence(Database &db,const QJsonObject &plan,const QString &planHit,
+                                  const QString &wine)
+{
+    const auto kind=planHit=="sha256" ? "same_binary" : planHit=="signature" ? "import_signature" : "new_analysis";
+    QJsonObject result{{"schema_version",1},{"local_fingerprint",QJsonObject{
+        {"match",kind},{"reuse_scope",planHit=="sha256" ? "analysis_plan" : planHit=="signature" ? "dependencies" : "none"}}}};
+    const auto trial=appDbTrialOption(db,plan,wine);
+    if (!trial.isEmpty())
+        result["appdb_trial_option"]=trial;
+
+    // Names identify leads only. Keep the source of the name explicit, since files can be renamed.
+    const auto fileName=value(plan,"name").trimmed();
+    if (fileName.isEmpty() || fileName.size()>256)
+        return result;
+    static const QRegularExpression namedVersion(
+        R"(^(.+?)[ _-]v?(\d+(?:\.\d+){1,4})(?:[ _-](?:x86|x64|arm64|neutral|amd64|setup|installer))*$)",
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression catalogName(R"(^\d{4}_[^.]+\.(.+)$)");
+    const auto versionMatch=namedVersion.match(fileName);
+    const auto product=versionMatch.hasMatch() ? versionMatch.captured(1).trimmed() : fileName;
+    const auto version=versionMatch.captured(2);
+    QStringList names{product};
+    if (const auto catalogMatch=catalogName.match(product); catalogMatch.hasMatch()) {
+        auto catalogProduct=catalogMatch.captured(1);
+        names.append(catalogProduct);
+        names.append(catalogProduct.replace('.', ' '));
+    }
+    // Fixed-width bindings keep product data out of SQL syntax.
+    const auto rows=db.all(
+        "SELECT source_url,product_version,rating,arch,"
+        "coalesce(json_extract(metadata_json,'$.reported_wine_version'),wine_version) AS reported_wine,"
+        "json_extract(metadata_json,'$.runtime_candidates') AS candidates,"
+        "json_extract(metadata_json,'$.windows_candidate') AS windows_candidate "
+        "FROM compatibility_hints WHERE product COLLATE NOCASE IN (?,?,?) "
+        "AND CASE WHEN sha256='' THEN 1 ELSE sha256=? END "
+        "AND source_url<>coalesce(?,'') AND instr(source_url,'&iTestingId=')>0 "
+        "ORDER BY (product_version<>'' AND product_version COLLATE NOCASE=?) DESC,(reported_wine=?) DESC,"
+        "(arch=?) DESC,imported_at DESC,source_url LIMIT 5",
+        {names.value(0),names.value(1),names.value(2),value(plan,"sha256"),value(trial,"source_url"),
+         version,wine,value(plan,"arch")});
+    QJsonArray leads;
+    const auto allowed=allowedRuntimes();
+    static const QRegularExpression wineLabel(R"(^wine-[0-9][a-zA-Z0-9.+_~-]{0,79}$)");
+    for (const auto &item : rows) {
+        const auto row=item.toObject();
+        const auto source=value(row,"source_url");
+        QJsonArray runtimes;
+        for (const auto &verb : strings(QJsonDocument::fromJson(value(row,"candidates").toUtf8()).array()))
+            if (allowed.contains(verb) && !runtimes.contains(verb) && runtimes.size()<8)
+                runtimes.append(verb);
+        const auto reportedWine=value(row,"reported_wine");
+        const auto windows=value(row,"windows_candidate");
+        const auto reportedArch=value(row,"arch");
+        leads.append(QJsonObject{{"source_url",source},{"match","package_filename"},
+            {"reuse_scope","investigate_only"},{"rating",row["rating"]},
+            {"version_matches_filename",!version.isEmpty() && version.compare(value(row,"product_version"),Qt::CaseInsensitive)==0},
+            {"reported_wine",wineLabel.match(reportedWine).hasMatch() ? QJsonValue(reportedWine) : QJsonValue::Null},
+            {"reported_arch",QStringList{"x86","x64","arm","arm64","armv7"}.contains(reportedArch)
+                ? QJsonValue(reportedArch) : QJsonValue::Null},
+            {"windows_candidate",windows=="win7" || windows=="win10" ? QJsonValue(windows) : QJsonValue::Null},
+            {"runtime_candidates",runtimes},{"reported_codes",reportedCodes(db,source)}});
+    }
+    result["appdb_leads"]=leads;
+    return result;
+}
+
 }

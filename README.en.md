@@ -8,7 +8,7 @@ Analyze, install, and verify Windows applications on Linux with Wine. ExeHarbor 
 
 ![ExeHarbor architecture. The Qt desktop, CLI and optional HTTP API share a C++ backend that integrates binary analysis tools, model providers, Wine and SQLite.](docs/images/architecture.svg)
 
-ExeHarbor runs locally by default. The Qt desktop calls the backend through `exe-manager`. The backend handles fingerprint matching, dependency analysis, AI tasks and Wine environments. SQLite stores local verification results and keeps WineHQ AppDB reports in a separate table. An exact AppDB match can inform a trial plan. A reusable success record requires verification of the final installation.
+ExeHarbor runs locally by default. The Qt desktop calls the backend through `exe-manager`. The backend handles fingerprint matching, dependency analysis, AI tasks and Wine environments. The installation dialogue queries local fingerprint evidence and separately stored WineHQ AppDB reports. Filename matches provide leads for AI review. Users can select an exactly matched report for a trial. Reusable success requires both trial and formal installation verification.
 
 ## Prerequisites
 
