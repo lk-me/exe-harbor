@@ -1723,15 +1723,34 @@ QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QStri
     static const QRegularExpression missing(QStringLiteral(
         R"rea(err:module:(?:import_dll|fixup_imports_ilonly)\s+(?:Library\s+)?([A-Za-z0-9_.+-]{1,76}\.dll)\b[^\r\n]*\bnot found\b)rea"),
         QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression importer(QStringLiteral(
+        R"rx(\(which is needed by L"[^"\r\n]{0,1024}[\\/]([A-Za-z0-9_. +\-]{1,160}\.exe)"\))rx"),
+        QRegularExpression::CaseInsensitiveOption);
     QStringList dlls;
+    QJsonObject importers;
     auto matches=missing.globalMatch(text);
     while (matches.hasNext() && dlls.size()<16) {
-        const auto name=matches.next().captured(1).toLower();
+        const auto match=matches.next();
+        const auto name=match.captured(1).toLower();
         if (!dlls.contains(name))
             dlls.append(name);
+        const auto image=importer.match(match.captured()).captured(1);
+        auto images=importers.value(name).toArray();
+        if (!image.isEmpty() && images.size()<4 && !images.contains(image)) {
+            images.append(image);
+            importers.insert(name,images);
+        }
     }
-    if (!dlls.isEmpty())
-        return {{"reason","missing_runtime"},{"missing_dlls",jsonArray(dlls)}};
+    if (!dlls.isEmpty()) {
+        QJsonObject failure{{"reason","missing_runtime"},{"missing_dlls",jsonArray(dlls)}};
+        if (!importers.isEmpty())
+            failure["missing_dll_importers"]=importers;
+        if (!entry.isEmpty())
+            failure["startup_entry"]=QFileInfo(entry).fileName();
+        if (text.contains("net::ERR_NAME_NOT_RESOLVED"))
+            failure["startup_dns_error_observed"]=true;
+        return failure;
+    }
     if (text.contains("Wine Mono is not installed",Qt::CaseInsensitive))
         return {{"reason","missing_runtime"},{"wine_mono_missing",true},{"missing_dlls",QJsonArray{"mscoree.dll"}}};
     static const QRegularExpression exception(

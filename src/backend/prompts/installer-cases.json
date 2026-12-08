@@ -28,7 +28,7 @@
     "reasons": ["native_windows_host_required"]
   },
   "artifact_access": {
-    "handling": "Identify which artifact or service the failing stage needed. Use a verified local artifact only when it matches that requirement.",
+    "handling": "Identify which artifact or service the failing stage needed. A small web installer or downloader plug-in alone does not diagnose a network failure. Look for a request for the actual payload. Use a backend-approved local payload only when the installer digest, target architecture and payload checksum match. Repeat installation and launch verification after supplying the payload.",
     "reasons": ["installer_network_unresolved", "installer_dotnet_download_failed", "startup_download_dns_failed", "network_name_resolution"]
   },
   "installer_execution": {

@@ -908,6 +908,8 @@ private:
                 {"dotnet_host",evidence["dotnet_host"]},
                 {"windows_target",plan["win_version"]},
                 {"visible_window_count",titles.size()},{"missing_dlls",missing},{"wine_missing_api",evidence["wine_missing_api"]},
+                {"missing_dll_importers",evidence["missing_dll_importers"]},{"startup_entry",evidence["startup_entry"]},
+                {"startup_dns_error_observed",evidence["startup_dns_error_observed"]},
                 {"risk_flags",evidence["risk_flags"]},{"available_cached_runtimes",jsonArray(offlineRepairs)},
                 {"matched_offline_clr",offlineMono},{"managed_entry",evidence["entry_managed"]==true}};
             if (detectsWindow(window)) {
@@ -939,6 +941,8 @@ private:
                 {"installer_execution",evidence["installer_execution"]},
                 {"installer_native_exit_code",evidence["installer_native_exit_code"]},
                 {"observed_window_titles",titles},{"missing_dlls",missing},{"wine_missing_api",evidence["wine_missing_api"]},
+                {"missing_dll_importers",evidence["missing_dll_importers"]},{"startup_entry",evidence["startup_entry"]},
+                {"startup_dns_error_observed",evidence["startup_dns_error_observed"]},
                 {"installer_log_evidence",installerLog},
                 {"assembly",evidence["assembly"]},{"assembly_version",evidence["assembly_version"]},
                 {"assembly_public_key_token",evidence["assembly_public_key_token"]},

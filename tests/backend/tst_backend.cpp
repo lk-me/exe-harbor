@@ -1020,6 +1020,12 @@ private slots:
                                          "err:module:import_dll Library VCRUNTIME140.dll (needed by a.exe) not found");
         QCOMPARE(missing["reason"].toString(),QStringLiteral("missing_runtime"));
         QCOMPARE(missing["missing_dlls"].toArray(),(QJsonArray{"mscoree.dll","vcruntime140.dll"}));
+        const auto childImport=launchFailure(
+            "err:module:import_dll Library Runtime.dll (which is needed by L\"C:\\\\Example\\\\Worker.exe\") not found\n"
+            "[error] Error: net::ERR_NAME_NOT_RESOLVED", "/prefix/drive_c/Example/App.exe");
+        QCOMPARE(childImport["missing_dll_importers"].toObject().value("runtime.dll").toArray(), QJsonArray{"Worker.exe"});
+        QCOMPARE(childImport["startup_entry"].toString(), QStringLiteral("App.exe"));
+        QCOMPARE(childImport["startup_dns_error_observed"], QJsonValue(true));
         QCOMPARE(launchFailure("wine: Call from 000 to unimplemented function ntdll.dll.RtlDosSearchPath_Ustr, aborting")
             ["wine_missing_api"].toString(),QStringLiteral("ntdll.dll.RtlDosSearchPath_Ustr"));
         QTemporaryDir temp;

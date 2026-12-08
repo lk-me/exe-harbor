@@ -25,6 +25,17 @@
     "source": "https://releases.gmetrix.net/smse/latest/win/sms-electron-7.1.17-ia32.nsis.7z",
     "manifest": "https://releases.gmetrix.net/smse/latest/win/latest.yml"
   },
+  "volanta-1.4.14-x64": {
+    "kind": "installer-payload",
+    "filename": "Volanta-1.4.14-x64.nsis.7z",
+    "installer_sha256": "cdb288e7b1361a5c70f86dc03fe5e23bc1b4e269ab3d7084056e6c9a0495e5d2",
+    "arch": "x64",
+    "argument": "--package-file=",
+    "bytes": 105484369,
+    "sha256": "ea5b1b2e158a3561be7ec4ef14955283d712c898a2fe1829e021aff956b2ad45",
+    "sha512": "79764f65c49af91b160e51635eb997cc5288f119610f28fb18a363518f57f2f7284678310a83721656d0125b78c61a47a1c3f7ea8daa336a9144489121ddcc4b",
+    "source": "https://api.volanta.app/api/v1/ClientUpdate/Volanta-1.4.14-x64.nsis.7z"
+  },
   "syncthing-windows-amd64-2.1.1": {
     "kind": "installer-payload",
     "filename": "syncthing-windows-amd64-v2.1.1.zip",
