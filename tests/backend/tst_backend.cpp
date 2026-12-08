@@ -268,6 +268,10 @@ private slots:
         QVERIFY(blockingWindowReason({{"title","Register Editor"}},"register-editor.exe").isEmpty());
         for (const auto &caption : {"Disclaimer - App","Welcome","Please wait while the application opens"})
             QCOMPARE(blockingWindowReason({{"title",caption},{"editable",0}}),QStringLiteral("introductory_window_only"));
+        QCOMPARE(blockingWindowReason({{"title","Welcome"},{"editable",0},{"fixed_dialog",true},{"startup_input_notice",true}}),
+                 QStringLiteral("first_run_review_required"));
+        QCOMPARE(blockingWindowReason({{"title","Welcome"},{"editable",0},{"fixed_dialog",false},{"startup_input_notice",true}}),
+                 QStringLiteral("introductory_window_only"));
         QVERIFY(blockingWindowReason({{"title","Markdown Viewer - Welcome"}}).isEmpty());
         const QString question="Always show tabs for Microsoft Office?";
         QCOMPARE(blockingWindowReason({{"title",question},{"fixed_dialog",true},{"editable",0}}),

@@ -40,6 +40,7 @@ struct Controls {
     bool login = false;
     bool accessible = false;
     bool installButton = false;
+    bool startupInputNotice = false;
     bool signWithCertificate = false;
     bool verifySignature = false;
     std::vector<HWND> signInButtons;
@@ -143,6 +144,10 @@ BOOL CALLBACK nativeControl(HWND window, LPARAM argument)
         controls.previousLabel=window;
         const auto label=labelText(window);
         controls.login |= loginLabel(label);
+        static const std::wregex startupInput(
+            LR"(\byou will (?:then )?be (?:asked|prompted|required) to (?:enter|type|provide|choose|select|create|set)\s+)",
+            std::regex_constants::icase);
+        controls.startupInputNotice |= std::regex_search(label,startupInput);
         controls.missingRuntime |= contains(label,{L"you must install .net to run this application",
             L"you must install or update .net to run this application"});
         static const std::wregex framework(
@@ -865,6 +870,8 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
     if (tkEditor) std::printf(",\"editor_surface\":\"tk_caret\"");
     const bool fixedDialog=!(style&WS_MAXIMIZEBOX) && !GetMenu(window) && rect.right-rect.left<=640 && rect.bottom-rect.top<=500;
     std::printf(",\"fixed_dialog\":%s",fixedDialog?"true":"false");
+    if (fixedDialog && !_wcsicmp(windowClass,L"#32770") && controls.startupInputNotice)
+        std::printf(",\"startup_input_notice\":true");
     if (!fixedDialog && controls.signWithCertificate && controls.verifySignature && controls.signInButtons.empty()
             && !loginLabel(title) && !controls.account && !controls.endpointCaption)
         std::printf(",\"credential_scope\":\"certificate\"");
