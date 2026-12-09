@@ -1673,6 +1673,30 @@ static QJsonArray declaredFrameworks(const QString &entry,const QString &prefix)
     return result;
 }
 
+bool wineMonoLoadedForEntry(const QByteArray &log,const QString &entry)
+{
+    if (entry.isEmpty())
+        return false;
+    static const QRegularExpression loaded(QStringLiteral(
+        R"rx(^([0-9a-f]{4,8}):trace:loaddll:\w+ Loaded L"([^"\r\n]+)")rx"),
+        QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression monoModule(QStringLiteral(
+        R"rx(\A[a-z]:/windows/mono/mono-2\.0/bin/libmono-2\.0-x86(?:_64)?\.dll\z)rx"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto image=QFileInfo(entry).fileName();
+    QSet<QString> entryThreads, monoThreads;
+    auto records=loaded.globalMatch(QString::fromUtf8(log));
+    while (records.hasNext()) {
+        const auto record=records.next();
+        const auto module=QDir::cleanPath(record.captured(2).replace('\\','/'));
+        if (QFileInfo(module).fileName().compare(image,Qt::CaseInsensitive)==0)
+            entryThreads.insert(record.captured(1).toLower());
+        if (monoModule.match(module).hasMatch())
+            monoThreads.insert(record.captured(1).toLower());
+    }
+    return entryThreads.intersects(monoThreads);
+}
+
 QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QString &prefix)
 {
     const auto text=startupText(log);

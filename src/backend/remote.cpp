@@ -1022,7 +1022,7 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
                                "required_host_application","module_interface","host_files_present","plugin_sha256","host_profile","host_sha256","unpacked_markers","baseline_has_markers","plugin_loaded",
                                "package_sha256","activated_handlers","lossless_bgr24","decoded_bytes",
                                "mode","window","windows","browser_route","registered_process","registration","service","product_code","product_name","installed_files","verified_key_files","verified_payload_files","console_probe","entry_managed","font_runtime_hints",
-                               "registry_install_records","install_observation","installer_error_log","failure_stage",
+                               "registry_install_records","install_observation","installer_error_log","failure_stage","managed_runtime",
                                "installer_log_evidence"})
             if (outcome.contains(key))
                 result[key]=outcome[key];

@@ -57,7 +57,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 83;
+constexpr int RulesVersion = 84;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -918,6 +918,7 @@ private:
                 {"missing_dll_importers",evidence["missing_dll_importers"]},{"startup_entry",evidence["startup_entry"]},
                 {"startup_dns_error_observed",evidence["startup_dns_error_observed"]},
                 {"risk_flags",evidence["risk_flags"]},{"available_cached_runtimes",jsonArray(offlineRepairs)},
+                {"managed_runtime",evidence["managed_runtime"]},
                 {"matched_offline_clr",offlineMono},{"managed_entry",evidence["entry_managed"]==true}};
             if (detectsWindow(window)) {
                 facts["verification_target"]=window==DetectLogin?"login":"main_or_login";
@@ -950,6 +951,7 @@ private:
                 {"observed_window_titles",titles},{"missing_dlls",missing},{"wine_missing_api",evidence["wine_missing_api"]},
                 {"missing_dll_importers",evidence["missing_dll_importers"]},{"startup_entry",evidence["startup_entry"]},
                 {"startup_dns_error_observed",evidence["startup_dns_error_observed"]},
+                {"managed_runtime",evidence["managed_runtime"]},
                 {"installer_log_evidence",installerLog},
                 {"assembly",evidence["assembly"]},{"assembly_version",evidence["assembly_version"]},
                 {"assembly_public_key_token",evidence["assembly_public_key_token"]},

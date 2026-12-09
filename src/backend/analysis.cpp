@@ -821,6 +821,9 @@ QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch
         }
     }
     if (reason=="managed_pipe_enumeration_failed" && cachedDotnet48()) return {"dotnet48"};
+    if (reason=="managed_field_missing" && failure["failure_stage"]=="startup"
+            && failure["entry_managed"]==true && failure["managed_runtime"]=="wine-mono" && cachedDotnet48())
+        return {"dotnet48"};
     if (reason=="windows_developer_mode_required") return {DeveloperMode};
     if (reason=="local_packages_directory_missing") return {LocalPackagesFolder};
     if ((reason=="webview2_runtime_candidate" || reason=="webview2_runtime_missing") && (arch=="x64" || (arch=="x86" && wineRuntimeWow64()))

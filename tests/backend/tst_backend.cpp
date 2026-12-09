@@ -1816,6 +1816,18 @@ private slots:
         QCOMPARE(inspect(QByteArray(manifest).replace("platform =","flag OR platform ="),"AMD64"),2);
     }
 
+    void wineMonoTraceBelongsToTheManagedEntry()
+    {
+        const QByteArray kit=R"(0138:trace:loaddll:build_module Loaded L"C:\\Program Files\\SDK\\Toolkit.exe" at 000140000: native)";
+        const QByteArray mono=R"(0138:trace:loaddll:build_module Loaded L"C:\\windows\\mono\\mono-2.0\\bin\\libmono-2.0-x86_64.dll" at 0014000: native)";
+        const QString entry="/trial/drive_c/Program Files/SDK/Toolkit.exe";
+        QVERIFY(wineMonoLoadedForEntry(kit+'\n'+mono,entry));
+        QVERIFY(!wineMonoLoadedForEntry(kit+'\n'+QByteArray(mono).replace("0138","0139"),entry));
+        QVERIFY(!wineMonoLoadedForEntry(kit+'\n'+QByteArray(mono).replace("windows","product"),entry));
+        QVERIFY(!wineMonoLoadedForEntry(kit+'\n'+QByteArray(mono).replace("trace:loaddll","err:module"),entry));
+        QVERIFY(!wineMonoLoadedForEntry(mono,entry));
+    }
+
     void diagnoseManagedLaunchFailures()
     {
         const QByteArray shader="Internal error in ShaderStages(FRAGMENT) shader: FXC D3DCompile error (Not implemented. (0x80004001)): egui:22:14: E5017: Aborting due to not yet implemented feature: Shader model 5.1+ resource array.";

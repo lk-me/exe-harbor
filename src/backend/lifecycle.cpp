@@ -1523,7 +1523,7 @@ bool missingJavaGuiRuntime(const QString &entry,const QString &arch,const QProce
 }
 
 QJsonObject observeTrialWindow(const QString &entry,const QString &title,const QString &arch,const QProcessEnvironment &env,
-                               int deadline,const QString &installerSha)
+                               int deadline,const QString &installerSha,bool traceMono)
 {
     // Windows apps under Wine can expect inherited standard error to be a file or console.
     const auto prefix=env.value("WINEPREFIX");
@@ -1542,8 +1542,12 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
     };
     QProcess application;
     auto logging=env;
-    logging.insert("WINEDEBUG",isManagedExecutable(entry)
-        ? "-all,err+module,err+mscoree,warn+seh,err+eventlog" : "-all,err+module,err+mscoree,warn+seh");
+    const bool managed=isManagedExecutable(entry);
+    QByteArray debug=managed
+        ? "-all,err+module,err+mscoree,warn+seh,err+eventlog" : "-all,err+module,err+mscoree,warn+seh";
+    if (managed && traceMono && automatic)
+        debug+=",trace+loaddll";
+    logging.insert("WINEDEBUG",QString::fromLatin1(debug));
     application.setProcessEnvironment(logging);
     application.setWorkingDirectory(QFileInfo(entry).absolutePath());
     application.setStandardInputFile(QProcess::nullDevice());
@@ -1583,6 +1587,9 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
     if (automatic) {
         startup=launchLog();
         failure=launchFailure(startup,entry,prefix);
+        if (managed && traceMono && failure["reason"]=="managed_field_missing"
+                && errors.seek(0) && wineMonoLoadedForEntry(errors.read(128*1024),entry))
+            failure["managed_runtime"]="wine-mono";
     }
     if (title==DetectWindow && observation.permitsBackground(wait.elapsed(),actions) && failure.isEmpty()) {
         const auto background=inspectBackground(entry,arch,env);
@@ -2314,7 +2321,8 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                             observation["reason"]="service_evidence_missing";
                     } else if (observation.isEmpty())
                         observation=observeTrialWindow(entry,expectedWindow,arch,env,
-                            index==0?limits.startupMilliseconds:limits.startupMilliseconds-8000,value(plan,"sha256"));
+                            index==0?limits.startupMilliseconds:limits.startupMilliseconds-8000,value(plan,"sha256"),
+                            required.contains("wine-mono"));
                     if (!portable && observation["reason"]=="interactive_installer_window")
                         observation["reason"]=startupSetupReason(value(observation,"reason"),value(plan,"sha256"),entrySha);
                     observation["attempted_entry"]=relative;
