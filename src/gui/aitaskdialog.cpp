@@ -103,6 +103,7 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
     profileActions->addWidget(forgetKey);
     form->addRow(profileActions);
     allowSummary=new QCheckBox(tr("允许向 DeepSeek 发送脱敏后的分析摘要"),this);
+    allowSummary->setChecked(true);
     form->addRow(allowSummary);
     requireLogin=new QCheckBox(tr("必须验证登录输入框"),this);
     expectedState=new QComboBox(this);
