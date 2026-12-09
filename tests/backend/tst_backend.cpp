@@ -609,6 +609,25 @@ private slots:
         storeAppDbReports(db,{item},AppDbReportOrigin::Catalog);
         classify();
         QCOMPARE(value(db.one("SELECT kind FROM appdb_review_evidence WHERE active=1"),"kind"),QStringLiteral("unmapped_workaround"));
+        const auto checkRendererReport=[&](const QString &text, const QString &kind) {
+            item["source_workaround"]=text;
+            storeAppDbReports(db,{item},AppDbReportOrigin::Catalog);
+            classify();
+            QCOMPARE(value(db.one("SELECT kind FROM appdb_review_evidence WHERE active=1"),"kind"),kind);
+        };
+        checkRendererReport("Set DirectDrawRenderer to GDI.","legacy_ddraw_renderer");
+        checkRendererReport("Winetricks: ddr = opengl","legacy_ddraw_renderer");
+        checkRendererReport("Switch renderer=gdi.","unmapped_workaround");
+        checkRendererReport("An unrelated myddr=gdi value.","unmapped_workaround");
+        checkRendererReport("Set DirectDrawRenderer to gdiFallback.","unmapped_workaround");
+        item["source_workaround"]="Use ddr=gdi and dotnet48.";
+        item["runtime_candidates"]=QJsonArray{"dotnet48"};
+        storeAppDbReports(db,{item},AppDbReportOrigin::Catalog);
+        classify();
+        QCOMPARE(db.one("SELECT count(*) AS n FROM appdb_review_evidence WHERE active=1 AND kind IN "
+                        "('legacy_ddraw_renderer','workaround_candidate_review')")["n"].toInt(),2);
+        QCOMPARE(value(db.one("SELECT workaround_code FROM appdb_report_classifications"),"workaround_code"),
+                 QStringLiteral("appdb_workaround_used"));
         item["rating"]="garbage";
         storeAppDbReports(db,{item},AppDbReportOrigin::Catalog);
         classify();

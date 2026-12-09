@@ -105,7 +105,7 @@ bool publicArtifactUrl(const QString &text)
 QJsonObject classifyAppDbReports(Database &db)
 {
     // Callers hold a write transaction. Materialize the input before changing classification rows.
-    const auto rules=digest(reportCodeSelect().toUtf8()+"/review-v4");
+    const auto rules=digest(reportCodeSelect().toUtf8()+"/review-v5");
     db.query("CREATE TEMP TABLE appdb_pending_codes AS WITH report_fields AS ("
              "SELECT h.source_url,h.imported_at,c.source_url IS NULL AS is_new,"
              "json_extract(h.metadata_json,'$.installs') AS installs,json_extract(h.metadata_json,'$.runs') AS runs,"
@@ -119,8 +119,18 @@ QJsonObject classifyAppDbReports(Database &db)
              "codes AS ("+reportCodeSelect()+") SELECT report_fields.*,install_code,run_code,workaround_code,"
              "trim(description,char(9,10,13,32,160,45,8211,8212))<>'' AS has_description,"
              "instr(description,char(65533))>0 AND trim(description,char(9,10,13,32,160,45,8211,8212,65533))='' "
-             "AS unreadable_description "
+             "AS unreadable_description,0 AS legacy_ddraw_renderer "
              "FROM report_fields JOIN codes USING(source_url)",{rules});
+    static const QRegularExpression legacyRenderer(QStringLiteral(
+        R"rx((?<![\w.-])(?:ddr\s*=\s*|DirectDrawRenderer(?:\s+to\s+|["']?\s*[:=]\s*))["']?(?:gdi|opengl)(?![\w-]|\.\w))rx"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto descriptions=db.all("SELECT source_url,description FROM appdb_pending_codes "
+                                    "WHERE has_description=1 AND unreadable_description=0");
+    for (const auto &item : descriptions) {
+        const auto row=item.toObject();
+        if (legacyRenderer.match(value(row,"description")).hasMatch())
+            db.query("UPDATE appdb_pending_codes SET legacy_ddraw_renderer=1 WHERE source_url=?",{value(row,"source_url")});
+    }
     auto result=db.one("SELECT count(*) AS classified,coalesce(sum(is_new),0) AS newly_classified FROM appdb_pending_codes");
     db.query("INSERT OR REPLACE INTO appdb_report_classifications "
              "(source_url,install_code,run_code,workaround_code,source_imported_at,rules_digest) "
@@ -141,8 +151,9 @@ QJsonObject classifyAppDbReports(Database &db)
                QStringLiteral("substr(%1,-8)='_unknown'").arg(code));
     }
     record("source_workaround","description","'unreadable_workaround'","unreadable_description=1");
+    record("source_workaround","description","'legacy_ddraw_renderer'","legacy_ddraw_renderer=1");
     record("source_workaround","description","'unmapped_workaround'",
-           "has_description=1 AND unreadable_description=0 AND candidates=0 AND windows_candidate=''");
+           "has_description=1 AND unreadable_description=0 AND legacy_ddraw_renderer=0 AND candidates=0 AND windows_candidate=''");
     record("source_workaround","description","'workaround_candidate_review'",
            "has_description=1 AND unreadable_description=0 AND (candidates>0 OR windows_candidate<>'')");
     record("source_workaround","''","CASE WHEN detail_checked=1 THEN 'detail_without_recipe' ELSE 'missing_detail' END",
