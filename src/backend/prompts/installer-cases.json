@@ -8,7 +8,7 @@
     "reasons": ["analysis_tool_unavailable", "analysis_evidence_missing"]
   },
   "environment": {
-    "handling": "Identify the unavailable Wine runtime, sandbox, display, probe, prefix or required Windows configuration. Repeat the original task after correction.",
+    "handling": "Identify the unavailable Wine runtime, sandbox, display, probe, prefix or required Windows configuration. Use the minimum Windows version and payload architecture from a backend-reviewed exact-package profile, even when the bootstrapper is a different architecture. Attribute a silent-install stall to an OS requirement only when the original installer dialog or a controlled comparison supports it. Repeat the original task in a clean matching prefix and verify both installation and product startup.",
     "reasons": ["wine_unavailable", "prefix_setup", "container_windows_version", "sandbox_unavailable", "isolated_trial_failed", "display_unavailable", "window_probe_unavailable", "installer_archive_tool_unavailable", "coreclr_gc_os_initialization_failed", "local_packages_directory_missing", "windows_developer_mode_required", "installer_msi_windows_required", "installer_windows_version_rejected"]
   },
   "package": {

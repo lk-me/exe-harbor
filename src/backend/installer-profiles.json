@@ -483,6 +483,10 @@
     "package": "Bandisoft.BandiView",
     "version": "8.05",
     "architecture": "x64",
+    "payload_architecture": "x64",
+    "minimum_windows": "win10",
+    "minimum_windows_reference": "https://www.bandisoft.com/bandiview/",
+    "arguments_reference": "https://www.bandisoft.com/bandiview/help/setup_parameter/",
     "silent": "/S",
     "manifest": "manifests/b/Bandisoft/BandiView/8.05/Bandisoft.BandiView.installer.yaml"
   },

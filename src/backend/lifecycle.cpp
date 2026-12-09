@@ -848,7 +848,7 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
     const bool newEdgeLog=!QFileInfo::exists(edgeLogPath);
     const auto workingDirectory=embeddedBatch?embeddedWork->path():(hostDirectory.isEmpty()?QString{}:drivePath(prefix));
     auto result=command(wine,commandLine,timeout * 1000,environment,workingDirectory);
-    if (payloadReceipt["delivery"]=="inno_temp_archive" && result.exitCode==0
+    if (payloadReceipt.value("delivery")=="inno_temp_archive" && result.exitCode==0
             && !QRegularExpression(R"((?:^|\n)exeharbor inno archive staged\r?\n)").match(QString::fromUtf8(result.output)).hasMatch())
         throw Error(QStringLiteral("未观察到原安装器接收已校验的离线归档。"),1,{{"reason","installer_payload_unverified"}});
     result.output=redactPowerShellArguments(result.output);
@@ -2799,9 +2799,11 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
         }
         const auto profile=silentArguments("manifest-exe",hash);
         if (!profile.isEmpty()) {
-            const auto payload=installerCacheFor(hash,"installer-payload",installerTargetArchitecture(hash,value(plan,"arch")));
+            const auto architecture=installerTargetArchitecture(hash,value(plan,"arch"));
+            const auto payload=installerCacheFor(hash,"installer-payload",architecture);
+            const bool belowMinimum=plan["win_version"]=="win7" && installerWindowsVersion(hash,architecture)!=windowsVersion(architecture);
             return plan["installer"]!="manifest-exe" || plan["silent_args"]!=profile || !plan.contains("detected_installer")
-                || plan["arch"]!=installerTargetArchitecture(hash,value(plan,"arch"))
+                || plan["arch"]!=architecture || belowMinimum
                 || (offlineRuntimeCatalog().value(payload).toObject().contains("inno_temporary_archive")
                     && plan["installer_rules_revision"].toInt()<10);
         }

@@ -858,6 +858,7 @@ private slots:
     void reviewedInstallerWindowsFloor()
     {
         const QString reviewed="749432b8857034d8f9084e5818f70a3d94fc9563368e7acc5e6329c9cced4cb4";
+        const QString viewer="54da34f75fe9f9e5ee3342458b6e6e49864c900aaf061f0816a080ce67d876a4";
         const QString unknown(64,'0');
         const auto previous=qgetenv("EXE_MANAGER_WIN_VERSION");
         const auto restore=qScopeGuard([&] {
@@ -866,17 +867,22 @@ private slots:
         });
         qputenv("EXE_MANAGER_WIN_VERSION","win7");
         QCOMPARE(installerWindowsVersion(reviewed,"x64"),QStringLiteral("win10"));
+        QCOMPARE(installerWindowsVersion(viewer,installerTargetArchitecture(viewer,"x86")),QStringLiteral("win10"));
         QCOMPARE(installerWindowsVersion(unknown,"x64"),QStringLiteral("win7"));
         qputenv("EXE_MANAGER_WIN_VERSION","win11");
         QCOMPARE(installerWindowsVersion(reviewed,"x64"),QStringLiteral("win11"));
+        QCOMPARE(installerWindowsVersion(viewer,"x64"),QStringLiteral("win11"));
     }
 
     void reviewedInstallerPayloadArchitecture()
     {
         const QString firefox="b409ff5af3419214f11f928e67b1f44c1ad0f8a46f7db7e697caedefa02a6d2a";
+        const QString viewer="54da34f75fe9f9e5ee3342458b6e6e49864c900aaf061f0816a080ce67d876a4";
         QCOMPARE(silentArguments("manifest-exe",firefox),QStringLiteral("/S"));
         QCOMPARE(installerTargetArchitecture(firefox,"x86"),QStringLiteral("x64"));
         QCOMPARE(installerTargetArchitecture(firefox,"x64"),QStringLiteral("x64"));
+        QCOMPARE(silentArguments("manifest-exe",viewer),QStringLiteral("/S"));
+        QCOMPARE(installerTargetArchitecture(viewer,"x86"),QStringLiteral("x64"));
         QCOMPARE(installerTargetArchitecture(QString(64,'0'),"x86"),QStringLiteral("x86"));
     }
 
