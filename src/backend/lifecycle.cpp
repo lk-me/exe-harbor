@@ -2547,6 +2547,11 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
             if (!omahaSetup.has_value()) omahaSetup=isTaggedOmahaInstaller(path);
             if (*omahaSetup) return true;
         }
+        if (plan["installer"]=="wix" && plan["installer_rules_revision"].toInt()<7
+                && localRules().plan["readiness_hint"]=="framework_sdk")
+            return true;
+        if (plan["readiness_hint"]=="framework_sdk" && runtimeVerbs(plan).contains("dotnet48")!=cachedDotnet48())
+            return true;
         if (plan["installer"] != "none" && plan["installer"] != "7z-sfx")
             return false;
         if (!sevenZip.has_value())
@@ -3154,15 +3159,20 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                         || component["activated_handlers"]!=options.verifiedWindow["activated_handlers"]
                         || component["lossless_bgr24"]!=options.verifiedWindow["lossless_bgr24"]))
                     throw Error(QStringLiteral("正式安装的编解码驱动或功能与试装不一致。"),1,{{"reason","component_evidence_missing"}});
-                if (readinessMode=="component_registry" && (!componentProof(component) || component["mode"]!="component_registry"
-                        || (componentOnly && (component["verified_key_files"]!=options.verifiedWindow["verified_key_files"]
-                            || component["verified_registry_files"]!=options.verifiedWindow["verified_registry_files"]
-                            || component["verified_payload_files"]!=options.verifiedWindow["verified_payload_files"]))
-                        || component["product_code"]!=options.verifiedWindow["product_code"]
-                        || (options.verifiedWindow.contains("products") && (component["products"]!=options.verifiedWindow["products"]
-                            || component["architecture_exclusions"]!=options.verifiedWindow["architecture_exclusions"]))
-                        || component["installed_files"]!=options.verifiedWindow["installed_files"]))
-                    throw Error(QStringLiteral("正式安装的 MSI 产品或组件文件与试装不一致。"));
+                if (readinessMode=="component_registry") {
+                    QStringList fields{"mode","framework_sdk","product_code","installed_files"};
+                    if (componentOnly)
+                        fields.append({"verified_key_files","verified_registry_files","verified_payload_files"});
+                    if (options.verifiedWindow.contains("products"))
+                        fields.append({"products","architecture_exclusions"});
+                    QStringList differences;
+                    for (const auto &field : fields)
+                        if (component.value(field)!=options.verifiedWindow.value(field))
+                            differences.append(field);
+                    if (!componentProof(component) || !differences.isEmpty())
+                        throw Error(QStringLiteral("正式安装的 MSI 产品或组件文件与试装不一致。"),1,
+                                    {{"reason","component_evidence_missing"},{"component_receipt_differences",jsonArray(differences)}});
+                }
                 if (componentProof(component)) {
                     reportStage("formal_verification");
                     if (installerState.contains("runtime_file_repair")) component["runtime_file_repair"]=installerState["runtime_file_repair"];

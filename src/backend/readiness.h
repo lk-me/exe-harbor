@@ -36,6 +36,8 @@ QJsonObject shellExtensionContract(const QString &digest);
 QJsonObject codecContract(const QString &digest);
 bool componentProof(const QJsonObject &proof);
 QJsonObject burnComponentChain(QIODevice &manifest,const QString &processor,const QByteArray &bundleLog);
+QJsonObject burnFrameworkSdk(QIODevice &manifest);
+QJsonObject frameworkSdkInstaller(const QString &source);
 QJsonObject repairBundledRuntimeFile(const QString &installerSha,const QString &prefix,const QString &arch,const QProcessEnvironment &env);
 QJsonObject inspectInstallerComponent(const QString &source,const QString &installer,const QString &arch,const QProcessEnvironment &environment,const QString &sourceSha,const QByteArray &bundleLog);
 bool targetProof(const QString &target,const QJsonObject &proof);

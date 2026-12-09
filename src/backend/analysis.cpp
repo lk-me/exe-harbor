@@ -1420,7 +1420,7 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         {"kind",kind},{"installer",installer},{"framework",runtime},{"silent_args",silentArguments(installer,hash)},
         {"dependencies",deps},{"imports",jsonArray(libraries)},{"notes",notes},{"evidence",evidence},
         {"confidence",pe ? (libraries.isEmpty() ? .6 : .85) : .4},
-        {"backend","rules"},{"installer_rules_revision",6},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
+        {"backend","rules"},{"installer_rules_revision",7},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
     const auto applicationWindows=installerApplicationWindows(hash);
     if (!applicationWindows.isEmpty())
         plan["application_windows"]=applicationWindows;
@@ -1434,6 +1434,10 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
     if (const auto host=nativeMessagingContract(hash); !host.isEmpty()) {
         plan["readiness_hint"]="native_messaging_host";
         addRuntimeRepairs(plan,{value(host,"runtime")});
+    } else if (installer=="wix" && !frameworkSdkInstaller(path).isEmpty()) {
+        plan["readiness_hint"]="framework_sdk";
+        if (cachedDotnet48())
+            addRuntimeRepairs(plan,{"dotnet48"});
     } else if (!reviewedObsDirectory(hash).isEmpty() && installer=="inno")
         plan["readiness_hint"]="obs_module";
     else if (!vulkanContract(hash).isEmpty())

@@ -459,6 +459,18 @@ bool componentProof(const QJsonObject &proof)
     }
     static const QRegularExpression guid(QStringLiteral(R"(^\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}$)"),
                                          QRegularExpression::CaseInsensitiveOption);
+    const auto sdk=proof["framework_sdk"].toObject();
+    if (!sdk.isEmpty()) {
+        const auto hashes=sdk["reference_sha256"].toObject();
+        return proof["mode"]=="component_registry" && proof["declared_entry_scan"]==true
+            && guid.match(value(proof,"product_code")).hasMatch() && !value(proof,"product_name").isEmpty()
+            && supportsDotnet48Repair(value(sdk,"target_framework"))
+            && guid.match(value(sdk,"sdk_product")).hasMatch() && guid.match(value(sdk,"targeting_pack_product")).hasMatch()
+            && sdk["sdk_product"]!=sdk["targeting_pack_product"]
+            && hashes.size()==3 && isSha(value(hashes,"mscorlib.dll")) && isSha(value(hashes,"System.dll"))
+            && isSha(value(hashes,"FrameworkList.xml")) && proof["installed_files"].toArray().size()==3
+            && (sdk["verified_compilers"]==QJsonArray{"x86"} || sdk["verified_compilers"]==QJsonArray{"x86","x64"});
+    }
     return proof["mode"]=="component_registry" && proof["declared_entry_scan"]==true && guid.match(value(proof,"product_code")).hasMatch()
         && !value(proof,"product_name").isEmpty() && !proof["installed_files"].toArray().isEmpty();
 }
@@ -479,6 +491,127 @@ static bool readCabinet(const QStringList &arguments,QTemporaryFile &output,qint
         return false;
     }
     return unpack.exitStatus()==QProcess::NormalExit && unpack.exitCode()==0 && output.size()>0 && output.size()<=limit;
+}
+
+QJsonObject burnFrameworkSdk(QIODevice &manifest)
+{
+    QXmlStreamReader xml(&manifest);
+    if (!xml.readNextStartElement() || xml.name()!=QLatin1String("BurnManifest"))
+        return {};
+    QString bundle, name, version;
+    QMap<QString,QString> products;
+    static const QRegularExpression display(R"rx(\AMicrosoft \.NET Framework ([0-9.]{3,8}) Developer Pack\z)rx",
+                                            QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression guid(R"rx(\A\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}\z)rx",
+                                         QRegularExpression::CaseInsensitiveOption);
+    while (xml.readNextStartElement()) {
+        if (xml.name()==QLatin1String("Registration")) {
+            if (!bundle.isEmpty())
+                return {};
+            bundle=xml.attributes().value("Id").toString().toLower();
+            while (xml.readNextStartElement()) {
+                if (xml.name()==QLatin1String("Arp") && xml.attributes().value("Publisher")==QLatin1String("Microsoft Corporation")) {
+                    if (!name.isEmpty())
+                        return {};
+                    name=xml.attributes().value("DisplayName").toString();
+                    version=display.match(name).captured(1);
+                }
+                xml.skipCurrentElement();
+            }
+        } else if (xml.name()==QLatin1String("Chain")) {
+            while (xml.readNextStartElement()) {
+                const auto fields=xml.attributes();
+                if (xml.name()==QLatin1String("MsiPackage")) {
+                    const auto id=fields.value("Id").toString().toLower();
+                    const auto code=fields.value("ProductCode").toString().toLower();
+                    if (products.size()>=32 || products.contains(id) || !guid.match(code).hasMatch())
+                        return {};
+                    products.insert(id,code);
+                }
+                xml.skipCurrentElement();
+            }
+        } else {
+            xml.skipCurrentElement();
+        }
+    }
+    const auto sdk=products.value("netfxsdk");
+    const auto targeting=products.value("netfx_"+QString(version).remove('.')+"mtpack.msi");
+    if (xml.hasError() || !supportsDotnet48Repair(version) || !guid.match(bundle).hasMatch()
+            || sdk.isEmpty() || targeting.isEmpty() || sdk==targeting)
+        return {};
+    return {{"product_code",bundle},{"product_name",name},{"target_framework",version},
+            {"sdk_product",sdk},{"targeting_pack_product",targeting}};
+}
+
+QJsonObject frameworkSdkInstaller(const QString &source)
+{
+    QTemporaryFile manifest;
+    if (!readCabinet({"-q","-p","-F","0",source},manifest,2*1024*1024))
+        return {};
+    return burnFrameworkSdk(manifest);
+}
+
+static QJsonObject inspectFrameworkSdk(QJsonObject bundle,const QString &wine,const QString &probe,
+                                       const QProcessEnvironment &env)
+{
+    const auto prefix=env.value("WINEPREFIX");
+    const auto target=value(bundle,"target_framework");
+    const auto failed=[] { return QJsonObject{{"reason","framework_sdk_unverified"}}; };
+    for (const auto key : {"sdk_product","targeting_pack_product"}) {
+        const auto check=command(wine,{probe,"--registered-product-id",value(bundle,key)},10000,env);
+        if (check.exitCode!=0 || check.timedOut)
+            return failed();
+    }
+    const auto registration=command(wine,{"reg","query",
+        QStringLiteral(R"(HKLM\SOFTWARE\Microsoft\Microsoft SDKs\NETFXSDK\)")+target,"/reg:32"},10000,env);
+    if (registration.exitCode!=0 || registration.timedOut)
+        return failed();
+    const auto drive=QFileInfo(prefix+"/drive_c").canonicalFilePath();
+    if (drive!=QFileInfo(prefix).canonicalFilePath()+"/drive_c")
+        return failed();
+    const auto references=drive+"/Program Files (x86)/Reference Assemblies/Microsoft/Framework/.NETFramework/v"+target;
+    const auto valid=[&](const QString &file) {
+        const QFileInfo info(file);
+        return containedPath(file,drive) && info.canonicalFilePath()==file && info.isFile() && info.size()>0;
+    };
+    const auto core=references+"/mscorlib.dll";
+    const auto system=references+"/System.dll";
+    const auto frameworkList=references+"/RedistList/FrameworkList.xml";
+    QJsonObject hashes;
+    QStringList files;
+    for (const auto &file : {core,system,frameworkList}) {
+        if (!valid(file) || QFileInfo(file).size()>64*1024*1024)
+            return failed();
+        hashes.insert(QFileInfo(file).fileName(),sha256(file));
+        files.append(QDir(prefix).relativeFilePath(file));
+    }
+    QTemporaryDir workspace(drive+"/windows/temp/exeharbor-sdk-XXXXXX");
+    if (!workspace.isValid())
+        return failed();
+    const auto source=workspace.filePath("VerifyTarget.cs");
+    writeFile(source,"using System; class VerifyTarget { static void Main() { "
+              "Console.WriteLine(\"EXEHARBOR_FRAMEWORK_SDK:\" + new Uri(\"https://example.invalid/\").Host.Length); } }\n");
+    QJsonArray compilers;
+    const auto candidates=env.value("WINEARCH")=="win32" ? QStringList{"Framework"} : QStringList{"Framework","Framework64"};
+    for (const auto &framework : candidates) {
+        const auto compiler=drive+"/windows/Microsoft.NET/"+framework+"/v4.0.30319/csc.exe";
+        const auto program=workspace.filePath(framework+".exe");
+        if (!valid(compiler))
+            return failed();
+        const auto compile=command(wine,{windowsEntry(prefix,compiler),"/nologo","/noconfig","/nostdlib","/target:exe",
+            "/reference:"+windowsEntry(prefix,core),"/reference:"+windowsEntry(prefix,system),
+            "/out:"+windowsEntry(prefix,program),windowsEntry(prefix,source)},30000,env);
+        if (compile.exitCode!=0 || compile.timedOut || !valid(program))
+            return failed();
+        const auto run=command(wine,{windowsEntry(prefix,program)},15000,env);
+        if (run.exitCode!=0 || run.timedOut || run.output.trimmed()!="EXEHARBOR_FRAMEWORK_SDK:15")
+            return failed();
+        compilers.append(framework=="Framework"?"x86":"x64");
+    }
+    const QJsonObject proof{{"target_framework",target},{"sdk_product",bundle["sdk_product"]},
+        {"targeting_pack_product",bundle["targeting_pack_product"]},{"reference_sha256",hashes},{"verified_compilers",compilers}};
+    return {{"mode","component_registry"},{"product_code",bundle["product_code"]},{"product_name",bundle["product_name"]},
+            {"declared_entry_scan",true},{"framework_sdk",proof},{"installed_files",jsonArray(files)}};
 }
 
 // A registered MSI can retain Wine's preinstalled copy of a versioned system DLL.
@@ -663,6 +796,11 @@ QJsonObject inspectInstallerComponent(const QString &source,const QString &insta
     QTemporaryFile manifest;
     if (!readCabinet({"-q","-p","-F","0",source},manifest,2*1024*1024))
         return {};
+    const auto sdk=burnFrameworkSdk(manifest);
+    if (!sdk.isEmpty())
+        return inspectFrameworkSdk(sdk,wine,probe,environment);
+    if (!manifest.seek(0))
+        return {};
     const auto query=command(wine,{"reg","query",R"(HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment)",
                                   "/v","PROCESSOR_ARCHITECTURE"},5000,environment);
     static const QRegularExpression processorValue(
@@ -709,6 +847,7 @@ bool targetProof(const QString &target,const QJsonObject &proof)
     if (target==DetectService)
         return backgroundProof(proof) && proof["registration"]=="service" && !value(proof,"service").isEmpty();
     if (target==DetectComponent) {
+        if (proof["framework_sdk"].isObject()) return componentProof(proof);
         if (proof["mode"]=="vulkan_runtime" || proof["mode"]=="vfw_codec" || proof["mode"]=="winmerge_plugin"
                 || proof["mode"]=="shell_extension" || proof["mode"]=="native_messaging_host") return componentProof(proof);
         const int keys=proof["verified_key_files"].toInt();

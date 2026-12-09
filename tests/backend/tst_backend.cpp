@@ -1816,6 +1816,43 @@ private slots:
         QCOMPARE(inspect(QByteArray(manifest).replace("platform =","flag OR platform ="),"AMD64"),2);
     }
 
+    void frameworkSdkRequiresBundleMetadataAndFunctionalEvidence()
+    {
+        const QByteArray manifest=R"xml(<BurnManifest>
+<Registration Id="{00000000-0000-0000-0000-000000000000}">
+<Arp DisplayName="Microsoft .NET Framework 4.6.2 Developer Pack" Publisher="Microsoft Corporation"/>
+</Registration>
+<Chain><ExePackage Id="runtime"/>
+<MsiPackage Id="netfxsdk" ProductCode="{00000000-0000-0000-0000-000000000001}"/>
+<MsiPackage Id="netfx_462mtpack.msi" ProductCode="{00000000-0000-0000-0000-000000000002}"/>
+</Chain></BurnManifest>)xml";
+        const auto inspect=[](QByteArray bytes) {
+            QBuffer input(&bytes);
+            input.open(QIODevice::ReadOnly);
+            return burnFrameworkSdk(input);
+        };
+        const auto bundle=inspect(manifest);
+        QCOMPARE(bundle["target_framework"],QJsonValue("4.6.2"));
+        QVERIFY(inspect(QByteArray(manifest).replace("netfx_462mtpack.msi","netfx_461mtpack.msi")).isEmpty());
+        QVERIFY(inspect(QByteArray(manifest).replace("Microsoft Corporation","Unrelated Publisher")).isEmpty());
+        QVERIFY(inspect(QByteArray(manifest).replace("Developer Pack","Runtime")).isEmpty());
+        const QString sha(64,'a');
+        QJsonObject sdk{{"target_framework",bundle["target_framework"]},{"sdk_product",bundle["sdk_product"]},
+            {"targeting_pack_product",bundle["targeting_pack_product"]},
+            {"reference_sha256",QJsonObject{{"mscorlib.dll",sha},{"System.dll",sha},{"FrameworkList.xml",sha}}}};
+        QJsonObject proof{{"mode","component_registry"},{"product_code",bundle["product_code"]},
+            {"product_name",bundle["product_name"]},{"declared_entry_scan",true},
+            {"installed_files",QJsonArray{"mscorlib.dll","System.dll","FrameworkList.xml"}},{"framework_sdk",sdk}};
+        QVERIFY(!targetProof(DetectComponent,proof));
+        sdk["verified_compilers"]=QJsonArray{"x86","x64"};
+        proof["framework_sdk"]=sdk;
+        QVERIFY(targetProof(DetectComponent,proof));
+        QVERIFY(!targetProof(DetectLogin,proof));
+        sdk["targeting_pack_product"]=sdk["sdk_product"];
+        proof["framework_sdk"]=sdk;
+        QVERIFY(!targetProof(DetectComponent,proof));
+    }
+
     void wineMonoTraceBelongsToTheManagedEntry()
     {
         const QByteArray kit=R"(0138:trace:loaddll:build_module Loaded L"C:\\Program Files\\SDK\\Toolkit.exe" at 000140000: native)";

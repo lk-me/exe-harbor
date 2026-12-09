@@ -2574,6 +2574,8 @@ int wmain(int argc,wchar_t **argv)
             && MsiGetProductInfoW(argv[2],INSTALLPROPERTY_INSTALLEDPRODUCTNAME,name,&length)==ERROR_SUCCESS
             && !_wcsicmp(name,argv[3])?0:1;
     }
+    if (argc==3 && !std::wcscmp(argv[1],L"--registered-product-id"))
+        return MsiQueryProductStateW(argv[2])==INSTALLSTATE_DEFAULT?0:1;
     if (argc==2 && !std::wcscmp(argv[1],L"--java-gui-availability"))
         return javaGuiAvailability();
     if (argc==3 && (!std::wcscmp(argv[1],L"--confirm-default-language") || !std::wcscmp(argv[1],L"--acknowledge-trial-notice"))) {
