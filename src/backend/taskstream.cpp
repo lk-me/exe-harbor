@@ -57,7 +57,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 86;
+constexpr int RulesVersion = 87;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -258,7 +258,8 @@ QJsonObject verificationFacts(const QJsonObject &report)
         {"password",window["password"]},{"server",window["server"]},{"accessible",window["accessible"]},{"compact_render_verified",window["compact_render_verified"]},
         {"stable_samples",window["stable_samples"]},{"stable_ms",window["stable_ms"]},
         {"browser_route",report["browser_route"]},
-        {"install_observation",report["install_observation"]},{"window_count",report["windows"].toArray().size()},{"console_probe",report["console_probe"]},{"registered_process",backgroundProof(report)},{"registration",report["registration"]},{"verified_key_files",report["verified_key_files"]},{"verified_registry_files",report["verified_registry_files"]},{"verified_payload_files",report["verified_payload_files"]},
+        {"install_observation",report["install_observation"]},{"portable_archive_files",report["portable_archive_files"]},
+        {"window_count",report["windows"].toArray().size()},{"console_probe",report["console_probe"]},{"registered_process",backgroundProof(report)},{"registration",report["registration"]},{"verified_key_files",report["verified_key_files"]},{"verified_registry_files",report["verified_registry_files"]},{"verified_payload_files",report["verified_payload_files"]},
         {"runtime_file_repair",report["runtime_file_repair"]},{"component_verified",componentProof(report)},{"component_files",report["installed_files"].toArray().size()},
         {"framework_sdk",report["framework_sdk"]},{"msbuild_tools",report["msbuild_tools"]},
         {"loader_api_version",report["loader_api_version"]},{"device_enumeration",report["device_enumeration"]},

@@ -11,6 +11,7 @@
 #include <QSet>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QTemporaryFile>
 #include <QVersionNumber>
 #include <QtEndian>
 #include <algorithm>
@@ -293,6 +294,82 @@ bool embeddedSfxWrapper(const Image &image,quint64 sectionEnd)
             embedded=true;
     }
     return embedded;
+}
+
+bool plainSfxArchive(const Image &image,quint64 offset)
+{
+    constexpr quint64 headerSize=32;
+    if (!offset || !image.has(offset,headerSize) || image.slice(offset,6)!=QByteArray::fromHex("377abcaf271c"))
+        return false;
+    const auto start=image.slice(offset+12,20);
+    if (crc32(0,reinterpret_cast<const Bytef *>(start.constData()),20)!=image.number<quint32>(offset+8))
+        return false;
+    const auto origin=offset+headerSize;
+    const auto displacement=image.number<quint64>(offset+12);
+    const auto size=image.number<quint64>(offset+20);
+    if (!size || size>2*1024*1024 || !image.has(origin,displacement)
+            || size!=image.size()-origin-displacement)
+        return false;
+    const auto index=image.slice(origin+displacement,size);
+    return crc32(0,reinterpret_cast<const Bytef *>(index.constData()),index.size())==image.number<quint32>(offset+28);
+}
+
+bool boundedSevenZip(const QStringList &arguments,QTemporaryFile &output,qint64 limit)
+{
+    if (!output.open())
+        return false;
+    QProcess process;
+    process.setStandardInputFile(QProcess::nullDevice());
+    process.setStandardErrorFile(QProcess::nullDevice());
+    process.setStandardOutputFile(output.fileName());
+    process.start("prlimit",QStringList{"--fsize="+QString::number(limit),"--cpu=12","--","7z"}+arguments);
+    if (!process.waitForFinished(15000)) {
+        process.kill();
+        process.waitForFinished(2000);
+        return false;
+    }
+    return process.exitStatus()==QProcess::NormalExit && process.exitCode()==0 && output.size()>0 && output.size()<=limit;
+}
+
+QJsonObject portablePythonArchive(const QString &source,const Image &image,quint64 sectionEnd)
+{
+    if (!plainSfxArchive(image,sectionEnd))
+        return {};
+    QTemporaryFile listing;
+    if (!boundedSevenZip({"l","-slt","-ba","--",source},listing,8*1024*1024))
+        return {};
+    QSet<QString> files;
+    QStringList interpreters;
+    static const QRegularExpression path(R"rx(\A(?:[A-Za-z0-9][A-Za-z0-9_.-]{0,95}/){1,6}python\.exe\z)rx",
+                                         QRegularExpression::CaseInsensitiveOption);
+    for (const auto &line : listing.readAll().split('\n')) {
+        if (!line.startsWith("Path = "))
+            continue;
+        const auto member=QString::fromUtf8(line.mid(7)).trimmed();
+        const auto folded=member.toCaseFolded();
+        if (files.contains(folded))
+            return {};
+        files.insert(folded);
+        if (path.match(member).hasMatch())
+            interpreters.append(member);
+    }
+    QStringList candidates;
+    for (const auto &member : interpreters) {
+        const auto parent=QFileInfo(member.toCaseFolded()).path();
+        if (files.contains(parent+"/lib/os.py") && files.contains(parent+"/python3.dll"))
+            candidates.append(member);
+    }
+    if (candidates.size()!=1)
+        return {};
+    QTemporaryFile interpreter;
+    if (!boundedSevenZip({"x","-so","-spd","--",source,candidates.first()},interpreter,2*1024*1024)
+            || !isConsoleExecutable(interpreter.fileName()))
+        return {};
+    const Image binary(interpreter.fileName());
+    const auto target=machine(binary.number<quint16>(binary.header()+4));
+    if (target!="x86" && target!="x64")
+        return {};
+    return {{"entry",candidates.first()},{"arch",target},{"entry_sha256",sha256(interpreter.fileName())}};
 }
 
 QString featureStrings(const Image &image)
@@ -598,7 +675,7 @@ QString silentArguments(const QString &installer, const QString &sha256)
         return value(installerProfiles().value(sha256).toObject(),"silent");
     }
     return QHash<QString,QString>{{"installbuilder","--mode unattended --unattendedmodeui none"},{"nsis","/S"},{"iexpress","/Q"},{"cabinet-setup","/quiet"},{"sse-setup","/SILENT"},{"7zip","/S"},{"inno","/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-"},
-        {"installshield","/s /v\"/qn\""},{"msi","/qn /norestart"},{"wix","/quiet"},{"squirrel","--silent"}}
+        {"installshield","/s /v\"/qn\""},{"msi","/qn /norestart"},{"wix","/quiet"},{"squirrel","--silent"},{"portable-python-sfx","-y"}}
         .value(installer);
 }
 
@@ -1201,6 +1278,7 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
     QStringList libraries, delayedLibraries, runtimeLibraries, signatures, sectionNames;
     QJsonObject structure{{"sha256",hash}};
     QJsonObject binary;
+    QJsonObject portableDistribution;
     bool importsComplete = false;
     bool obsModule=false;
     const auto blob=pe ? featureStrings(image) : QString{};
@@ -1252,6 +1330,10 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
             installer="sfx-wrapper";
             if (silentArguments("manifest-exe",hash).isEmpty())
                 notes.append(QStringLiteral("7z 载荷位于 PE 节内。需要确认外层安装器的参数或进入交互向导。"));
+        } else if (installer=="7z-sfx") {
+            portableDistribution=portablePythonArchive(path,image,sectionEnd);
+            if (!portableDistribution.isEmpty())
+                installer="portable-python-sfx";
         }
         const auto locate = [&](quint64 rva) -> quint64 {
             for (const auto &section : sections)
@@ -1410,7 +1492,9 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
     const bool manual = std::any_of(deps.begin(), deps.end(), [](const auto &entry) {
         return value(entry.toObject(), "source") == "manual";
     });
-    const auto targetArch=pe && installer=="manifest-exe" ? installerTargetArchitecture(hash,arch) : arch;
+    auto targetArch=pe && installer=="manifest-exe" ? installerTargetArchitecture(hash,arch) : arch;
+    if (installer=="portable-python-sfx")
+        targetArch=value(portableDistribution,"arch");
     if (targetArch!=arch)
         evidence.append("installer:payload-architecture="+targetArch);
     const auto targetWindows=installerWindowsVersion(hash,targetArch);
@@ -1420,7 +1504,9 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         {"kind",kind},{"installer",installer},{"framework",runtime},{"silent_args",silentArguments(installer,hash)},
         {"dependencies",deps},{"imports",jsonArray(libraries)},{"notes",notes},{"evidence",evidence},
         {"confidence",pe ? (libraries.isEmpty() ? .6 : .85) : .4},
-        {"backend","rules"},{"installer_rules_revision",8},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
+        {"backend","rules"},{"installer_rules_revision",9},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
+    if (installer=="portable-python-sfx")
+        plan["portable_distribution"]=portableDistribution;
     const auto applicationWindows=installerApplicationWindows(hash);
     if (!applicationWindows.isEmpty())
         plan["application_windows"]=applicationWindows;

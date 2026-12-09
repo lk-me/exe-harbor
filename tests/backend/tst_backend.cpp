@@ -1962,6 +1962,43 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         QCOMPARE(runtimeCacheSubdirectory("arial"),QStringLiteral("corefonts"));
     }
 
+    void portablePythonSfxUsesUniqueInnerConsoleEntrypoint()
+    {
+        if (QStandardPaths::findExecutable("7z").isEmpty())
+            QSKIP("7z is optional outside the portable archive workflow");
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto paths=Paths::under(temp.filePath("state"));
+        const auto folder=temp.filePath("bundle/runtime");
+        QVERIFY(QDir().mkpath(folder+"/Lib"));
+        auto console=minimalPe(42,0x8664);
+        qToLittleEndian<quint16>(3,console.data()+156);
+        writeFile(folder+"/python.exe",console);
+        writeFile(folder+"/python3.dll","runtime");
+        writeFile(folder+"/Lib/os.py","standard library");
+        const auto archive=temp.filePath("distribution.7z");
+        const auto result=command("7z",{"a","-t7z",archive,"bundle"},10000,
+                                  QProcessEnvironment::systemEnvironment(),temp.path());
+        QCOMPARE(result.exitCode,0);
+        auto stub=peWithImports(1,{},{});
+        stub.replace(910,9,"7-Zip SFX");
+        const auto payload=readFile(archive);
+        const auto package=temp.filePath("distribution.exe");
+        writeFile(package,stub+payload);
+        const auto plan=analyze(paths,package,false,false).plan;
+        QCOMPARE(plan["installer"].toString(),QStringLiteral("portable-python-sfx"));
+        QCOMPARE(plan["arch"].toString(),QStringLiteral("x64"));
+        QCOMPARE(plan["portable_distribution"].toObject()["entry"].toString(),QStringLiteral("bundle/runtime/python.exe"));
+        QCOMPARE(plan["portable_distribution"].toObject()["entry_sha256"].toString(),sha256(folder+"/python.exe"));
+        QVERIFY(!plan["needs_extraction"].toBool());
+        auto corrupt=payload;
+        corrupt[8]=char(corrupt.at(8)^1);
+        writeFile(package,stub+corrupt);
+        QCOMPARE(analyze(paths,package,false,false).plan["needs_extraction"],QJsonValue(true));
+        writeFile(package,stub+";!@Install@!UTF-8!\nRunProgram=\"setup.exe\"\n;!@InstallEnd@!\n"+payload);
+        QCOMPARE(analyze(paths,package,false,false).plan["installer"],QJsonValue("sfx-wrapper"));
+    }
+
     void consoleVerificationNeedsAnExecutableAndSuccessfulUsageOutput()
     {
         QTemporaryDir temp;

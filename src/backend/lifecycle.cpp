@@ -595,6 +595,23 @@ QString stageEmbeddedBatch(const QString &file, const QTemporaryDir &work, const
     return work.filePath(entry);
 }
 
+QString portableSfxDirectory(const QString &prefix,const QString &hash)
+{
+    return drivePath(prefix,prefix+"/drive_c/Program Files/ExeHarbor-Portable-"+hash.left(16));
+}
+
+QString portableSfxEntry(const QString &prefix,const QString &root,const QJsonObject &distribution)
+{
+    const auto relative=value(distribution,"entry");
+    const auto expected=value(distribution,"entry_sha256");
+    const auto path=root+'/'+relative;
+    const QFileInfo info(path);
+    if (!isSha(expected) || relative.isEmpty() || !containedPath(path,root,true) || !containedPath(path,prefix,true)
+            || !info.isFile() || info.size()>2*1024*1024 || info.canonicalFilePath()!=path || sha256(path)!=expected)
+        return {};
+    return path;
+}
+
 InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QString &arch,
                           const QString &file, const QString &installer, const QStringList &args,
                           int timeout, bool trace = false, bool autoWizard = false,
@@ -605,6 +622,41 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
     auto environment = wineEnv(prefix,arch,trace);
     if (!trace)
         environment.insert("WINEDEBUG","-all,err+module,err+msi,err+mscoree,fixme+powershell");
+    if (installer=="portable-python-sfx") {
+        const QJsonObject failure{{"reason","installer_payload_unverified"}};
+        const auto plan=analyze(paths,file,false,false).plan;
+        const auto distribution=plan["portable_distribution"].toObject();
+        if (autoWizard || args!=QStringList{"-y"} || sha256(file)!=installerSha
+                || plan["installer"]!=installer || distribution.isEmpty())
+            throw Error(QStringLiteral("无法核实便携工具包的原始载荷。"),1,failure);
+        const QJsonObject receipt{{"profile","portable-python-sfx"},{"arch",distribution["arch"]},
+                                  {"entry_sha256",distribution["entry_sha256"]}};
+        if (!expectedPayload.isEmpty() && expectedPayload!=receipt)
+            throw Error(QStringLiteral("便携工具包的入口摘要与试装记录不一致。"),1,failure);
+        const auto target=portableSfxDirectory(prefix,installerSha);
+        if (QFileInfo::exists(target) || QFileInfo(target).isSymLink())
+            throw Error(QStringLiteral("便携工具包的目标目录已经存在。"),1,failure);
+        QTemporaryDir extraction(drivePath(prefix,prefix+"/drive_c/.exeharbor-portable-XXXXXX"));
+        if (!extraction.isValid())
+            throw Error(QStringLiteral("无法创建便携工具包解包目录。"),1,failure);
+        InstallerRun result;
+        result.process=command(wine,{file,"-y","-o"+windowsEntry(prefix,extraction.path())},timeout*1000,environment);
+        if (result.process.exitCode!=0 || result.process.timedOut)
+            return result;
+        QDirIterator members(extraction.path(),QDir::AllEntries|QDir::NoDotAndDotDot|QDir::Hidden|QDir::System,
+                             QDirIterator::Subdirectories);
+        while (members.hasNext()) {
+            members.next();
+            if (members.fileInfo().isSymLink())
+                throw Error(QStringLiteral("便携工具包的解包目录包含符号链接。"),1,failure);
+        }
+        if (portableSfxEntry(prefix,extraction.path(),distribution).isEmpty()
+                || !QDir().rename(extraction.path(),target))
+            throw Error(QStringLiteral("便携工具包解包后未核实与原包一致的入口。"),1,failure);
+        extraction.setAutoRemove(false);
+        result.installerPayload=receipt;
+        return result;
+    }
     const auto payloadArch=installerPrefixArch(prefix,arch);
     const auto embedded=!autoWizard?embeddedInstaller(installerSha,payloadArch):QJsonObject{};
     const bool embeddedBatch=value(embedded,"kind")=="batch";
@@ -1128,6 +1180,11 @@ QSet<QString> registeredControlPanelEntries(const QString &prefix,const QString 
 
 QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const QMap<QString,QString> *previous,bool servicesFirst=false)
 {
+    if (plan["installer"]=="portable-python-sfx") {
+        const auto root=portableSfxDirectory(prefix,value(plan,"sha256"));
+        const auto entry=portableSfxEntry(prefix,root,plan["portable_distribution"].toObject());
+        return servicesFirst || entry.isEmpty()?QStringList{}:QStringList{entry};
+    }
     if (plan["installer"]=="cabinet-setup") {
         const auto hash=value(plan,"sha256");
         const auto tool=cabinetTool(hash);
@@ -2129,7 +2186,7 @@ QString requirementSignature(const QJsonObject &plan)
 {
     const auto imports = plan["imports"].toArray();
     const auto delayed = plan["delay_imports"].toArray();
-    if (!plan["delay_imports"].isArray() || (imports.isEmpty() && delayed.isEmpty()))
+    if (plan["installer"]=="portable-python-sfx" || !plan["delay_imports"].isArray() || (imports.isEmpty() && delayed.isEmpty()))
         return {};
     auto family=value(plan,"installer");
     if (family=="manifest-exe") {
@@ -2311,7 +2368,8 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                     if (expectedWindow==DetectWindow) {
                         observation=publisherBrowser(paths,value(plan,"sha256"),entry,prefix,arch,limits.startupMilliseconds);
                         if (observation.isEmpty())
-                            observation=observeConsole(entry,env,{},nullptr,value(plan,"sha256"));
+                            observation=observeConsole(entry,env,installer=="portable-python-sfx"?QStringLiteral("--version"):QString{},
+                                                       nullptr,value(plan,"sha256"));
                     } else {
                         observation={};
                     }
@@ -2386,7 +2444,14 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         for (const QString &key : {QStringLiteral("system.reg"),QStringLiteral("user.reg"),QStringLiteral("userdef.reg")})
             if (beforeRegistry.value(key) != afterRegistry.value(key))
                 changed.append(key);
-        result["diff"] = QJsonObject{{"added",jsonArray(added.mid(0,2000))},{"removed",jsonArray(removed.mid(0,2000))},
+        auto reportedAdded=added;
+        if (installCompleted && installer=="portable-python-sfx" && before.size()<50000 && after.size()<50000
+                && result["installer_payload"].toObject()["profile"]=="portable-python-sfx") {
+            const auto root=QDir(prefix).relativeFilePath(portableSfxDirectory(prefix,value(plan,"sha256")))+'/';
+            const auto count=reportedAdded.removeIf([&](const auto &member) { return member.startsWith(root); });
+            result["portable_archive_files"]=double(count);
+        }
+        result["diff"] = QJsonObject{{"added",jsonArray(reportedAdded.mid(0,2000))},{"removed",jsonArray(removed.mid(0,2000))},
             {"modified",jsonArray(modified.mid(0,2000))},{"registry_changed",jsonArray(changed)}};
         if (detectsWindow(expectedWindow)) {
             if (portable && std::any_of(added.cbegin(),added.cend(),[](const auto &path) {
@@ -2559,7 +2624,10 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
             return false;
         if (!sevenZip.has_value())
             sevenZip=isSevenZipInstaller(path);
-        return *sevenZip || (plan["installer"]=="7z-sfx" && localRules().plan["installer"]=="sfx-wrapper");
+        if (*sevenZip)
+            return true;
+        const auto detected=plan["installer"]=="7z-sfx"?localRules().plan.value("installer"):QJsonValue{};
+        return detected=="sfx-wrapper" || detected=="portable-python-sfx";
     };
     const auto usable = [&](const QJsonObject &row,const QJsonObject &plan) {
         if (outdated(plan))
@@ -3365,11 +3433,12 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         throw;
     }
 
+    const auto installDirectory=installer=="portable-python-sfx"?portableSfxDirectory(prefix,hash):QFileInfo(entry).absolutePath();
     db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,source_exe) "
              "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(appid) DO UPDATE SET name=excluded.name,exe_sha256=excluded.exe_sha256,"
              "container_id=excluded.container_id,install_dir=excluded.install_dir,entry=excluded.entry,"
              "desktop_file=excluded.desktop_file,installed_at=excluded.installed_at,source_exe=excluded.source_exe",
-             {appid,name,hash,containerId,QFileInfo(entry).absolutePath(),entry,desktop,now(),path});
+             {appid,name,hash,containerId,installDirectory,entry,desktop,now(),path});
     db.audit("app.install",appid,{{"entry",entry},{"desktop",desktop},{"container",prefix},{"hit",info["hit"]},
                                  {"plan_id",info["plan_id"]},{"recovery_task",options.recoveryTask}});
     if (value(info,"hit")=="new" || value(info,"hit")=="key_hash") {
