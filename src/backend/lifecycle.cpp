@@ -2547,10 +2547,13 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
             if (!omahaSetup.has_value()) omahaSetup=isTaggedOmahaInstaller(path);
             if (*omahaSetup) return true;
         }
-        if (plan["installer"]=="wix" && plan["installer_rules_revision"].toInt()<7
-                && localRules().plan["readiness_hint"]=="framework_sdk")
-            return true;
-        if (plan["readiness_hint"]=="framework_sdk" && runtimeVerbs(plan).contains("dotnet48")!=cachedDotnet48())
+        if (plan["installer"]=="wix" && plan["installer_rules_revision"].toInt()<8) {
+            const auto hint=localRules().plan.value("readiness_hint");
+            if (hint=="msbuild_tools" || (hint=="framework_sdk" && plan["installer_rules_revision"].toInt()<7))
+                return true;
+        }
+        if ((plan["readiness_hint"]=="framework_sdk" || plan["readiness_hint"]=="msbuild_tools")
+                && runtimeVerbs(plan).contains("dotnet48")!=cachedDotnet48())
             return true;
         if (plan["installer"] != "none" && plan["installer"] != "7z-sfx")
             return false;
@@ -3160,7 +3163,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                         || component["lossless_bgr24"]!=options.verifiedWindow["lossless_bgr24"]))
                     throw Error(QStringLiteral("正式安装的编解码驱动或功能与试装不一致。"),1,{{"reason","component_evidence_missing"}});
                 if (readinessMode=="component_registry") {
-                    QStringList fields{"mode","framework_sdk","product_code","installed_files"};
+                    QStringList fields{"mode","framework_sdk","msbuild_tools","product_code","installed_files"};
                     if (componentOnly)
                         fields.append({"verified_key_files","verified_registry_files","verified_payload_files"});
                     if (options.verifiedWindow.contains("products"))

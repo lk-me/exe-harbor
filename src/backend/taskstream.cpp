@@ -57,7 +57,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 85;
+constexpr int RulesVersion = 86;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -179,6 +179,7 @@ QString trialFailureMessage(const QString &reason)
         {"plugin_function_unverified",QStringLiteral("宿主未验证插件加载及约定的转换输出。")},
         {"component_evidence_missing",QStringLiteral("未核实原包的组件文件及对应的验收证据。")},
         {"framework_sdk_unverified",QStringLiteral("未核实开发包的 SDK 登记、参考程序集或实际编译与运行。")},
+        {"msbuild_tools_unverified",QStringLiteral("未核实 Build Tools 的 MSI 登记、MSBuild 版本或实际构建结果。")},
         {"expected_state_unverified",QStringLiteral("现有证据未满足安装前选定的预期状态。")},
         {"bundled_helper_entry",QStringLiteral("已启动随包工具，仍需验收目标程序本身。")},
         {"installer_cache_entry",QStringLiteral("记录中的入口指向安装器缓存，需重新验收实际应用。")},
@@ -259,7 +260,7 @@ QJsonObject verificationFacts(const QJsonObject &report)
         {"browser_route",report["browser_route"]},
         {"install_observation",report["install_observation"]},{"window_count",report["windows"].toArray().size()},{"console_probe",report["console_probe"]},{"registered_process",backgroundProof(report)},{"registration",report["registration"]},{"verified_key_files",report["verified_key_files"]},{"verified_registry_files",report["verified_registry_files"]},{"verified_payload_files",report["verified_payload_files"]},
         {"runtime_file_repair",report["runtime_file_repair"]},{"component_verified",componentProof(report)},{"component_files",report["installed_files"].toArray().size()},
-        {"framework_sdk",report["framework_sdk"]},
+        {"framework_sdk",report["framework_sdk"]},{"msbuild_tools",report["msbuild_tools"]},
         {"loader_api_version",report["loader_api_version"]},{"device_enumeration",report["device_enumeration"]},
         {"shell_handlers",report["shell_handlers"]},{"shell_fixture",report["shell_fixture"]},{"host_profile",report["host_profile"]},{"plugin_loaded",report["plugin_loaded"]},{"unpacked_markers",report["unpacked_markers"]},
         {"baseline_has_markers",report["baseline_has_markers"]},{"activated_handlers",report["activated_handlers"]},{"lossless_bgr24",report["lossless_bgr24"]},{"decoded_bytes",report["decoded_bytes"]},
@@ -424,6 +425,8 @@ public:
                 if (componentProof(evidence)) {
                     if (evidence["framework_sdk"].isObject())
                         installation.verifiedWindow["framework_sdk"]=evidence["framework_sdk"];
+                    if (evidence["msbuild_tools"].isObject())
+                        installation.verifiedWindow["msbuild_tools"]=evidence["msbuild_tools"];
                     if (evidence["mode"]=="vulkan_runtime") {
                         QJsonObject receipt;
                         for (const auto key : {"mode","package_sha256","product_name","installed_files","loader_api_version","device_enumeration"})
@@ -631,7 +634,8 @@ private:
             if (row.isEmpty())
                 return QJsonObject{};
             const auto proof=parseJson(value(row,"result_json").toUtf8()).toObject();
-            if (plan["readiness_hint"]=="framework_sdk" && !proof["framework_sdk"].isObject())
+            const auto hint=value(plan,"readiness_hint");
+            if ((hint=="framework_sdk" || hint=="msbuild_tools") && !proof.value(hint).isObject())
                 return QJsonObject{};
             return targetProof(window,proof) && trialFailure(proof,value(plan,"name")).isEmpty() && (proof["formal_launch_verified"]==true
                     || ((window==DetectWindow || window==DetectComponent) && componentProof(proof) && proof["formal_component_verified"]==true))
@@ -674,7 +678,8 @@ private:
                 const auto verbs=strings(proof["runtime_repairs"].toArray());
                 const auto arch=proof["verified_arch"];
                 const auto windows=proof["verified_windows"];
-                if ((plan["readiness_hint"]=="framework_sdk" && !proof["framework_sdk"].isObject())
+                const auto hint=value(plan,"readiness_hint");
+                if (((hint=="framework_sdk" || hint=="msbuild_tools") && !proof.value(hint).isObject())
                         || !targetProof(window,proof) || verbs.isEmpty() || verbs.size()!=proof["runtime_repairs"].toArray().size()
                         || std::any_of(verbs.cbegin(),verbs.cend(),[&](const auto &verb) { return !allowed.contains(verb); })
                         || (arch!=plan["arch"] && !(canTryX64 && arch=="x64"))

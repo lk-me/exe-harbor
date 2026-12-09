@@ -143,7 +143,7 @@ def phase(source, expected_hash, login, repair):
             raise ValueError("component evidence does not satisfy this acceptance target")
         return dict(mode="component_registry",installer_payload=(result.get("deps") or {}).get("installer_payload"),
                     declared_entry_scan=evidence.get("declared_entry_scan"),product_code=evidence["product_code"],product_name=evidence["product_name"],
-                    framework_sdk=evidence.get("framework_sdk"),
+                    framework_sdk=evidence.get("framework_sdk"),msbuild_tools=evidence.get("msbuild_tools"),
                     products=evidence.get("products"),architecture_exclusions=evidence.get("architecture_exclusions"),
                     installed_files=evidence["installed_files"],runtime_file_repair=evidence.get("runtime_file_repair"),
                     verified_key_files=evidence.get("verified_key_files"),verified_registry_files=evidence.get("verified_registry_files"),

@@ -1829,7 +1829,7 @@ private slots:
         const auto inspect=[](QByteArray bytes) {
             QBuffer input(&bytes);
             input.open(QIODevice::ReadOnly);
-            return burnFrameworkSdk(input);
+            return burnDevelopmentBundle(input);
         };
         const auto bundle=inspect(manifest);
         QCOMPARE(bundle["target_framework"],QJsonValue("4.6.2"));
@@ -1850,6 +1850,44 @@ private slots:
         QVERIFY(!targetProof(DetectLogin,proof));
         sdk["targeting_pack_product"]=sdk["sdk_product"];
         proof["framework_sdk"]=sdk;
+        QVERIFY(!targetProof(DetectComponent,proof));
+    }
+
+    void classicBuildToolsRequiresCompleteManifestAndBuildReceipt()
+    {
+        const QByteArray manifest=R"xml(<BurnManifest>
+<Registration Id="{00000000-0000-0000-0000-000000000000}">
+<Arp DisplayName="Microsoft Build Tools 2015" Publisher="Microsoft Corporation"/>
+</Registration><Chain>
+<MsiPackage Id="Msi_BuildTools_MSBuild_amd64" ProductCode="{00000000-0000-0000-0000-000000000001}" Version="14.0.23107"/>
+<MsiPackage Id="Msi_BuildTools_MSBuild_Res_amd64" ProductCode="{00000000-0000-0000-0000-000000000002}" Version="14.0.23107"/>
+<MsiPackage Id="Msi_BuildTools_MSBuild_x86" ProductCode="{00000000-0000-0000-0000-000000000003}" Version="14.0.23107"/>
+<MsiPackage Id="Msi_BuildTools_MSBuild_Res_x86" ProductCode="{00000000-0000-0000-0000-000000000004}" Version="14.0.23107"/>
+</Chain></BurnManifest>)xml";
+        const auto inspect=[](QByteArray bytes) {
+            QBuffer input(&bytes);
+            input.open(QIODevice::ReadOnly);
+            return burnDevelopmentBundle(input);
+        };
+        const auto bundle=inspect(manifest);
+        QCOMPARE(bundle["readiness_hint"],QJsonValue("msbuild_tools"));
+        QVERIFY(inspect(QByteArray(manifest).replace("Res_x86","Other_x86")).isEmpty());
+        QVERIFY(inspect(QByteArray(manifest).replace("14.0.23107","16.0.23107")).isEmpty());
+        QVERIFY(inspect(QByteArray(manifest).replace("000000000004","000000000003")).isEmpty());
+        const auto selected=bundle["msbuild_products"].toObject();
+        auto products=selected["x86"].toArray();
+        for (const auto &item : selected["x64"].toArray())
+            products.append(item);
+        QJsonObject tools{{"version",bundle["msbuild_version"]},{"products",products},
+            {"entry_sha256",QJsonObject{{"x86",QString(64,'a')},{"x64",QString(64,'b')}}}};
+        QJsonObject proof{{"mode","component_registry"},{"product_code",bundle["product_code"]},
+            {"product_name",bundle["product_name"]},{"declared_entry_scan",true},
+            {"installed_files",QJsonArray{"Bin/MSBuild.exe","Bin/amd64/MSBuild.exe"}},{"msbuild_tools",tools}};
+        QVERIFY(targetProof(DetectComponent,proof));
+        QVERIFY(!targetProof(DetectLogin,proof));
+        products[3]=products.at(2);
+        tools["products"]=products;
+        proof["msbuild_tools"]=tools;
         QVERIFY(!targetProof(DetectComponent,proof));
     }
 

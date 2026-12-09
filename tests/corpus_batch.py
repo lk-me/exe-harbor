@@ -209,7 +209,7 @@ def measure(args, row, scratch, prior_repair=None):
             previous = evidence
         else:
             for key in ("mode", "application_windows", "native_messaging", "device_enumeration", "loader_api_version", "shell_fixture", "shell_handlers", "host_profile", "host_sha256", "unpacked_markers", "baseline_has_markers", "plugin_loaded", "package_sha256", "activated_handlers", "lossless_bgr24", "decoded_bytes", "installer_payload", "bootstrap_environment", "entry_sha256", "java_jar_sha256", "console", "browser_route", "registration", "service", "products", "architecture_exclusions", "product_code", "product_name", "declared_entry_scan", "installed_files", "runtime_verbs", "reviewed_visual_install", "selected_startup_data", "reviewed_startup_guide_steps",
-                        "verified_key_files", "verified_registry_files", "verified_payload_files", "framework_sdk", "runtime_file_repair", "win_version"):
+                        "verified_key_files", "verified_registry_files", "verified_payload_files", "framework_sdk", "msbuild_tools", "runtime_file_repair", "win_version"):
                 if previous.get(key) != evidence.get(key):
                     return "failed", stage, f"trial/formal {key} mismatch", detail
     return "passed", "formal", "", detail

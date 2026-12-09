@@ -459,6 +459,22 @@ bool componentProof(const QJsonObject &proof)
     }
     static const QRegularExpression guid(QStringLiteral(R"(^\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}$)"),
                                          QRegularExpression::CaseInsensitiveOption);
+    if (proof.contains("msbuild_tools")) {
+        const auto tools=proof["msbuild_tools"].toObject();
+        const auto products=tools["products"].toArray();
+        const auto hashes=tools["entry_sha256"].toObject();
+        static const QRegularExpression version(R"(\A14\.[0-9]{1,5}\.[0-9]{1,8}\z)");
+        QSet<QString> codes;
+        for (const auto &item : products) {
+            if (!guid.match(item.toString()).hasMatch()) return false;
+            codes.insert(item.toString().toLower());
+        }
+        return proof["mode"]=="component_registry" && proof["declared_entry_scan"]==true
+            && guid.match(value(proof,"product_code")).hasMatch() && !value(proof,"product_name").isEmpty()
+            && version.match(value(tools,"version")).hasMatch() && hashes.size()==2
+            && isSha(value(hashes,"x86")) && isSha(value(hashes,"x64"))
+            && products.size()==4 && codes.size()==4 && proof["installed_files"].toArray().size()==2;
+    }
     const auto sdk=proof["framework_sdk"].toObject();
     if (!sdk.isEmpty()) {
         const auto hashes=sdk["reference_sha256"].toObject();
@@ -493,13 +509,13 @@ static bool readCabinet(const QStringList &arguments,QTemporaryFile &output,qint
     return unpack.exitStatus()==QProcess::NormalExit && unpack.exitCode()==0 && output.size()>0 && output.size()<=limit;
 }
 
-QJsonObject burnFrameworkSdk(QIODevice &manifest)
+QJsonObject burnDevelopmentBundle(QIODevice &manifest)
 {
     QXmlStreamReader xml(&manifest);
     if (!xml.readNextStartElement() || xml.name()!=QLatin1String("BurnManifest"))
         return {};
     QString bundle, name, version;
-    QMap<QString,QString> products;
+    QMap<QString,QPair<QString,QString>> products;
     static const QRegularExpression display(R"rx(\AMicrosoft \.NET Framework ([0-9.]{3,8}) Developer Pack\z)rx",
                                             QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression guid(R"rx(\A\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}\z)rx",
@@ -526,7 +542,7 @@ QJsonObject burnFrameworkSdk(QIODevice &manifest)
                     const auto code=fields.value("ProductCode").toString().toLower();
                     if (products.size()>=32 || products.contains(id) || !guid.match(code).hasMatch())
                         return {};
-                    products.insert(id,code);
+                    products.insert(id,{code,fields.value("Version").toString()});
                 }
                 xml.skipCurrentElement();
             }
@@ -534,21 +550,42 @@ QJsonObject burnFrameworkSdk(QIODevice &manifest)
             xml.skipCurrentElement();
         }
     }
-    const auto sdk=products.value("netfxsdk");
-    const auto targeting=products.value("netfx_"+QString(version).remove('.')+"mtpack.msi");
-    if (xml.hasError() || !supportsDotnet48Repair(version) || !guid.match(bundle).hasMatch()
-            || sdk.isEmpty() || targeting.isEmpty() || sdk==targeting)
+    if (xml.hasError() || !guid.match(bundle).hasMatch())
         return {};
-    return {{"product_code",bundle},{"product_name",name},{"target_framework",version},
-            {"sdk_product",sdk},{"targeting_pack_product",targeting}};
+    const auto sdk=products.value("netfxsdk").first;
+    const auto targeting=products.value("netfx_"+QString(version).remove('.')+"mtpack.msi").first;
+    if (supportsDotnet48Repair(version) && !sdk.isEmpty() && !targeting.isEmpty() && sdk!=targeting)
+        return {{"product_code",bundle},{"product_name",name},{"target_framework",version},
+                {"sdk_product",sdk},{"targeting_pack_product",targeting},{"readiness_hint","framework_sdk"}};
+
+    static const QRegularExpression buildTools(R"rx(\AMicrosoft Build Tools [0-9]{4}\z)rx");
+    static const QRegularExpression buildVersion(R"rx(\A14\.[0-9]{1,5}\.[0-9]{1,8}\z)rx");
+    const auto msbuildVersion=products.value("msi_buildtools_msbuild_x86").second;
+    if (!buildTools.match(name).hasMatch() || !buildVersion.match(msbuildVersion).hasMatch() || products.size()!=4)
+        return {};
+    QJsonObject byArch;
+    QSet<QString> seenProducts;
+    for (const auto &arch : {QStringLiteral("x86"),QStringLiteral("amd64")}) {
+        QJsonArray codes;
+        for (const auto &id : {"msi_buildtools_msbuild_","msi_buildtools_msbuild_res_"}) {
+            const auto product=products.value(id+arch);
+            if (product.second!=msbuildVersion || seenProducts.contains(product.first))
+                return {};
+            seenProducts.insert(product.first);
+            codes.append(product.first);
+        }
+        byArch[arch=="amd64"?QStringLiteral("x64"):arch]=codes;
+    }
+    return {{"product_code",bundle},{"product_name",name},{"msbuild_version",msbuildVersion},
+            {"msbuild_products",byArch},{"readiness_hint","msbuild_tools"}};
 }
 
-QJsonObject frameworkSdkInstaller(const QString &source)
+QJsonObject developmentBundleInstaller(const QString &source)
 {
     QTemporaryFile manifest;
     if (!readCabinet({"-q","-p","-F","0",source},manifest,2*1024*1024))
         return {};
-    return burnFrameworkSdk(manifest);
+    return burnDevelopmentBundle(manifest);
 }
 
 static QJsonObject inspectFrameworkSdk(QJsonObject bundle,const QString &wine,const QString &probe,
@@ -612,6 +649,87 @@ static QJsonObject inspectFrameworkSdk(QJsonObject bundle,const QString &wine,co
         {"targeting_pack_product",bundle["targeting_pack_product"]},{"reference_sha256",hashes},{"verified_compilers",compilers}};
     return {{"mode","component_registry"},{"product_code",bundle["product_code"]},{"product_name",bundle["product_name"]},
             {"declared_entry_scan",true},{"framework_sdk",proof},{"installed_files",jsonArray(files)}};
+}
+
+static QJsonObject inspectMsbuildTools(const QJsonObject &bundle,const QString &wine,const QString &probe,
+                                     const QProcessEnvironment &env)
+{
+    const auto unverified=[](const QString &step) {
+        return QJsonObject{{"reason","msbuild_tools_unverified"},{"probe_step",step}};
+    };
+    const auto prefix=env.value("WINEPREFIX");
+    const auto drive=QFileInfo(prefix+"/drive_c").canonicalFilePath();
+    if (drive!=QFileInfo(prefix).canonicalFilePath()+"/drive_c")
+        return unverified("prefix");
+    const auto version=value(bundle,"msbuild_version");
+    const auto toolset=version.section('.',0,1);
+    const auto productsByArch=bundle["msbuild_products"].toObject();
+    QTemporaryDir workspace(drive+"/windows/temp/exeharbor-msbuild-XXXXXX");
+    if (!workspace.isValid())
+        return unverified("workspace");
+    const auto project=workspace.filePath("Verify.proj");
+    const auto marker=workspace.filePath("result.txt");
+    writeFile(project,QStringLiteral(
+        R"xml(<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003" ToolsVersion="%1">
+<Target Name="Verify"><WriteLinesToFile File="%2" Lines="EXEHARBOR_MSBUILD:15" Overwrite="true" /></Target>
+</Project>)xml").arg(toolset,windowsEntry(prefix,marker).toHtmlEscaped()).toUtf8());
+    QJsonArray products;
+    QJsonObject hashes;
+    QStringList entries;
+    for (const auto &arch : {QStringLiteral("x86"),QStringLiteral("x64")}) {
+        for (const auto &item : productsByArch[arch].toArray()) {
+            const auto registration=command(wine,{probe,"--registered-product-id",item.toString()},10000,env);
+            if (registration.exitCode!=0 || registration.timedOut)
+                return unverified("msi_registration_"+arch);
+            products.append(item);
+        }
+        const auto view=arch=="x86"?QStringLiteral("/reg:32"):QStringLiteral("/reg:64");
+        const auto registry=command(wine,{"reg","query",QStringLiteral(R"(HKLM\SOFTWARE\Microsoft\MSBuild\ToolsVersions\)")+toolset,
+            "/v","MSBuildToolsPath",view},10000,env);
+        static const QRegularExpression path(R"rx((?:^|\n)[ \t]*MSBuildToolsPath[ \t]+REG_SZ[ \t]+C:\\([^\r\n]+)[ \t\r]*(?:\n|$))rx",
+                                              QRegularExpression::CaseInsensitiveOption);
+        const auto folder=path.match(QString::fromLocal8Bit(registry.output)).captured(1).trimmed().replace('\\','/');
+        if (registry.exitCode!=0 || registry.timedOut || folder.isEmpty())
+            return unverified("msbuild_registry_"+arch);
+        auto file=drive;
+        const auto parts=(folder+"/MSBuild.exe").split('/',Qt::SkipEmptyParts);
+        for (const auto &part : parts) {
+            QString match;
+            for (const auto &candidate : QDir(file).entryList(QDir::AllEntries|QDir::NoDotAndDotDot|QDir::NoSymLinks)) {
+                if (candidate.compare(part,Qt::CaseInsensitive)!=0)
+                    continue;
+                if (!match.isEmpty())
+                    return unverified("msbuild_entry_"+arch);
+                match=candidate;
+            }
+            if (match.isEmpty())
+                return unverified("msbuild_entry_"+arch);
+            file+='/'+match;
+        }
+        const QFileInfo entry(file);
+        if (!containedPath(file,drive) || entry.canonicalFilePath()!=file || !entry.isFile()
+                || entry.size()<=0 || entry.size()>64*1024*1024)
+            return unverified("msbuild_entry_"+arch);
+        const auto program=windowsEntry(prefix,file);
+        const auto reported=command(wine,{program,"/nologo","/version"},20000,env);
+        const auto buildVersion=QString::fromUtf8(reported.output).trimmed();
+        if (reported.exitCode!=0 || reported.timedOut || (buildVersion!=version && buildVersion!=version+".0"))
+            return unverified("msbuild_version_"+arch);
+        if (QFileInfo::exists(marker) && !QFile::remove(marker))
+            return unverified("project_cleanup");
+        const auto build=command(wine,{program,windowsEntry(prefix,project),"/t:Verify","/nologo","/v:q","/nr:false"},30000,env);
+        QFile output(marker);
+        if (build.exitCode!=0 || build.timedOut || !output.open(QIODevice::ReadOnly)
+                || output.read(128).trimmed()!="EXEHARBOR_MSBUILD:15")
+            return unverified("build_result_"+arch);
+        hashes[arch]=sha256(file);
+        entries.append(QDir(prefix).relativeFilePath(file));
+    }
+    if (entries.first()==entries.last())
+        return unverified("distinct_entries");
+    return {{"mode","component_registry"},{"product_code",bundle["product_code"]},{"product_name",bundle["product_name"]},
+            {"declared_entry_scan",true},{"installed_files",jsonArray(entries)},
+            {"msbuild_tools",QJsonObject{{"version",version},{"products",products},{"entry_sha256",hashes}}}};
 }
 
 // A registered MSI can retain Wine's preinstalled copy of a versioned system DLL.
@@ -796,9 +914,11 @@ QJsonObject inspectInstallerComponent(const QString &source,const QString &insta
     QTemporaryFile manifest;
     if (!readCabinet({"-q","-p","-F","0",source},manifest,2*1024*1024))
         return {};
-    const auto sdk=burnFrameworkSdk(manifest);
-    if (!sdk.isEmpty())
-        return inspectFrameworkSdk(sdk,wine,probe,environment);
+    const auto development=burnDevelopmentBundle(manifest);
+    if (development["readiness_hint"]=="framework_sdk")
+        return inspectFrameworkSdk(development,wine,probe,environment);
+    if (development["readiness_hint"]=="msbuild_tools")
+        return inspectMsbuildTools(development,wine,probe,environment);
     if (!manifest.seek(0))
         return {};
     const auto query=command(wine,{"reg","query",R"(HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment)",
@@ -847,7 +967,7 @@ bool targetProof(const QString &target,const QJsonObject &proof)
     if (target==DetectService)
         return backgroundProof(proof) && proof["registration"]=="service" && !value(proof,"service").isEmpty();
     if (target==DetectComponent) {
-        if (proof["framework_sdk"].isObject()) return componentProof(proof);
+        if (proof["framework_sdk"].isObject() || proof.contains("msbuild_tools")) return componentProof(proof);
         if (proof["mode"]=="vulkan_runtime" || proof["mode"]=="vfw_codec" || proof["mode"]=="winmerge_plugin"
                 || proof["mode"]=="shell_extension" || proof["mode"]=="native_messaging_host") return componentProof(proof);
         const int keys=proof["verified_key_files"].toInt();
