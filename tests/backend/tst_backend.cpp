@@ -984,6 +984,13 @@ private slots:
         QCOMPARE(launchFailure("wine: Unhandled page fault on read access to 00000ABC at address 00001234")["reason"],
                  QJsonValue("startup_access_violation"));
         QVERIFY(launchFailure("trace: handled page fault at address 00001234").isEmpty());
+        const QByteArray exceptionWarnings=
+            "017c:warn:seh:dispatch_exception EXCEPTION_BREAKPOINT exception (code=80000003) raised\r\n"
+            "017c:warn:seh:dispatch_exception EXCEPTION_BREAKPOINT exception (code=80000003) raised\n"
+            "010c:017c:warn:seh:dispatch_exception EXCEPTION_ACCESS_VIOLATION exception (code=C0000005) raised\n"
+            "example of an exception (code=000000ff) raised\n";
+        QCOMPARE(startupExceptionCodes(exceptionWarnings),QStringList({"0x80000003","0xc0000005"}));
+        QVERIFY(launchFailure(exceptionWarnings).isEmpty());
         QCOMPARE(installerExecutionFailure(false,2,{{"tauri_webview2_bootstrap",true}}, {})["reason"],
                  QJsonValue("webview2_runtime_candidate"));
         QJsonObject log{{"msi_failed_action","SNAC_IAcceptSQLNCLILicenseTerms"},{"msi_action_result",1603}};

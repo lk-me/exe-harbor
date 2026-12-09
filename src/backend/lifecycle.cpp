@@ -1773,8 +1773,14 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
             readiness["reason"]="application_exited";
         if (exited)
             readiness["launch_exit_code"]=exitCode;
-        if (readiness["window_observed"]!=true)
+        if (readiness["window_observed"]!=true) {
             readiness["launch_log_tail"]=QString::fromUtf8(startup).trimmed().right(1200);
+            if (readiness["reason"]=="application_exited") {
+                const auto codes=startupExceptionCodes(startup);
+                if (!codes.isEmpty())
+                    readiness["startup_exception_codes"]=jsonArray(codes);
+            }
+        }
         const auto jar=javaGuiJar(entry);
         if (readiness["window_observed"]==true && !jar.isEmpty()) readiness["java_jar_sha256"]=sha256(jar);
         if (readiness["window_observed"]==true && !actions.selectedData.isEmpty())

@@ -63,6 +63,7 @@ QString classicFrameworkVersion(const QJsonObject &installerLog);
 QString declaredClassicFramework(const QByteArray &configuration);
 bool supportsDotnet48Repair(const QString &version);
 QByteArray redactPowerShellArguments(const QByteArray &log);
+QStringList startupExceptionCodes(const QByteArray &log);
 QJsonObject launchFailure(const QByteArray &log, const QString &entry = {}, const QString &prefix = {});
 QJsonObject directWriteFontFailure(const QString &text);
 bool wineMonoLoadedForEntry(const QByteArray &log, const QString &entry);

@@ -2024,6 +2024,21 @@ QJsonObject directWriteFontFailure(const QString &text)
     return {};
 }
 
+QStringList startupExceptionCodes(const QByteArray &log)
+{
+    static const QRegularExpression warning(QStringLiteral(
+        R"rx(^(?:[a-f0-9]{4,8}:){1,2}warn:seh:dispatch_exception [a-z0-9_]{2,64} exception \(code=([a-f0-9]{8})\) raised[ \t\r]*$)rx"),
+        QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
+    QStringList codes;
+    auto matches=warning.globalMatch(startupText(log));
+    while (matches.hasNext() && codes.size()<8) {
+        const auto code="0x"+matches.next().captured(1).toLower();
+        if (!codes.contains(code))
+            codes.append(code);
+    }
+    return codes;
+}
+
 QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QString &prefix)
 {
     const auto text=startupText(log);

@@ -57,7 +57,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 89;
+constexpr int RulesVersion = 90;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -880,6 +880,13 @@ private:
             if (!canSatisfyAssemblySupport && offlineRepairs.isEmpty())
                 actions.append("stop_trial");
             auto message=trialFailureMessage(reason);
+            if (reason=="application_exited" && evidence["launch_exit_code"].isDouble()) {
+                message=QStringLiteral("安装后的程序在显示目标窗口前退出，启动退出码 %1。")
+                    .arg(evidence["launch_exit_code"].toInt());
+                const auto observedExceptions=strings(evidence["startup_exception_codes"].toArray());
+                if (!observedExceptions.isEmpty())
+                    message+=QStringLiteral("Wine 启动日志记录异常码 %1。").arg(observedExceptions.join(QStringLiteral("、")));
+            }
             if (installerLog["wine_powershell_stub_observed"]==true)
                 message+=QStringLiteral(" 安装日志观察到 Wine PowerShell 桩实现，可能影响安装；请核对所需运行时，尚不能确定其为失败原因。 ");
             if (!dotnetHost.isEmpty())
@@ -923,6 +930,7 @@ private:
                 {"installer_timeout_seconds",evidence["installer_timeout_seconds"]},{"startup_timeout_seconds",evidence["startup_timeout_seconds"]},
                 {"installer_exit_code",evidence["exit_code"]},{"installer_native_exit_code",evidence["installer_native_exit_code"]},
                 {"launch_exit_code",evidence["launch_exit_code"]},
+                {"startup_exception_codes",evidence["startup_exception_codes"]},
                 {"installer_log_evidence",installerLog},
                 {"assembly",evidence["assembly"]},{"assembly_version",evidence["assembly_version"]},
                 {"assembly_public_key_token",evidence["assembly_public_key_token"]},
@@ -954,7 +962,8 @@ private:
                     && installerLog["installer_required_windows"]=="win10";
                 if (!confirmedWin10 && !QStringList{"retry_cached_runtime","retry_cached_mono","retry_timeout","open_interactive"}.contains(safe)) {
                     publish("diagnosis","diagnose_trial",{{"reason",reason},{"message",message},{"action","model_unavailable"},
-                        {"failure_stage",evidence["failure_stage"]},{"installer_log_evidence",installerLog}});
+                        {"failure_stage",evidence["failure_stage"]},{"installer_log_evidence",installerLog},
+                        {"launch_exit_code",evidence["launch_exit_code"]},{"startup_exception_codes",evidence["startup_exception_codes"]}});
                     throw Error(message+QStringLiteral(" AI 未能给出有效的处理决定。"),1,{{"reason",reason}});
                 }
                 action=safe;
@@ -967,6 +976,8 @@ private:
                 {"message",message},{"action",action},{"decision_source",decisionSource},{"attempt",attempt},
                 {"installer_execution",evidence["installer_execution"]},
                 {"installer_native_exit_code",evidence["installer_native_exit_code"]},
+                {"launch_exit_code",evidence["launch_exit_code"]},
+                {"startup_exception_codes",evidence["startup_exception_codes"]},
                 {"observed_window_titles",titles},{"missing_dlls",missing},{"wine_missing_api",evidence["wine_missing_api"]},
                 {"missing_dll_importers",evidence["missing_dll_importers"]},{"startup_entry",evidence["startup_entry"]},
                 {"startup_dns_error_observed",evidence["startup_dns_error_observed"]},
