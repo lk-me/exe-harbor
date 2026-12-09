@@ -353,6 +353,8 @@ void installVerbGroup(const Paths &paths, const QString &prefix, const QString &
         throw Error(QStringLiteral("离线 D3DCompiler 47 的 32 位或 64 位 DLL 未通过 SHA-256 校验。"));
     if (winetricksVerbs.contains("dotnet40") && !cachedDotnet40())
         throw Error(QStringLiteral(".NET 4.0 Full 离线安装包未通过 SHA-256 校验。"));
+    if (winetricksVerbs.contains("consolas") && !cachedConsolas())
+        throw Error(QStringLiteral("Consolas 离线字体包未通过 SHA-256 校验。"));
     appendLog(paths, "container.log", ("winetricks: " + winetricksVerbs.join(' ') + '\n').toUtf8());
     if (!environment.contains("W_CACHE")) {
         const auto cache=winetricksCache();
@@ -1560,15 +1562,24 @@ struct WindowObservation {
     }
 };
 
-QByteArray startupLogSample(QFile &file)
+QByteArray startupLogSample(QFile &file,qint64 limit=16*1024)
 {
-    constexpr qint64 limit=16*1024;
     file.seek(0);
     if (file.size()<=limit)
         return file.read(limit);
     auto text=file.read(limit/2);
     file.seek(file.size()-limit/2);
     return text+"\n[...]\n"+file.read(limit/2);
+}
+
+void refineDirectWriteFailure(QJsonObject &failure,QFile &log,bool traced)
+{
+    if (!traced || failure.value("reason")!="launch_error_log" || failure.value("exception_code")!="0x0eedfade")
+        return;
+    // SEH unwinding can emit enough detail to separate the lookup from the final debugger message.
+    const auto font=directWriteFontFailure(QString::fromUtf8(startupLogSample(log,2*1024*1024)));
+    if (!font.isEmpty())
+        failure=font;
 }
 
 bool missingJavaGuiRuntime(const QString &entry,const QString &arch,const QProcessEnvironment &env)
@@ -1600,10 +1611,13 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
     QProcess application;
     auto logging=env;
     const bool managed=isManagedExecutable(entry);
+    const bool traceDirectWrite=!managed && automatic && referencesDirectWrite(entry);
     QByteArray debug=managed
         ? "-all,err+module,err+mscoree,warn+seh,err+eventlog" : "-all,err+module,err+mscoree,warn+seh";
     if (managed && traceMono && automatic)
         debug+=",trace+loaddll";
+    if (traceDirectWrite)
+        debug+=",trace+dwrite,trace+seh";
     logging.insert("WINEDEBUG",QString::fromLatin1(debug));
     application.setProcessEnvironment(logging);
     application.setWorkingDirectory(QFileInfo(entry).absolutePath());
@@ -1644,6 +1658,7 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
     if (automatic) {
         startup=launchLog();
         failure=launchFailure(startup,entry,prefix);
+        refineDirectWriteFailure(failure,errors,traceDirectWrite);
         if (managed && traceMono && failure["reason"]=="managed_field_missing"
                 && errors.seek(0) && wineMonoLoadedForEntry(errors.read(128*1024),entry))
             failure["managed_runtime"]="wine-mono";
@@ -1894,8 +1909,12 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
     if (!log.open())
         throw Error(QStringLiteral("无法创建正式启动日志。"));
     auto env=wineEnv(prefix,arch);
-    env.insert("WINEDEBUG",isManagedExecutable(entry)
-        ? "-all,err+module,err+mscoree,err+eventlog" : "-all,err+module,err+mscoree");
+    const bool managed=isManagedExecutable(entry);
+    const bool traceDirectWrite=!managed && referencesDirectWrite(entry);
+    QString debug=managed?"-all,err+module,err+mscoree,err+eventlog":"-all,err+module,err+mscoree";
+    if (traceDirectWrite)
+        debug+=",trace+dwrite,trace+seh";
+    env.insert("WINEDEBUG",debug);
     if (missingJavaGuiRuntime(entry,arch,env))
         throw Error(QStringLiteral("产品图形启动脚本需要 Windows Java 运行时。"),1,{{"reason","windows_java_runtime_missing"}});
     const bool alreadyVisible=reuseRunning && running(prefix,arch)
@@ -1913,6 +1932,7 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
         observation.observe(evidence,wait.elapsed());
         const auto output=startupLogSample(log);
         auto failure=launchFailure(output,entry,prefix);
+        refineDirectWriteFailure(failure,log,traceDirectWrite);
         if (!failure.isEmpty() || evidence["reason"]=="application_error_window" || evidence["reason"]=="managed_entry_framework_required" || evidence["reason"]=="webview2_runtime_missing" || evidence["reason"]=="first_run_executable_required") {
             if (failure.isEmpty()) {
                 failure.insert("reason",evidence["reason"]);

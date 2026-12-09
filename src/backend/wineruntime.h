@@ -16,6 +16,7 @@ QString winetricksCache();
 QString cachedWineMono(const QString &wine);
 QStringList cachedWineGecko(const QString &wine);
 bool cachedShaderCompiler47();
+bool cachedConsolas();
 bool cachedDotnet40();
 bool cachedDotnet48();
 const QJsonObject &offlineRuntimeCatalog();

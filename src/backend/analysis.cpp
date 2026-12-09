@@ -58,6 +58,7 @@ constexpr FontRule FontRules[] = {
     {"arial","arial","corefonts"}, {"courier new","courier","corefonts"},
     {"times new roman","times","corefonts"}, {"trebuchet ms","trebuchet","corefonts"},
     {"verdana","verdana","corefonts"}, {"tahoma","tahoma","tahoma"},
+    {"consolas","consolas","PowerPointViewer"},
 };
 
 class Image
@@ -847,6 +848,11 @@ QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch
     if (reason=="windows_java_runtime_missing" && (arch=="x64" || wineRuntimeWow64())
             && !cachedOfflineRuntime("temurin-jre17-win64").isEmpty())
         return {"temurin-jre17-win64"};
+    if (reason=="missing_font_family" && failure["font_evidence"]=="directwrite_no_font") {
+        if (value(failure,"font_family").compare("Consolas",Qt::CaseInsensitive)==0 && cachedConsolas())
+            return {"consolas"};
+        return {};
+    }
     if (reason=="missing_runtime" || reason=="missing_font_family") {
         const auto cache=winetricksCache();
         const auto missing=strings(failure["missing_dlls"].toArray());
@@ -880,6 +886,10 @@ QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch
         for (const auto &verb : hints) {
             if (!allowed.contains(verb) || offlineRuntimeCatalog().contains(verb))
                 continue;
+            if (verb=="consolas") {
+                if (cachedConsolas()) found.append(verb);
+                continue;
+            }
             const QFileInfo folder(cache+'/'+runtimeCacheSubdirectory(verb));
             if (!folder.isSymLink() && folder.isDir()
                     && !QDir(folder.filePath()).entryList(QDir::Files|QDir::Readable|QDir::NoSymLinks).isEmpty())
@@ -1022,6 +1032,16 @@ QStringList fontRuntimeHints(const QString &path)
         return hints;
     } catch (const Error &) {
         return {};
+    }
+}
+
+bool referencesDirectWrite(const QString &path)
+{
+    try {
+        const Image image(path);
+        return image.header() && featureStrings(image).contains("dwrite.dll");
+    } catch (const Error &) {
+        return false;
     }
 }
 

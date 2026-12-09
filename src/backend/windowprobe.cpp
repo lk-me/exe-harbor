@@ -2370,6 +2370,63 @@ static int productDescriptions(int argc,wchar_t **argv)
 
 struct FirstRunDialog { const wchar_t *entry; bool trialNotice; bool advanced=false; };
 
+static bool prefixedTrialNotice(const std::wstring &caption)
+{
+    constexpr std::wstring_view prefix=L"Trial Version - ";
+    return caption.size()>prefix.size() && !_wcsnicmp(caption.c_str(),prefix.data(),prefix.size());
+}
+
+struct TrialNoticeButtons {
+    HWND next=nullptr;
+    bool purchase=false;
+    bool licenseKey=false;
+    bool ambiguous=false;
+};
+
+static bool trialPurchaseLabel(const std::wstring &caption)
+{
+    if (caption==L"buy now") return true;
+    constexpr std::wstring_view prefix=L"buy now (";
+    if (caption.size()<=prefix.size()+2 || caption.size()>32
+            || caption.compare(0,prefix.size(),prefix)!=0 || caption.back()!=L')')
+        return false;
+    const std::wstring_view price(caption.data()+prefix.size(),caption.size()-prefix.size()-1);
+    return std::wstring_view(L"$€£¥").find(price.front())!=std::wstring_view::npos
+        && std::iswdigit(price[1]) && std::all_of(price.begin()+1,price.end(),[](wchar_t c) {
+            return std::iswdigit(c) || c==L'.' || c==L',' || c==L' ';
+        });
+}
+
+static BOOL CALLBACK findTrialNoticeButtons(HWND control,LPARAM argument)
+{
+    if (!IsWindowVisible(control)) return TRUE;
+    auto &buttons=*reinterpret_cast<TrialNoticeButtons *>(argument);
+    wchar_t kind[32]{};
+    GetClassNameW(control,kind,std::size(kind));
+    const auto style=GetWindowLongPtrW(control,GWL_STYLE);
+    if (_wcsicmp(kind,L"Button") && _wcsicmp(kind,L"TButton")) {
+        buttons.ambiguous|=(style&WS_TABSTOP)!=0;
+        return TRUE;
+    }
+    const auto caption=buttonLabel(labelText(control));
+    if (caption==L"continue" && IsWindowEnabled(control) && !buttons.next
+            && ((style&BS_TYPEMASK)==BS_PUSHBUTTON || (style&BS_TYPEMASK)==BS_DEFPUSHBUTTON))
+        buttons.next=control;
+    else if (trialPurchaseLabel(caption) && !buttons.purchase)
+        buttons.purchase=true;
+    else if (caption==L"enter license key" && !buttons.licenseKey)
+        buttons.licenseKey=true;
+    else
+        buttons.ambiguous=true;
+    return TRUE;
+}
+
+static bool trialNoticeDismissed(HWND window)
+{
+    for (unsigned attempt=0;attempt<8 && IsWindowVisible(window);++attempt) Sleep(50);
+    return !IsWindowVisible(window);
+}
+
 static BOOL CALLBACK advanceFirstRun(HWND window,LPARAM param)
 {
     auto &dialog=*reinterpret_cast<FirstRunDialog *>(param);
@@ -2378,11 +2435,12 @@ static BOOL CALLBACK advanceFirstRun(HWND window,LPARAM param)
 
             || (GetWindowLongPtrW(window,GWL_STYLE)&WS_MAXIMIZEBOX))
         return TRUE;
+    const std::wstring label=title;
+    const bool explicitContinue=dialog.trialNotice && prefixedTrialNotice(label);
     if (dialog.trialNotice) {
-        const std::wstring label=title;
         constexpr std::wstring_view suffix=L" - Free Trial";
         RECT rect{};
-        if (label.size()<=suffix.size() || _wcsicmp(label.c_str()+label.size()-suffix.size(),suffix.data())
+        if ((!explicitContinue && (label.size()<=suffix.size() || _wcsicmp(label.c_str()+label.size()-suffix.size(),suffix.data())))
                 || GetMenu(window) || !GetWindowRect(window,&rect) || rect.right-rect.left>640 || rect.bottom-rect.top>500)
             return TRUE;
     } else if (_wcsicmp(title,L"Language") && _wcsicmp(title,L"Select language") && wcscmp(title,L"选择语言")) {
@@ -2396,6 +2454,26 @@ static BOOL CALLBACK advanceFirstRun(HWND window,LPARAM param)
     const bool owned=QueryFullProcessImageNameW(process,0,name,&size) && !_wcsicmp(name,dialog.entry);
     CloseHandle(process);
     if (!owned) return TRUE;
+    if (explicitContinue) {
+        const auto owner=GetWindow(window,GW_OWNER);
+        DWORD ownerPid=0;
+        if (!owner || !IsWindowVisible(owner) || IsWindowEnabled(owner)
+                || !GetWindowThreadProcessId(owner,&ownerPid) || ownerPid!=pid)
+            return TRUE;
+        TrialNoticeButtons buttons;
+        EnumChildWindows(window,findTrialNoticeButtons,reinterpret_cast<LPARAM>(&buttons));
+        if (buttons.ambiguous || !buttons.next || !buttons.purchase || !buttons.licenseKey) return TRUE;
+        DWORD_PTR reply=0;
+        SendMessageTimeoutW(buttons.next,BM_CLICK,0,0,SMTO_ABORTIFHUNG,600,&reply);
+        dialog.advanced=trialNoticeDismissed(window);
+        if (!dialog.advanced && GetAncestor(buttons.next,GA_ROOT)==window && IsWindowEnabled(buttons.next)) {
+            RECT area{};
+            if (GetClientRect(buttons.next,&area) && area.right>0 && area.bottom>0
+                    && clickVisualButton(buttons.next,{area.right/2,area.bottom/2}))
+                dialog.advanced=trialNoticeDismissed(window);
+        }
+        return !dialog.advanced;
+    }
     if (PostMessageW(window,WM_KEYDOWN,VK_RETURN,0x001c0001)) {
         PostMessageW(window,WM_KEYUP,VK_RETURN,0xc01c0001);
         dialog.advanced=true;

@@ -209,6 +209,12 @@ bool cachedDotnet40()
         "65e064258f2e418816b304f646ff9e87af101e4c9552ab064bb74d281c38659f");
 }
 
+bool cachedConsolas()
+{
+    return cachedWinetricksFile("PowerPointViewer/PowerPointViewer.exe",
+        "249473568eba7a1e4f95498acba594e0f42e6581add4dead70c1dfb908a09423");
+}
+
 bool cachedDotnet48()
 {
     return cachedDotnet40() && cachedWinetricksFile("dotnet48/ndp48-x86-x64-allos-enu.exe",

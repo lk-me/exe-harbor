@@ -1055,6 +1055,24 @@ private slots:
         QCOMPARE(crash["reason"],QJsonValue("launch_error_log"));
         QCOMPARE(crash["exception_code"],QJsonValue("0x0eedfade"));
         QVERIFY(launchFailure("warn:seh:dispatch_exception code=0eedfade").isEmpty());
+        const QByteArray lookup="0164:trace:dwrite:dwritefontcollection_FindFamilyName 01170130, L\"Consolas\", 0022F580, 0022F57C.\n";
+        const QByteArray dispatch="0164:trace:seh:dispatch_exception code=eedfade (unknown) flags=1 addr=7B57AB96\n";
+        const QByteArray noFont="0164:trace:seh:dispatch_exception  info[2]=0000000088985002\n";
+        const QByteArray fatal="wine: Unhandled exception 0x0eedfade in thread 164 at address 7B57AB96 (thread 0164), starting debugger...\n";
+        const auto directWrite=launchFailure(lookup+dispatch+noFont+fatal);
+        QCOMPARE(directWrite["reason"],QJsonValue("missing_font_family"));
+        QCOMPARE(directWrite["font_evidence"],QJsonValue("directwrite_no_font"));
+        QCOMPARE(directWrite["font_family"],QJsonValue("Consolas"));
+        QVERIFY(launchFailure(lookup+dispatch+noFont).isEmpty());
+        const QByteArray enumeration="0164:trace:dwrite:font collection enumeration\n";
+        QCOMPARE(launchFailure(lookup+enumeration.repeated(585)+dispatch+noFont+enumeration.repeated(480)+fatal)["font_family"],
+                 QJsonValue("Consolas"));
+        QCOMPARE(launchFailure(lookup+dispatch+noFont+dispatch+fatal)["reason"],QJsonValue("launch_error_log"));
+        QCOMPARE(launchFailure(lookup+dispatch+QByteArray(noFont).replace("0164:","0165:")+fatal)["reason"],
+                 QJsonValue("launch_error_log"));
+        QCOMPARE(launchFailure(lookup+dispatch+QByteArray(noFont).replace("88985002","88985003")+fatal)["reason"],
+                 QJsonValue("launch_error_log"));
+        QCOMPARE(launchFailure(lookup+dispatch+noFont+"\n[...]\n"+fatal)["reason"],QJsonValue("launch_error_log"));
         const QByteArray updater="[12/04/26 08:32:51.649][MicrosoftEdgeUpdate:msedgeupdate]";
         const QByteArray check=updater+"[572:660][CheckForUpdate][app_id {F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}][version ]\r\n";
         const QByteArray updateDns=updater+"[572:664][WinHttp status callback][123][request error][API: 5, Error: 0x2ee7]\r\n";
@@ -1755,6 +1773,8 @@ private slots:
         QVERIFY(!installerLogEvidence(QByteArray(download).replace("12007","1603")).contains("inno_desktop_payload"));
         QCOMPARE(blockingWindowReason({{"title","Language"}}),QStringLiteral("first_run_language"));
         QCOMPARE(blockingWindowReason({{"title","Editor - Free Trial"},{"fixed_dialog",true}}),QStringLiteral("first_run_trial_notice"));
+        QCOMPARE(blockingWindowReason({{"title","Trial Version - Editor"},{"fixed_dialog",true}}),QStringLiteral("first_run_trial_notice"));
+        QVERIFY(blockingWindowReason({{"title","Trial Version - Editor"},{"fixed_dialog",false}}).isEmpty());
         QVERIFY(blockingWindowReason({{"title","Editor - Free Trial"},{"fixed_dialog",false}}).isEmpty());
         QCOMPARE(blockingWindowReason({{"title","Product Options"},{"required_executable","vendor.exe"}}),QStringLiteral("first_run_executable_required"));
         QVERIFY(blockingWindowReason({{"title","Client Options"},{"required_executable",""}}).isEmpty());

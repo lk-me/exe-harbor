@@ -6,6 +6,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QHash>
 #include <QStandardPaths>
 #include <QSaveFile>
 #include <algorithm>
@@ -226,6 +227,8 @@ QString blockingWindowReason(const QJsonObject &window,const QString &entry)
     if (QStringList{"language","select language",QStringLiteral("选择语言")}.contains(caption.toCaseFolded()))
         return QStringLiteral("first_run_language");
     if (caption.endsWith(" - Free Trial",Qt::CaseInsensitive) && window["fixed_dialog"]!=false)
+        return QStringLiteral("first_run_trial_notice");
+    if (caption.startsWith("Trial Version - ",Qt::CaseInsensitive) && window["fixed_dialog"]==true)
         return QStringLiteral("first_run_trial_notice");
     static const QRegularExpression preferenceQuestion(
         QStringLiteral(R"(^always (?:show|use|enable|allow) .+\?$)"),QRegularExpression::CaseInsensitiveOption);
@@ -1379,10 +1382,18 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
                 actions->attemptedPages.insert("bundled_startup_data");
                 actions->selectedData=selectVerifiedStartupData(actions->installerSha,entry,target,executable,probe,environment);
             }
-            if (jar.isEmpty() && actions && !actions->attemptedPages.contains(blocked) && (blocked=="first_run_language" || blocked=="first_run_trial_notice")) {
+            if (jar.isEmpty() && actions && blocked=="first_run_language" && !actions->attemptedPages.contains(blocked)) {
                 actions->attemptedPages.insert(blocked);
-                const auto action=blocked=="first_run_language"?"--confirm-default-language":"--acknowledge-trial-notice";
-                command(executable,{probe,action,target},3500,environment);
+                command(executable,{probe,"--confirm-default-language",target},3500,environment);
+            }
+            if (jar.isEmpty() && actions && blocked=="first_run_trial_notice") {
+                const auto identity=value(window,"observation_window");
+                auto &acknowledged=actions->acknowledgedTrialNotices;
+                if (!identity.isEmpty() && acknowledged.size()<2 && !acknowledged.contains(identity)) {
+                    const auto result=command(executable,{probe,"--acknowledge-trial-notice",target},3500,environment);
+                    if (!result.timedOut && result.exitCode==0)
+                        acknowledged.insert(identity);
+                }
             }
             auto failure=blocked=="application_error_window"?missingManagedFramework(entry,environment):QJsonObject{};
             const auto declaredFramework=value(window,"required_framework");
@@ -1427,8 +1438,12 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
         return {{"reason","interactive_installer_window"},{"windows",windows}};
     if (loginHint)
         return {{"reason","login_controls_unverified"},{"windows",windows}};
-    if (!mainWindow.isEmpty())
-        return {{"mode","main"},{"window",mainWindow},{"windows",windows},{"installed_records",records}};
+    if (!mainWindow.isEmpty()) {
+        QJsonObject ready{{"mode","main"},{"window",mainWindow},{"windows",windows},{"installed_records",records}};
+        if (actions && !actions->acknowledgedTrialNotices.isEmpty())
+            ready["trial_notice_acknowledged"]=true;
+        return ready;
+    }
     if (information)
         return {{"reason","information_window_only"},{"windows",windows}};
     return {{"reason","window_timeout"},{"windows",windows}};
@@ -1956,6 +1971,59 @@ bool wineMonoLoadedForEntry(const QByteArray &log,const QString &entry)
     return entryThreads.intersects(monoThreads);
 }
 
+QJsonObject directWriteFontFailure(const QString &text)
+{
+    if (!text.contains("88985002",Qt::CaseInsensitive)
+            || !text.contains("trace:dwrite:dwritefontcollection_FindFamilyName "))
+        return {};
+    static const QRegularExpression diagnostic(QStringLiteral(
+        R"rx(^([0-9a-f]{4,8}):trace:(?:dwrite:dwritefontcollection_FindFamilyName [^,]+, L"([A-Za-z0-9][A-Za-z0-9 ._+-]{0,63})",|seh:dispatch_exception\s+(?:code=([a-f0-9]+)\b|info\[2\]=([a-f0-9]+)\b)))rx"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression terminal(QStringLiteral(
+        R"rx(^wine: Unhandled exception 0x0eedfade in thread [a-f0-9]+ at address [a-f0-9]+ \(thread ([a-f0-9]{4,8})\), starting debugger\.\.\.)rx"),
+        QRegularExpression::CaseInsensitiveOption);
+    struct ThreadEvidence {
+        QString family;
+        QString failedFamily;
+        qsizetype lastLookup=-1;
+        bool delphiException=false;
+    };
+    QHash<QString,ThreadEvidence> threads;
+    const auto lines=QStringView(text).split(u'\n');
+    for (qsizetype i=0;i<lines.size();++i) {
+        const auto line=lines[i];
+        if (line==u"[...]") {
+            threads.clear();
+            continue;
+        }
+        const auto match=diagnostic.matchView(line);
+        if (match.hasMatch()) {
+            auto &state=threads[match.captured(1).toLower()];
+            if (match.hasCaptured(2)) {
+                state.family=match.captured(2).trimmed();
+                state.lastLookup=i;
+            } else if (match.hasCaptured(3)) {
+                const bool delphi=match.capturedView(3).toUInt(nullptr,16)==0x0eedfade;
+                if (delphi)
+                    state.failedFamily.clear();
+                // Looking up a family can log hundreds of font enumeration lines.
+                state.delphiException=delphi && state.lastLookup>=0 && i-state.lastLookup<=1024;
+            } else if (state.delphiException) {
+                if (match.capturedView(4).toULongLong(nullptr,16)==0x88985002)
+                    state.failedFamily=state.family;
+                state.delphiException=false;
+            }
+        } else if (line.startsWith(u"wine: Unhandled exception ")) {
+            const auto fatal=terminal.matchView(line);
+            const auto family=threads.value(fatal.captured(1).toLower()).failedFamily;
+            if (fatal.hasMatch() && !family.isEmpty())
+                return {{"reason","missing_font_family"},{"font_evidence","directwrite_no_font"},{"font_family",family},
+                        {"exception_code","0x0eedfade"},{"font_runtime_hints",QJsonArray{}}};
+        }
+    }
+    return {};
+}
+
 QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QString &prefix)
 {
     const auto text=startupText(log);
@@ -2022,6 +2090,8 @@ QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QStri
                 {"font_runtime_hints",QJsonArray{"corefonts"}}};
     if (text.contains("[GDI+ status: FontFamilyNotFound]",Qt::CaseInsensitive))
         return {{"reason","missing_font_family"}};
+    if (const auto directWrite=directWriteFontFailure(text); !directWrite.isEmpty())
+        return directWrite;
     static const QRegularExpression missingPackages(QStringLiteral(
         R"rx(System\.IO\.DirectoryNotFoundException:\s*Could not find a part of the path 'C:\\users\\[^\\/'\r\n]+\\AppData\\Local\\Packages'[.\r\n])rx"),
         QRegularExpression::CaseInsensitiveOption);

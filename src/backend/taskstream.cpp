@@ -57,7 +57,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 87;
+constexpr int RulesVersion = 88;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -232,6 +232,7 @@ QString trialFailureMessage(const QString &reason)
         {"first_run_executable_required",QStringLiteral("首次配置窗口要求提供外部程序路径，请核对所需程序及文件来源。")},
         {"first_run_vault_creation",QStringLiteral("首次运行需要用户创建本地密码库。请在产品界面设置凭据后重新验证。")},
         {"first_run_language",QStringLiteral("仅观察到首次语言选择，继续等待产品主窗口。")},
+        {"first_run_trial_notice",QStringLiteral("产品仍停在试用提示窗口，主窗口尚未通过启动验收。")},
         {"installer_windows_version_rejected",QStringLiteral("安装器明确拒绝当前 Windows 版本，可在新的 Windows 10 前缀复验。")},
         {"installer_msi_windows_required",QStringLiteral("MSI 声明需要比 Windows 7 更新的系统版本，可在 Windows 10 前缀复验。")},
         {"installer_msi_summary_invalid",QStringLiteral("x64 MSI 声明的最低 Windows Installer 版本低于格式要求 200。")},
@@ -257,6 +258,7 @@ QJsonObject verificationFacts(const QJsonObject &report)
     return {{"mode",report["mode"]},{"editable",window["editable"]},{"account",window["account"]},
         {"password",window["password"]},{"server",window["server"]},{"accessible",window["accessible"]},{"compact_render_verified",window["compact_render_verified"]},
         {"stable_samples",window["stable_samples"]},{"stable_ms",window["stable_ms"]},
+        {"trial_notice_acknowledged",report["trial_notice_acknowledged"]},
         {"browser_route",report["browser_route"]},
         {"install_observation",report["install_observation"]},{"portable_archive_files",report["portable_archive_files"]},
         {"window_count",report["windows"].toArray().size()},{"console_probe",report["console_probe"]},{"registered_process",backgroundProof(report)},{"registration",report["registration"]},{"verified_key_files",report["verified_key_files"]},{"verified_registry_files",report["verified_registry_files"]},{"verified_payload_files",report["verified_payload_files"]},
@@ -809,7 +811,7 @@ private:
             auto hints=runtimeHints(strings(missing));
             if (reason=="missing_font_family") {
                 hints=strings(evidence["font_runtime_hints"].toArray());
-                if (hints.isEmpty())
+                if (hints.isEmpty() && evidence["font_evidence"]!="directwrite_no_font")
                     hints.append("corefonts");
             }
             const auto detail=value(evidence,"detail");
@@ -924,6 +926,7 @@ private:
                 {"assembly_public_key_token",evidence["assembly_public_key_token"]},
                 {"exception_code",evidence["exception_code"]},{"exception_kind",evidence["exception_kind"]},{"state_type",evidence["state_type"]},
                 {"network_evidence",evidence["network_evidence"]},{"font_evidence",evidence["font_evidence"]},
+                {"font_family",evidence["font_family"]},
                 {"probe_arch",evidence["probe_arch"]},{"probe_exit",evidence["probe_exit"]},{"required_host_application",evidence["required_host_application"]},{"module_interface",evidence["module_interface"]},{"host_files_present",evidence["host_files_present"]},{"plugin_sha256",evidence["plugin_sha256"]},{"host_profile",evidence["host_profile"]},
                 {"dotnet_host",evidence["dotnet_host"]},
                 {"windows_target",plan["win_version"]},
@@ -970,6 +973,7 @@ private:
                 {"assembly_public_key_token",evidence["assembly_public_key_token"]},
                 {"exception_code",evidence["exception_code"]},{"exception_kind",evidence["exception_kind"]},{"state_type",evidence["state_type"]},
                 {"network_evidence",evidence["network_evidence"]},{"font_evidence",evidence["font_evidence"]},
+                {"font_family",evidence["font_family"]},
                 {"probe_arch",evidence["probe_arch"]},{"probe_exit",evidence["probe_exit"]},{"required_host_application",evidence["required_host_application"]},{"module_interface",evidence["module_interface"]},{"host_files_present",evidence["host_files_present"]},{"plugin_sha256",evidence["plugin_sha256"]},{"host_profile",evidence["host_profile"]},
                 {"dotnet_host",evidence["dotnet_host"]},
                 {"runtime_hints",jsonArray(hints)},{"available_cached_runtimes",jsonArray(offlineRepairs)}});
