@@ -376,8 +376,12 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
             conversation->appendPlainText(tr("已返回上次成功的试装结果。"));
         else if (report["installer_execution"]=="timeout")
             conversation->appendPlainText(tr("安装器在 %1 秒内未完成。").arg(report["installer_timeout_seconds"].toInt()));
-        else if (report["installer_execution"]=="error" || report["failure_stage"]=="installer")
+        else if (report["installer_execution"]=="error")
             conversation->appendPlainText(tr("安装器执行失败，退出码 %1。").arg(report["exit_code"].toInt()));
+        else if (report["failure_stage"]=="installer" && report["installer_execution"]=="exited_zero")
+            conversation->appendPlainText(tr("安装器退出码为 0，但安装日志或结果存在异常，试装未通过验收。"));
+        else if (report["failure_stage"]=="installer")
+            conversation->appendPlainText(tr("安装器未能完成试装。"));
         else if (report["module_interface"]=="obs_module")
             conversation->appendPlainText(report["host_files_present"].toBool()?tr("已找到 OBS 模块和宿主文件，仍需验证插件功能。")
                 :tr("已识别 %1 OBS 模块。插件目录对应的宿主文件不完整。").arg(report["probe_arch"].toString()));
