@@ -105,13 +105,14 @@ bool publicArtifactUrl(const QString &text)
 QJsonObject classifyAppDbReports(Database &db)
 {
     // Callers hold a write transaction. Materialize the input before changing classification rows.
-    const auto rules=digest(reportCodeSelect().toUtf8()+"/review-v5");
+    const auto rules=digest(reportCodeSelect().toUtf8()+"/review-v6");
     db.query("CREATE TEMP TABLE appdb_pending_codes AS WITH report_fields AS ("
              "SELECT h.source_url,h.imported_at,c.source_url IS NULL AS is_new,"
              "json_extract(h.metadata_json,'$.installs') AS installs,json_extract(h.metadata_json,'$.runs') AS runs,"
              "json_extract(h.metadata_json,'$.used_workaround') AS used_workaround,"
              "coalesce(json_extract(h.metadata_json,'$.source_workaround'),'') AS description,"
              "coalesce(json_extract(h.metadata_json,'$.workaround_detail_checked'),0) AS detail_checked,"
+             "coalesce(json_extract(h.metadata_json,'$.source_requires_patched_wine'),0) AS patched_wine,"
              "coalesce(json_array_length(h.metadata_json,'$.runtime_candidates'),0) AS candidates,"
              "coalesce(json_extract(h.metadata_json,'$.windows_candidate'),'') AS windows_candidate "
              "FROM compatibility_hints h LEFT JOIN appdb_report_classifications c USING(source_url) "
@@ -156,8 +157,9 @@ QJsonObject classifyAppDbReports(Database &db)
            "has_description=1 AND unreadable_description=0 AND legacy_ddraw_renderer=0 AND candidates=0 AND windows_candidate=''");
     record("source_workaround","description","'workaround_candidate_review'",
            "has_description=1 AND unreadable_description=0 AND (candidates>0 OR windows_candidate<>'')");
+    record("additional_comments","''","'historical_patched_wine_build'","detail_checked=1 AND patched_wine=1");
     record("source_workaround","''","CASE WHEN detail_checked=1 THEN 'detail_without_recipe' ELSE 'missing_detail' END",
-           "has_description=0 AND candidates=0 AND windows_candidate='' AND "
+           "has_description=0 AND candidates=0 AND windows_candidate='' AND patched_wine=0 AND "
            "(install_code='appdb_install_workaround' OR run_code='appdb_run_workaround' OR workaround_code='appdb_workaround_used')");
     // A report may say installation required a workaround even when its author did not use it.
     // Enqueue the report detail once, keeping completed jobs and backoff intact.
@@ -362,8 +364,11 @@ QJsonObject storeAppDbReports(Database &db,const QJsonArray &reports,AppDbReport
                                 "source_workaround","windows_candidate","reported_wine_version"})
             if (report[key].isString())
                 metadata[key]=value(report,key).left(QString(key)=="source_workaround"?4000:256);
-        if (catalog && report["workaround_detail_checked"]==true)
+        if (catalog && report["workaround_detail_checked"]==true) {
             metadata["workaround_detail_checked"]=true;
+            if (report["source_requires_patched_wine"].isBool())
+                metadata["source_requires_patched_wine"]=report["source_requires_patched_wine"];
+        }
         if (publicArtifactUrl(value(report,"artifact_url")))
             metadata["artifact_url"]=report["artifact_url"];
         if (report["runtime_candidates"].isArray())
@@ -398,6 +403,7 @@ QJsonObject appDbTrialOption(Database &db,const QJsonObject &plan,const QString 
     auto reports=db.query("SELECT source_url,rating,win_version,runtime_verbs,product,product_version FROM compatibility_hints "
                           "WHERE sha256=? AND arch=? AND wine_version=? AND "
                           "coalesce(json_extract(metadata_json,'$.reported_wine_version'),wine_version)=wine_version "
+                          "AND coalesce(json_extract(metadata_json,'$.source_requires_patched_wine'),0)=0 "
                           "AND instr(source_url,'&iTestingId=')>0 AND json_type(metadata_json,'$.artifact_url')='text' "
                           "ORDER BY source_url",
                           {value(plan,"sha256"),arch,wine});

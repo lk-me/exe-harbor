@@ -147,10 +147,13 @@ int expectedReports(const HtmlPage &page,xmlNodePtr anchor)
     return -1;
 }
 
-QString workaround(const HtmlPage &page)
+QString reportSection(const HtmlPage &page,const QString &name)
 {
     for (const auto heading : page.select("//p[b or strong]")) {
-        if (HtmlPage::content(heading)!="Workarounds")
+        if (HtmlPage::content(heading)!=name)
+            continue;
+        if (name=="Additional Comments" && page.select(
+                "preceding-sibling::p[b or strong][normalize-space(.)='Workarounds']",heading).isEmpty())
             continue;
         QStringList lines;
         for (auto node=heading->next;node;node=node->next) {
@@ -171,9 +174,14 @@ QString workaround(const HtmlPage &page)
     return {};
 }
 
-void addWorkaround(QJsonObject &report,const QString &description)
+void addWorkaround(QJsonObject &report,const HtmlPage &page)
 {
+    const auto description=reportSection(page,QStringLiteral("Workarounds"));
+    static const QRegularExpression patchedWine(QStringLiteral(
+        R"rx((?:^|[.!?:]|\b[0-9]{1,2}[.)])\s*(?:compile\s*(?:and|&)\s*install\s+patched\s+Wine|patch\s*(?:and|&)\s*(?:compile|build)\s+Wine)\b)rx"),
+        QRegularExpression::CaseInsensitiveOption);
     report["workaround_detail_checked"]=true;
+    report["source_requires_patched_wine"]=patchedWine.match(reportSection(page,QStringLiteral("Additional Comments"))).hasMatch();
     report["source_workaround"]=description;
     report["runtime_candidates"]=QJsonArray{};
     report["windows_candidate"]=QStringLiteral("");
@@ -286,7 +294,7 @@ PageResult parsePage(const Job &job,const QByteArray &html)
             if (job.kind=="report") {
                 if (HtmlPage::content(cells.first())!="Current")
                     throw Error(QStringLiteral("AppDB 没有选中请求的测试报告。"));
-                addWorkaround(report,workaround(page));
+                addWorkaround(report,page);
             } else if (hasWorkaround && eligible.contains(rating)) {
                 result.jobs.append(reportJob);
             }

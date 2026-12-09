@@ -446,6 +446,8 @@ private slots:
         auto different=plan;
         different["sha256"]=QString(64,'b');
         QVERIFY(appDbTrialOption(db,different,"wine-11.16").isEmpty());
+        db.query("UPDATE compatibility_hints SET metadata_json=json_set(metadata_json,'$.source_requires_patched_wine',json('true'))");
+        QVERIFY(appDbTrialOption(db,plan,"wine-11.16").isEmpty());
         QCOMPARE(db.one("SELECT count(*) AS total FROM verified_installations")["total"].toInt(),0);
         garbage["source_url"]=url;
         writeReports({garbage});
@@ -628,6 +630,20 @@ private slots:
                         "('legacy_ddraw_renderer','workaround_candidate_review')")["n"].toInt(),2);
         QCOMPARE(value(db.one("SELECT workaround_code FROM appdb_report_classifications"),"workaround_code"),
                  QStringLiteral("appdb_workaround_used"));
+        item["source_workaround"]="";
+        item["runtime_candidates"]=QJsonArray{};
+        item["source_requires_patched_wine"]=true;
+        storeAppDbReports(db,{item},AppDbReportOrigin::Catalog);
+        classify();
+        const auto patched=db.one("SELECT field,kind,raw_value FROM appdb_review_evidence WHERE active=1");
+        QCOMPARE(value(patched,"kind"),QStringLiteral("historical_patched_wine_build"));
+        QCOMPARE(value(patched,"field"),QStringLiteral("additional_comments"));
+        QVERIFY(value(patched,"raw_value").isEmpty());
+        QCOMPARE(db.one("SELECT count(*) AS n FROM appdb_review_evidence WHERE active=1")["n"].toInt(),1);
+        item["source_requires_patched_wine"]=false;
+        storeAppDbReports(db,{item},AppDbReportOrigin::Catalog);
+        classify();
+        QCOMPARE(value(db.one("SELECT kind FROM appdb_review_evidence WHERE active=1"),"kind"),QStringLiteral("detail_without_recipe"));
         item["rating"]="garbage";
         storeAppDbReports(db,{item},AppDbReportOrigin::Catalog);
         classify();
@@ -651,6 +667,7 @@ private slots:
 
         const QByteArray prefix="<html><head><title>WineHQ - test</title></head><body>";
         const QByteArray suffix="</body></html>";
+        QByteArray reportNote="There is no need to patch and compile Wine.";
         QStringList calls;
         const AppDbFetcher fetch=[&](const QUrl &url) {
             const QUrlQuery query(url);
@@ -669,7 +686,9 @@ private slots:
             } else {
                 calls.append((test.isEmpty()?"version/":"report/")+query.queryItemValue("bShowAll"));
                 content=R"(<div id="collapse-tests"><div><p><b>Workarounds</b></p>
-                    <p>Install d3dcompiler_43 and select Windows 10.</p><p><b>What was not tested</b></p></div></div>
+                    <p>Install d3dcompiler_43 and select Windows 10.</p><p><b>What was not tested</b></p>
+                    <p><b>Additional Comments</b></p><p>REPORT_NOTE</p></div></div>
+                    <div><p><b>Additional Comments</b></p><p>Patch and compile Wine on another system.</p></div>
                     <table class="whq-table"><thead><tr><td></td><td>Operating system</td><td>Test date</td>
                     <td>Wine version</td><td>Installs?</td><td>Runs?</td><td>Used<br>Workaround?</td><td>Rating</td>
                     <td>Submitter</td><td></td></tr></thead>
@@ -678,6 +697,7 @@ private slots:
                     <tr data-donav="?sClass=version&amp;iId=11&amp;iTestingId=101"><td>Show</td><td>Debian</td>
                     <td>Jul 15 2026</td><td>11.5</td><td>No</td><td>No</td><td>No</td><td>Garbage</td></tr>
                     </table>)";
+                content.replace("REPORT_NOTE",reportNote);
             }
             return HttpReply{200,prefix+content+suffix,{{"content-type","text/html"}}};
         };
@@ -705,8 +725,14 @@ private slots:
         QCOMPARE(facts["reported_wine_version"].toString(),QStringLiteral("wine-11.5-staging"));
         QCOMPARE(facts["windows_candidate"].toString(),QStringLiteral("win10"));
         QCOMPARE(facts["runtime_candidates"].toArray(),QJsonArray{"d3dcompiler_43"});
+        QCOMPARE(facts["source_requires_patched_wine"],QJsonValue(false));
         QCOMPARE(db.one("SELECT count(*) AS total FROM verified_installations")["total"].toInt(),0);
         QCOMPARE(syncAppDb(paths,2,fetch)["last_round"].toObject()["requests"].toInt(),0);
+        reportNote="Setup: 1) Compile &amp; install patched Wine. 2) Run the setup program.";
+        db.query("UPDATE appdb_sync_queue SET done=0,next_at=0 WHERE kind='report' AND object_id=100 AND version_id=11");
+        QCOMPARE(syncAppDb(paths,1,fetch)["last_round"].toObject()["requests"].toInt(),1);
+        QCOMPARE(db.one("SELECT json_extract(metadata_json,'$.source_requires_patched_wine') AS flag "
+                        "FROM compatibility_hints WHERE source_url=?",{source})["flag"].toInt(),1);
 
         const auto restrictedPaths=Paths::under(directory.filePath("restricted"));
         const AppDbFetcher throttled=[](const QUrl &) { return HttpReply{429,{},{{"retry-after","3600"}}}; };
