@@ -826,6 +826,15 @@ private slots:
         QCOMPARE(installerWindowsVersion(reviewed,"x64"),QStringLiteral("win11"));
     }
 
+    void reviewedInstallerPayloadArchitecture()
+    {
+        const QString firefox="b409ff5af3419214f11f928e67b1f44c1ad0f8a46f7db7e697caedefa02a6d2a";
+        QCOMPARE(silentArguments("manifest-exe",firefox),QStringLiteral("/S"));
+        QCOMPARE(installerTargetArchitecture(firefox,"x86"),QStringLiteral("x64"));
+        QCOMPARE(installerTargetArchitecture(firefox,"x64"),QStringLiteral("x64"));
+        QCOMPARE(installerTargetArchitecture(QString(64,'0'),"x86"),QStringLiteral("x86"));
+    }
+
     void startupDataRequiresTheReviewedPackage()
     {
         const auto profile=reviewedStartupData("adaa56618c66142f0c86f0b0530efafc3929b241f77d8ba73772f4ab217f8e54");

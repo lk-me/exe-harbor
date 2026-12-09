@@ -11,8 +11,8 @@ key, or a running local Ollama model, supplies the model decisions.
 Install from a Debian desktop account:
 
 ```sh
-sha256sum -c exeharbor_0.1.0-3_amd64.deb.sha256
-sudo apt install ./exeharbor_0.1.0-3_amd64.deb
+sha256sum -c exeharbor_0.1.0-4_amd64.deb.sha256
+sudo apt install ./exeharbor_0.1.0-4_amd64.deb
 ```
 
 Keep the checksum file and deb in the same directory. APT installs the required

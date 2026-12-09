@@ -12,7 +12,7 @@
 
 ## 安装 Debian 包
 
-使用 `sudo apt install ./exeharbor_0.1.0-3_amd64.deb` 安装。双击 EXE 或 MSI 打开安装向导。如果桌面已有其他默认处理器，以桌面用户运行 `exeharbor --register-mime` 切换关联。
+使用 `sudo apt install ./exeharbor_0.1.0-4_amd64.deb` 安装。双击 EXE 或 MSI 打开安装向导。如果桌面已有其他默认处理器，以桌面用户运行 `exeharbor --register-mime` 切换关联。
 
 安装包提供 REA、Ghidra、Node.js 和 JDK 25。在向导中配置 AI 模型即可开始本机逆向分析。缺少 Wine 时仍可分析，向导会在试装前提示安装系统 Wine，或在「设置 → Wine 运行时」指定已有路径。[Debian 安装包说明](scripts/debian-package.md)
 

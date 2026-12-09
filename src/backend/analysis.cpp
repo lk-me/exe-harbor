@@ -667,6 +667,14 @@ QString installerLogFamily(const QString &installer, const QString &sha256)
     return {};
 }
 
+QString installerTargetArchitecture(const QString &sha256,const QString &bootstrapArch)
+{
+    const auto profile=installerProfiles().value(sha256).toObject();
+    if (bootstrapArch=="x86" && profile["payload_architecture"]=="x64" && !value(profile,"silent").isEmpty())
+        return QStringLiteral("x64");
+    return bootstrapArch;
+}
+
 QString installerWindowsVersion(const QString &sha256, const QString &arch)
 {
     const auto configured=windowsVersion(arch);
@@ -1399,10 +1407,13 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
     const bool manual = std::any_of(deps.begin(), deps.end(), [](const auto &entry) {
         return value(entry.toObject(), "source") == "manual";
     });
-    const auto targetWindows=installerWindowsVersion(hash,arch);
-    if (targetWindows!=windowsVersion(arch)) evidence.append("installer:minimum-windows="+targetWindows);
+    const auto targetArch=pe && installer=="manifest-exe" ? installerTargetArchitecture(hash,arch) : arch;
+    if (targetArch!=arch)
+        evidence.append("installer:payload-architecture="+targetArch);
+    const auto targetWindows=installerWindowsVersion(hash,targetArch);
+    if (targetWindows!=windowsVersion(targetArch)) evidence.append("installer:minimum-windows="+targetWindows);
     QJsonObject plan{{"schema_version",1},{"appid",slug+'-'+hash.left(8)},{"name",name},{"sha256",hash},
-        {"size",double(image.size())},{"source_exe",path},{"win_version",targetWindows},{"arch",arch},
+        {"size",double(image.size())},{"source_exe",path},{"win_version",targetWindows},{"arch",targetArch},
         {"kind",kind},{"installer",installer},{"framework",runtime},{"silent_args",silentArguments(installer,hash)},
         {"dependencies",deps},{"imports",jsonArray(libraries)},{"notes",notes},{"evidence",evidence},
         {"confidence",pe ? (libraries.isEmpty() ? .6 : .85) : .4},

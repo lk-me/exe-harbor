@@ -2522,7 +2522,8 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
         }
         const auto profile=silentArguments("manifest-exe",hash);
         if (!profile.isEmpty())
-            return plan["installer"]!="manifest-exe" || plan["silent_args"]!=profile || !plan.contains("detected_installer");
+            return plan["installer"]!="manifest-exe" || plan["silent_args"]!=profile || !plan.contains("detected_installer")
+                || plan["arch"]!=installerTargetArchitecture(hash,value(plan,"arch"));
         if (plan["installer_rules_revision"].toInt()<2 && (plan["installer"]=="nsis" || plan["installer"]=="none")) {
             if (!installBuilder.has_value()) installBuilder=isInstallBuilderInstaller(path);
             if (*installBuilder) return true;

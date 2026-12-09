@@ -1,4 +1,14 @@
 {
+  "b409ff5af3419214f11f928e67b1f44c1ad0f8a46f7db7e697caedefa02a6d2a": {
+    "package": "Mozilla.Firefox",
+    "version": "153.0",
+    "payload_architecture": "x64",
+    "minimum_windows": "win10",
+    "silent": "/S",
+    "source": "publisher-documentation",
+    "artifact_reference": "https://archive.mozilla.org/pub/firefox/releases/153.0/SHA256SUMS",
+    "arguments_reference": "https://firefox-source-docs.mozilla.org/browser/installer/windows/installer/FullConfig.html"
+  },
   "348bd5767d058b6c844e9c9c67df7a6c802d138a14cce73a11eb7feaf100eae9": {
     "source": "verified-embedded-msi",
     "silent": "/quiet",

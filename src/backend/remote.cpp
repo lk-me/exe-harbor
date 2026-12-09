@@ -25,6 +25,7 @@
 #include <QUrl>
 #include <algorithm>
 #include <optional>
+#include <sys/resource.h>
 #include <unistd.h>
 
 namespace ExeHarbor {
@@ -305,19 +306,27 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
     const auto host=QCoreApplication::applicationFilePath();
     const auto name=QFileInfo(path).fileName();
     const auto target="/input/"+(!window.isEmpty() && safeFilename(name) ? name : "setup."+kind);
-    // RLIMIT_NPROC counts all threads owned by the UID, including its desktop session.
+    // Apply the task limit after Bubblewrap enters the sandbox user namespace.
+    // Applying it to Bubblewrap itself also counts threads in the host desktop session.
     const QString processLimit=window.isEmpty()?QStringLiteral("--nproc=384"):QStringLiteral("--nproc=1024");
     const bool widePrefix=wineRuntimeWow64() || (!window.isEmpty() && request["environment"].toObject()["arch"]=="x64");
     const bool dotnet=hasOfflineDotnet(verbs);
     const bool webview=verbs.contains(WebView2Runtime);
     const bool classicFramework=verbs.contains("dotnet48") || verbs.contains("dotnet40");
-    // The initialized WoW64 prefix and native Framework staging share the same filesystem.
-    const auto workLimit=classicFramework?QStringLiteral("5368709120"):webview?QStringLiteral("4294967296"):dotnet?QStringLiteral("2684354560"):
-        widePrefix?QStringLiteral("2147483648"):QStringLiteral("1610612736");
-    // A multiarch Wine prefix needs more descriptors while populating its 32- and 64-bit system DLLs.
-    const auto descriptors=widePrefix?QStringLiteral("--nofile=1024"):QStringLiteral("--nofile=256");
+    // A WoW64 prefix, the installer's staging files and the installed payload share this tmpfs.
+    // A debug build of Wine can use most of 2 GiB just to populate a fresh prefix.
+    constexpr qint64 GiB=1024LL*1024*1024;
+    const qint64 prefixBudget=widePrefix?3*GiB:3*GiB/2;
+    const qint64 runtimeBudget=classicFramework?5*GiB:webview?4*GiB:dotnet?5*GiB/2:0;
+    const auto workLimit=QString::number(qMax(prefixBudget,runtimeBudget));
+    // Wineserver opens descriptors for all Wine processes, including browser children.
+    constexpr rlim_t descriptorBudget=4096;
+    struct rlimit descriptorLimit{};
+    const auto descriptors=getrlimit(RLIMIT_NOFILE,&descriptorLimit)==0
+        ? qMin(descriptorBudget,descriptorLimit.rlim_max) : descriptorBudget;
     const auto launcher=bubblewrapExecutable();
-    QStringList args{"--cpu=60",webview?"--fsize=536870912":"--fsize=268435456",descriptors,processLimit,"--",
+    QStringList args{"--cpu=60",webview?"--fsize=536870912":"--fsize=268435456",
+        "--nofile="+QString::number(qulonglong(descriptors)),"--",
         launcher,"--unshare-user","--unshare-pid","--unshare-net","--unshare-ipc","--unshare-uts",
         "--disable-userns","--die-with-parent","--new-session","--clearenv"};
     args << sandboxSystemPaths();
@@ -414,7 +423,8 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
         args.insert(launcherIndex+loopback.size()+1,"--cap-drop");
         args.insert(launcherIndex+loopback.size()+2,"ALL");
     }
-    args << "/opt/exe-manager" << "_trial-worker" << "--" << target << compact(request) << "/opt/harbor-xvfb";
+    args << "/usr/bin/prlimit" << processLimit << "--"
+         << "/opt/exe-manager" << "_trial-worker" << "--" << target << compact(request) << "/opt/harbor-xvfb";
     if (!window.isEmpty())
         args << window << compact(jsonArray(verbs));
     if (extension!=TrialExtension::None)
