@@ -1650,6 +1650,19 @@ private slots:
         QVERIFY(consoleProof({{"mode","console"},{"console_probe",vendor}}));
         vendor["entry_sha256"]=QString(64,'0');
         QVERIFY(!consoleProof({{"mode","console"},{"console_probe",vendor}}));
+        const auto recipe=installerCacheFor("1516f906dbf858491f83375300691b50c7b7d9e47ec4a4f8921baaeaa153c2d4","installer-payload","x64");
+        const auto profile=offlineRuntimeCatalog().value(recipe).toObject();
+        QVERIFY(!profile.isEmpty());
+        QJsonObject sdk{{"argument","--exeharbor-sdk-probe"},{"evidence","publisher_sdk_script"},{"profile",recipe},
+            {"entry_sha256",profile["entry_sha256"]},{"version",profile["version"]},{"exit_code",0},
+            {"output",profile["console_check"].toObject()["output"]},{"registry_environment_verified",true}};
+        QVERIFY(consoleProof({{"mode","console"},{"console_probe",sdk}}));
+        QVERIFY(!targetProof(DetectLogin,{{"mode","console"},{"console_probe",sdk}}));
+        sdk["output"]="unexpected";
+        QVERIFY(!consoleProof({{"mode","console"},{"console_probe",sdk}}));
+        sdk["output"]=profile["console_check"].toObject()["output"];
+        sdk["registry_environment_verified"]=false;
+        QVERIFY(!consoleProof({{"mode","console"},{"console_probe",sdk}}));
         const auto fonts=launchFailure(R"(Error: no usable system font found (tried C:\Windows\Fonts\arial.ttf, C:\Windows\Fonts\verdana.ttf))");
         QCOMPARE(fonts["font_runtime_hints"].toArray(),QJsonArray{"corefonts"});
         QVERIFY(launchFailure("loaded C:/Windows/Fonts/arial.ttf").isEmpty());

@@ -59,6 +59,29 @@
     "source": "https://github.com/syncthing/syncthing/releases/download/v2.1.1/syncthing-windows-amd64-v2.1.1.zip",
     "documentation": "https://github.com/Bill-Stewart/SyncthingWindowsSetup#offline-installation"
   },
+  "dart-sdk-3.14.3-windows-x64": {
+    "kind": "installer-payload",
+    "filename": "dartsdk-windows-x64-3.14.3-release.zip",
+    "installer_sha256": "1516f906dbf858491f83375300691b50c7b7d9e47ec4a4f8921baaeaa153c2d4",
+    "arch": "x64",
+    "version": "3.14.3",
+    "inno_temporary_archive": "dart-sdk.zip",
+    "entry": "Program Files/Dart/dart-sdk/bin/dart.exe",
+    "entry_sha256": "0f18bf8625e1948c350fd32561afc988625fc0b8f1be7ebd5847a5baab0b3a04",
+    "console_check": {
+      "environment_root": "DART_SDK",
+      "version_prefix": "Dart SDK version: 3.14.3 (stable) ",
+      "script": "smoke.dart",
+      "source": "void main() { print('exeharbor-dart-' + (6 * 7).toString()); }\n",
+      "output": "exeharbor-dart-42",
+      "environment": {"DART_SUPPRESS_ANALYTICS": "true"}
+    },
+    "bytes": 231470562,
+    "sha256": "a8928d3f81fe5cb6eb5ef6769a9576b944f5ae0d5a25245d31c1e53dde58c12a",
+    "sha512": "044d80a639376402035719f6c1bfb6aa0e4bb9483c6293a96280c9bf0d8ca718a460b660a39e3abff0c1334884d26f38ef8622042d1058968182b07800b07577",
+    "source": "https://storage.googleapis.com/dart-archive/channels/stable/release/3.14.3/sdk/dartsdk-windows-x64-release.zip",
+    "documentation": "https://github.com/GeKorm/dart-windows/blob/v1.6.0/dart_x64_stable_setup.iss"
+  },
   "bonjour-dnssd-x64": {
     "kind": "msi",
     "filename": "Bonjour64.msi",

@@ -1524,7 +1524,7 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         {"kind",kind},{"installer",installer},{"framework",runtime},{"silent_args",silentArguments(installer,hash)},
         {"dependencies",deps},{"imports",jsonArray(libraries)},{"notes",notes},{"evidence",evidence},
         {"confidence",pe ? (libraries.isEmpty() ? .6 : .85) : .4},
-        {"backend","rules"},{"installer_rules_revision",9},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
+        {"backend","rules"},{"installer_rules_revision",10},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
     if (installer=="portable-python-sfx")
         plan["portable_distribution"]=portableDistribution;
     const auto applicationWindows=installerApplicationWindows(hash);

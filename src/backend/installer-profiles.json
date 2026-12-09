@@ -433,6 +433,8 @@
     "package": "Gekorm.Dart.stable",
     "version": "1.6.0",
     "architecture": "x64",
+    "payload_architecture": "x64",
+    "minimum_windows": "win10",
     "silent": "/SILENT /NORESTART /SUPPRESSMSGBOXES",
     "manifest": "manifests/g/Gekorm/Dart/stable/1.6.0/Gekorm.Dart.stable.installer.yaml",
     "log_family": "inno"

@@ -57,7 +57,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 91;
+constexpr int RulesVersion = 92;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -219,6 +219,7 @@ QString trialFailureMessage(const QString &reason)
         {"installer_failed",QStringLiteral("安装器执行失败。请查看诊断记录中的退出码。")},
         {"installer_archive_tool_unavailable",QStringLiteral("本机缺少 unar，无法从原安装包提取已核验的内置 MSI。")},
         {"installer_payload_unverified",QStringLiteral("未能提取或核验当前安装包中的目标安装文件。")},
+        {"installer_payload_unavailable",QStringLiteral("本机缺少安装器所需的已校验离线载荷。请准备来源和摘要均匹配的原始归档后复试。")},
         {"installer_restart_failed",QStringLiteral("Windows Installer 已执行完毕，但 Wine 前缀未在时限内完成重启。")},
         {"interactive_installer_window",QStringLiteral("试装只观察到了安装向导，需要继续处理安装步骤。")},
         {"first_run_review_required",QStringLiteral("已安装程序仍停在首启设置或确认页面，需要核对原验收目标。")},
@@ -852,7 +853,8 @@ private:
                 reason=="installer_msi_summary_invalid"?QStringLiteral("vendor_package"):
                 (reason=="missing_runtime" || reason=="windows_java_runtime_missing" || reason=="missing_font_family" || reason=="installer_msi_framework_required"
                     || reason=="installer_msi_dependency_required" || reason=="local_packages_directory_missing"
-                    || reason=="first_run_executable_required" || reason=="plugin_host_unavailable" || reason=="webview2_runtime_candidate" || reason=="webview2_runtime_missing" || reason=="installer_framework_missing" || reason=="dotnet_host_missing" || reason=="installer_dotnet_download_failed" || reason=="shader_compiler_resource_array")
+                    || reason=="first_run_executable_required" || reason=="plugin_host_unavailable" || reason=="webview2_runtime_candidate" || reason=="webview2_runtime_missing" || reason=="installer_framework_missing" || reason=="dotnet_host_missing" || reason=="installer_dotnet_download_failed"
+                    || reason=="shader_compiler_resource_array" || reason=="installer_payload_unavailable")
                     ?QStringLiteral("container_dependency"):QStringLiteral("unknown");
             const bool timedOut=reason=="window_timeout" || reason=="installer_timeout";
             const bool canExtend=timedOut && extension==TrialExtension::None && attempt<MaxAttempts;
@@ -880,6 +882,9 @@ private:
             if (!canSatisfyAssemblySupport && offlineRepairs.isEmpty())
                 actions.append("stop_trial");
             auto message=trialFailureMessage(reason);
+            const auto archive=value(installerLog,"installer_payload_filename");
+            if (reason=="installer_payload_unavailable" && !archive.isEmpty())
+                message+=QStringLiteral(" 所需归档为 %1。").arg(archive);
             if (reason=="application_exited" && evidence["launch_exit_code"].isDouble()) {
                 message=QStringLiteral("安装后的程序在显示目标窗口前退出，启动退出码 %1。")
                     .arg(evidence["launch_exit_code"].toInt());

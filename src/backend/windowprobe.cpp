@@ -1372,11 +1372,45 @@ std::wstring declaredLicenseArgument(const wchar_t *file)
     return properties.size()==1?*properties.begin()+L"=YES":std::wstring{};
 }
 
-int runSetup(int argc,wchar_t **argv,bool msi,bool licenseConsent=false,bool nsisDestination=false)
+void stageInnoArchive(const std::wstring &directory,const std::wstring &archive,const std::wstring &name,
+                      std::set<std::wstring> &staged)
+{
+    WIN32_FIND_DATAW entry{};
+    const auto search=FindFirstFileW((directory+L"\\is-?????.tmp").c_str(),&entry);
+    if (search==INVALID_HANDLE_VALUE)
+        return;
+    do {
+        if (!(entry.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY) || (entry.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT))
+            continue;
+        const std::wstring folder(entry.cFileName);
+        if (folder.size()!=12 || _wcsnicmp(folder.c_str(),L"is-",3) || _wcsicmp(folder.c_str()+8,L".tmp")
+                || folder.find_first_not_of(L"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",3)<8
+                || staged.count(folder))
+            continue;
+        const auto target=directory+L'\\'+folder+L'\\'+name;
+        if (CreateHardLinkW(target.c_str(),archive.c_str(),nullptr))
+            staged.insert(folder);
+    } while (FindNextFileW(search,&entry));
+    FindClose(search);
+}
+
+int runSetup(int argc,wchar_t **argv,bool msi,bool licenseConsent=false,bool nsisDestination=false,bool innoArchive=false)
 {
     const auto program=msi?msiExecutable():std::wstring(argv[2]);
     if (program.empty())
         return 2;
+    std::wstring archiveDirectory,archiveFile,archiveName;
+    if (innoArchive) {
+        archiveDirectory=argv[3];
+        archiveFile=argv[4];
+        archiveName=argv[5];
+        if (archiveName.size()>128 || archiveName.size()<5 || archiveName.front()==L'.'
+                || archiveName.find_first_not_of(L"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-")!=archiveName.npos
+                || _wcsicmp(archiveName.c_str()+archiveName.size()-4,L".zip")
+                || !SetEnvironmentVariableW(L"TEMP",archiveDirectory.c_str())
+                || !SetEnvironmentVariableW(L"TMP",archiveDirectory.c_str()))
+            return 2;
+    }
     auto arguments=quoteArgument(program);
     if (msi)
         arguments+=L" /i";
@@ -1386,7 +1420,7 @@ int runSetup(int argc,wchar_t **argv,bool msi,bool licenseConsent=false,bool nsi
             || destination[4]!=L':' || destination[5]!=L'\\'
             || destination.find_first_of(L"\t\r\n\"")!=destination.npos))
         return 2;
-    for (int index=msi?2:3;index<argc-(nsisDestination?1:0);++index)
+    for (int index=msi?2:innoArchive?6:3;index<argc-(nsisDestination?1:0);++index)
         arguments+=L' '+quoteArgument(argv[index]);
     // NSIS consumes the unquoted remainder of the command line after /D=.
     if (nsisDestination)
@@ -1408,9 +1442,14 @@ int runSetup(int argc,wchar_t **argv,bool msi,bool licenseConsent=false,bool nsi
     CloseHandle(process.hThread);
     DWORD wait=WAIT_TIMEOUT;
     bool reported=false;
+    std::set<std::wstring> stagedArchives;
     bool frameworkExtraction=false;
     HWND prerequisite=nullptr;
-    while ((wait=WaitForSingleObject(process.hProcess,msi || reported?INFINITE:1000))==WAIT_TIMEOUT) {
+    while ((wait=WaitForSingleObject(process.hProcess,innoArchive?8:msi || reported?INFINITE:1000))==WAIT_TIMEOUT) {
+        if (innoArchive) {
+            stageInnoArchive(archiveDirectory,archiveFile,archiveName,stagedArchives);
+            continue;
+        }
         InstallerWindows windows{installerProcesses(process.dwProcessId)};
         EnumWindows(installerWindow,reinterpret_cast<LPARAM>(&windows));
         reportFrameworkExtraction(windows,process.dwProcessId,frameworkExtraction);
@@ -1430,6 +1469,8 @@ int runSetup(int argc,wchar_t **argv,bool msi,bool licenseConsent=false,bool nsi
         CloseHandle(process.hProcess);
         return 2;
     }
+    if (!stagedArchives.empty())
+        std::puts("exeharbor inno archive staged");
     return installerExitCode(process.hProcess,msi);
 }
 
@@ -2696,6 +2737,12 @@ int wmain(int argc,wchar_t **argv)
         controlPanelCommands();
         return 0;
     }
+    if (argc==2 && !std::wcscmp(argv[1],L"--installed-product-registrations")) {
+        std::printf("{\"status\":\"ok\"");
+        registrations();
+        std::puts("}");
+        return 0;
+    }
     if (argc>=4 && argc<=18 && !std::wcscmp(argv[1],L"--product-descriptions"))
         return productDescriptions(argc,argv);
     if (argc==2 && !std::wcscmp(argv[1],L"--wine-crash-details")) {
@@ -2719,6 +2766,8 @@ int wmain(int argc,wchar_t **argv)
         return runSetup(argc,argv,true);
     if (argc>=3 && std::wcscmp(argv[1],L"--run-exe")==0)
         return runSetup(argc,argv,false);
+    if (argc>=7 && std::wcscmp(argv[1],L"--run-inno-offline")==0)
+        return runSetup(argc,argv,false,false,false,true);
     if (argc>=4 && std::wcscmp(argv[1],L"--run-nsis-destination")==0)
         return runSetup(argc,argv,false,false,true);
     if (argc==3 && std::wcscmp(argv[1],L"--msi-desktop-entries")==0)

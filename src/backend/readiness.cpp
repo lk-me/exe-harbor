@@ -1015,6 +1015,13 @@ bool consoleProof(const QJsonObject &proof)
     const auto argument=value(probe,"argument");
     if (proof["mode"]=="console" && probe["evidence"]=="python_launcher_dispatch")
         return argument=="--exeharbor-launcher-probe" && probe["exit_code"]==17 && probe["registry_matches_entry"]==true;
+    if (proof["mode"]=="console" && probe["evidence"]=="publisher_sdk_script") {
+        const auto profile=offlineRuntimeCatalog().value(value(probe,"profile")).toObject();
+        const auto check=profile["console_check"].toObject();
+        return !check.isEmpty() && argument=="--exeharbor-sdk-probe" && probe["exit_code"]==0
+            && probe["entry_sha256"]==profile["entry_sha256"] && probe["version"]==profile["version"]
+            && probe["output"]==check["output"] && probe["registry_environment_verified"]==true;
+    }
     if (proof["mode"]=="console" && probe["evidence"]=="publisher_version") {
         const auto contract=consoleContracts().value(value(probe,"entry_sha256")).toObject();
         return !contract.isEmpty() && probe["argument"]==contract["argument"] && probe["output"]==contract["output"]

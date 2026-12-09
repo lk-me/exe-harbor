@@ -313,10 +313,12 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
     const bool dotnet=hasOfflineDotnet(verbs);
     const bool webview=verbs.contains(WebView2Runtime);
     const bool classicFramework=verbs.contains("dotnet48") || verbs.contains("dotnet40");
+    const auto payload=installerCacheFor(value(request,"sha256"),"installer-payload",widePrefix?"x64":"x86");
+    const bool innoArchive=offlineRuntimeCatalog().value(payload).toObject().contains("inno_temporary_archive");
     // A WoW64 prefix, the installer's staging files and the installed payload share this tmpfs.
     // A debug build of Wine can use most of 2 GiB just to populate a fresh prefix.
     constexpr qint64 GiB=1024LL*1024*1024;
-    const qint64 prefixBudget=widePrefix?3*GiB:3*GiB/2;
+    const qint64 prefixBudget=innoArchive?4*GiB:widePrefix?3*GiB:3*GiB/2;
     const qint64 runtimeBudget=classicFramework?5*GiB:webview?4*GiB:dotnet?5*GiB/2:0;
     const auto workLimit=QString::number(qMax(prefixBudget,runtimeBudget));
     // Wineserver opens descriptors for all Wine processes, including browser children.
@@ -378,7 +380,6 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
     const auto bootstrap=installerCacheFor(value(request,"sha256"),"user-bootstrap-cache");
     const auto consoleBootstrap=installerCacheFor(value(request,"sha256"),"console-bootstrap-cache",
                                                    value(request["environment"].toObject(),"arch"));
-    const auto payload=installerCacheFor(value(request,"sha256"),"installer-payload",widePrefix?"x64":"x86");
     const auto pluginHost=value(winMergeContract(value(request,"sha256")),"host");
     for (const auto &verb : offlineRuntimeCatalog().keys()) {
         const bool optional=verb==bootstrap || verb==consoleBootstrap || verb==payload || verb==pluginHost;

@@ -712,7 +712,11 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
             installerArgs.removeAll(nsisDestination);
         }
     }
+    const auto payloadKey=installerCacheFor(installerSha,"installer-payload",payloadArch);
+    const auto payload=offlineRuntimeCatalog().value(payloadKey).toObject();
+    const auto temporaryArchive=value(payload,"inno_temporary_archive");
     const bool setupWrapper=!embeddedBatch && (installer=="manifest-exe" || installer=="installshield" || installer=="wix"
+        || !temporaryArchive.isEmpty()
         || installer=="sse-setup" || !embedded.isEmpty() || !nsisDestination.isEmpty());
     const auto probe=msi || setupWrapper || autoWizard
         ?windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?QStringLiteral("x86"):QStringLiteral("x64"))
@@ -781,19 +785,33 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
         else
             commandLine << (msi?QStringLiteral("/L*V"):QStringLiteral("-l")) << log;
     }
-    // The original package receives its publisher-documented offline argument in both phases.
+    // Stage the same verified artifact for the original installer in both phases.
     std::unique_ptr<QTemporaryDir> payloadWork;
-    const auto payloadKey=installerCacheFor(installerSha,"installer-payload",payloadArch);
     if (!autoWizard && embedded.isEmpty() && !payloadKey.isEmpty()) {
         const auto source=cachedOfflineRuntime(payloadKey);
+        if (!temporaryArchive.isEmpty() && source.isEmpty())
+            throw Error(QStringLiteral("缺少经过校验的安装器载荷 %1。").arg(value(payload,"filename")),1,
+                {{"reason","installer_payload_unavailable"},{"installer_payload_filename",payload["filename"]}});
         if (!source.isEmpty()) {
-            const auto payload=offlineRuntimeCatalog().value(payloadKey).toObject();
             payloadWork=std::make_unique<QTemporaryDir>(drivePath(prefix,prefix+"/drive_c/.exeharbor-payload-XXXXXX"));
             const auto copy=payloadWork->filePath(value(payload,"filename"));
             if (!payloadWork->isValid() || !QFile::copy(source,copy) || sha256(copy)!=value(payload,"sha256"))
                 throw Error(QStringLiteral("无法校验当前前缀中的安装器离线包。"));
             payloadReceipt={{"profile",payloadKey},{"sha256",payload["sha256"]},{"arch",payload["arch"]}};
-            commandLine << value(payload,"argument")+windowsEntry(prefix,copy);
+            if (temporaryArchive.isEmpty()) {
+                commandLine << value(payload,"argument")+windowsEntry(prefix,copy);
+            } else {
+                if (!nativeSetup || installerLogFamily(installer,installerSha)!="inno"
+                        || sha256(installerFile)!=installerSha || !safeComponent(temporaryArchive)
+                        || !QDir(payloadWork->path()).mkdir("temp"))
+                    throw Error(QStringLiteral("无法准备已审阅的 Inno 临时归档。"),1,{{"reason","installer_payload_unverified"}});
+                commandLine[1]="--run-inno-offline";
+                commandLine.insert(3,windowsEntry(prefix,payloadWork->filePath("temp")));
+                commandLine.insert(4,windowsEntry(prefix,copy));
+                commandLine.insert(5,temporaryArchive);
+                payloadReceipt["delivery"]="inno_temp_archive";
+                payloadReceipt["version"]=payload["version"];
+            }
             appendLog(paths,"container.log",(payloadKey+": verified offline installer payload\n").toUtf8());
         }
     }
@@ -830,6 +848,9 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
     const bool newEdgeLog=!QFileInfo::exists(edgeLogPath);
     const auto workingDirectory=embeddedBatch?embeddedWork->path():(hostDirectory.isEmpty()?QString{}:drivePath(prefix));
     auto result=command(wine,commandLine,timeout * 1000,environment,workingDirectory);
+    if (payloadReceipt["delivery"]=="inno_temp_archive" && result.exitCode==0
+            && !QRegularExpression(R"((?:^|\n)exeharbor inno archive staged\r?\n)").match(QString::fromUtf8(result.output)).hasMatch())
+        throw Error(QStringLiteral("未观察到原安装器接收已校验的离线归档。"),1,{{"reason","installer_payload_unverified"}});
     result.output=redactPowerShellArguments(result.output);
     result.error=redactPowerShellArguments(result.error);
     bool webViewDnsFailure=false;
@@ -1191,6 +1212,12 @@ QSet<QString> registeredControlPanelEntries(const QString &prefix,const QString 
 
 QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const QMap<QString,QString> *previous,bool servicesFirst=false)
 {
+    const auto payload=offlineRuntimeCatalog().value(installerCacheFor(value(plan,"sha256"),"installer-payload",archFor(plan))).toObject();
+    if (payload.contains("inno_temporary_archive")) {
+        const auto entry=drivePath(prefix,prefix+"/drive_c/"+value(payload,"entry"));
+        return !servicesFirst && QFileInfo(entry).isFile() && sha256(entry)==value(payload,"entry_sha256")
+            ?QStringList{entry}:QStringList{};
+    }
     if (plan["installer"]=="portable-python-sfx") {
         const auto root=portableSfxDirectory(prefix,value(plan,"sha256"));
         const auto entry=portableSfxEntry(prefix,root,plan["portable_distribution"].toObject());
@@ -1849,6 +1876,66 @@ QJsonObject observeRegisteredPythonLauncher(const QString &entry,QProcessEnviron
         {"evidence","python_launcher_dispatch"},{"exit_code",17},{"registry_matches_entry",true}}}};
 }
 
+QJsonObject observeOfflineSdk(const QString &entry,QProcessEnvironment env,const QString &key,
+                              const QJsonObject &profile,const QString &verifiedArgument)
+{
+    const QString argument="--exeharbor-sdk-probe";
+    const auto contract=profile["console_check"].toObject();
+    const QJsonObject failure{{"reason","installer_payload_unverified"}};
+    if ((!verifiedArgument.isEmpty() && verifiedArgument!=argument)
+            || profile["entry_sha256"]!=sha256(entry) || !safeComponent(value(contract,"script")))
+        return failure;
+    const auto prefix=env.value("WINEPREFIX");
+    const auto wine=wineTool("wine",prefix);
+    const auto bin=QFileInfo(entry).absolutePath();
+    const auto registered=[&](const QString &name) {
+        const auto result=command(wine,{"reg","query",R"(HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment)",
+                                      "/v",name},10000,env);
+        const QRegularExpression line("^[ \\t]*"+QRegularExpression::escape(name)
+            +"[ \\t]+REG_(?:EXPAND_)?SZ[ \\t]+([^\\r\\n]+)",QRegularExpression::MultilineOption|QRegularExpression::CaseInsensitiveOption);
+        return result.exitCode==0?line.match(QString::fromUtf8(result.output)).captured(1).trimmed():QString{};
+    };
+    const auto path=registered("Path").split(';',Qt::SkipEmptyParts);
+    const auto windowsBin=windowsEntry(prefix,bin);
+    if (registered(value(contract,"environment_root")).compare(windowsEntry(prefix,QFileInfo(bin).absolutePath()),Qt::CaseInsensitive)
+            || !std::any_of(path.begin(),path.end(),[&](const QString &part) { return !part.trimmed().compare(windowsBin,Qt::CaseInsensitive); }))
+        return failure;
+    const auto version=command(wine,entryArguments(prefix,entry,{"--version"}),15000,env,bin);
+    const auto reported=QString::fromUtf8(version.output+version.error).trimmed();
+    if (version.exitCode!=0 || !reported.startsWith(value(contract,"version_prefix")) || reported.contains('\n'))
+        return failure;
+    QTemporaryDir work(drivePath(prefix,prefix+"/drive_c/.exeharbor-sdk-XXXXXX"));
+    if (!work.isValid())
+        return failure;
+    const auto script=work.filePath(value(contract,"script"));
+    writeFile(script,value(contract,"source").toUtf8());
+    const auto variables=contract["environment"].toObject();
+    for (auto it=variables.begin();it!=variables.end();++it)
+        env.insert(it.key(),it.value().toString());
+    const auto test=command(wine,entryArguments(prefix,entry,{windowsEntry(prefix,script)}),45000,env,work.path());
+    const auto output=QString::fromUtf8(test.output).trimmed();
+    if (test.exitCode!=0 || !test.error.trimmed().isEmpty() || output!=value(contract,"output"))
+        return failure;
+    // Wine can defer writing the registry hive files until after this check.
+    const auto probe=windowProbePath(profile["arch"]=="x86" && !wineRuntimeWow64(prefix)?"x86":"x64");
+    if (probe.isEmpty())
+        return failure;
+    const auto queried=command(wine,{probe,"--installed-product-registrations"},10000,env);
+    if (queried.exitCode!=0)
+        return failure;
+    const auto names=strings(parseJson(queried.output).toObject()["registrations"].toArray());
+    QStringList records;
+    for (const auto &name : names)
+        if (!name.trimmed().isEmpty())
+            records.append(digest(name.trimmed().toCaseFolded().toUtf8()));
+    records.removeDuplicates();
+    records.sort();
+    return {{"mode","console"},{"installed_records",jsonArray(records)},
+        {"console_probe",QJsonObject{{"argument",argument},{"evidence","publisher_sdk_script"},
+        {"profile",key},{"entry_sha256",profile["entry_sha256"]},{"version",profile["version"]},
+        {"output",output},{"registry_environment_verified",true},{"exit_code",0}}}};
+}
+
 QJsonObject observeConsole(const QString &entry,QProcessEnvironment env,
                            const QString &verifiedArgument = {},QByteArray *diagnostics = nullptr,
                            const QString &installerSha = {})
@@ -1858,6 +1945,10 @@ QJsonObject observeConsole(const QString &entry,QProcessEnvironment env,
         return {};
     const auto prefix=env.value("WINEPREFIX");
     env.insert("LC_ALL","C.UTF-8");
+    const auto sdk=installerCacheFor(installerSha,"installer-payload");
+    const auto sdkProfile=offlineRuntimeCatalog().value(sdk).toObject();
+    if (sdkProfile.contains("console_check"))
+        return observeOfflineSdk(entry,env,sdk,sdkProfile,verifiedArgument);
     QStringList arguments{"--version","--help","/?"};
     const QFileInfo executable(entry);
     const auto bootstrap=installerCacheFor(installerSha,"console-bootstrap-cache");
@@ -2623,6 +2714,8 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         result["log_tail"] = QString::fromUtf8(error.what());
         const auto reason=value(error.evidence,"reason");
         result["reason"]=reason.isEmpty()?trialPhase:reason;
+        if (reason=="installer_payload_unavailable" && error.evidence.contains("installer_payload_filename"))
+            result["installer_log_evidence"]=QJsonObject{{"installer_payload_filename",error.evidence["installer_payload_filename"]}};
         result["failure_stage"]=trialPhase=="installer_failed"?"installer":
             trialPhase=="installer_restart_failed"?"restart":trialPhase=="launch_unavailable"?"startup":trialPhase;
     }
@@ -2705,9 +2798,13 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
                 return true;
         }
         const auto profile=silentArguments("manifest-exe",hash);
-        if (!profile.isEmpty())
+        if (!profile.isEmpty()) {
+            const auto payload=installerCacheFor(hash,"installer-payload",installerTargetArchitecture(hash,value(plan,"arch")));
             return plan["installer"]!="manifest-exe" || plan["silent_args"]!=profile || !plan.contains("detected_installer")
-                || plan["arch"]!=installerTargetArchitecture(hash,value(plan,"arch"));
+                || plan["arch"]!=installerTargetArchitecture(hash,value(plan,"arch"))
+                || (offlineRuntimeCatalog().value(payload).toObject().contains("inno_temporary_archive")
+                    && plan["installer_rules_revision"].toInt()<10);
+        }
         if (plan["installer_rules_revision"].toInt()<2 && (plan["installer"]=="nsis" || plan["installer"]=="none")) {
             if (!installBuilder.has_value()) installBuilder=isInstallBuilderInstaller(path);
             if (*installBuilder) return true;
@@ -3457,6 +3554,8 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                     if (expectedProbe.contains("offline_bootstrap")
                             && expectedProbe["offline_bootstrap"]!=evidence["console_probe"].toObject()["offline_bootstrap"])
                         throw Error(QStringLiteral("正式安装未核实试装时的离线命令行引导。"),1,{{"reason","console_bootstrap_unverified"}});
+                    if (expectedProbe["evidence"]=="publisher_sdk_script" && expectedProbe!=evidence["console_probe"].toObject())
+                        throw Error(QStringLiteral("正式安装的 SDK 回执与试装不一致。"),1,{{"reason","installer_payload_unverified"}});
                     const auto expected=expectedProbe["frameworks"].toArray();
                     const auto actual=evidence["console_probe"].toObject()["frameworks"].toArray();
                     if (!consoleProof(evidence) || !std::all_of(expected.begin(),expected.end(),
@@ -3465,7 +3564,8 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                             appendLog(paths,"launch.log",diagnostics);
                         throw Error(QStringLiteral("正式安装的命令行程序未通过启动验证。"));
                     }
-                    evidence["installed_records"]=jsonArray(installationRecords(prefix));
+                    if (!evidence.contains("installed_records"))
+                        evidence["installed_records"]=jsonArray(installationRecords(prefix));
                 } else {
                     if (serviceOnly) {
                         evidence=inspectBackground(entry,arch,wineEnv(prefix,arch),true);
