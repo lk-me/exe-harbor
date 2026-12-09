@@ -1464,22 +1464,21 @@ bool parseVisualWizard(wchar_t *const *args,ReviewedVisualWizard &profile)
     return true;
 }
 
-HWND matchingVisualButton(const InstallerWindows &windows,const ReviewedVisualWizard &profile,POINT &local)
+HWND matchingVisualButton(HWND window,DWORD processId,const ReviewedVisualWizard &profile,POINT &local)
 {
-    const auto window=windows.window;
     RECT bounds{};
     if (text(window)!=profile.title || !GetWindowRect(window,&bounds)
             || bounds.right-bounds.left!=static_cast<LONG>(profile.width)
             || bounds.bottom-bounds.top!=static_cast<LONG>(profile.height))
         return nullptr;
-    if (_wcsicmp(processExecutableName(windows.owner).c_str(),profile.owner.c_str()))
+    if (_wcsicmp(processExecutableName(processId).c_str(),profile.owner.c_str()))
         return nullptr;
 
     const POINT button{bounds.left+profile.button.x,bounds.top+profile.button.y};
     const auto target=WindowFromPoint(button);
     DWORD owner=0;
     GetWindowThreadProcessId(target,&owner);
-    if (!target || owner!=windows.owner || GetAncestor(target,GA_ROOT)!=window || !IsWindowEnabled(target))
+    if (!target || owner!=processId || GetAncestor(target,GA_ROOT)!=window || !IsWindowEnabled(target))
         return nullptr;
     const auto screen=GetDC(nullptr);
     if (!screen) return nullptr;
@@ -1495,6 +1494,74 @@ HWND matchingVisualButton(const InstallerWindows &windows,const ReviewedVisualWi
     ReleaseDC(nullptr,screen);
     local=button;
     return rendered && ScreenToClient(target,&local)?target:nullptr;
+}
+
+
+bool clickVisualButton(HWND button,const POINT &local)
+{
+    const auto position=MAKELPARAM(local.x,local.y);
+    return PostMessageW(button,WM_MOUSEMOVE,0,position)
+        && PostMessageW(button,WM_LBUTTONDOWN,MK_LBUTTON,position)
+        && PostMessageW(button,WM_LBUTTONUP,0,position);
+}
+
+struct GuideWindow {
+    const wchar_t *entry;
+    const std::wstring &title;
+    HWND window=nullptr;
+    DWORD processId=0;
+    unsigned matches=0;
+};
+
+BOOL CALLBACK findGuideWindow(HWND window,LPARAM parameter)
+{
+    auto &search=*reinterpret_cast<GuideWindow *>(parameter);
+    if (!IsWindowVisible(window) || !IsWindowEnabled(window) || IsIconic(window) || text(window)!=search.title)
+        return TRUE;
+    DWORD pid=0;
+    GetWindowThreadProcessId(window,&pid);
+    if (!pid || _wcsicmp(processImagePath(pid).c_str(),search.entry))
+        return TRUE;
+    search.window=window;
+    search.processId=pid;
+    return ++search.matches<2;
+}
+
+int advanceReviewedGuide(const wchar_t *entry,const ReviewedVisualWizard &profile)
+{
+    GuideWindow first{entry,profile.title};
+    EnumWindows(findGuideWindow,reinterpret_cast<LPARAM>(&first));
+    if (first.matches!=1)
+        return 3;
+    POINT before{};
+    const auto button=matchingVisualButton(first.window,first.processId,profile,before);
+    if (!button)
+        return 3;
+    Sleep(130);
+    GuideWindow second{entry,profile.title};
+    EnumWindows(findGuideWindow,reinterpret_cast<LPARAM>(&second));
+    POINT after{};
+    if (second.matches!=1 || second.window!=first.window || second.processId!=first.processId
+            || matchingVisualButton(second.window,second.processId,profile,after)!=button
+            || before.x!=after.x || before.y!=after.y || GetForegroundWindow()!=second.window)
+        return 3;
+    POINT original{};
+    if (!ClientToScreen(button,&after) || !GetCursorPos(&original) || !SetCursorPos(after.x,after.y))
+        return 3;
+    INPUT mouse[2]{};
+    mouse[0].type=mouse[1].type=INPUT_MOUSE;
+    mouse[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;
+    mouse[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;
+    const bool clicked=WindowFromPoint(after)==button && GetForegroundWindow()==second.window
+        && SendInput(std::size(mouse),mouse,sizeof(INPUT))==std::size(mouse);
+    Sleep(130);
+    POINT current{};
+    if (GetCursorPos(&current) && current.x==after.x && current.y==after.y)
+        SetCursorPos(original.x,original.y);
+    if (!clicked)
+        return 3;
+    std::printf("{\"observation_window\":\"%p\"}\n",static_cast<void *>(first.window));
+    return 0;
 }
 
 int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent,const std::wstring &log,const std::wstring &directory,
@@ -1581,13 +1648,10 @@ int driveInstaller(const std::wstring &file,bool msi,bool licenseConsent,const s
         }
         if (visual && !visualClicked) {
             POINT local{};
-            const auto button=matchingVisualButton(windows,*visual,local);
+            const auto button=matchingVisualButton(windows.window,windows.owner,*visual,local);
             if (button && button==previousVisual) {
-                const auto position=MAKELPARAM(local.x,local.y);
                 visualClicked=true;
-                if (PostMessageW(button,WM_MOUSEMOVE,0,position)
-                        && PostMessageW(button,WM_LBUTTONDOWN,MK_LBUTTON,position)
-                        && PostMessageW(button,WM_LBUTTONUP,0,position))
+                if (clickVisualButton(button,local))
                     std::puts("wizard action=reviewed_visual_install");
             }
             previousVisual=button;
@@ -2556,6 +2620,11 @@ int wmain(int argc,wchar_t **argv)
         return msiWebViewBootstrap(argv[2],argv[3]);
     if (argc==3 && std::wcscmp(argv[1],L"--msi-launch-conditions")==0)
         return msiLaunchConditions(argv[2]);
+    if (argc==10 && !std::wcscmp(argv[1],L"--advance-reviewed-startup-guide")) {
+        ReviewedVisualWizard profile;
+        if (!parseVisualWizard(argv+3,profile)) return 2;
+        return advanceReviewedGuide(argv[2],profile);
+    }
     if (argc==10 && (!std::wcscmp(argv[1],L"--drive-reviewed-visual-wizard")
                      || !std::wcscmp(argv[1],L"--drive-reviewed-visual-wizard-with-license"))) {
         ReviewedVisualWizard profile;

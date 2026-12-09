@@ -1024,6 +1024,35 @@ static QJsonObject selectVerifiedStartupData(const QString &installerSha,const Q
     return {};
 }
 
+static void advanceReviewedStartupGuide(ReadinessActions &actions,const QJsonObject &window,const QString &entry,
+                                        const QString &target,const QString &wine,const QString &probe,
+                                        const QProcessEnvironment &env)
+{
+    if (actions.guideComplete || window["error"]==true || window["blank"]==true || window["login_hint"]==true
+            || window["password"]==true || window["server"]==true || window["editable"]!=0)
+        return;
+    const auto profile=reviewedStartupGuide(actions.installerSha);
+    const auto pages=profile["pages"].toArray();
+    const auto expectedHash=value(profile,"entry_sha256");
+    const auto title=value(profile,"window_title");
+    const auto identity=value(window,"observation_window");
+    if (actions.guideSteps>=pages.size() || pages.size()>4 || !isSha(expectedHash) || identity.isEmpty()
+            || value(window,"title")!=title || (!actions.guideWindow.isEmpty() && actions.guideWindow!=identity)
+            || sha256(entry)!=expectedHash)
+        return;
+    const auto page=pages.at(actions.guideSteps).toObject();
+    const auto samples=strings(page["samples"].toArray());
+    if (samples.size()!=4)
+        return;
+    const auto action=command(wine,QStringList{probe,"--advance-reviewed-startup-guide",target,title,
+                              value(profile,"owner"),value(page,"geometry")}+samples,3500,env);
+    const auto receipt=QJsonDocument::fromJson(action.output).object();
+    if (action.exitCode==0 && value(receipt,"observation_window")==identity) {
+        actions.guideWindow=identity;
+        actions.guideComplete=++actions.guideSteps==pages.size();
+    }
+}
+
 QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QProcessEnvironment &environment,
                              ReadinessActions *actions)
 {
@@ -1111,6 +1140,8 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
             return failure;
         }
         if (installerWindow(window)) {
+            if (actions && jar.isEmpty())
+                advanceReviewedStartupGuide(*actions,window,entry,target,executable,probe,environment);
             setup=true;
             continue;
         }

@@ -655,5 +655,41 @@
     "architecture": "x64",
     "silent": "--silent",
     "manifest": "manifests/t/TypeWhisper/TypeWhisper/1.0.9/TypeWhisper.TypeWhisper.installer.yaml"
+  },
+  "9c5b760795b26c185757de7e2df962ff3c8f1c574639aa481271cdff0c0c05ff": {
+    "reviewed_startup_guide": {
+      "entry_sha256": "b6eb3cbcb6dc0b6459ab19ecd8fb8e8776eab1da4c77cedc805e8d80ade687ee",
+      "window_title": "Setup Wizard",
+      "owner": "RemoteMouse.exe",
+      "pages": [
+        {
+          "geometry": "480,376,403,339",
+          "samples": [
+            "224,281,0078d4",
+            "240,281,d0d0d0",
+            "368,336,0078d4",
+            "227,99,65b966"
+          ]
+        },
+        {
+          "geometry": "480,445,403,408",
+          "samples": [
+            "224,350,0078d4",
+            "240,350,0078d4",
+            "368,404,0078d4",
+            "387,122,65b966"
+          ]
+        },
+        {
+          "geometry": "480,396,403,359",
+          "samples": [
+            "224,301,0078d4",
+            "256,301,0078d4",
+            "368,356,0078d4",
+            "45,90,65b966"
+          ]
+        }
+      ]
+    }
   }
 }

@@ -1433,6 +1433,7 @@ bool visibleApplicationWindow(const QString &entry, const QString &title, const 
 
 struct WindowObservation {
     bool disqualifying=false;
+    QSet<QString> setupWindows;
     qint64 backgroundSince=-1;
     qint64 readySince=-1;
     int readySamples=0;
@@ -1462,10 +1463,17 @@ struct WindowObservation {
         const bool informationOnly=report["reason"]=="information_window_only";
         for (const auto &item : windows) {
             const auto w=item.toObject();
-            if ((w["loading"]!=true && report["mode"]!="main" && !informationOnly)
-                    || w["error"]==true || w["blank"]==true || w["login_hint"]==true
-                    || w["password"]==true || w["server"]==true || installerWindow(w))
+            const bool blocked=w["error"]==true || w["blank"]==true || w["login_hint"]==true
+                || w["password"]==true || w["server"]==true;
+            if (installerWindow(w)) {
+                const auto identity=value(w,"observation_window");
+                if (blocked || identity.isEmpty())
+                    disqualifying=true;
+                else
+                    setupWindows.insert(identity);
+            } else if (blocked || (w["loading"]!=true && report["mode"]!="main" && !informationOnly)) {
                 disqualifying=true;
+            }
         }
         if (report["windows"].isArray() && (informationOnly || (report["reason"]=="window_timeout" && windows.isEmpty()))) {
             if (backgroundSince<0) backgroundSince=elapsed;
@@ -1487,9 +1495,11 @@ struct WindowObservation {
         return true;
     }
 
-    bool permitsBackground(qint64 elapsed) const
+    bool permitsBackground(qint64 elapsed,const ReadinessActions &actions) const
     {
-        return !disqualifying && backgroundSince>=0 && elapsed-backgroundSince>=5000;
+        const bool setupComplete=setupWindows.isEmpty()
+            || (actions.guideComplete && setupWindows.size()==1 && setupWindows.contains(actions.guideWindow));
+        return setupComplete && !disqualifying && backgroundSince>=0 && elapsed-backgroundSince>=5000;
     }
 };
 
@@ -1574,11 +1584,14 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
         startup=launchLog();
         failure=launchFailure(startup,entry,prefix);
     }
-    if (title==DetectWindow && observation.permitsBackground(wait.elapsed()) && failure.isEmpty()) {
+    if (title==DetectWindow && observation.permitsBackground(wait.elapsed(),actions) && failure.isEmpty()) {
         const auto background=inspectBackground(entry,arch,env);
-        if (backgroundProof(background) || background["reason"]=="service_not_running")
+        if ((backgroundProof(background) && (!actions.guideComplete || background["registration"]=="tray"))
+                || background["reason"]=="service_not_running")
             readiness=background;
     }
+    if (actions.guideComplete && (observed || backgroundProof(readiness)))
+        readiness["reviewed_startup_guide_steps"]=actions.guideSteps;
     command(wineTool("wineserver",prefix),{"-k"},15000,env);
     if (!application.waitForFinished(2000) && application.state()!=QProcess::NotRunning) {
         application.kill();
@@ -1866,15 +1879,18 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
             const auto jar=javaGuiJar(entry);
             if (!jar.isEmpty()) evidence["java_jar_sha256"]=sha256(jar);
             if (!actions.selectedData.isEmpty()) evidence["selected_startup_data"]=actions.selectedData;
+            if (actions.guideComplete) evidence["reviewed_startup_guide_steps"]=actions.guideSteps;
             return evidence;
         }
         QThread::msleep(350);
     }
     appendLog(paths,"launch.log",startupLogSample(log));
-    if (observation.permitsBackground(wait.elapsed()) && expectedTitle.isEmpty() && (mode.isEmpty() || mode=="background")) {
-        const auto background=inspectBackground(entry,arch,env);
-        if (backgroundProof(background))
+    if (observation.permitsBackground(wait.elapsed(),actions) && expectedTitle.isEmpty() && (mode.isEmpty() || mode=="background")) {
+        auto background=inspectBackground(entry,arch,env);
+        if (backgroundProof(background) && (!actions.guideComplete || background["registration"]=="tray")) {
+            if (actions.guideComplete) background["reviewed_startup_guide_steps"]=actions.guideSteps;
             return background;
+        }
         if (background["reason"]=="service_not_running")
             throw Error(QStringLiteral("服务 %1 已注册，但未持续运行。").arg(value(background,"service")),1,background);
     }

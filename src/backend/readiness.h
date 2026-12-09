@@ -19,6 +19,9 @@ struct ReadinessActions {
     QString installerSha;
     QSet<QString> attemptedPages;
     QJsonObject selectedData;
+    QString guideWindow;
+    int guideSteps=0;
+    bool guideComplete=false;
 };
 QJsonObject inspectReadiness(const QString &entry, const QString &arch, const QProcessEnvironment &environment,
                              ReadinessActions *actions = nullptr);

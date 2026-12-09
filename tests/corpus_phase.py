@@ -211,6 +211,7 @@ def phase(source, expected_hash, login, repair):
             visual_action = b"wizard action=reviewed_visual_install" in log.read().splitlines()
     return dict(mode=mode, application_windows=application_windows, reviewed_visual_install=True if visual_action else None,
                 selected_startup_data=ready.get("selected_startup_data"),
+                reviewed_startup_guide_steps=ready.get("reviewed_startup_guide_steps"),
                 installer_payload=(result.get("deps") or {}).get("installer_payload"),
                 runtime_verbs=(result.get("deps") or {}).get("verbs",[]),
                 bootstrap_environment=(result.get("deps") or {}).get("bootstrap_environment"), entry=entry.name, entry_sha256=digest, java_jar_sha256=ready.get("java_jar_sha256"), window=ready.get("window"),

@@ -612,6 +612,11 @@ QJsonObject reviewedStartupData(const QString &sha256)
     return installerProfiles().value(sha256).toObject()["reviewed_startup_data"].toObject();
 }
 
+QJsonObject reviewedStartupGuide(const QString &sha256)
+{
+    return installerProfiles().value(sha256).toObject()["reviewed_startup_guide"].toObject();
+}
+
 QJsonObject reviewedVisualWizard(const QString &sha256)
 {
     return installerProfiles().value(sha256).toObject()["reviewed_visual_wizard"].toObject();
