@@ -57,7 +57,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 81;
+constexpr int RulesVersion = 82;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -187,6 +187,7 @@ QString trialFailureMessage(const QString &reason)
         {"missing_runtime",QStringLiteral("Wine 报告缺少 DLL。请按诊断中列出的名称核对或补充受支持的运行库。")},
         {"coreclr_gc_os_initialization_failed",QStringLiteral("CoreCLR 垃圾回收器无法初始化操作系统接口。请核对容器的 CPU 和 NUMA 拓扑。")},
         {"managed_assembly_binding_failed",QStringLiteral("托管入口无法加载声明的程序集。")},
+        {"managed_field_missing",QStringLiteral("托管工具无法解析所需字段。请核对实际加载的运行时及 SDK 版本。")},
         {"managed_pipe_enumeration_failed",QStringLiteral("托管入口枚举命名管道时失败，可用离线原生 .NET 重新验收。")},
         {"managed_entry_framework_required",QStringLiteral("安装入口声明的 .NET Framework 版本高于该前缀已注册的版本。")},
         {"installer_dotnet_download_failed",QStringLiteral("安装器下载 .NET 桌面运行库时 DNS 解析失败，可核对所需制品和离线缓存。")},

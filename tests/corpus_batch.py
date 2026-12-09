@@ -242,7 +242,7 @@ def classify(result, stage, reason, detail):
         cause = evidence.get("reason")
         if cause=="native_windows_host_required" and record["action"]=="analysis.native_windows_host":
             return cause
-        if cause in ("first_run_executable_required","managed_assembly_binding_failed","managed_pipe_enumeration_failed"):
+        if cause in ("first_run_executable_required","managed_assembly_binding_failed","managed_field_missing","managed_pipe_enumeration_failed"):
             return cause
         if cause=="wine_unimplemented_api" and evidence.get("wine_missing_api"):
             return "wine_unimplemented_api"

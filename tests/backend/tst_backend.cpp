@@ -1797,6 +1797,10 @@ private slots:
         QVERIFY(launchFailure("00ac:err:mscoree:CLRRuntimeInfo_GetRuntimeHost Wine Mono is not installed")["wine_mono_missing"].toBool());
         QCOMPARE(launchFailure(R"(Unhandled Exception: System.IO.IOException: Bad device type : '\\.\pipe\'
 at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_pipe_enumeration_failed"));
+        const QByteArray missingField="Unhandled Exception:\nSystem.MissingFieldException: Field not found: bool Options.testField";
+        QCOMPARE(launchFailure(missingField)["reason"],QJsonValue("managed_field_missing"));
+        QCOMPARE(launchFailure(missingField)["exception_kind"],QJsonValue("missing_field"));
+        QVERIFY(launchFailure("Warning: System.MissingFieldException: Field not found: testField")["reason"]!="managed_field_missing");
         const QByteArray loaderError="0034:err:module:import_dll Library MFC42u.DLL (which is needed by L\"test.tmp\") not found";
         QCOMPARE(installerExecutionFailure(false,67,{},loaderError)["reason"],QJsonValue("missing_runtime"));
         QCOMPARE(installerExecutionFailure(true,-1,{},loaderError)["reason"],QJsonValue("installer_timeout"));

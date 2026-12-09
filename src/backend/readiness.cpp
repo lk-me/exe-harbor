@@ -1687,6 +1687,11 @@ QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QStri
     if (text.contains("System.IO.IOException: Bad device type") && text.contains(R"(\\.\pipe\)")
             && text.contains("System.IO.Enumeration.FileSystemEnumerator"))
         return {{"reason","managed_pipe_enumeration_failed"}};
+    static const QRegularExpression missingManagedField(
+        R"rx(^(?:\[ERROR\] FATAL )?Unhandled Exception:[ \t\r\n]*System\.MissingFieldException:[ \t]*Field not found:)rx",
+        QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
+    if (missingManagedField.match(text).hasMatch())
+        return {{"reason","managed_field_missing"},{"exception_kind","missing_field"}};
     static const QRegularExpression binding(R"rx(Could not load file or assembly '([A-Za-z0-9_+.-]{1,128})(?:, Version=([0-9.]{1,32}))?(?=,|'))rx");
     if (text.contains("Unhandled Exception",Qt::CaseInsensitive) || text.contains("System.TypeLoadException")) {
         const auto assembly=binding.match(text);
