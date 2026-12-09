@@ -973,7 +973,10 @@ void addMsiFailureEvidence(QJsonObject &installerEvidence,const QString &file,co
                 const auto report=command(wine,{probe,"--msi-webview-bootstrap",QString::fromUtf8(path.output).trimmed(),failedAction},5000,env);
                 if (!report.timedOut && report.exitCode==0 && QJsonDocument::fromJson(report.output).object()["msi_webview2_bootstrap"]==true)
                     installerEvidence["msi_webview2_bootstrap"]=true;
-                return;
+                // CLR loading can fail before LaunchConditions runs. Inspect the original
+                // package for its declared framework before choosing a runtime.
+                if (installerEvidence.value("custom_action_clr_missing")!=true)
+                    return;
             }
             const auto flag=invalidSummary?QStringLiteral("--msi-summary"):QStringLiteral("--msi-launch-conditions");
             const auto report=command(wine,{probe,flag,QString::fromUtf8(path.output).trimmed()},5000,env);
@@ -1086,9 +1089,12 @@ QMap<QString, QString> registry(const QString &prefix)
     return result;
 }
 
-using DeclaredShortcuts=QMap<QPair<QString,qint64>,int>;
+struct DeclaredMsiEntry {
+    int priority=0;
+    QSet<QString> startupServices;
+};
 
-DeclaredShortcuts msiDesktopEntries(const QString &prefix,const QJsonObject &plan)
+QMap<QPair<QString,qint64>,DeclaredMsiEntry> msiDesktopEntries(const QString &prefix,const QJsonObject &plan)
 {
     if (plan["installer"]!="msi")
         return {};
@@ -1102,13 +1108,16 @@ DeclaredShortcuts msiDesktopEntries(const QString &prefix,const QJsonObject &pla
     if (source.exitCode!=0 || source.output.trimmed().isEmpty())
         return {};
     const auto data=command(wine,{probe,"--msi-desktop-entries",QString::fromUtf8(source.output).trimmed()},5000,env);
-    DeclaredShortcuts desktopEntries;
+    QMap<QPair<QString,qint64>,DeclaredMsiEntry> desktopEntries;
     if (data.exitCode==0) {
         const auto entries=QJsonDocument::fromJson(data.output).object()["entries"].toArray();
         for (const auto &item : entries) {
             const auto entry=item.toObject();
             const auto key=qMakePair(value(entry,"name").toLower(),entry["size"].toInteger());
-            desktopEntries[key]=qMax(desktopEntries.value(key),entry["priority"].toInt(40));
+            auto &declared=desktopEntries[key];
+            declared.priority=qMax(declared.priority,entry["priority"].toInt(40));
+            const auto service=value(entry,"startup_service");
+            if (!service.isEmpty()) declared.startupServices.insert(service);
         }
     }
     return desktopEntries;
@@ -1225,7 +1234,8 @@ QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const 
         const auto dash=stem.indexOf('-');
         if (dash>=3) suiteCommands.insert(binary.path()+'/'+stem.left(dash)+".exe");
     }
-    const bool hasGuiShortcut=std::any_of(desktopEntries.cbegin(),desktopEntries.cend(),[](int priority){return priority>1;});
+    const bool hasGuiShortcut=std::any_of(desktopEntries.cbegin(),desktopEntries.cend(),
+                                         [](const auto &entry) { return entry.priority>1; });
     const auto targets=hasGuiShortcut?QSet<QString>{}:changedShortcutTargets(prefix,plan,files,previous);
     const auto controlPanels=previous && !servicesFirst && !hasGuiShortcut
         ? registeredControlPanelEntries(prefix,archFor(plan)) : QSet<QString>{};
@@ -1254,7 +1264,7 @@ QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const 
         const auto registeredName=icons.value(relative).toCaseFolded().remove(separator);
         const bool productIcon=registeredName.size()>=4 && normalizedTarget.contains(registeredName);
         const int priority=qMax(controlPanels.contains(relative)?24:(targets.contains(relative)?20:(productIcon?3:0)),
-            desktopEntries.value(qMakePair(base,file.value().section(':',0,0).toLongLong())));
+            desktopEntries.value(qMakePair(base,file.value().section(':',0,0).toLongLong())).priority);
         const int score = 32*priority + (suiteCommands.contains(relative)?3:0) + (stem == target ? 8 : stem.contains(target) ? 5 : 0)
             + (productStem.size()>=4 && normalizedTarget.contains(productStem)?4:0)
             + (productStem.size()>=4 && folder==productStem?2:0)
@@ -1264,6 +1274,25 @@ QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const 
         if (priority>1) desktopRanked.append(candidate);
         else if (priority==1) serviceRanked.append(candidate);
         else ranked.append(candidate);
+    }
+    // When an MSI declares services without a desktop shortcut, prefer its unique
+    // newly installed non-service image explicitly registered for user logon.
+    if (previous && !servicesFirst && desktopRanked.isEmpty() && !serviceRanked.isEmpty()
+            && !ranked.isEmpty() && ranked.size()<=32) {
+        const auto arch=archFor(plan);
+        const auto probe=windowProbePath(arch=="x86" && !wineRuntimeWow64(prefix)?"x86":"x64");
+        if (!probe.isEmpty()) {
+            QStringList args{probe,"--registered-run-entries"};
+            for (const auto &candidate : ranked)
+                args.append(windowsEntry(prefix,candidate.second));
+            const auto commandResult=command(wineTool("wine",prefix),args,5000,wineEnv(prefix,arch));
+            const auto matches=QJsonDocument::fromJson(commandResult.output).array();
+            if (commandResult.exitCode==0 && !commandResult.timedOut && matches.size()==1) {
+                const auto candidate=matches.first().toInt(-1);
+                if (candidate>=0 && candidate<ranked.size())
+                    desktopRanked.append(ranked.at(candidate));
+            }
+        }
     }
     // A helper's window is not proof that the package's desktop application starts.
     if (servicesFirst && !serviceRanked.isEmpty())
@@ -1432,6 +1461,60 @@ QStringList waitForInstalledEntries(const QString &prefix,const QJsonObject &pla
     return entries;
 }
 
+void verifyMsiStartupServices(QJsonObject &readiness,const QString &entry,const QString &prefix,const QJsonObject &plan,
+                              const QMap<QString,QString> &before)
+{
+    if (plan["installer"]!="msi" || !backgroundProof(readiness) || readiness.value("registration")!="run")
+        return;
+    const auto declared=msiDesktopEntries(prefix,plan);
+    if (std::none_of(declared.cbegin(),declared.cend(),[](const auto &item) { return !item.startupServices.isEmpty(); }))
+        return;
+    const auto files=snapshot(prefix);
+    QMap<QString,QSet<QString>> services;
+    for (auto file=files.cbegin();file!=files.cend();++file) {
+        const auto relative=file.key().toLower();
+        if (before.value(file.key())==file.value() || relative.startsWith("drive_c/windows/") || installerCachePath(relative))
+            continue;
+        const auto key=qMakePair(QFileInfo(relative).fileName(),file.value().section(':',0,0).toLongLong());
+        const auto declaredFile=declared.constFind(key);
+        if (declaredFile==declared.cend() || declaredFile->startupServices.isEmpty())
+            continue;
+        const auto path=drivePath(prefix,prefix+'/'+file.key());
+        for (const auto &service : declaredFile->startupServices)
+            services[service].insert(path);
+    }
+    const auto arch=archFor(plan);
+    const auto env=wineEnv(prefix,arch);
+    QJsonArray receipts;
+    bool ready=true;
+    for (auto service=services.cbegin();service!=services.cend();++service) {
+        QJsonObject receipt{{"name",service.key()},{"ready",false}};
+        if (service->size()==1) {
+            const auto path=*service->cbegin();
+            const auto proof=inspectBackground(path,arch,env,true);
+            receipt["entry_sha256"]=sha256(path);
+            receipt["ready"]=backgroundProof(proof) && value(proof,"service").compare(service.key(),Qt::CaseInsensitive)==0;
+            for (const auto *field : {"service_state","service_exit"})
+                if (proof.contains(field)) receipt[field]=proof[field];
+        }
+        ready&=receipt["ready"].toBool();
+        receipts.append(receipt);
+    }
+    if (receipts.isEmpty()) return;
+    readiness["startup_services"]=receipts;
+    if (!ready) {
+        readiness.remove("mode");
+        readiness["reason"]="companion_service_not_running";
+        return;
+    }
+    const auto current=inspectBackground(entry,arch,env);
+    if (!backgroundProof(current) || current["registration"]!="run") {
+        readiness.remove("mode");
+        readiness["registered_process"]=false;
+        readiness["reason"]="application_exited";
+    }
+}
+
 QString findEntry(const QString &prefix,const QJsonObject &plan,const QMap<QString,QString> *previous=nullptr)
 {
     return entryCandidates(prefix,plan,previous).value(0);
@@ -1591,7 +1674,8 @@ bool missingJavaGuiRuntime(const QString &entry,const QString &arch,const QProce
 }
 
 QJsonObject observeTrialWindow(const QString &entry,const QString &title,const QString &arch,const QProcessEnvironment &env,
-                               int deadline,const QString &installerSha,bool traceMono)
+                               int deadline,const QString &installerSha,bool traceMono,const QJsonObject &plan,
+                               const QMap<QString,QString> &before)
 {
     // Windows apps under Wine can expect inherited standard error to be a file or console.
     const auto prefix=env.value("WINEPREFIX");
@@ -1659,7 +1743,7 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
         startup=launchLog();
         failure=launchFailure(startup,entry,prefix);
         refineDirectWriteFailure(failure,errors,traceDirectWrite);
-        if (managed && traceMono && failure["reason"]=="managed_field_missing"
+        if (managed && traceMono && failure.value("reason")=="managed_field_missing"
                 && errors.seek(0) && wineMonoLoadedForEntry(errors.read(128*1024),entry))
             failure["managed_runtime"]="wine-mono";
     }
@@ -1671,6 +1755,7 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
     }
     if (actions.guideComplete && (observed || backgroundProof(readiness)))
         readiness["reviewed_startup_guide_steps"]=actions.guideSteps;
+    verifyMsiStartupServices(readiness,entry,prefix,plan,before);
     command(wineTool("wineserver",prefix),{"-k"},15000,env);
     if (!application.waitForFinished(2000) && application.state()!=QProcess::NotRunning) {
         application.kill();
@@ -2400,7 +2485,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                     } else if (observation.isEmpty())
                         observation=observeTrialWindow(entry,expectedWindow,arch,env,
                             index==0?limits.startupMilliseconds:limits.startupMilliseconds-8000,value(plan,"sha256"),
-                            required.contains("wine-mono"));
+                            required.contains("wine-mono"),plan,before);
                     if (!portable && observation["reason"]=="interactive_installer_window")
                         observation["reason"]=startupSetupReason(value(observation,"reason"),value(plan,"sha256"),entrySha);
                     observation["attempted_entry"]=relative;
@@ -3120,6 +3205,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     QJsonObject installerState;
     QStringList beforeInstallRecords;
     QMap<QString,QString> beforeInstallRegistry;
+    QMap<QString,QString> beforeInstallFiles;
     std::unique_ptr<QTemporaryDir> rollback;
     bool backupReady=false;
     const auto previousContainer=shared?db.one("SELECT * FROM containers WHERE appid=? AND win_version=? AND arch=?",
@@ -3173,7 +3259,8 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             verifiedCopy(path,entry,hash);
         } else if (options.runInstaller) {
             const bool compareInstallFiles=!existed || shared || options.forceInstaller || !custom.isEmpty();
-            const auto previous=compareInstallFiles?snapshot(prefix):QMap<QString,QString>{};
+            if (compareInstallFiles) beforeInstallFiles=snapshot(prefix);
+            const auto &previous=beforeInstallFiles;
             const auto logFamily=installerRunLogFamily(installer,hash,prefix,arch,options.autoWizard);
             const QString temp=prefix+"/drive_c/windows/temp";
             std::unique_ptr<QTemporaryDir> diagnostic;
@@ -3392,6 +3479,14 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                             && (evidence["registration"]!=options.verifiedWindow["registration"]
                                 || evidence["service"]!=options.verifiedWindow["service"]))
                         throw Error(QStringLiteral("正式安装的后台注册类型或服务名与试装不一致。"));
+                    verifyMsiStartupServices(evidence,entry,prefix,plan,beforeInstallFiles);
+                    if (evidence.value("reason")=="companion_service_not_running")
+                        throw Error(QStringLiteral("正式安装的登录启动项已运行，但 MSI 声明的随附服务未通过启动验收。"),1,evidence);
+                    if (evidence.value("reason")=="application_exited")
+                        throw Error(QStringLiteral("随附服务检查完成后，未确认登录启动项仍在运行。"),1,evidence);
+                    if (options.verifiedWindow.contains("startup_services")
+                            && options.verifiedWindow["startup_services"]!=evidence["startup_services"])
+                        throw Error(QStringLiteral("正式安装的随附服务回执与试装不一致。"),1,evidence);
                 }
                 reportStage("formal_verification");
                 const auto installed=strings(evidence["installed_records"].toArray());

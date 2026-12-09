@@ -688,6 +688,9 @@ bool awaitInstalledService(SC_HANDLE manager,const wchar_t *name,const wchar_t *
     if (matches) {
         attempt.name=name;
         attempt.state=initialState;
+        SERVICE_STATUS_PROCESS status{};
+        if (QueryServiceStatusEx(service,SC_STATUS_PROCESS_INFO,reinterpret_cast<BYTE *>(&status),sizeof(status),&needed))
+            attempt.exitCode=status.dwWin32ExitCode;
     }
     if (matches && (initialState!=SERVICE_STOPPED || StartServiceW(service,0,nullptr) || GetLastError()==ERROR_SERVICE_ALREADY_RUNNING)) {
         const auto start=GetTickCount64();
@@ -1863,7 +1866,8 @@ int shortcutPriority(std::wstring directory,const InstallerDirectories &parents)
 }
 
 // Desktop shortcuts may name an installed file or advertise a feature's component.
-void printDesktopFile(MSIHANDLE view,MSIHANDLE params,bool &first,int priority,const std::wstring &expectedName)
+void printDesktopFile(MSIHANDLE view,MSIHANDLE params,bool &first,int priority,const std::wstring &expectedName,
+                      const std::wstring &startupService = {})
 {
     if (!view || MsiViewExecute(view,params)!=ERROR_SUCCESS)
         return;
@@ -1880,7 +1884,12 @@ void printDesktopFile(MSIHANDLE view,MSIHANDLE params,bool &first,int priority,c
             if (suffix && !_wcsicmp(suffix,L".exe") && namedProduct) {
                 std::printf("%s{\"name\":",first?"":",");
                 jsonText(name);
-                std::printf(",\"size\":%d,\"priority\":%d}",size,priority);
+                std::printf(",\"size\":%d,\"priority\":%d",size,priority);
+                if (!startupService.empty()) {
+                    std::printf(",\"startup_service\":");
+                    jsonText(startupService);
+                }
+                std::putchar('}');
                 first=false;
             }
         }
@@ -1891,7 +1900,8 @@ void printDesktopFile(MSIHANDLE view,MSIHANDLE params,bool &first,int priority,c
 
 // A ServiceInstall row names the component whose key file the SCM must launch.
 void printComponentExecutable(MSIHANDLE components,MSIHANDLE files,const std::wstring &component,
-                              bool &first,int priority,const std::wstring &expectedName = {})
+                              bool &first,int priority,const std::wstring &expectedName = {},
+                              const std::wstring &startupService = {})
 {
     PMSIHANDLE params=MsiCreateRecord(1);
     if (!components || component.empty() || MsiRecordSetStringW(params,1,component.c_str())!=ERROR_SUCCESS
@@ -1899,7 +1909,7 @@ void printComponentExecutable(MSIHANDLE components,MSIHANDLE files,const std::ws
         return;
     MSIHANDLE key=0;
     if (MsiViewFetch(components,&key)==ERROR_SUCCESS) {
-        printDesktopFile(files,key,first,priority,expectedName);
+        printDesktopFile(files,key,first,priority,expectedName,startupService);
         MsiCloseHandle(key);
     }
     MsiViewClose(components);
@@ -1949,16 +1959,35 @@ int msiDesktopEntries(const wchar_t *path)
             MsiCloseHandle(row);
         }
     }
+    std::set<std::pair<std::wstring,std::wstring>> startedServices;
+    MSIHANDLE rawControls=0;
+    if (MsiDatabaseOpenViewW(db,L"SELECT `Name`, `Component_`, `Event` FROM `ServiceControl`",&rawControls)==ERROR_SUCCESS) {
+        PMSIHANDLE controls=rawControls;
+        if (MsiViewExecute(controls,0)==ERROR_SUCCESS)
+            for (unsigned n=0;n<256;++n) {
+                MSIHANDLE item=0;
+                if (MsiViewFetch(controls,&item)!=ERROR_SUCCESS) break;
+                PMSIHANDLE row=item;
+                const auto event=MsiRecordGetInteger(row,3);
+                if (event!=MSI_NULL_INTEGER && (event&msidbServiceControlEventStart))
+                    startedServices.emplace(recordText(row,1),recordText(row,2));
+            }
+    }
     MSIHANDLE rawServices=0;
-    if (MsiDatabaseOpenViewW(db,L"SELECT `ServiceType`, `Component_` FROM `ServiceInstall`",&rawServices)==ERROR_SUCCESS) {
+    if (MsiDatabaseOpenViewW(db,L"SELECT `ServiceType`, `Component_`, `Name`, `StartType` FROM `ServiceInstall`",&rawServices)==ERROR_SUCCESS) {
         PMSIHANDLE services=rawServices;
         if (MsiViewExecute(services,0)==ERROR_SUCCESS) {
             for (unsigned n=0;n<256;++n) {
                 MSIHANDLE item=0;
                 if (MsiViewFetch(services,&item)!=ERROR_SUCCESS) break;
                 PMSIHANDLE row=item;
-                if ((MsiRecordGetInteger(row,1)&0xff)==SERVICE_WIN32_OWN_PROCESS)
-                    printComponentExecutable(components,files,recordText(row,2),first,1);
+                if ((MsiRecordGetInteger(row,1)&0xff)==SERVICE_WIN32_OWN_PROCESS) {
+                    const auto component=recordText(row,2);
+                    const auto name=recordText(row,3);
+                    const bool startup=MsiRecordGetInteger(row,4)==SERVICE_AUTO_START
+                        && startedServices.count({name,component});
+                    printComponentExecutable(components,files,component,first,1,{},startup?name:std::wstring{});
+                }
             }
         }
     }
@@ -2694,6 +2723,17 @@ int wmain(int argc,wchar_t **argv)
         return runSetup(argc,argv,false,false,true);
     if (argc==3 && std::wcscmp(argv[1],L"--msi-desktop-entries")==0)
         return msiDesktopEntries(argv[2]);
+    if (argc>=3 && argc<=34 && !std::wcscmp(argv[1],L"--registered-run-entries")) {
+        std::putchar('[');
+        bool first=true;
+        for (int i=2;i<argc;++i) {
+            if (!registeredBackgroundEntry(argv[i])) continue;
+            std::printf("%s%d",first?"":",",i-2);
+            first=false;
+        }
+        std::puts("]");
+        return 0;
+    }
     if (argc==3 && std::wcscmp(argv[1],L"--msi-summary")==0)
         return msiSummary(argv[2]);
     if (argc==4 && std::wcscmp(argv[1],L"--msi-webview-bootstrap")==0)
