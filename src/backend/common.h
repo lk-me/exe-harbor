@@ -62,11 +62,17 @@ class FileLock
 {
 public:
     explicit FileLock(const QString &path, bool wait = true);
+    ~FileLock();
     FileLock(const FileLock &) = delete;
     FileLock &operator=(const FileLock &) = delete;
 
+    void trackManagedPrefix(const QString &prefix);
+    static QString requestManagedStop(const QString &path, const QString &prefix);
+    static bool managedTaskActive(const QString &path, const QString &token);
+
 private:
     QFile file;
+    QString stopMarker;
 };
 
 class Database

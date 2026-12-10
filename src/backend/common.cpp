@@ -14,6 +14,7 @@
 #include <QStandardPaths>
 #include <QThread>
 #include <QUuid>
+#include <algorithm>
 #include <cerrno>
 #include <csignal>
 #include <sys/file.h>
@@ -24,6 +25,8 @@ namespace {
 
 volatile std::sig_atomic_t cancellationRequested = 0;
 bool cancellationEnabled = false;
+thread_local bool cancellationPaused = false;
+thread_local QStringList managedStops;
 
 void requestCancellation(int) { cancellationRequested = 1; }
 
@@ -65,12 +68,16 @@ void enableTaskCancellation()
     cancellationEnabled=sigaction(SIGTERM,&action,nullptr)==0;
 }
 
-bool taskCancellationEnabled() { return cancellationEnabled; }
-bool taskCancellationRequested() { return cancellationEnabled && cancellationRequested; }
+bool taskCancellationEnabled() { return !cancellationPaused && (cancellationEnabled || !managedStops.isEmpty()); }
+bool taskCancellationRequested()
+{
+    return taskCancellationEnabled() && (cancellationRequested || std::any_of(managedStops.cbegin(),managedStops.cend(),
+        [](const QString &marker) { return QFileInfo::exists(marker); }));
+}
 void taskCancellationPoint() { if (taskCancellationRequested()) throw TaskCancelled{}; }
 
-PauseTaskCancellation::PauseTaskCancellation() : previous(cancellationEnabled) { cancellationEnabled=false; }
-PauseTaskCancellation::~PauseTaskCancellation() { cancellationEnabled=previous; }
+PauseTaskCancellation::PauseTaskCancellation() : previous(cancellationPaused) { cancellationPaused=true; }
+PauseTaskCancellation::~PauseTaskCancellation() { cancellationPaused=previous; }
 
 Error::Error(const QString &message, int status, const QJsonObject &facts)
     : std::runtime_error(message.toUtf8().constData()), evidence(facts), status(status)
@@ -252,6 +259,44 @@ FileLock::FileLock(const QString &path, bool wait) : file(path)
             return;
     }
     throw Error(QStringLiteral("程序或容器正在被其他操作使用，请稍后重试。"));
+}
+
+FileLock::~FileLock()
+{
+    if (!stopMarker.isEmpty()) {
+        QFile::remove(file.fileName()+".operation");
+        QFile::remove(stopMarker);
+        managedStops.removeOne(stopMarker);
+    }
+}
+
+void FileLock::trackManagedPrefix(const QString &prefix)
+{
+    const auto token=randomHex();
+    writeFile(file.fileName()+".operation",compact(QJsonObject{{"prefix",prefix},{"token",token}}).toUtf8());
+    stopMarker=file.fileName()+".stop-"+token;
+    managedStops.append(stopMarker);
+}
+
+bool FileLock::managedTaskActive(const QString &path,const QString &token)
+{
+    QFile lock(path);
+    return lock.open(QIODevice::ReadOnly) && flock(lock.handle(),LOCK_EX|LOCK_NB)!=0 && errno==EWOULDBLOCK
+        && readObject(path+".operation")["token"]==token;
+}
+
+QString FileLock::requestManagedStop(const QString &path,const QString &prefix)
+{
+    const auto operation=readObject(path+".operation");
+    const auto token=value(operation,"token");
+    if (operation["prefix"]!=prefix || !isSha(token) || !managedTaskActive(path,token))
+        return {};
+    const auto marker=path+".stop-"+token;
+    writeFile(marker,{});
+    if (managedTaskActive(path,token))
+        return token;
+    QFile::remove(marker);
+    return {};
 }
 
 Database::Database(const QString &path, const QString &schema, bool readOnly)

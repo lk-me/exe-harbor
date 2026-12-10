@@ -1435,9 +1435,9 @@ public:
         connect(stop, &QPushButton::clicked, this, [this] {
             const QString name = value(selectedApp(), "name");
             if (QMessageBox::question(this, QStringLiteral("关闭容器"),
-                    QStringLiteral("关闭 %1 所在的容器并结束其中所有进程？").arg(name))
+                    QStringLiteral("关闭 %1 所在的容器？该容器的安装任务和正在运行的应用也会停止。").arg(name))
                     == QMessageBox::Yes)
-                operate({QStringLiteral("stop"), appId(), QStringLiteral("--yes")});
+                stopContainers({QStringLiteral("stop"), appId(), QStringLiteral("--yes")});
         });
         connect(remove, &QPushButton::clicked, this, [this] { uninstall(); });
         connect(table, &QTableWidget::itemSelectionChanged, this, [this] { updateActions(); });
@@ -1461,10 +1461,14 @@ public:
             if (QMessageBox::question(this, QStringLiteral("关闭全部容器"),
                     QStringLiteral("关闭 ExeHarbor 的全部容器并结束其中所有进程？"))
                     == QMessageBox::Yes)
-                operate({QStringLiteral("stop"), QStringLiteral("--all"), QStringLiteral("--yes")});
+                stopContainers({QStringLiteral("stop"), QStringLiteral("--all"), QStringLiteral("--yes")});
         });
         reload = tools->addAction(QStringLiteral("刷新"));
         connect(reload, &QAction::triggered, this, [this] { refresh(); });
+        auto *repairIcons=tools->addAction(tr("重建应用桌面图标"));
+        connect(repairIcons,&QAction::triggered,this,[this] {
+            operate({QStringLiteral("repair-shortcuts")});
+        });
         audit = tools->addAction(QStringLiteral("审计与日志…"));
         connect(audit, &QAction::triggered, this, [this] {
             AuditDialog dialog(this);
@@ -1549,6 +1553,7 @@ public:
             for (int row = 0; row < apps.size(); ++row) {
                 const QJsonObject app = apps.at(row).toObject();
                 auto *name = new QTableWidgetItem(value(app, "name"));
+                if (!value(app,"icon").isEmpty()) name->setIcon(QIcon(value(app,"icon")));
                 name->setData(Qt::UserRole, app);
                 name->setToolTip(value(app, "appid"));
                 table->setItem(row, 0, name);
@@ -1601,9 +1606,9 @@ private:
         folder->setEnabled(hasContainer && !value(app, "install_dir").isEmpty());
         drive->setEnabled(hasContainer);
         processes->setEnabled(hasContainer);
-        stop->setEnabled(hasContainer);
+        stop->setEnabled(!stopping && !value(app,"container_path").isEmpty());
         remove->setEnabled(selected);
-        closeAll->setEnabled(!busy);
+        closeAll->setEnabled(!stopping);
         reload->setEnabled(!busy);
         audit->setEnabled(!busy);
         analysisProvider->setEnabled(!busy);
@@ -1624,6 +1629,20 @@ private:
         if (appFolder)
             args << QStringLiteral("--app");
         operate(args);
+    }
+
+    void stopContainers(const QStringList &args)
+    {
+        stopping=true;
+        statusBar()->showMessage(tr("正在关闭容器…"));
+        updateActions();
+        runBackend(args,this,[this](const ProcessResult &result) {
+            stopping=false;
+            updateActions();
+            if (!result.error.isEmpty())
+                QMessageBox::warning(this,tr("关闭容器失败"),result.error);
+            refresh();
+        });
     }
 
     void uninstall()
@@ -1694,6 +1713,7 @@ private:
     QAction *wineRuntime = nullptr;
     QAction *rotateKey = nullptr;
     bool busy = false;
+    bool stopping = false;
 };
 
 } // namespace

@@ -24,6 +24,7 @@ QString stageName(const QString &stage)
 {
     return QHash<QString,QString>{{"fingerprint",QObject::tr("查找本机指纹")},
         {"analyze",QObject::tr("分析安装程序")},{"review_dependencies",QObject::tr("核对依赖")},
+        {"vendor_payload",QObject::tr("下载或校验厂商完整安装包")},
         {"trial",QObject::tr("隔离静默试装")},{"reuse_trial",QObject::tr("复用验证结果")},
         {"diagnose_trial",QObject::tr("分析试装失败")},
         {"diagnose_formal",QObject::tr("分析正式安装失败")},
@@ -385,6 +386,9 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
             rea.append(tr("PE 导入表结果"));
         conversation->appendPlainText(rea.isEmpty() ? tr("分析证据来自内置规则。")
             : tr("REA 证据 · %1").arg(rea.join(tr("、"))));
+    } else if (type=="evidence" && stage=="vendor_payload") {
+        conversation->appendPlainText(tr("已核对厂商完整安装包 %1。来源：%2")
+            .arg(payload["filename"].toString(),payload["source"].toString()));
     } else if (type=="evidence" && stage=="compatibility") {
         const auto leads=payload["appdb_leads"].toArray();
         if (!leads.isEmpty())

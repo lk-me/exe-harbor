@@ -394,6 +394,13 @@ public:
                 throw Error(QStringLiteral("本机分析已完成。请安装系统 Wine，或在「设置 → Wine 运行时」中指定 Wine 路径，再启动试装。"),1,{{"reason","wine_unavailable"}});
             if (needsWizard)
                 throw interactiveHandoff(plan,window,QStringLiteral("no_silent_arguments"));
+            const auto payloadKey=installerCacheFor(scan.expectedSha,"installer-payload",value(plan,"arch"));
+            const auto vendorPayload=offlineRuntimeCatalog().value(payloadKey).toObject();
+            if (vendorPayload["delivery"]=="vendor_full_installer" && vendorPayload["fetch_before_trial"]==true) {
+                publish("progress","vendor_payload",{{"status","running"},{"filename",vendorPayload["filename"]}});
+                prepareVendorPayload(payloadKey,file);
+                publish("evidence","vendor_payload",{{"filename",vendorPayload["filename"]},{"source",vendorPayload["source"]}});
+            }
             if (!reused) {
                 QJsonArray names;
                 for (const auto &item : plan["dependencies"].toArray()) {

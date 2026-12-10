@@ -29,7 +29,7 @@
 
 namespace ExeHarbor {
 
-QString appShortcut(const Paths &, const QString &, const QString &,bool terminal = false);
+QString appShortcut(const Paths &,const QString &,const QString &,const QString &,bool terminal);
 
 namespace {
 
@@ -3107,7 +3107,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             manage("run",value(existing,"appid"),true);
         return outcome("already-installed",existing,{},prefix,options.launch);
     }
-    const FileLock applicationLock(applicationLockPath(paths,appid),false);
+    FileLock applicationLock(applicationLockPath(paths,appid),false);
     auto plan = info["plan"].toObject();
     const auto path = value(plan,"source_exe");
     if (plan["needs_extraction"].toBool())
@@ -3172,8 +3172,12 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     const auto prefixArch=shared?QStringLiteral("x64"):arch;
     const auto prefix = prefixPath(paths,owner,version,prefixArch);
     std::optional<FileLock> sharedLock;
-    if (shared)
+    if (shared) {
         sharedLock.emplace(applicationLockPath(paths,owner),false);
+        sharedLock->trackManagedPrefix(prefix);
+    } else {
+        applicationLock.trackManagedPrefix(prefix);
+    }
     const auto custom = reviewDependencies(options.custom,arch);
     auto verbs = options.dependencies && (options.reviewed.modelOperated || value(provider(paths),"provider") != "offline")
         ? runtimeVerbs(plan) : repairs;
@@ -3689,7 +3693,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                      {"wine_runtime",wineRuntimeDirectory(prefix)},{"recovery_task",options.recoveryTask}});
         }
         reportStage("formal_shortcut");
-        desktop=appShortcut(paths,appid,name,console);
+        desktop=appShortcut(paths,appid,name,entry,console);
     } catch (const TaskCancelled &) {
         rollbackInstall();
         db.audit("app.install",appid,{{"reason","user_cancelled"},{"stage",stage},{"sha256",hash},
@@ -3796,8 +3800,9 @@ QJsonObject Lifecycle::verifyLaunch(const QString &appid,bool requireLogin,bool 
     if (app.isEmpty())
         throw Error(QStringLiteral("找不到此桌面图标对应的已安装程序。"));
     const auto container=db.one("SELECT * FROM containers WHERE id=?",{field(app,"container_id")});
-    const FileLock lock(applicationLockPath(paths,value(container,"appid")),false);
+    FileLock lock(applicationLockPath(paths,value(container,"appid")),false);
     const auto prefix=validatedPrefix(paths,container);
+    lock.trackManagedPrefix(prefix);
     const auto entry=drivePath(prefix,value(app,"entry"));
     if (!QFileInfo(entry).isFile() || bundledHelperEntry(entry,value(app,"name")) || installerCachePath(QDir(prefix).relativeFilePath(entry)))
         throw Error(QStringLiteral("程序入口已丢失或无效。"));
@@ -3912,10 +3917,11 @@ int Lifecycle::repairShortcuts()
         const auto id=value(app,"appid");
         if (!safeComponent(id) || container.isEmpty())
             continue;
-        if (!QFileInfo(drivePath(validatedPrefix(paths,container),value(app,"entry"))).isFile())
+        const auto entry=drivePath(validatedPrefix(paths,container),value(app,"entry"));
+        if (!QFileInfo(entry).isFile())
             continue;
         db.query("UPDATE apps SET desktop_file=? WHERE id=?",
-                 {appShortcut(paths,id,value(app,"name"),consoleProof(installedProof(id,false))),field(app,"id")});
+                 {appShortcut(paths,id,value(app,"name"),entry,consoleProof(installedProof(id,false))),field(app,"id")});
         ++repaired;
     }
     return repaired;
@@ -3931,6 +3937,8 @@ QJsonArray Lifecycle::list(bool status)
         auto app = item.toObject();
         const auto container = db.one("SELECT * FROM containers WHERE id=?",{field(app,"container_id")});
         app["container_path"] = QString{};
+        const auto icon=paths.root+"/apps/"+value(app,"appid")+"/icon.png";
+        if (safeComponent(value(app,"appid")) && QFileInfo(icon).isFile()) app["icon"]=icon;
         app["container_running"] = QJsonValue::Null;
         app["can_purge"] = false;
         try {
@@ -3949,12 +3957,21 @@ QJsonArray Lifecycle::list(bool status)
 
 QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool option, int pid, const QString &image)
 {
-    const auto stopRecord = [&](const QJsonObject &container) {
+    const auto stopRecord = [&](const QJsonObject &container,bool priority=false) {
         const auto owner = value(container,"appid");
         try {
             const auto prefix = validatedPrefix(paths,container);
-            stop(prefix,value(container,"arch"));
-            db.audit("container.stop",owner,{{"path",prefix}});
+            const auto lockPath=applicationLockPath(paths,owner);
+            const auto token=priority?FileLock::requestManagedStop(lockPath,prefix):QString{};
+            if (!token.isEmpty()) {
+                QElapsedTimer wait;
+                wait.start();
+                while (wait.elapsed()<12000 && FileLock::managedTaskActive(lockPath,token))
+                    QThread::msleep(100);
+            }
+            stop(validatedPrefix(paths,container),value(container,"arch"));
+            db.audit("container.stop",owner,{{"path",prefix},{"task_cancel_requested",!token.isEmpty()},
+                                            {"task_cancel_pending",!token.isEmpty() && FileLock::managedTaskActive(lockPath,token)}});
         } catch (const Error &error) {
             db.audit("container.stop",owner,{{"error",QString::fromUtf8(error.what())}},"failed");
             throw;
@@ -3965,8 +3982,7 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
         for (const auto &item : db.all("SELECT * FROM containers")) {
             const auto container = item.toObject();
             try {
-                const FileLock lock(applicationLockPath(paths,value(container,"appid")),false);
-                stopRecord(container);
+                stopRecord(container,true);
             } catch (const Error &error) { errors.append(QString::fromUtf8(error.what())); }
         }
         db.audit("container.stop_all",{},{{"errors",jsonArray(errors)}},errors.isEmpty()?"ok":"failed");
@@ -3980,8 +3996,14 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
         throw Error(QStringLiteral("未找到已安装程序 %1。").arg(key));
     const auto appId = value(found,"appid");
     const auto container = db.one("SELECT * FROM containers WHERE id=?",{field(found,"container_id")});
+    if (operation=="stop") {
+        stopRecord(container,true);
+        return {};
+    }
     const auto owner = container.isEmpty() ? appId : value(container,"appid");
-    const FileLock lock(applicationLockPath(paths,owner),false);
+    std::optional<FileLock> lock;
+    if (operation=="run" || operation=="uninstall")
+        lock.emplace(applicationLockPath(paths,owner),false);
     const auto app = db.one("SELECT * FROM apps WHERE appid=?",{appId});
     if (app.isEmpty() || app["id"]!=found["id"] || app["container_id"]!=found["container_id"])
         throw Error(QStringLiteral("程序记录发生变化，请刷新列表。"));
@@ -4032,10 +4054,6 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
             throw Error(QStringLiteral("目录不存在。"));
         detached(paths,"xdg-open",{target},"open.log");
         return {{"path",target}};
-    }
-    if (operation == "stop") {
-        stopRecord(container);
-        return {};
     }
     if (operation == "processes" || operation == "terminate") {
         const auto items = prefix.isEmpty() ? QJsonArray{} : processes(prefix,arch);
@@ -4088,6 +4106,7 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
         const auto filename = "exe-manager-" + appId + ".desktop";
         const auto menu = paths.applications() + '/' + filename;
         const auto shortcut = paths.desktop() + '/' + filename;
+        const auto icon = paths.root+"/apps/"+appId+"/icon.png";
         const auto registered = value(app,"desktop_file");
         if (!registered.isEmpty() && registered != menu && registered != shortcut)
             retained.append(QJsonObject{{"path",registered},{"reason",QStringLiteral("原快捷方式位于当前桌面目录之外")}});
@@ -4127,6 +4146,7 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
                 }
             }
         }
+        if (QFileInfo(icon).isFile()) remove(icon,false);
         remove(menu,false);
         if (shortcut!=menu)
             remove(shortcut,false);

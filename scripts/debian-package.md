@@ -13,8 +13,8 @@ key, or a running local Ollama model, supplies the model decisions.
 Install from a Debian desktop account:
 
 ```sh
-sha256sum -c exeharbor_0.1.0-7_amd64.deb.sha256
-sudo apt install ./exeharbor_0.1.0-7_amd64.deb
+sha256sum -c exeharbor_0.1.0-8_amd64.deb.sha256
+sudo apt install ./exeharbor_0.1.0-8_amd64.deb
 ```
 
 Keep the checksum file and deb in the same directory. APT installs the required
@@ -36,6 +36,12 @@ status` to check the selected source, path and version.
 The installation dialog accepts cancellation during analysis, trial and formal
 installation. It reports when it is stopping the active task and lets the
 backend release resources and roll back unfinished changes before closing.
+Closing a managed container also requests cancellation of its current
+installation or launch check, then stops the selected Wine prefix. Applications
+that share the selected prefix stop together.
+
+Shortcuts use the icon embedded in the installed program's runnable EXE.
+Use **Tools → Rebuild application desktop icons** to refresh existing shortcuts.
 
 For a separately selected Debian multiarch Wine, enable and install the 32-bit runtime if needed:
 

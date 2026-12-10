@@ -1,9 +1,12 @@
 #include "wineruntime.h"
+#include "network.h"
 
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
+#include <QSaveFile>
 #include <QStandardPaths>
+#include <QTemporaryFile>
 
 namespace ExeHarbor {
 namespace {
@@ -269,14 +272,19 @@ QString installerCacheFor(const QString &installerSha, const QString &kind, cons
     return {};
 }
 
+static QString offlineInstallerDirectory()
+{
+    const auto standard=QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)
+        +"/exe-manager/offline-installers";
+    return qEnvironmentVariable("EXEHARBOR_OFFLINE_INSTALLERS",standard);
+}
+
 QString cachedOfflineRuntime(const QString &verb)
 {
     const auto profile=offlineRuntimeCatalog().value(verb).toObject();
     if (profile.isEmpty())
         return {};
-    const auto standard=QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)
-        +"/exe-manager/offline-installers";
-    const QFileInfo package(qEnvironmentVariable("EXEHARBOR_OFFLINE_INSTALLERS",standard)+'/'+value(profile,"filename"));
+    const QFileInfo package(offlineInstallerDirectory()+'/'+value(profile,"filename"));
     const auto bytes=profile["bytes"].toInteger();
     if (!package.isFile() || !package.isReadable() || package.isSymLink()
             || (bytes>0 ? package.size()!=bytes || bytes>512*1024*1024 : package.size()>256*1024*1024))
@@ -286,6 +294,57 @@ QString cachedOfflineRuntime(const QString &verb)
     if (!file.open(QIODevice::ReadOnly) || !hash.addData(&file))
         return {};
     return hash.result().toHex()==value(profile,"sha512").toLatin1()?package.canonicalFilePath():QString{};
+}
+
+void prepareVendorPayload(const QString &key,const QString &installer)
+{
+    const auto profile=offlineRuntimeCatalog().value(key).toObject();
+    if (profile["delivery"]!="vendor_full_installer" || profile["fetch_before_trial"]!=true || !cachedOfflineRuntime(key).isEmpty())
+        return;
+    const auto filename=value(profile,"filename");
+    const auto directory=offlineInstallerDirectory();
+    const auto bytes=profile["bytes"].toInteger();
+    const QUrl source(value(profile,"source"));
+    if (filename.isEmpty() || QFileInfo(filename).fileName()!=filename || bytes<=0 || bytes>512*1024*1024
+            || !isSha(value(profile,"sha256")) || !source.isValid() || source.scheme()!="https" || source.host().isEmpty())
+        throw Error(QStringLiteral("厂商完整包的来源或摘要记录不完整。"));
+    const FileLock lock(directory+'/'+filename+".download.lock");
+    if (!cachedOfflineRuntime(key).isEmpty()) return;
+    const auto destination=directory+'/'+filename;
+    const auto failure=[&](const QString &message) {
+        return Error(message,1,{{"reason","installer_payload_unavailable"},{"installer_payload_filename",filename}});
+    };
+    const auto sibling=QFileInfo(installer).absoluteDir().filePath(filename);
+    QFile local(sibling);
+    QTemporaryFile download(destination+".XXXXXX");
+    QIODevice *content=&local;
+    if (QFileInfo(sibling).isSymLink() || !local.open(QIODevice::ReadOnly) || local.size()!=bytes) {
+        if (!download.open()) throw failure(QStringLiteral("无法创建完整安装包的下载文件。"));
+        try {
+            const auto response=http(source,"GET",{}, {},300000,bytes,&download);
+            if (response.status!=200 || !download.flush() || download.size()!=bytes || !download.seek(0))
+                throw Error(QStringLiteral("厂商返回的文件长度不符。"));
+        } catch (const Error &) {
+            throw failure(QStringLiteral("未能从厂商下载 %1。也可以将正确版本的完整包放到引导器所在目录后重试。").arg(filename));
+        }
+        content=&download;
+    }
+    QSaveFile cache(destination);
+    if (!cache.open(QIODevice::WriteOnly)) throw failure(QStringLiteral("无法写入安装包缓存。"));
+    cache.setPermissions(QFile::ReadOwner|QFile::WriteOwner);
+    QCryptographicHash sha256(QCryptographicHash::Sha256),sha512(QCryptographicHash::Sha512);
+    qint64 received=0;
+    while (!content->atEnd()) {
+        taskCancellationPoint();
+        const auto chunk=content->read(1024*1024);
+        if (chunk.isEmpty() || (received+=chunk.size())>bytes || cache.write(chunk)!=chunk.size())
+            throw failure(QStringLiteral("无法完整读取厂商安装包。"));
+        sha256.addData(chunk);
+        sha512.addData(chunk);
+    }
+    if (received!=bytes || sha256.result().toHex()!=value(profile,"sha256").toLatin1()
+            || sha512.result().toHex()!=value(profile,"sha512").toLatin1() || !cache.commit())
+        throw failure(QStringLiteral("完整安装包 %1 未通过厂商摘要校验。请换用与引导器对应的版本。").arg(filename));
 }
 
 }

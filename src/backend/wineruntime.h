@@ -28,5 +28,6 @@ inline constexpr auto WebView2Runtime = "webview2-evergreen-x64";
 inline constexpr auto PowerShellRuntime = "powershell";
 QString installerCacheFor(const QString &installerSha, const QString &kind, const QString &arch = {});
 QString cachedOfflineRuntime(const QString &verb);
+void prepareVendorPayload(const QString &key,const QString &installer);
 
 }
