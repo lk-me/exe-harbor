@@ -11,8 +11,8 @@ key, or a running local Ollama model, supplies the model decisions.
 Install from a Debian desktop account:
 
 ```sh
-sha256sum -c exeharbor_0.1.0-4_amd64.deb.sha256
-sudo apt install ./exeharbor_0.1.0-4_amd64.deb
+sha256sum -c exeharbor_0.1.0-5_amd64.deb.sha256
+sudo apt install ./exeharbor_0.1.0-5_amd64.deb
 ```
 
 Keep the checksum file and deb in the same directory. APT installs the required
@@ -83,3 +83,7 @@ links Qt 5 Widgets and refuses a native
 binary or bundled library requiring a glibc symbol newer than 2.28. The package
 includes the exact SDK package manifest and available upstream notices when the
 SDK was installed through conda-forge, plus the Bubblewrap source archive.
+When reusing a verified runtime from a previous package, keep its provenance
+and notices in `SDK/share/exeharbor/runtime-packages.tsv` and
+`SDK/share/exeharbor/runtime-licenses/`. The packaging script carries them
+into the new package and checks the glibc baseline again.

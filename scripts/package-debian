@@ -41,6 +41,8 @@ test -f "$analysis/SHA256SUMS"
 test "$(jq -r .version "$analysis/npm/node_modules/rea-agents/package.json")" = 6.10.1
 jq -e '.node_bin=="node/bin" and .java_home=="jdk" and .ghidra=="ghidra"' "$analysis/runtime.json" >/dev/null
 cp -a "$analysis" "$root$private/analysis-runtime"
+# Allow dpkg to reopen unpacked files before installation completes.
+find "$root$private/analysis-runtime" -type f ! -perm -u+w -exec chmod u+w {} +
 
 
 sqlite_plugin=$(find "$sdk" -path '*/sqldrivers/libqsqlite.so' -print -quit)
@@ -122,13 +124,18 @@ if [[ -d "$sdk/conda-meta" ]]; then
         fi
         jq -r 'select(((.url // "")|startswith("https://")) and .sha256) | [.name, .version, .build, .url, .sha256] | @tsv' "$record"
     done | sort > "$docs/runtime-packages.tsv"
+elif [[ -f "$sdk/share/exeharbor/runtime-packages.tsv" ]]; then
+    install -m 644 "$sdk/share/exeharbor/runtime-packages.tsv" "$docs/runtime-packages.tsv"
+    if [[ -d "$sdk/share/exeharbor/runtime-licenses" ]]; then
+        cp -a "$sdk/share/exeharbor/runtime-licenses/." "$docs/runtime-licenses/"
+    fi
 fi
 
 strip --strip-unneeded "$frontend" "${entry_points[@]}" "${qt_plugins[@]}"
 
 version=$(sed -nE 's/^project\(ExeHarbor VERSION ([^ ]+) .*$/\1/p' "$project/CMakeLists.txt")
 test -n "$version"
-version="$version-4"
+version="$version-5"
 cat > "$root/DEBIAN/control" <<EOF
 Package: exeharbor
 Version: $version
