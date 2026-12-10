@@ -237,8 +237,10 @@ int dispatch(const QCommandLineParser &parser)
     if (operation == "task-stream") {
         require(0);
         QFile incoming, outgoing;
-        if (!incoming.open(stdin,QIODevice::ReadOnly|QIODevice::Unbuffered)
-                || !outgoing.open(stdout,QIODevice::WriteOnly|QIODevice::Unbuffered))
+        // Protocol prompts must reach the client before the backend waits for a reply.
+        // Opening descriptors directly bypasses the additional buffering of stdio streams.
+        if (!incoming.open(STDIN_FILENO,QIODevice::ReadOnly|QIODevice::Unbuffered)
+                || !outgoing.open(STDOUT_FILENO,QIODevice::WriteOnly|QIODevice::Unbuffered))
             throw Error(QStringLiteral("无法打开任务消息流。"));
         return runTaskStream(paths,incoming,outgoing);
     }
