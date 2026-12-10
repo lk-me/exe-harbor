@@ -49,6 +49,7 @@ QJsonObject bundledComponentMsi(const QString &sha256);
 QString installerLogFamily(const QString &installer, const QString &sha256);
 QString installerTargetArchitecture(const QString &sha256, const QString &bootstrapArch);
 QString installerWindowsVersion(const QString &sha256, const QString &arch);
+bool installerRequiresStartupLogin(const QString &sha256);
 QJsonObject installerApplicationWindows(const QString &sha256);
 QJsonObject nativeMessagingContract(const QString &sha256);
 QJsonObject nativeWindowsHostRequirement(const QString &sha256);

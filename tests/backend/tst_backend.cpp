@@ -998,6 +998,19 @@ private slots:
         QCOMPARE(installerTargetArchitecture(fifoSetup,"x86"),QStringLiteral("x64"));
         QVERIFY(offlineRuntimeCatalog().value(fifoArchive).toObject()["offline_required"].toBool());
         QVERIFY(installerCacheFor(fifoSetup,"installer-payload","x86").isEmpty());
+        const QString nicepageSetup="14003558cd4ec920e588d9b220977db9ec38a62cd028c2eccf08a93b9551d791";
+        const auto nicepageArchive=installerCacheFor(nicepageSetup,"installer-payload","x64");
+        QCOMPARE(nicepageArchive,QStringLiteral("nicepage-6.3.1-full-x64"));
+        const auto nicepagePayload=offlineRuntimeCatalog().value(nicepageArchive).toObject();
+        QCOMPARE(installerTargetArchitecture(nicepageSetup,"x86"),QStringLiteral("x64"));
+        QVERIFY(installerRequiresStartupLogin(nicepageSetup));
+        QVERIFY(installerRequiresStartupLogin(value(nicepagePayload,"sha256")));
+        QCOMPARE(installerTargetArchitecture(value(nicepagePayload,"sha256"),"x86"),QStringLiteral("x64"));
+        QVERIFY(!installerRequiresStartupLogin(fifoSetup));
+        QVERIFY(nicepagePayload["offline_required"].toBool());
+        QCOMPARE(value(nicepagePayload,"delivery"),QStringLiteral("vendor_full_installer"));
+        QCOMPARE(value(nicepagePayload,"filename"),QStringLiteral("Nicepage-6.3.1-full.exe"));
+        QVERIFY(installerCacheFor(nicepageSetup,"installer-payload","x86").isEmpty());
         QCOMPARE(offlineRuntimeCatalog().value(cache).toObject()["requirements"].toObject().size(),17);
         QCOMPARE(installerArguments({{"installer","manifest-exe"},{"sha256","d750b1a8df45e61cbdad96a6b346781c90dc3dbaa24ec2df521f66648ced5e91"}}),
                  QStringList({"-s1","-sp/s /v/quiet /w"}));

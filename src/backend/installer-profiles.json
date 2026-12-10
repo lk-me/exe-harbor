@@ -400,8 +400,19 @@
     "package": "ArtisteerLimited.Nicepage",
     "version": "6.3.1",
     "architecture": "x64",
+    "payload_architecture": "x64",
+    "startup_requires_login": true,
     "silent": "/S",
     "manifest": "manifests/a/ArtisteerLimited/Nicepage/6.3.1/ArtisteerLimited.Nicepage.installer.yaml"
+  },
+  "1fa030d63078bdf942211ff7e91bdf471ca11ad9545e31f76737672656848e86": {
+    "package": "ArtisteerLimited.Nicepage",
+    "version": "6.3.1",
+    "architecture": "x86",
+    "payload_architecture": "x64",
+    "startup_requires_login": true,
+    "silent": "/S",
+    "artifact_reference": "https://get.nicepage.com/Nicepage-6.3.1-full.exe"
   },
   "33f95910b7f003666264f3581abaf08c912e29cb039689118bff69fcde661888": {
     "package": "JFLarvoire.Ag",

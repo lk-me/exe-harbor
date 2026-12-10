@@ -313,6 +313,8 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
         conversation->appendPlainText(tr("正在执行 · %1").arg(stageName(stage)));
     } else if (type=="evidence" && stage=="fingerprint") {
         const auto hit=payload["hit"].toString();
+        if (payload["publisher_startup_login"]==true)
+            conversation->appendPlainText(tr("该版本首次运行需要登录，本轮将核对登录输入控件。"));
         if (hit=="installed")
             conversation->appendPlainText(tr("指纹命中已安装记录。"));
         else if (hit=="sha256")
@@ -492,6 +494,10 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
     } else if (type=="approval_required") {
         planToken=payload["plan_token"].toString();
         const auto plan=payload["plan"].toObject();
+        const auto vendorInstaller=payload["vendor_full_installer"].toString();
+        if (!vendorInstaller.isEmpty())
+            conversation->appendPlainText(tr("试装使用了已校验的同版本厂商完整安装包 %1。确认后，正式安装将使用同一文件。")
+                .arg(vendorInstaller));
         QStringList dependencies;
         for (const auto &entry : plan["dependencies"].toArray())
             dependencies.append(entry.toObject()["name"].toString());

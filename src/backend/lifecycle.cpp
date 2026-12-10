@@ -715,6 +715,7 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
     const auto payloadKey=installerCacheFor(installerSha,"installer-payload",payloadArch);
     const auto payload=offlineRuntimeCatalog().value(payloadKey).toObject();
     const auto temporaryArchive=value(payload,"inno_temporary_archive");
+    const bool vendorFullInstaller=payload["delivery"]=="vendor_full_installer";
     const bool setupWrapper=!embeddedBatch && (installer=="manifest-exe" || installer=="installshield" || installer=="wix"
         || !temporaryArchive.isEmpty()
         || installer=="sse-setup" || !embedded.isEmpty() || !nsisDestination.isEmpty());
@@ -785,11 +786,11 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
         else
             commandLine << (msi?QStringLiteral("/L*V"):QStringLiteral("-l")) << log;
     }
-    // Stage the same verified artifact for the original installer in both phases.
+    // Stage the same reviewed offline artifact in both phases.
     std::unique_ptr<QTemporaryDir> payloadWork;
     if (!autoWizard && embedded.isEmpty() && !payloadKey.isEmpty()) {
         const auto source=cachedOfflineRuntime(payloadKey);
-        if (source.isEmpty() && (payload["offline_required"]==true || !temporaryArchive.isEmpty()))
+        if (source.isEmpty() && (payload["offline_required"]==true || !temporaryArchive.isEmpty() || vendorFullInstaller))
             throw Error(QStringLiteral("缺少经过校验的安装器载荷 %1。").arg(value(payload,"filename")),1,
                 {{"reason","installer_payload_unavailable"},{"installer_payload_filename",payload["filename"]}});
         if (!source.isEmpty()) {
@@ -798,7 +799,19 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
             if (!payloadWork->isValid() || !QFile::copy(source,copy) || sha256(copy)!=value(payload,"sha256"))
                 throw Error(QStringLiteral("无法校验当前前缀中的安装器离线包。"));
             payloadReceipt={{"profile",payloadKey},{"sha256",payload["sha256"]},{"arch",payload["arch"]}};
-            if (temporaryArchive.isEmpty()) {
+            if (vendorFullInstaller) {
+                const auto filename=value(payload,"filename");
+                if (installer!="manifest-exe" || !nativeSetup || !nsisDestination.isEmpty() || !safeComponent(filename)
+                        || !filename.endsWith(".exe",Qt::CaseInsensitive) || sha256(installerFile)!=installerSha)
+                    throw Error(QStringLiteral("无法校验厂商完整安装包与原引导包的对应关系。"),1,
+                                {{"reason","installer_payload_unverified"}});
+                if (!trace && expectedPayload.isEmpty())
+                    throw Error(QStringLiteral("请在 AI 安装向导中完成厂商完整安装包的试装，再确认正式安装。"),1,
+                                {{"reason","installer_payload_approval_required"},{"installer_payload_filename",filename}});
+                commandLine[2]=windowsEntry(prefix,copy);
+                payloadReceipt["delivery"]=payload["delivery"];
+                payloadReceipt["filename"]=filename;
+            } else if (temporaryArchive.isEmpty()) {
                 commandLine << value(payload,"argument")+windowsEntry(prefix,copy);
             } else {
                 if (!nativeSetup || installerLogFamily(installer,installerSha)!="inno"

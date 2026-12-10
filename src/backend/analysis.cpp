@@ -760,6 +760,11 @@ QString installerWindowsVersion(const QString &sha256, const QString &arch)
     return configured=="win7" && minimum=="win10"?minimum:configured;
 }
 
+bool installerRequiresStartupLogin(const QString &sha256)
+{
+    return installerProfiles().value(sha256).toObject()["startup_requires_login"]==true;
+}
+
 QJsonObject installerApplicationWindows(const QString &sha256)
 {
     const auto profile=installerProfiles().value(sha256).toObject()["application_windows"].toObject();

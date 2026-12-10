@@ -57,7 +57,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 95;
+constexpr int RulesVersion = 96;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -137,6 +137,9 @@ QString trialFailure(const QJsonObject &report,const QString &product)
 {
     if (!report["risk_flags"].toArray().isEmpty())
         return QStringLiteral("risk_review");
+    const auto reason=value(report,"reason");
+    if (reason=="login_required_main_window")
+        return reason;
     if ((report["mode"]=="main" || report["mode"]=="login") && !stableWindowProof(report))
         return QStringLiteral("window_stability_unverified");
     const auto blocked=blockingWindowReason(report["window"].toObject(),value(report,"verified_entry"));
@@ -147,7 +150,6 @@ QString trialFailure(const QJsonObject &report,const QString &product)
         return QStringLiteral("bundled_helper_entry");
     if (installerCachePath(value(report,"verified_entry")))
         return QStringLiteral("installer_cache_entry");
-    const auto reason=value(report,"reason");
     if (report["installer_error_log"]==true)
         return report["failure_stage"]=="installer" && !reason.isEmpty()?reason:QStringLiteral("installer_error_log");
     if (report["mode"]=="main" && installerWindow(report["window"].toObject()))
@@ -208,6 +210,7 @@ QString trialFailureMessage(const QString &reason)
         {"window_probe_unavailable",QStringLiteral("无法读取 Wine 中的窗口和控件。")},
         {"login_controls_unverified",QStringLiteral("检测到登录提示，但未验证账号密码或服务器地址输入框。")},
         {"login_required_main_window",QStringLiteral("程序已显示主窗口，但此任务要求验证登录输入框。如果应用无需登录，请取消勾选「必须验证登录输入框」后重试。")},
+        {"startup_account_login_required",QStringLiteral("产品首次启动要求登录。已看到产品窗口，登录输入控件尚未通过验证。")},
         {"blank_window",QStringLiteral("程序窗口持续白屏，未通过启动验收。")},
         {"product_activation_required",QStringLiteral("应用停在产品注册或许可激活页。")},
         {"introductory_window_only",QStringLiteral("仅观察到欢迎、声明或等待页面。")},
@@ -219,7 +222,7 @@ QString trialFailureMessage(const QString &reason)
         {"installer_failed",QStringLiteral("安装器执行失败。请查看诊断记录中的退出码。")},
         {"installer_archive_tool_unavailable",QStringLiteral("本机缺少 unar，无法从原安装包提取已核验的内置 MSI。")},
         {"installer_payload_unverified",QStringLiteral("未能提取或核验当前安装包中的目标安装文件。")},
-        {"installer_payload_unavailable",QStringLiteral("本机缺少安装器所需的已校验离线载荷。请准备来源和摘要均匹配的原始归档后复试。")},
+        {"installer_payload_unavailable",QStringLiteral("本机缺少安装器所需的已校验离线载荷。请准备来源和摘要均匹配的厂商制品后复试。")},
         {"installer_restart_failed",QStringLiteral("Windows Installer 已执行完毕，但 Wine 前缀未在时限内完成重启。")},
         {"interactive_installer_window",QStringLiteral("试装只观察到了安装向导，需要继续处理安装步骤。")},
         {"first_run_review_required",QStringLiteral("已安装程序仍停在首启设置或确认页面，需要核对原验收目标。")},
@@ -336,7 +339,13 @@ public:
             else
                 publish("tool","fingerprint",{{"hit",probe["hit"]}});
             scan.expectedSha=value(probe,"sha256");
-            publish("evidence","fingerprint",{{"sha256",scan.expectedSha},{"hit",probe["hit"]}});
+            const bool publisherLogin=window==DetectWindow && installerRequiresStartupLogin(scan.expectedSha);
+            if (publisherLogin) {
+                window=QLatin1String(DetectLogin);
+                requireLogin=true;
+                acceptanceTarget=QStringLiteral("login");
+            }
+            publish("evidence","fingerprint",{{"sha256",scan.expectedSha},{"hit",probe["hit"]},{"publisher_startup_login",publisherLogin}});
             if (probe["hit"]=="installed") {
                 if (window==DetectComponent)
                     throw Error(QStringLiteral("已有记录属于可运行应用，未核实独立组件文件。"),1,{{"reason","component_evidence_missing"}});
@@ -404,8 +413,11 @@ public:
             const auto evidence=verifyTrial(file,scan.expectedSha,plan,wine,window,
                                             reused?compatibility:QJsonObject{},appDbOption);
             const auto token=randomHex();
+            const auto offlinePayload=evidence["installer_payload"].toObject();
             publish("approval_required","review",{{"plan",plan},{"plan_token",token},
-                {"omitted_optional_components",evidence["installer_payload"].toObject()["omitted_optional_components"]}});
+                {"omitted_optional_components",offlinePayload["omitted_optional_components"]},
+                {"vendor_full_installer",offlinePayload["delivery"]=="vendor_full_installer"
+                    ?offlinePayload["filename"]:QJsonValue{}}});
             if (!constantTimeEqual(value(receive("approve")["payload"].toObject(),"plan_token").toLatin1(),token.toLatin1()))
                 throw Error(QStringLiteral("安装确认与当前计划不匹配。"),1,{{"reason","approval_mismatch"}});
             publish("input_received","review",{{"approved",true}});
@@ -784,6 +796,9 @@ private:
                 reason=QStringLiteral("expected_state_unverified");
             if (reason.isEmpty() && window==DetectLogin && evidence["mode"]!="login")
                 reason=QStringLiteral("login_controls_unverified");
+            if (window==DetectLogin && installerRequiresStartupLogin(sha)
+                    && (reason=="login_required_main_window" || reason=="login_controls_unverified"))
+                reason=QStringLiteral("startup_account_login_required");
             if (reason.isEmpty()) {
                 if (detectsWindow(window))
                     verifyReadiness("verify_trial",evidence);
@@ -808,7 +823,7 @@ private:
                 publish("diagnosis","diagnose_trial",decision);
                 throw Error(message,1,{{"reason",reason}});
             }
-            if (reason=="first_run_input_required") {
+            if (reason=="first_run_input_required" || reason=="startup_account_login_required") {
                 const auto message=trialFailureMessage(reason);
                 QJsonObject decision{{"reason",reason},{"failure_owner","user_configuration"},{"failure_stage",evidence["failure_stage"]},
                     {"message",message},{"action","await_user_configuration"},{"decision_source","local_evidence"},{"attempt",attempt},
@@ -897,7 +912,7 @@ private:
             auto message=trialFailureMessage(reason);
             const auto archive=value(installerLog,"installer_payload_filename");
             if (reason=="installer_payload_unavailable" && !archive.isEmpty())
-                message+=QStringLiteral(" 所需归档为 %1。").arg(archive);
+                message+=QStringLiteral(" 所需文件为 %1。").arg(archive);
             if (reason=="application_exited" && evidence["launch_exit_code"].isDouble()) {
                 message=QStringLiteral("安装后的程序在显示目标窗口前退出，启动退出码 %1。")
                     .arg(evidence["launch_exit_code"].toInt());

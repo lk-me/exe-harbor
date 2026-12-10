@@ -49,6 +49,18 @@
     "source": "https://github.com/snaildos/Fifo-Browser/releases/download/v1.3.1/Fifo-1.3.1-x64.nsis.7z",
     "manifest": "https://github.com/snaildos/Fifo-Browser/releases/download/v1.3.1/latest.yml"
   },
+  "nicepage-6.3.1-full-x64": {
+    "kind": "installer-payload",
+    "filename": "Nicepage-6.3.1-full.exe",
+    "installer_sha256": "14003558cd4ec920e588d9b220977db9ec38a62cd028c2eccf08a93b9551d791",
+    "arch": "x64",
+    "delivery": "vendor_full_installer",
+    "offline_required": true,
+    "bytes": 109280200,
+    "sha256": "1fa030d63078bdf942211ff7e91bdf471ca11ad9545e31f76737672656848e86",
+    "sha512": "8816f69d783d24f5701eb5fc63d36bb3bfbd8a724451f42cbba279fc524479d49639783ca951c632d30e20473331acb030846f32f6a9b028b039c56b8b09b95d",
+    "source": "https://get.nicepage.com/Nicepage-6.3.1-full.exe"
+  },
   "excel-parser-processor-1.3.1-x64": {
     "kind": "installer-payload",
     "filename": "excel-parser-processor-1.3.1-x64.nsis.7z",
