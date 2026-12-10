@@ -984,6 +984,12 @@ private slots:
         QCOMPARE(offlineRuntimeCatalog().value(webArchive).toObject().value("arch").toString(),QStringLiteral("x86"));
         QVERIFY(installerCacheFor(webSetup,"installer-payload","arm64").isEmpty());
         QVERIFY(!allowedRuntimes().contains(webArchive));
+        const QString fifoSetup="fe26b2c19029994bbd25f9e96d1999eb5d0ddc0e78367982409bc1e192f557d6";
+        const auto fifoArchive=installerCacheFor(fifoSetup,"installer-payload","x64");
+        QCOMPARE(fifoArchive,QStringLiteral("fifo-1.3.1-x64"));
+        QCOMPARE(installerTargetArchitecture(fifoSetup,"x86"),QStringLiteral("x64"));
+        QVERIFY(offlineRuntimeCatalog().value(fifoArchive).toObject()["offline_required"].toBool());
+        QVERIFY(installerCacheFor(fifoSetup,"installer-payload","x86").isEmpty());
         QCOMPARE(offlineRuntimeCatalog().value(cache).toObject()["requirements"].toObject().size(),17);
         QCOMPARE(installerArguments({{"installer","manifest-exe"},{"sha256","d750b1a8df45e61cbdad96a6b346781c90dc3dbaa24ec2df521f66648ced5e91"}}),
                  QStringList({"-s1","-sp/s /v/quiet /w"}));

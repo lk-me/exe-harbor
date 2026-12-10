@@ -28,7 +28,7 @@
     "reasons": ["native_windows_host_required"]
   },
   "artifact_access": {
-    "handling": "Identify which artifact or service the failing stage needed. A small web installer or downloader plug-in alone does not diagnose a network failure. Look for a request for the actual payload. Use a backend-approved local payload only when the installer digest, target architecture and payload checksum match. For a reviewed temporary archive, keep the installer unchanged and use only the backend delivery action. Record matching installation and product startup evidence in both phases. For command-line SDKs, require the declared registration and the result of running the local sample program.",
+    "handling": "Identify which artifact or service the failing stage needed. A small web installer or downloader plug-in alone does not diagnose a network failure. Confirm the requested payload and its architecture against publisher evidence. Use a backend-approved local payload only when the installer digest, target architecture and payload checksum match. When an exact web bootstrapper requires a verified payload in the isolated environment, report a missing cache before starting the installer. Use only the reviewed delivery method and preserve the installer. Record matching installation and product startup evidence in both phases. For command-line SDKs, require the declared registration and the result of running the local sample program.",
     "reasons": ["installer_network_unresolved", "installer_dotnet_download_failed", "startup_download_dns_failed", "network_name_resolution", "installer_payload_unavailable"]
   },
   "installer_execution": {

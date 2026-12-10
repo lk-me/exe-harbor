@@ -443,6 +443,7 @@
     "package": "SnailDOS.Fifo",
     "version": "1.3.1",
     "architecture": "x86",
+    "payload_architecture": "x64",
     "silent": "/S",
     "manifest": "manifests/s/SnailDOS/Fifo/1.3.1/SnailDOS.Fifo.installer.yaml"
   },

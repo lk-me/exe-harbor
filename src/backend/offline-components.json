@@ -36,6 +36,19 @@
     "sha512": "79764f65c49af91b160e51635eb997cc5288f119610f28fb18a363518f57f2f7284678310a83721656d0125b78c61a47a1c3f7ea8daa336a9144489121ddcc4b",
     "source": "https://api.volanta.app/api/v1/ClientUpdate/Volanta-1.4.14-x64.nsis.7z"
   },
+  "fifo-1.3.1-x64": {
+    "kind": "installer-payload",
+    "filename": "Fifo-1.3.1-x64.nsis.7z",
+    "installer_sha256": "fe26b2c19029994bbd25f9e96d1999eb5d0ddc0e78367982409bc1e192f557d6",
+    "arch": "x64",
+    "argument": "--package-file=",
+    "offline_required": true,
+    "bytes": 73441674,
+    "sha256": "3f43595c46463c6c8f460dcc42c150ffa5d644201e5e8fa8c5afdbe265ab7b12",
+    "sha512": "5b5fa12ca6263f4b0e400aad87634490802cfbf540fb1e26fa7c15b02a9d944166b4b1621db5b01ffc537501436b34ce117e47b9260584d3ee46db5b80b04a89",
+    "source": "https://github.com/snaildos/Fifo-Browser/releases/download/v1.3.1/Fifo-1.3.1-x64.nsis.7z",
+    "manifest": "https://github.com/snaildos/Fifo-Browser/releases/download/v1.3.1/latest.yml"
+  },
   "excel-parser-processor-1.3.1-x64": {
     "kind": "installer-payload",
     "filename": "excel-parser-processor-1.3.1-x64.nsis.7z",

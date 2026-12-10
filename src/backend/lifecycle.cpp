@@ -789,7 +789,7 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
     std::unique_ptr<QTemporaryDir> payloadWork;
     if (!autoWizard && embedded.isEmpty() && !payloadKey.isEmpty()) {
         const auto source=cachedOfflineRuntime(payloadKey);
-        if (!temporaryArchive.isEmpty() && source.isEmpty())
+        if (source.isEmpty() && (payload["offline_required"]==true || !temporaryArchive.isEmpty()))
             throw Error(QStringLiteral("缺少经过校验的安装器载荷 %1。").arg(value(payload,"filename")),1,
                 {{"reason","installer_payload_unavailable"},{"installer_payload_filename",payload["filename"]}});
         if (!source.isEmpty()) {
