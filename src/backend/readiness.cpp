@@ -1689,6 +1689,24 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
     if (powerShellStub.match(trace).hasMatch())
         evidence["wine_powershell_stub_observed"]=true;
     const auto action=failedMsiAction.match(trace);
+    if (!timedOut && action.hasMatch() && (action.captured(2)=="1603" || action.captured(2)=="1627")) {
+        static const QRegularExpression customActionException(
+            R"(^[0-9a-fA-F]+:err:msi:__wine_msi_call_dll_function Custom action )"
+            R"rea(\(L"[^"\r\n]{1,1024}":"([A-Za-z_][A-Za-z0-9_@?$.]{0,95})"\))rea"
+            R"( caused an exception: (0x[0-9a-fA-F]{8})[ \t\r]*$)",
+            QRegularExpression::MultilineOption);
+        // The first reported installation halt bounds this evidence. Rollback can invoke
+        // another export and raise a second exception after the installation has failed.
+        const auto beforeHalt=QStringView(trace).left(action.capturedStart());
+        auto exceptions=customActionException.globalMatchView(beforeHalt);
+        if (exceptions.hasNext()) {
+            const auto first=exceptions.next();
+            if (!exceptions.hasNext()) {
+                evidence["msi_custom_action_entry"]=first.captured(1);
+                evidence["msi_custom_action_exception"]=first.captured(2).toLower();
+            }
+        }
+    }
     if (!timedOut) {
         // A deferred action can fail while the Wine trace names only InstallFinalize.
         // Keep an error only when the verbose log brackets it with the same failed action.

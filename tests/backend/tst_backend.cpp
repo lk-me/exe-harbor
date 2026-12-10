@@ -598,6 +598,24 @@ private slots:
             .contains("msi_custom_action"));
     }
 
+    void msiCustomActionExceptionExcludesRollback()
+    {
+        const QByteArray crash=
+            R"(01d0:err:msi:__wine_msi_call_dll_function Custom action (L"C:\\users\\test\\Temp\\msi.tmp":"OnSetup") caused an exception: 0xc0000005)" "\n";
+        const QByteArray halt=
+            R"(00f4:err:msi:ITERATE_Actions Execution halted, action L"InstallExecute" returned 1603)" "\n";
+        const QByteArray rollback=QByteArray(crash).replace("OnSetup","UndoSetup").replace("000005","000009");
+        const auto evidence=installerLogEvidence({},crash+halt+rollback);
+        QCOMPARE(value(evidence,"msi_failed_action"),QStringLiteral("InstallExecute"));
+        QCOMPARE(value(evidence,"msi_custom_action_entry"),QStringLiteral("OnSetup"));
+        QCOMPARE(value(evidence,"msi_custom_action_exception"),QStringLiteral("0xc0000005"));
+        QCOMPARE(msiDiagnosisCode(evidence),QStringLiteral("msi_custom_action_failed"));
+        QVERIFY(!evidence.contains("msi_custom_action_hresult"));
+        for (const auto &trace : {crash,halt+rollback,crash+rollback+halt})
+            QVERIFY(!installerLogEvidence({},trace).contains("msi_custom_action_exception"));
+        QVERIFY(!installerLogEvidence({},crash+halt,true).contains("msi_custom_action_exception"));
+    }
+
     void appDbRoundClassificationsPreserveAndResolveEvidence()
     {
         QTemporaryDir directory;
