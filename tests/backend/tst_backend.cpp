@@ -404,12 +404,40 @@ private slots:
         QCOMPARE(installationCase("windows_java_runtime_missing")["category"].toString(),QStringLiteral("dependency"));
         QCOMPARE(installationCase("first_run_vault_creation")["category"].toString(),QStringLiteral("wizard"));
         QCOMPARE(installationCase("first_run_input_required")["category"].toString(),QStringLiteral("wizard"));
-        for (const auto reason : {"installer_host_application_required", "plugin_host_unavailable", "plugin_function_unverified"})
+        for (const auto reason : {"installer_host_application_required", "plugin_host_unavailable", "plugin_registration_unverified", "plugin_function_unverified"})
             QCOMPARE(installationCase(reason)["category"].toString(),QStringLiteral("host_component"));
         QCOMPARE(installationCase("blank_window")["category"].toString(),QStringLiteral("startup"));
         QCOMPARE(installationCase("wine_unimplemented_api")["category"].toString(),QStringLiteral("wine_implementation"));
         QCOMPARE(installationCase("new_vendor_error")["category"].toString(),QStringLiteral("unclassified"));
         QCOMPARE(installationCase({}),installationCase("new_vendor_error"));
+    }
+
+    void pluginHostRequirementMatchesExactPackageAndModule()
+    {
+        const QString package="aae3b5ff00d18c0268799c4ad8b58f985e9bc281a08806398d771e62930ad514";
+        const QString module="113fdf40bc49d7ac94d590ca668ab20c375db65d7b55fa99aab9877bdb080ce5";
+        const auto missing=pluginHostEvidence(package,module,"x64",{},{});
+        QCOMPARE(value(missing,"reason"),QStringLiteral("installer_host_application_required"));
+        const auto host=missing["host_requirement"].toObject();
+        QCOMPARE(value(host,"version"),QStringLiteral("27.2.4"));
+        QCOMPARE(value(host,"arch"),QStringLiteral("x64"));
+        QCOMPARE(value(host,"state"),QStringLiteral("missing"));
+        QVERIFY(!componentProof(missing));
+        QVERIFY(pluginHostEvidence(package,module,"x86",{},{}).isEmpty());
+        QVERIFY(pluginHostEvidence(package,QString(64,'1'),"x64",{},{}).isEmpty());
+        QVERIFY(pluginHostEvidence(QString(64,'2'),module,"x64",{},{}).isEmpty());
+
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        QVERIFY(QDir(temporary.path()).mkdir("drive_c"));
+        const auto otherHost=temporary.filePath("drive_c/other.exe");
+        writeFile(otherHost,"not the reviewed host binary");
+        QProcessEnvironment env;
+        env.insert("WINEPREFIX",temporary.path());
+        const auto mismatch=pluginHostEvidence(package,module,"x64",otherHost,env);
+        QCOMPARE(value(mismatch,"reason"),QStringLiteral("plugin_host_unavailable"));
+        QCOMPARE(value(mismatch["host_requirement"].toObject(),"state"),QStringLiteral("different_host_binary"));
+        QVERIFY(!componentProof(mismatch));
     }
 
     void appDbImportsBronzeAndRequiresExactFileAndWineForRecovery()

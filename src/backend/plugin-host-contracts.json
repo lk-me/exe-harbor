@@ -1,0 +1,15 @@
+{
+  "aae3b5ff00d18c0268799c4ad8b58f985e9bc281a08806398d771e62930ad514": {
+    "module_sha256": "113fdf40bc49d7ac94d590ca668ab20c375db65d7b55fa99aab9877bdb080ce5",
+    "arch": "x64",
+    "minimum_windows": "win10",
+    "host_version": "27.2.4",
+    "host_source": "https://github.com/obsproject/obs-studio/releases/tag/27.2.4",
+    "host_installer_sha256": "4e65b848ae9de8c05a5a456908b65906773269eecafadedc8216dbc5eacf8b22",
+    "host_entry_sha256": "71db6d4397cc3754ce2fd333c5c9440203f7cc9035b62b5f11fadd66a0604ce4",
+    "com_server": "obs-virtualsource.dll",
+    "com_server_sha256": "720e6ac6810a42f2037051c40595e38c1bf4bf93c4181ca780604d43d618c5a4",
+    "com_class": "{27B05C2D-93DC-474A-A5DA-9BBA34CB2A9C}",
+    "function_probe": "directshow_capture"
+  }
+}

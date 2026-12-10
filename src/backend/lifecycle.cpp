@@ -2,6 +2,7 @@
 #include "remote.h"
 #include "readiness.h"
 #include "browserreadiness.h"
+#include "pluginhost.h"
 #include "wineruntime.h"
 
 #include <QCryptographicHash>
@@ -1084,7 +1085,8 @@ QMap<QString, QString> snapshot(const QString &root, int limit = 50000)
 
 // Attribute an entryless installation only to a changed module in the OBS
 // binary layout. An existing plug-in in a shared prefix belongs to its owner.
-static QJsonObject obsModuleEvidence(const Paths &paths,const QString &prefix,const QMap<QString,QString> &before)
+static QJsonObject obsModuleEvidence(const Paths &paths,const QString &prefix,const QMap<QString,QString> &before,
+                                    const QString &packageSha,const QProcessEnvironment &environment)
 {
     if (before.isEmpty() || before.size()>=50000) return {};
     const auto files=snapshot(prefix);
@@ -1104,10 +1106,18 @@ static QJsonObject obsModuleEvidence(const Paths &paths,const QString &prefix,co
         const auto bits=match.captured(2);
         if (plan["module_interface"]!="obs_module" || plan["arch"]!=(bits=="64"?"x64":"x86")) continue;
         const auto bin=prefix+'/'+match.captured(1)+"/bin/"+bits+"bit/";
-        const bool installed=QFileInfo(bin+"obs"+bits+".exe").isFile() && QFileInfo(bin+"obs.dll").isFile();
-        const QJsonObject evidence{{"reason",installed?"plugin_function_unverified":"installer_host_application_required"},
+        const auto executable=bin+"obs"+bits+".exe";
+        const auto core=bin+"obs.dll";
+        const bool installed=QFileInfo(executable).canonicalFilePath()==executable && QFileInfo(executable).isFile()
+            && QFileInfo(core).canonicalFilePath()==core && QFileInfo(core).isFile();
+        QJsonObject evidence{{"reason",installed?"plugin_function_unverified":"installer_host_application_required"},
                 {"required_host_application","OBS Studio"},{"probe_arch",plan["arch"]},
                 {"plugin_sha256",plan["sha256"]},{"module_interface","obs_module"},{"host_files_present",installed}};
+        const auto host=pluginHostEvidence(packageSha,value(plan,"sha256"),value(plan,"arch"),
+                                           installed?executable:QString{},environment);
+        for (auto field=host.constBegin();field!=host.constEnd();++field)
+            evidence.insert(field.key(),field.value());
+        if (!host.isEmpty()) return evidence;
         if (installed) return evidence;
         if (missing.isEmpty()) missing=evidence;
     }
@@ -2572,7 +2582,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
             } else if (expectedWindow==DetectComponent || entries.isEmpty()) {
                 result["reason"]=expectedWindow==DetectComponent?"component_evidence_missing":"no_program_entry";
                 if (component.isEmpty() && (expectedWindow==DetectWindow || expectedWindow==DetectComponent)) {
-                    const auto host=obsModuleEvidence(paths,prefix,before);
+                    const auto host=obsModuleEvidence(paths,prefix,before,value(plan,"sha256"),env);
                     for (auto it=host.begin();it!=host.end();++it) result[it.key()]=it.value();
                 }
                 for (auto it=component.constBegin();it!=component.constEnd();++it)
@@ -3440,7 +3450,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                 if (component.contains("reason"))
                     throw Error(QStringLiteral("未核实原包组件及其宿主功能。"),1,component);
                 if (componentOnly && !targetProof(DetectComponent,component)) {
-                    const auto host=obsModuleEvidence(paths,prefix,previous);
+                    const auto host=obsModuleEvidence(paths,prefix,previous,hash,wineEnv(prefix,arch));
                     if (!host.isEmpty())
                         throw Error(QStringLiteral("需要在 OBS Studio 中验证插件功能。"),1,host);
                     throw Error(QStringLiteral("未核实原包对应的组件及其验收证据。"),1,{{"reason","component_evidence_missing"}});
@@ -3504,7 +3514,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             }
             if (entry.isEmpty() && compareInstallFiles && !options.requireLogin && !serviceOnly
                     && (handoff.isEmpty() || componentOnly)) {
-                const auto host=obsModuleEvidence(paths,prefix,previous);
+                const auto host=obsModuleEvidence(paths,prefix,previous,hash,wineEnv(prefix,arch));
                 if (!host.isEmpty())
                     throw Error(QStringLiteral("已安装 OBS 插件，需要在匹配的 OBS Studio 宿主中验证加载和功能。"),1,host);
             }

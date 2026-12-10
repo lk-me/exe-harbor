@@ -57,7 +57,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 96;
+constexpr int RulesVersion = 97;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -178,7 +178,8 @@ QString trialFailureMessage(const QString &reason)
         {"vulkan_runtime_unverified",QStringLiteral("未验证厂商 Vulkan 加载器版本、实例或物理设备枚举。")},
         {"shell_handler_unverified",QStringLiteral("未验证文件关联、产品 DLL 或缩略图及文档属性。")},
         {"plugin_host_unavailable",QStringLiteral("缺少可校验的插件宿主，或现有宿主与制品不一致。")},
-        {"plugin_function_unverified",QStringLiteral("宿主未验证插件加载及约定的转换输出。")},
+        {"plugin_registration_unverified",QStringLiteral("已找到对应宿主，未核实原包组件在目标位宽下的注册。")},
+        {"plugin_function_unverified",QStringLiteral("仍需核实宿主加载插件并执行预期功能。")},
         {"component_evidence_missing",QStringLiteral("未核实原包的组件文件及对应的验收证据。")},
         {"framework_sdk_unverified",QStringLiteral("未核实开发包的 SDK 登记、参考程序集或实际编译与运行。")},
         {"msbuild_tools_unverified",QStringLiteral("未核实 Build Tools 的 MSI 登记、MSBuild 版本或实际构建结果。")},
@@ -881,7 +882,9 @@ private:
                 reason=="installer_msi_summary_invalid"?QStringLiteral("vendor_package"):
                 (reason=="missing_runtime" || reason=="windows_java_runtime_missing" || reason=="missing_font_family" || reason=="installer_msi_framework_required"
                     || reason=="installer_msi_dependency_required" || reason=="local_packages_directory_missing"
-                    || reason=="first_run_executable_required" || reason=="plugin_host_unavailable" || reason=="webview2_runtime_candidate" || reason=="webview2_runtime_missing" || reason=="installer_framework_missing" || reason=="dotnet_host_missing" || reason=="installer_dotnet_download_failed"
+                    || reason=="first_run_executable_required" || reason=="plugin_host_unavailable" || reason=="plugin_registration_unverified"
+                    || (reason=="installer_host_application_required" && evidence["host_requirement"].isObject())
+                    || reason=="webview2_runtime_candidate" || reason=="webview2_runtime_missing" || reason=="installer_framework_missing" || reason=="dotnet_host_missing" || reason=="installer_dotnet_download_failed"
                     || reason=="shader_compiler_resource_array" || reason=="installer_payload_unavailable")
                     ?QStringLiteral("container_dependency"):QStringLiteral("unknown");
             const bool timedOut=reason=="window_timeout" || reason=="installer_timeout";
@@ -910,6 +913,11 @@ private:
             if (!canSatisfyAssemblySupport && offlineRepairs.isEmpty())
                 actions.append("stop_trial");
             auto message=trialFailureMessage(reason);
+            const auto pluginHost=evidence["host_requirement"].toObject();
+            if (!pluginHost.isEmpty())
+                message+=QStringLiteral(" 已核对的宿主为 %1 %2（%3，最低 Windows 设置 %4）。")
+                    .arg(value(evidence,"required_host_application"),value(pluginHost,"version"),
+                         value(pluginHost,"arch"),value(pluginHost,"minimum_windows"));
             const auto archive=value(installerLog,"installer_payload_filename");
             if (reason=="installer_payload_unavailable" && !archive.isEmpty())
                 message+=QStringLiteral(" 所需文件为 %1。").arg(archive);
@@ -972,7 +980,7 @@ private:
                 {"font_family",evidence["font_family"]},
                 {"startup_services",evidence["startup_services"]},
                 {"probe_arch",evidence["probe_arch"]},{"probe_exit",evidence["probe_exit"]},{"required_host_application",evidence["required_host_application"]},{"module_interface",evidence["module_interface"]},{"host_files_present",evidence["host_files_present"]},{"plugin_sha256",evidence["plugin_sha256"]},{"host_profile",evidence["host_profile"]},
-                {"dotnet_host",evidence["dotnet_host"]},
+                {"host_requirement",evidence["host_requirement"]},{"dotnet_host",evidence["dotnet_host"]},
                 {"windows_target",plan["win_version"]},
                 {"visible_window_count",titles.size()},{"missing_dlls",missing},{"wine_missing_api",evidence["wine_missing_api"]},
                 {"missing_dll_importers",evidence["missing_dll_importers"]},{"startup_entry",evidence["startup_entry"]},
@@ -1023,7 +1031,7 @@ private:
                 {"font_family",evidence["font_family"]},
                 {"startup_services",evidence["startup_services"]},
                 {"probe_arch",evidence["probe_arch"]},{"probe_exit",evidence["probe_exit"]},{"required_host_application",evidence["required_host_application"]},{"module_interface",evidence["module_interface"]},{"host_files_present",evidence["host_files_present"]},{"plugin_sha256",evidence["plugin_sha256"]},{"host_profile",evidence["host_profile"]},
-                {"dotnet_host",evidence["dotnet_host"]},
+                {"host_requirement",evidence["host_requirement"]},{"dotnet_host",evidence["dotnet_host"]},
                 {"runtime_hints",jsonArray(hints)},{"available_cached_runtimes",jsonArray(offlineRepairs)}});
             if (action=="retry_x64") {
                 plan["arch"]="x64";

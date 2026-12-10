@@ -6,6 +6,7 @@
 #include <QDirIterator>
 #include <QRegularExpression>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QtEndian>
 
 namespace ExeHarbor {
@@ -14,6 +15,53 @@ QJsonObject winMergeContract(const QString &digest)
 {
     static const auto contracts=parseJson(readFile(":/exeharbor/winmerge-contracts.json")).toObject();
     return contracts.value(digest).toObject();
+}
+
+QJsonObject pluginHostEvidence(const QString &packageSha,const QString &moduleSha,const QString &arch,
+                              const QString &hostExecutable,const QProcessEnvironment &environment)
+{
+    static const auto contracts=parseJson(readFile(":/exeharbor/plugin-host-contracts.json")).toObject();
+    const auto contract=contracts.value(packageSha).toObject();
+    if (contract.isEmpty() || contract["module_sha256"]!=moduleSha || contract["arch"]!=arch) return {};
+
+    QJsonObject host{{"version",contract["host_version"]},{"arch",arch},{"minimum_windows",contract["minimum_windows"]},
+        {"source",contract["host_source"]},{"installer_sha256",contract["host_installer_sha256"]},
+        {"function_probe",contract["function_probe"]}};
+    const auto evidence=[&](const QString &reason,const QString &state) {
+        host["state"]=state;
+        return QJsonObject{{"reason",reason},{"host_requirement",host}};
+    };
+
+    const auto prefix=environment.value("WINEPREFIX");
+    const auto drive=QFileInfo(prefix+"/drive_c").canonicalFilePath();
+    const QFileInfo executable(hostExecutable);
+    if (drive.isEmpty() || drive!=QFileInfo(prefix).canonicalFilePath()+"/drive_c" || !containedPath(hostExecutable,drive)
+            || executable.canonicalFilePath()!=hostExecutable || !executable.isFile())
+        return evidence("installer_host_application_required","missing");
+    if (sha256(hostExecutable)!=value(contract,"host_entry_sha256"))
+        return evidence("plugin_host_unavailable","different_host_binary");
+
+    const auto module=executable.absolutePath()+'/'+value(contract,"com_server");
+    const QFileInfo file(module);
+    if (file.canonicalFilePath()!=module || !file.isFile() || sha256(module)!=value(contract,"com_server_sha256"))
+        return evidence("plugin_registration_unverified","com_server_unverified");
+
+    const auto key=QStringLiteral("HKCR\\CLSID\\")+value(contract,"com_class")+"\\InprocServer32";
+    const auto expected=windowsEntry(prefix,module);
+    const auto wine=wineTool("wine",prefix);
+    static const QRegularExpression server(R"([ \t]REG_SZ[ \t]+(C:\\[^\r\n]+))",QRegularExpression::CaseInsensitiveOption);
+    // NSIS may return while its separate registration process is still running.
+    for (int attempt=0;attempt<3;++attempt) {
+        const auto result=command(wine,{"reg","query",key,"/ve",arch=="x64"?"/reg:64":"/reg:32"},1800,environment);
+        const auto registered=server.match(QString::fromUtf8(result.output)).captured(1).trimmed();
+        if (result.exitCode==0 && !result.timedOut && !registered.isEmpty()) {
+            if (registered.compare(expected,Qt::CaseInsensitive)!=0)
+                return evidence("plugin_registration_unverified","different_com_server");
+            return evidence("plugin_function_unverified","registered");
+        }
+        if (attempt<2) QThread::msleep(400);
+    }
+    return evidence("plugin_registration_unverified","registration_unobserved");
 }
 
 QJsonObject nativeMessagingReceipt(const QString &digest)

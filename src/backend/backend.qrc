@@ -1,6 +1,7 @@
 <RCC>
   <qresource prefix="/exeharbor">
     <file>winmerge-contracts.json</file>
+    <file>plugin-host-contracts.json</file>
     <file>shell-contracts.json</file>
     <file>fixtures/shell-preview.ora</file>
     <file>fixtures/shell-preview.pspimage</file>
