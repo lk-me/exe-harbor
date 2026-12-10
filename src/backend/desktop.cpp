@@ -25,6 +25,7 @@ QString argument(QString text)
 
 constexpr auto Executable = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner
     | QFile::ReadGroup | QFile::ExeGroup | QFile::ReadOther | QFile::ExeOther;
+constexpr auto DesktopData = QFile::ReadOwner | QFile::WriteOwner | QFile::ReadGroup | QFile::ReadOther;
 
 }
 
@@ -32,14 +33,18 @@ QString registerMime(const Paths &paths, const QString &gui)
 {
     if (!QFileInfo(gui).isExecutable())
         throw Error(QStringLiteral("找不到 ExeHarbor 桌面程序，请先用 CMake 构建。"), 2);
-    const QStringList types{"application/vnd.microsoft.portable-executable",
-                            "application/x-ms-dos-executable","application/x-msdownload","application/x-dosexec",
-                            "application/x-msi","application/x-msi-file"};
-    const auto entry = paths.applications() + "/exe-manager.desktop";
-    const auto content = "[Desktop Entry]\nType=Application\nName=ExeHarbor\nExec="
-        + argument(absolutePath(gui)) + " %f\nTerminal=false\nCategories=Utility;\nMimeType="
-        + types.join(';') + ";\nStartupNotify=true\n";
-    writeFile(entry, content.toUtf8(), Executable);
+    const auto executable=absolutePath(gui);
+    auto content=QString::fromUtf8(readFile(":/exeharbor/exe-manager.desktop"));
+    const auto types=content.section("\nMimeType=",1,1).section('\n',0,0).split(';',Qt::SkipEmptyParts);
+    content.replace("\nExec=exeharbor ","\nExec="+argument(executable)+' ');
+    content.replace("\nTryExec=exeharbor\n","\nTryExec="+entryString(executable)+'\n');
+
+    const auto applications=paths.applications();
+    const auto theme=QFileInfo(applications).absolutePath()+"/icons/hicolor/";
+    writeFile(theme+"scalable/apps/exeharbor.svg",readFile(":/exeharbor/exeharbor.svg"),DesktopData);
+    writeFile(theme+"128x128/apps/exeharbor.png",readFile(":/exeharbor/exeharbor.png"),DesktopData);
+    const auto entry=applications+"/exe-manager.desktop";
+    writeFile(entry,content.toUtf8(),DesktopData);
 
     const FileLock lock(paths.mimeapps() + ".exeharbor.lock");
     QStringList lines = QFileInfo::exists(paths.mimeapps())
@@ -60,12 +65,12 @@ QString registerMime(const Paths &paths, const QString &gui)
                 auto previous = lines[index].section('=', 1).trimmed().split(';', Qt::SkipEmptyParts);
                 previous.removeAll("exe-manager.desktop");
                 previous.prepend("exe-manager.desktop");
-                lines[index] = type + " = " + previous.join(';') + ';';
+                lines[index] = type + '=' + previous.join(';') + ';';
                 updated = true;
                 break;
             }
             if (!updated)
-                lines.insert(index, type + " = exe-manager.desktop;");
+                lines.insert(index, type + "=exe-manager.desktop;");
         }
     }
     writeFile(paths.mimeapps(), lines.join('\n').toUtf8() + '\n');

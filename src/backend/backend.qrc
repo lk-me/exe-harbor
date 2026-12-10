@@ -1,5 +1,8 @@
 <RCC>
   <qresource prefix="/exeharbor">
+    <file alias="exe-manager.desktop">../../scripts/exe-manager.desktop</file>
+    <file alias="exeharbor.svg">../../assets/exeharbor.svg</file>
+    <file alias="exeharbor.png">../../assets/exeharbor.png</file>
     <file>winmerge-contracts.json</file>
     <file>plugin-host-contracts.json</file>
     <file>shell-contracts.json</file>

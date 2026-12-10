@@ -2629,6 +2629,36 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         QVERIFY_EXCEPTION_THROWN(exportLogs(paths,zip,false),Error);
     }
 
+    void mimeRegistrationKeepsThePackagedDesktopIdentityAndIcon()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto oldData=qgetenv("XDG_DATA_HOME");
+        const auto oldConfig=qgetenv("XDG_CONFIG_HOME");
+        const auto restore=qScopeGuard([&] {
+            if (oldData.isNull()) qunsetenv("XDG_DATA_HOME");
+            else qputenv("XDG_DATA_HOME",oldData);
+            if (oldConfig.isNull()) qunsetenv("XDG_CONFIG_HOME");
+            else qputenv("XDG_CONFIG_HOME",oldConfig);
+        });
+        const auto data=temp.filePath("share");
+        qputenv("XDG_DATA_HOME",QFile::encodeName(data));
+        qputenv("XDG_CONFIG_HOME",QFile::encodeName(temp.filePath("config")));
+        const auto gui=temp.filePath("GUI path/exeharbor");
+        writeFile(gui,"",QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+
+        const auto paths=Paths::under(temp.filePath("state"));
+        const auto entry=registerMime(paths,gui);
+        QCOMPARE(entry,data+"/applications/exe-manager.desktop");
+        auto expected=readFile(":/exeharbor/exe-manager.desktop");
+        expected.replace("Exec=exeharbor %f\n","Exec=\""+gui.toUtf8()+"\" %f\n");
+        expected.replace("TryExec=exeharbor\n","TryExec="+gui.toUtf8()+'\n');
+        QCOMPARE(readFile(entry),expected);
+        QCOMPARE(readFile(data+"/icons/hicolor/scalable/apps/exeharbor.svg"),readFile(":/exeharbor/exeharbor.svg"));
+        QCOMPARE(readFile(data+"/icons/hicolor/128x128/apps/exeharbor.png"),readFile(":/exeharbor/exeharbor.png"));
+        QVERIFY(readFile(paths.mimeapps()).contains("application/x-msi=exe-manager.desktop;"));
+    }
+
     void sharedLegacyPrefixSurvivesUninstall()
     {
         QTemporaryDir temp;

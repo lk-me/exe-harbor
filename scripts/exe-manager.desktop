@@ -1,10 +1,16 @@
 [Desktop Entry]
 Type=Application
 Name=ExeHarbor
+GenericName=Windows Application Installer
+GenericName[zh_CN]=Windows 应用安装器
 Comment=Install and verify Windows applications with Wine
-Exec=/usr/bin/exeharbor %f
-TryExec=/usr/bin/exeharbor
-Icon=wine
+Comment[zh_CN]=通过 Wine 安装并验证 Windows 应用
+Exec=exeharbor %f
+TryExec=exeharbor
+Icon=exeharbor
 Terminal=false
+StartupNotify=true
+StartupWMClass=ExeHarbor
 Categories=Utility;
 MimeType=application/vnd.microsoft.portable-executable;application/x-ms-dos-executable;application/x-msdownload;application/x-dosexec;application/x-msi;application/x-msi-file;
+Keywords=Wine;Windows;EXE;MSI;Installer;

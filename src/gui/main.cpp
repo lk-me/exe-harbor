@@ -15,6 +15,7 @@
 #include <QFileInfo>
 #include <QHeaderView>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -1663,6 +1664,9 @@ int main(int argc, char **argv)
     QApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("ExeHarbor"));
     QCoreApplication::setApplicationVersion(QStringLiteral(EXEHARBOR_VERSION));
+    QGuiApplication::setDesktopFileName(QStringLiteral("exe-manager"));
+    QApplication::setWindowIcon(QIcon::fromTheme(QStringLiteral("exeharbor"),
+                                                QIcon(QStringLiteral(":/exeharbor/exeharbor.png"))));
     QCommandLineParser parser;
     parser.addHelpOption();
     parser.addVersionOption();

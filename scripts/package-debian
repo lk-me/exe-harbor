@@ -26,8 +26,10 @@ docs=$root/usr/share/doc/exeharbor
 mkdir -p "$runtime" "$plugins" "$cxx" "$docs" "$root/DEBIAN"
 
 DESTDIR="$root" cmake --install "$build" --prefix /usr
+test -s "$root/usr/share/applications/exe-manager.desktop"
+test -s "$root/usr/share/icons/hicolor/128x128/apps/exeharbor.png"
+test -s "$root/usr/share/icons/hicolor/scalable/apps/exeharbor.svg"
 install -m 755 "$bwrap" "$root$private/bwrap"
-install -D -m 644 "$project/scripts/exe-manager.desktop" "$root/usr/share/applications/exe-manager.desktop"
 install -m 644 "$bwrap_source" "$docs/"
 install -m 644 "$project/scripts/debian-package.md" "$docs/"
 
@@ -135,7 +137,7 @@ Installed-Size: $(du -sk "$root" | cut -f1)
 Section: utils
 Priority: optional
 Maintainer: ExeHarbor contributors <lk-me@users.noreply.github.com>
-Depends: libc6 (>= 2.28), libcap2, libqt5widgets5 (>= 5.11), ca-certificates, desktop-file-utils, shared-mime-info, xdg-utils, file, xvfb, x11-utils, util-linux, libstdc++6, procps, fontconfig, fonts-dejavu-core, fonts-wqy-zenhei | fonts-noto-cjk
+Depends: libc6 (>= 2.28), libcap2, libqt5widgets5 (>= 5.11), ca-certificates, desktop-file-utils, hicolor-icon-theme, shared-mime-info, xdg-utils, file, xvfb, x11-utils, util-linux, libstdc++6, procps, fontconfig, fonts-dejavu-core, fonts-wqy-zenhei | fonts-noto-cjk
 Recommends: msitools, tesseract-ocr, tesseract-ocr-eng, 7zip | p7zip-full, unzip
 Suggests: wine, winetricks
 Homepage: https://github.com/lk-me/exe-harbor
