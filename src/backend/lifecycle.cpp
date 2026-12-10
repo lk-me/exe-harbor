@@ -1746,7 +1746,8 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
     auto logging=env;
     const bool managed=isManagedExecutable(entry);
     const bool traceDirectWrite=!managed && automatic && referencesDirectWrite(entry);
-    QByteArray debug=managed
+    const bool managedEventLog=managed || declaresDesktopDotnet(entry,prefix);
+    QByteArray debug=managedEventLog
         ? "-all,err+module,err+mscoree,warn+seh,err+eventlog" : "-all,err+module,err+mscoree,warn+seh";
     if (managed && traceMono && automatic)
         debug+=",trace+loaddll";
@@ -2119,7 +2120,8 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
     auto env=wineEnv(prefix,arch);
     const bool managed=isManagedExecutable(entry);
     const bool traceDirectWrite=!managed && referencesDirectWrite(entry);
-    QString debug=managed?"-all,err+module,err+mscoree,err+eventlog":"-all,err+module,err+mscoree";
+    const bool managedEventLog=managed || declaresDesktopDotnet(entry,prefix);
+    QString debug=managedEventLog?"-all,err+module,err+mscoree,err+eventlog":"-all,err+module,err+mscoree";
     if (traceDirectWrite)
         debug+=",trace+dwrite,trace+seh";
     env.insert("WINEDEBUG",debug);

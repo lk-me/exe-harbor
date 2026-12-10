@@ -61,6 +61,7 @@ QStringList requiredMsiComponents(const QJsonArray &conditions);
 bool requiresNewerMsiWindows(const QJsonArray &conditions);
 QString classicFrameworkVersion(const QJsonObject &installerLog);
 QString declaredClassicFramework(const QByteArray &configuration);
+bool declaresDesktopDotnet(const QString &entry,const QString &prefix);
 bool supportsDotnet48Repair(const QString &version);
 QByteArray redactPowerShellArguments(const QByteArray &log);
 QStringList startupExceptionCodes(const QByteArray &log);

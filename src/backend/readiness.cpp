@@ -1975,6 +1975,14 @@ static QJsonArray declaredFrameworks(const QString &entry,const QString &prefix)
     return result;
 }
 
+bool declaresDesktopDotnet(const QString &entry,const QString &prefix)
+{
+    const auto frameworks=declaredFrameworks(entry,prefix);
+    return std::any_of(frameworks.begin(),frameworks.end(),[](const auto &item) {
+        return item.toObject()["name"]=="Microsoft.WindowsDesktop.App";
+    });
+}
+
 bool wineMonoLoadedForEntry(const QByteArray &log,const QString &entry)
 {
     if (entry.isEmpty())
