@@ -163,8 +163,10 @@ int dispatch(const QCommandLineParser &parser)
             saveWineRuntime(paths,args[1]);
         else if (target=="reset" && args.size()==1)
             saveWineRuntime(paths,{});
+        else if (target=="system" && args.size()==1)
+            saveWineRuntime(paths,{},true);
         else if (target!="status" || args.size()!=1)
-            throw Error(QStringLiteral("用法为 wine-runtime status、set <路径> 或 reset。"),2);
+            throw Error(QStringLiteral("用法为 wine-runtime status、set <路径>、reset 或 system。"),2);
         print(wineRuntimeStatus(paths),true);
         return 0;
     }
@@ -522,6 +524,10 @@ int dispatch(const QCommandLineParser &parser)
 
 int main(int argc, char **argv)
 {
+    if (qEnvironmentVariableIsSet("EXEHARBOR_CANCELLABLE")) {
+        enableTaskCancellation();
+        qunsetenv("EXEHARBOR_CANCELLABLE");
+    }
     QCoreApplication application(argc,argv);
 #ifdef EXEHARBOR_PRIVATE_QT_PLUGINS
     QCoreApplication::addLibraryPath(QStringLiteral(EXEHARBOR_PRIVATE_QT_PLUGINS));
@@ -535,7 +541,11 @@ int main(int argc, char **argv)
     if (parser.isSet("home"))
         qputenv("EXE_MANAGER_HOME",parser.value("home").toUtf8());
     try {
+        taskCancellationPoint();
         return dispatch(parser);
+    } catch (const TaskCancelled &) {
+        QTextStream(stderr) << QStringLiteral("已取消安装任务。") << Qt::endl;
+        return 130;
     } catch (const Error &error) {
         QTextStream(stderr) << QString::fromUtf8(error.what()) << Qt::endl;
         return error.status >= 1 && error.status <= 3 ? error.status : 1;

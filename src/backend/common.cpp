@@ -3,6 +3,7 @@
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QMessageAuthenticationCode>
 #include <QRandomGenerator>
@@ -11,11 +12,20 @@
 #include <QSqlError>
 #include <QSqlRecord>
 #include <QStandardPaths>
+#include <QThread>
 #include <QUuid>
+#include <cerrno>
+#include <csignal>
 #include <sys/file.h>
+#include <unistd.h>
 
 namespace ExeHarbor {
 namespace {
+
+volatile std::sig_atomic_t cancellationRequested = 0;
+bool cancellationEnabled = false;
+
+void requestCancellation(int) { cancellationRequested = 1; }
 
 QString xdg(const char *variable, const QString &fallback)
 {
@@ -46,6 +56,21 @@ QByteArray randomBytes()
 }
 
 }
+
+void enableTaskCancellation()
+{
+    struct sigaction action{};
+    action.sa_handler=requestCancellation;
+    sigemptyset(&action.sa_mask);
+    cancellationEnabled=sigaction(SIGTERM,&action,nullptr)==0;
+}
+
+bool taskCancellationEnabled() { return cancellationEnabled; }
+bool taskCancellationRequested() { return cancellationEnabled && cancellationRequested; }
+void taskCancellationPoint() { if (taskCancellationRequested()) throw TaskCancelled{}; }
+
+PauseTaskCancellation::PauseTaskCancellation() : previous(cancellationEnabled) { cancellationEnabled=false; }
+PauseTaskCancellation::~PauseTaskCancellation() { cancellationEnabled=previous; }
 
 Error::Error(const QString &message, int status, const QJsonObject &facts)
     : std::runtime_error(message.toUtf8().constData()), evidence(facts), status(status)
@@ -211,9 +236,22 @@ QJsonArray jsonArray(const QStringList &list) { return QJsonArray::fromStringLis
 
 FileLock::FileLock(const QString &path, bool wait) : file(path)
 {
+    taskCancellationPoint();
     makeDirectory(QFileInfo(path).absolutePath());
-    if (!file.open(QIODevice::ReadWrite) || flock(file.handle(), LOCK_EX | (wait ? 0 : LOCK_NB)) != 0)
-        throw Error(QStringLiteral("程序或容器正在被其他操作使用，请稍后重试。"));
+    if (file.open(QIODevice::ReadWrite)) {
+        if (wait && taskCancellationEnabled()) {
+            while (flock(file.handle(),LOCK_EX|LOCK_NB)!=0) {
+                if (errno!=EWOULDBLOCK && errno!=EINTR)
+                    throw Error(QStringLiteral("无法获取文件锁。"));
+                taskCancellationPoint();
+                QThread::msleep(100);
+            }
+            return;
+        }
+        if (flock(file.handle(),LOCK_EX|(wait?0:LOCK_NB))==0)
+            return;
+    }
+    throw Error(QStringLiteral("程序或容器正在被其他操作使用，请稍后重试。"));
 }
 
 Database::Database(const QString &path, const QString &schema, bool readOnly)
@@ -387,14 +425,38 @@ QString CommandResult::detail() const
 CommandResult command(const QString &program, const QStringList &args, int timeoutMs,
                       const QProcessEnvironment &environment,const QString &directory)
 {
+    taskCancellationPoint();
     QProcess process;
+    const bool cancellable=taskCancellationEnabled();
+    if (cancellable)
+        process.setChildProcessModifier([] { setpgid(0,0); });
     process.setProcessEnvironment(environment);
     process.setWorkingDirectory(directory);
     process.setStandardInputFile(QProcess::nullDevice());
     process.start(program, args);
     if (!process.waitForStarted(5000))
         return {-1, {}, process.errorString().toUtf8(), false};
-    if (!process.waitForFinished(timeoutMs)) {
+    bool finished;
+    if (cancellable) {
+        QElapsedTimer timer;
+        timer.start();
+        do {
+            if (taskCancellationRequested()) {
+                const auto pid=pid_t(process.processId());
+                if (pid>0 && getpgid(pid)==pid)
+                    kill(-pid,SIGKILL);
+                process.kill();
+                process.waitForFinished(3000);
+                throw TaskCancelled{};
+            }
+            const auto remaining=timeoutMs<0?100:qBound(qint64(0),timeoutMs-timer.elapsed(),qint64(100));
+            finished=process.state()==QProcess::NotRunning || process.waitForFinished(int(remaining));
+        } while (!finished && (timeoutMs<0 || timer.elapsed()<timeoutMs));
+        taskCancellationPoint();
+    } else {
+        finished=process.waitForFinished(timeoutMs);
+    }
+    if (!finished) {
         process.kill();
         process.waitForFinished(3000);
         return {-1, process.readAllStandardOutput(), process.readAllStandardError(), true};

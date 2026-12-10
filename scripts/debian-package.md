@@ -4,15 +4,17 @@ The amd64 package targets Debian 10 and newer. The desktop application uses
 the distribution's Qt 5 Widgets. The separate native C++ backend uses a private
 Qt 6 Core, Network and SQLite runtime. The package also contains Windows
 window probes, private Bubblewrap, REA 6.10.1, Ghidra 12.2, Node.js 22.23.4
-and Temurin JDK 25. The analysis tools run locally from the installed package.
+and Temurin JDK 25. The package includes Wine 11.23 WoW64 in
+`/usr/lib/exeharbor/wine` for 32-bit and 64-bit Windows applications. The
+analysis tools run locally from the installed package.
 Select an AI provider and its model in the wizard. A DeepSeek account and API
 key, or a running local Ollama model, supplies the model decisions.
 
 Install from a Debian desktop account:
 
 ```sh
-sha256sum -c exeharbor_0.1.0-6_amd64.deb.sha256
-sudo apt install ./exeharbor_0.1.0-6_amd64.deb
+sha256sum -c exeharbor_0.1.0-7_amd64.deb.sha256
+sudo apt install ./exeharbor_0.1.0-7_amd64.deb
 ```
 
 Keep the checksum file and deb in the same directory. APT installs the required
@@ -24,14 +26,18 @@ session to open the wizard. To change an existing desktop default, run
 Use `exe-manager --json setup-analysis` to check the installed analysis tools.
 A ready package reports the private directory `/usr/lib/exeharbor/analysis-runtime`.
 
-Wine is needed for trial installation and launch. ExeHarbor can analyze a
-file before Wine is available. Install Wine from your Debian repository, or
-select an existing installation in **Settings → Wine runtime**. The matching
-CLI command is `exe-manager wine-runtime set /absolute/path/to/bin/wine`.
-Use `exe-manager wine-runtime status` to check the selected path and version.
-Support for 32-bit Windows programs depends on the selected Wine runtime.
+The packaged Wine is used by default. Existing custom paths stay selected.
+In **Settings → Wine runtime**, enter a path to override the bundled runtime,
+leave it blank and save to restore the default, or select **Use system Wine**.
+The CLI equivalents are `wine-runtime set /absolute/path/to/bin/wine`,
+`wine-runtime reset`, and `wine-runtime system`. Use `exe-manager wine-runtime
+status` to check the selected source, path and version.
 
-For Debian multiarch Wine, enable and install the 32-bit runtime if needed:
+The installation dialog accepts cancellation during analysis, trial and formal
+installation. It reports when it is stopping the active task and lets the
+backend release resources and roll back unfinished changes before closing.
+
+For a separately selected Debian multiarch Wine, enable and install the 32-bit runtime if needed:
 
 ```sh
 sudo dpkg --add-architecture i386
@@ -68,13 +74,17 @@ This requires npm registry access on the build machine.
 
 ```sh
 ./scripts/prepare-debian-analysis ARCHIVES ANALYSIS_RUNTIME
-./scripts/package-debian BUILD SDK BUBBLEWRAP BUBBLEWRAP_SOURCE_ARCHIVE ANALYSIS_RUNTIME dist
+./scripts/package-debian BUILD SDK BUBBLEWRAP BUBBLEWRAP_SOURCE_ARCHIVE ANALYSIS_RUNTIME WINE_RUNTIME dist
 ```
 
 Configure the CMake build with
 `-DEXEHARBOR_BUNDLED_ANALYSIS=/usr/lib/exeharbor/analysis-runtime`.
 The preparation command runs on the build machine. The resulting analysis
 toolchain is available on the target after APT installs the deb.
+`WINE_RUNTIME` is the extracted Wine 11.23 WoW64 installation directory. It
+must include `bin` and the 32-bit and 64-bit Windows libraries under `lib/wine`.
+The package records the runtime entry-point hashes and the upstream source URL.
+[Wine 11.23 release](https://www.winehq.org/news/2026112701)
 
 The packaging script uses `patchelf` in the SDK, GNU `readelf`, `ldd`,
 `strip`, `jq` and `dpkg-deb`. It expects the SDK to provide Qt 6 backend libraries

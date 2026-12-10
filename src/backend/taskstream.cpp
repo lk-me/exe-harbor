@@ -517,6 +517,9 @@ public:
             } catch (const Error &) {}
             publish("result","complete",result);
             return 0;
+        } catch (const TaskCancelled &) {
+            publish("result","complete",{{"status","cancelled"},{"reason","user_cancelled"}});
+            return 0;
         } catch (const Cancelled &) {
             publish("result","complete",{{"status","cancelled"}});
             return 0;
@@ -1098,7 +1101,9 @@ private:
 
     QJsonObject receive(const QString &type)
     {
+        taskCancellationPoint();
         const auto response=frame(input);
+        taskCancellationPoint();
         if (response.isEmpty() || (response["type"]=="cancel" && response["task_id"]==job))
             throw Cancelled{};
         if (response["type"]!=type || response["task_id"]!=job || !response["payload"].isObject())
@@ -1108,6 +1113,7 @@ private:
 
     QJsonObject choose(const QString &tool, const QJsonObject &facts = {},QJsonArray allowed = {})
     {
+        taskCancellationPoint();
         if (allowed.isEmpty())
             allowed.append(tool);
         allowed.append("cancel");

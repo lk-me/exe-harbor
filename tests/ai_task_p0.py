@@ -10,7 +10,7 @@ import select
 import sqlite3
 import subprocess
 import sys
-from threading import Thread
+from threading import Event, Thread
 import time
 from unittest.mock import patch
 
@@ -29,6 +29,10 @@ class Model(BaseHTTPRequestHandler):
         if message["stage"] in {"diagnose_trial", "diagnose_formal"}:
             assert message["case_policy"]["category"] and message["case_policy"]["handling"]
         self.server.requests.append((request["model"], history))
+        if request["model"] == "held-cancellation":
+            self.server.cancellation_waiting.set()
+            self.server.cancellation_release.wait(15)
+            return
         invalid = request["model"] == "invalid-tool" or (
             request["model"] == "invalid-diagnosis" and message["stage"] == "diagnose_trial"
             and message["evidence"]["installer_exit_code"] == 2
@@ -150,6 +154,24 @@ def verify_trial_source(work, cli, sample):
     with sqlite3.connect(home / "manager.db") as db:
         assert db.execute("SELECT count(*) FROM verified_installations").fetchone()[0] == 0
         assert db.execute("SELECT count(*) FROM installation_failures").fetchone()[0] == 0
+
+
+def verify_cancellation(work, cli, sample, server):
+    home = work / "cancelled-model-request"
+    env = dict(os.environ, EXEHARBOR_CANCELLABLE="1")
+    with task(cli, sample, home, model="held-cancellation", env=env) as (_, until, events, process):
+        try:
+            assert until("progress")["status"] == "awaiting_model"
+            assert server.cancellation_waiting.wait(10)
+            process.terminate()
+            assert process.wait(timeout=5) == 0
+            assert until("result") == {"status": "cancelled", "reason": "user_cancelled"}
+            assert not any(event["stage"] == "trial" for event in events)
+        finally:
+            server.cancellation_release.set()
+    with sqlite3.connect(home / "manager.db") as db:
+        assert db.execute("SELECT count(*) FROM installation_failures").fetchone() == (0,)
+        assert db.execute("SELECT count(*) FROM apps").fetchone() == (0,)
 
 
 def verify_compatibility_leads(work, cli, original):
@@ -338,11 +360,14 @@ esac
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
     server.requests = []
+    server.cancellation_waiting = Event()
+    server.cancellation_release = Event()
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     os.environ["EXEHARBOR_OLLAMA_PORT"] = str(server.server_port)
     home = work / "task-profile"
     try:
+        verify_cancellation(work, cli, sample, server)
         verify_trial_source(work, cli, sample)
         verify_compatibility_leads(work, cli, sample)
         no_rea = dict(os.environ, EXE_MANAGER_REA=str(work / "absent"))

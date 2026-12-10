@@ -2,8 +2,8 @@
 set -euo pipefail
 umask 022
 
-if [[ $# != 6 ]]; then
-    printf 'Usage: %s BUILD SDK BUBBLEWRAP BUBBLEWRAP_SOURCE_ARCHIVE ANALYSIS_RUNTIME OUTPUT_DIR\n' "${0##*/}" >&2
+if [[ $# != 7 ]]; then
+    printf 'Usage: %s BUILD SDK BUBBLEWRAP BUBBLEWRAP_SOURCE_ARCHIVE ANALYSIS_RUNTIME WINE_RUNTIME OUTPUT_DIR\n' "${0##*/}" >&2
     exit 2
 fi
 
@@ -13,8 +13,9 @@ sdk=$(realpath "$2")
 bwrap=$(realpath "$3")
 bwrap_source=$(realpath "$4")
 analysis=$(realpath "$5")
-mkdir -p -- "$6"
-output=$(realpath "$6")
+wine=$(realpath "$6")
+mkdir -p -- "$7"
+output=$(realpath "$7")
 private=/usr/lib/exeharbor
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -44,6 +45,25 @@ cp -a "$analysis" "$root$private/analysis-runtime"
 # Allow dpkg to reopen unpacked files before installation completes.
 find "$root$private/analysis-runtime" -type f ! -perm -u+w -exec chmod u+w {} +
 
+wine_stage="$root$private/wine"
+test "$("$wine/bin/wine" --version)" = wine-11.23
+test -x "$wine/bin/wineboot"
+test -x "$wine/bin/wineserver"
+test -d "$wine/lib/wine/x86_64-unix"
+test -d "$wine/lib/wine/x86_64-windows"
+test -d "$wine/lib/wine/i386-windows"
+test ! -d "$wine/lib/wine/i386-unix"
+while IFS= read -r -d '' link; do
+    case $(realpath -e -- "$link") in
+        "$wine/"*) ;;
+        *) printf 'Wine symlink escapes the runtime: %s\n' "$link" >&2; exit 1 ;;
+    esac
+done < <(find "$wine" -type l -print0)
+cp -a "$wine" "$wine_stage"
+find "$wine_stage" -type f ! -perm -u+w -exec chmod u+w {} +
+install -m 644 /usr/share/common-licenses/LGPL-2.1 "$docs/Wine-LGPL-2.1"
+printf '%s\n' 'Wine 11.23 upstream source: https://dl.winehq.org/wine/source/11.x/wine-11.23.tar.xz' > "$docs/wine-runtime.txt"
+(cd "$wine_stage" && sha256sum bin/wine bin/wineserver) >> "$docs/wine-runtime.txt"
 
 sqlite_plugin=$(find "$sdk" -path '*/sqldrivers/libqsqlite.so' -print -quit)
 test -n "$sqlite_plugin"
@@ -114,6 +134,10 @@ while IFS= read -r -d '' file; do
         check_glibc "$file"
     fi
 done < <(find "$root$private/analysis-runtime" -type f \( -perm /111 -o -name '*.node' -o -name '*.so*' \) -print0)
+while IFS= read -r -d '' file; do
+    readelf -h "$file" >/dev/null 2>&1 || continue
+    check_glibc "$file"
+done < <(find "$wine_stage/bin" "$wine_stage/lib/wine/x86_64-unix" -type f -print0)
 
 mkdir "$docs/runtime-licenses"
 if [[ -d "$sdk/conda-meta" ]]; then
@@ -135,7 +159,7 @@ strip --strip-unneeded "$frontend" "${entry_points[@]}" "${qt_plugins[@]}"
 
 version=$(sed -nE 's/^project\(ExeHarbor VERSION ([^ ]+) .*$/\1/p' "$project/CMakeLists.txt")
 test -n "$version"
-version="$version-6"
+version="$version-7"
 cat > "$root/DEBIAN/control" <<EOF
 Package: exeharbor
 Version: $version
@@ -144,14 +168,14 @@ Installed-Size: $(du -sk "$root" | cut -f1)
 Section: utils
 Priority: optional
 Maintainer: ExeHarbor contributors <lk-me@users.noreply.github.com>
-Depends: libc6 (>= 2.28), libcap2, libqt5widgets5 (>= 5.11), ca-certificates, desktop-file-utils, hicolor-icon-theme, shared-mime-info, xdg-utils, file, xvfb, x11-utils, util-linux, libstdc++6, procps, fontconfig, fonts-dejavu-core, fonts-wqy-zenhei | fonts-noto-cjk
+Depends: libc6 (>= 2.28), libcap2, libqt5widgets5 (>= 5.11), ca-certificates, desktop-file-utils, hicolor-icon-theme, shared-mime-info, xdg-utils, file, xvfb, x11-utils, util-linux, libstdc++6, procps, fontconfig, fonts-dejavu-core, fonts-wqy-zenhei | fonts-noto-cjk, libx11-6, libxext6, libxrender1, libxrandr2, libfreetype6, libgl1, libgnutls30 | libgnutls30t64
 Recommends: msitools, tesseract-ocr, tesseract-ocr-eng, 7zip | p7zip-full, unzip
 Suggests: wine, winetricks
 Homepage: https://github.com/lk-me/exe-harbor
 Description: Install and verify Windows programs with Wine
  ExeHarbor is a Qt desktop application and native CLI for analyzing EXE/MSI
  packages, running isolated Wine trials, and verifying installed applications.
- Includes REA and Ghidra with private Node.js and JDK 25 runtimes.
+ Includes Wine 11.23 WoW64, REA and Ghidra with private Node.js and JDK runtimes.
 EOF
 
 (cd "$root" && find usr -type f -print0 | sort -z | xargs -0 md5sum > DEBIAN/md5sums)

@@ -16,6 +16,7 @@ struct Runtime {
 
 Runtime activeRuntime;
 QString runtimeError;
+constexpr auto BundledWine = "/usr/lib/exeharbor/wine";
 
 QString setting(const Paths &paths) { return paths.config + "/wine-runtime.json"; }
 
@@ -49,6 +50,16 @@ Runtime inspectRuntime(const QString &selection)
     throw Error(QStringLiteral("请选择包含 64 位 Wine 库的完整安装目录。"));
 }
 
+Runtime selectedRuntime(const QJsonObject &configuration)
+{
+    const auto directory=value(configuration,"directory");
+    if (!directory.isEmpty())
+        return inspectRuntime(directory);
+    if (configuration["system"]!=true && QFileInfo(QLatin1String(BundledWine)+QStringLiteral("/bin/wine")).isFile())
+        return inspectRuntime(QLatin1String(BundledWine));
+    return {};
+}
+
 bool legacyPrefix(const QString &prefix)
 {
     if (prefix.isEmpty() || !activeRuntime.wow64)
@@ -73,11 +84,15 @@ QString detectVersion(const Runtime &runtime)
 
 QJsonObject wineRuntimeStatus(const Paths &paths)
 {
-    const auto directory=value(readObject(setting(paths)),"directory");
-    QJsonObject status{{"directory",directory},{"available",false}};
+    const auto configuration=readObject(setting(paths));
+    const auto custom=value(configuration,"directory");
+    QJsonObject status{{"directory",custom},{"configured_directory",custom},{"available",false}};
     try {
-        const auto runtime=inspectRuntime(directory);
-        status["executable"]=directory.isEmpty()?QStandardPaths::findExecutable("wine"):directory+"/bin/wine";
+        const auto runtime=selectedRuntime(configuration);
+        status["directory"]=runtime.directory;
+        status["source"]=!custom.isEmpty()?QStringLiteral("custom"):
+            runtime.directory.isEmpty()?QStringLiteral("system"):QStringLiteral("bundled");
+        status["executable"]=runtime.directory.isEmpty()?QStandardPaths::findExecutable("wine"):runtime.directory+"/bin/wine";
         status["version"]=detectVersion(runtime);
         status["wow64"]=runtime.wow64;
         status["available"]=true;
@@ -87,12 +102,12 @@ QJsonObject wineRuntimeStatus(const Paths &paths)
     return status;
 }
 
-void saveWineRuntime(const Paths &paths, const QString &directory)
+void saveWineRuntime(const Paths &paths, const QString &directory, bool system)
 {
     const auto runtime=inspectRuntime(directory);
     if (!runtime.directory.isEmpty())
         detectVersion(runtime);
-    writeFile(setting(paths),compact(QJsonObject{{"directory",runtime.directory}}).toUtf8());
+    writeFile(setting(paths),compact(QJsonObject{{"directory",runtime.directory},{"system",system}}).toUtf8());
 }
 
 void loadWineRuntime(const Paths &paths)
@@ -100,7 +115,7 @@ void loadWineRuntime(const Paths &paths)
     activeRuntime={};
     runtimeError.clear();
     try {
-        activeRuntime=inspectRuntime(value(readObject(setting(paths)),"directory"));
+        activeRuntime=selectedRuntime(readObject(setting(paths)));
     } catch (const Error &error) {
         runtimeError=QString::fromUtf8(error.what());
     }

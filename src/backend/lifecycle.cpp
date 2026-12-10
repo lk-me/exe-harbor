@@ -1771,6 +1771,7 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
     QByteArray startup;
     QJsonObject failure;
     while (wait.elapsed()<deadline && !observed) {
+        taskCancellationPoint();
         if (automatic) {
             startup=launchLog();
             failure=launchFailure(startup,entry,prefix);
@@ -2738,6 +2739,10 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
             }
         }
         result["log_tail"] = execution.detail();
+    } catch (const TaskCancelled &) {
+        const PauseTaskCancellation cleanup;
+        command(wineTool("wineserver",prefix),{"-k"},15000,env);
+        throw;
     } catch (const Error &error) {
         result["log_tail"] = QString::fromUtf8(error.what());
         const auto reason=value(error.evidence,"reason");
@@ -3329,6 +3334,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     QString desktop;
     QString stage;
     const auto reportStage=[&](const QString &current) {
+        taskCancellationPoint();
         stage=current;
         if (options.reportStage)
             options.reportStage(current);
@@ -3341,9 +3347,39 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     QMap<QString,QString> beforeInstallFiles;
     std::unique_ptr<QTemporaryDir> rollback;
     bool backupReady=false;
-    const auto previousContainer=shared?db.one("SELECT * FROM containers WHERE appid=? AND win_version=? AND arch=?",
-                                              {owner,version,prefixArch}):QJsonObject{};
+    const bool protectExisting=shared || taskCancellationEnabled();
+    const auto previousContainer=protectExisting?db.one("SELECT * FROM containers WHERE appid=? AND win_version=? AND arch=?",
+                                                       {owner,version,prefixArch}):QJsonObject{};
     qint64 containerId = 0;
+    const auto rollbackInstall=[&] {
+        const PauseTaskCancellation cleanup;
+        if (backupReady) {
+            command(wineTool("wineserver",prefix),{"-k"},15000,wineEnv(prefix,arch));
+            command(wineTool("wineserver",prefix),{"-w"},15000,wineEnv(prefix,arch));
+            const auto failed=rollback->filePath("failed");
+            if (QDir().rename(prefix,failed) && QDir().rename(rollback->filePath("saved"),prefix)) {
+                if (containerId && !previousContainer.isEmpty())
+                    db.query("UPDATE containers SET wine_version=?,status=? WHERE id=?",
+                             {field(previousContainer,"wine_version"),field(previousContainer,"status"),containerId});
+                else if (containerId)
+                    db.query("DELETE FROM containers WHERE id=?",{containerId});
+            } else {
+                if (!QFileInfo::exists(prefix))
+                    QDir().rename(failed,prefix);
+                rollback->setAutoRemove(false);
+                db.audit("container.rollback",owner,{{"backup",rollback->path()}},"failed");
+            }
+        }
+        if (!existed && QFileInfo(prefix).isDir() && !QFileInfo(prefix).isSymLink()) {
+            command(wineTool("wineserver",prefix),{"-k"},15000,wineEnv(prefix,arch));
+            command(wineTool("wineserver",prefix),{"-w"},15000,wineEnv(prefix,arch));
+            const bool removed=QDir(prefix).removeRecursively();
+            if (containerId && removed)
+                db.query("DELETE FROM containers WHERE id=?",{containerId});
+            else if (containerId)
+                db.query("UPDATE containers SET status='error' WHERE id=?",{containerId});
+        }
+    };
     try {
         reportStage("formal_prefix");
         if (((requiresWindow && !console && !serviceOnly && !componentOnly) || options.autoWizard)
@@ -3351,9 +3387,9 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             throw Error(QStringLiteral("无法读取正式桌面上的窗口。请在已登录的桌面会话里运行 ExeHarbor。"));
         if (QFileInfo(prefix).isSymLink() || QFileInfo(QFileInfo(prefix).absolutePath()).isSymLink())
             throw Error(QStringLiteral("容器路径包含符号链接。"));
-        if (shared && existed) {
+        if (protectExisting && existed) {
             if (running(prefix,arch))
-                throw Error(QStringLiteral("请先关闭此共用 Wine 容器内正在运行的程序，以便安全安装和回滚。"));
+                throw Error(QStringLiteral("请先关闭此 Wine 容器内正在运行的程序，以便安全安装和回滚。"));
             rollback=std::make_unique<QTemporaryDir>(QFileInfo(prefix).absolutePath()+"/.install-XXXXXX");
             if (!rollback->isValid())
                 throw Error(QStringLiteral("无法为共用容器创建安装回滚目录。"));
@@ -3654,30 +3690,13 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         }
         reportStage("formal_shortcut");
         desktop=appShortcut(paths,appid,name,console);
+    } catch (const TaskCancelled &) {
+        rollbackInstall();
+        db.audit("app.install",appid,{{"reason","user_cancelled"},{"stage",stage},{"sha256",hash},
+                                     {"recovery_task",options.recoveryTask}},"cancelled");
+        throw;
     } catch (const Error &error) {
-        if (backupReady) {
-            command(wineTool("wineserver",prefix),{"-k"},15000,wineEnv(prefix,arch));
-            command(wineTool("wineserver",prefix),{"-w"},15000,wineEnv(prefix,arch));
-            const auto failed=rollback->filePath("failed");
-            if (QDir().rename(prefix,failed) && QDir().rename(rollback->filePath("saved"),prefix)) {
-                if (containerId && !previousContainer.isEmpty())
-                    db.query("UPDATE containers SET wine_version=?,status=? WHERE id=?",
-                             {field(previousContainer,"wine_version"),field(previousContainer,"status"),containerId});
-            } else {
-                if (!QFileInfo::exists(prefix))
-                    QDir().rename(failed,prefix);
-                rollback->setAutoRemove(false);
-                db.audit("container.rollback",owner,{{"backup",rollback->path()}},"failed");
-            }
-        }
-        if (!existed && QFileInfo(prefix).isDir() && !QFileInfo(prefix).isSymLink()) {
-            command(wineTool("wineserver",prefix),{"-k"},15000,wineEnv(prefix,arch));
-            const bool removed = QDir(prefix).removeRecursively();
-            if (containerId && removed)
-                db.query("DELETE FROM containers WHERE id=?",{containerId});
-            else if (containerId)
-                db.query("UPDATE containers SET status='error' WHERE id=?",{containerId});
-        }
+        rollbackInstall();
         db.audit("app.install",appid,{{"error",QString::fromUtf8(error.what())},{"stage",stage},
                                     {"container",prefix},{"sha256",hash},{"recovery_task",options.recoveryTask},
                                     {"installer_state",installerState},{"startup_evidence",error.evidence}},"failed");

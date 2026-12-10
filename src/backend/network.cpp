@@ -13,6 +13,7 @@ HttpReply http(const QUrl &url, const QByteArray &method, const QByteArray &body
                const QHash<QByteArray, QByteArray> &headers, int timeoutMs,
                qint64 maximum, QIODevice *destination)
 {
+    taskCancellationPoint();
     QNetworkAccessManager manager;
     manager.setProxy(QNetworkProxy::NoProxy);
     QNetworkRequest request(url);
@@ -25,6 +26,7 @@ HttpReply http(const QUrl &url, const QByteArray &method, const QByteArray &body
     reply->setReadBufferSize(64 * 1024);
     QEventLoop eventLoop;
     QTimer timer;
+    QTimer cancellation;
     timer.setSingleShot(true);
     HttpReply result;
     qint64 received = 0;
@@ -43,9 +45,16 @@ HttpReply http(const QUrl &url, const QByteArray &method, const QByteArray &body
     QObject::connect(reply, &QNetworkReply::readyRead, &eventLoop, drain);
     QObject::connect(reply, &QNetworkReply::finished, &eventLoop, &QEventLoop::quit);
     QObject::connect(&timer, &QTimer::timeout, reply, &QNetworkReply::abort);
+    if (taskCancellationEnabled()) {
+        QObject::connect(&cancellation,&QTimer::timeout,reply,[reply] {
+            if (taskCancellationRequested()) reply->abort();
+        });
+        cancellation.start(100);
+    }
     timer.start(timeoutMs);
     if (!reply->isFinished())
         eventLoop.exec();
+    taskCancellationPoint();
     drain();
     result.status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     for (const auto &header : reply->rawHeaderPairs())

@@ -13,6 +13,25 @@
 
 namespace ExeHarbor {
 
+struct TaskCancelled {};
+
+void enableTaskCancellation();
+bool taskCancellationEnabled();
+bool taskCancellationRequested();
+void taskCancellationPoint();
+
+class PauseTaskCancellation
+{
+public:
+    PauseTaskCancellation();
+    ~PauseTaskCancellation();
+    PauseTaskCancellation(const PauseTaskCancellation &) = delete;
+    PauseTaskCancellation &operator=(const PauseTaskCancellation &) = delete;
+
+private:
+    bool previous;
+};
+
 class Error : public std::runtime_error
 {
 public:

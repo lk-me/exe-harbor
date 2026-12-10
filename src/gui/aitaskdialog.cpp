@@ -7,6 +7,7 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
@@ -14,6 +15,7 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QTimer>
 #include <QVBoxLayout>
 
 namespace {
@@ -153,6 +155,12 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
     connect(submit,&QPushButton::clicked,this,&AiTaskDialog::acceptInput);
     connect(&process,&QProcess::readyReadStandardOutput,this,&AiTaskDialog::readFrames);
     connect(&process,&QProcess::readyReadStandardError,this,[this] { process.readAllStandardError(); });
+    connect(&process,&QProcess::started,this,[this] {
+        if (cancelling) {
+            process.closeWriteChannel();
+            process.terminate();
+        }
+    });
     connect(&process,&QProcess::stateChanged,this,[this,rules](QProcess::ProcessState state) {
         rules->setEnabled(state==QProcess::NotRunning);
         wineSettings->setEnabled(state==QProcess::NotRunning);
@@ -166,7 +174,8 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
     connect(&process,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[this] {
         readFrames();
         if (!terminal)
-            stopWithMessage(tr("本机 AI 安装服务在返回结果前退出。"));
+            stopWithMessage(cancelling?tr("安装任务已结束。请在审计中查看本次结果。"):
+                            tr("本机 AI 安装服务在返回结果前退出。"));
     });
     queryProfile("status");
     queryWineRuntime();
@@ -193,23 +202,39 @@ void AiTaskDialog::queryWineRuntime()
 
 void AiTaskDialog::queryProfile(const QString &operation)
 {
-    QProcess readProfile;
-    readProfile.start(backend,{"ai-profile",operation});
-    if (!readProfile.waitForFinished(2400) || readProfile.exitCode()!=0) {
+    auto *readProfile=new QProcess(this);
+    submit->setEnabled(false);
+    forgetKey->setEnabled(false);
+    const auto failed=[this,readProfile] {
         conversation->appendPlainText(tr("无法读取或更新本机模型设置。"));
         updateModelFields();
-        return;
-    }
-    modelProfile=QJsonDocument::fromJson(readProfile.readAllStandardOutput()).object();
-    if (operation=="status") {
-        const auto index=provider->findData(modelProfile["provider"].toString());
-        if (index>=0)
-            provider->setCurrentIndex(index);
-    } else {
-        key->clear();
-        conversation->appendPlainText(tr("已删除保存的 DeepSeek API Key。"));
-    }
-    updateModelFields();
+        submit->setEnabled(true);
+        readProfile->deleteLater();
+    };
+    connect(readProfile,&QProcess::errorOccurred,this,[failed](auto error) {
+        if (error==QProcess::FailedToStart) failed();
+    });
+    connect(readProfile,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,
+            [this,readProfile,operation,failed](int code,QProcess::ExitStatus status) {
+        if (code!=0 || status!=QProcess::NormalExit) {
+            failed();
+            return;
+        }
+        modelProfile=QJsonDocument::fromJson(readProfile->readAllStandardOutput()).object();
+        if (operation=="status") {
+            const auto index=provider->findData(modelProfile["provider"].toString());
+            if (index>=0)
+                provider->setCurrentIndex(index);
+        } else {
+            key->clear();
+            conversation->appendPlainText(tr("已删除保存的 DeepSeek API Key。"));
+        }
+        updateModelFields();
+        submit->setEnabled(true);
+        readProfile->deleteLater();
+    });
+    QTimer::singleShot(2400,readProfile,[readProfile] { readProfile->kill(); });
+    readProfile->start(backend,{"ai-profile",operation});
 }
 
 void AiTaskDialog::updateModelFields()
@@ -242,7 +267,6 @@ void AiTaskDialog::acceptInput()
     if (!planToken.isEmpty()) {
         writeFrame("approve",{{"plan_token",planToken}});
         planToken.clear();
-        process.closeWriteChannel();
     } else if (process.state()==QProcess::NotRunning && !terminal) {
         const bool external=provider->currentData().toString()=="deepseek";
         const bool hasKey=!key->text().trimmed().isEmpty() || modelProfile["has_key"]==true;
@@ -256,14 +280,17 @@ void AiTaskDialog::acceptInput()
             configuration["api_key"]=key->text().trimmed();
             configuration["allow_external_summary"]=true;
         }
+        auto environment=QProcessEnvironment::systemEnvironment();
+        environment.insert("EXEHARBOR_CANCELLABLE","1");
+        process.setProcessEnvironment(environment);
         process.start(backend,{"task-stream"});
+        cancel->setText(tr("取消安装"));
         writeFrame("start",{{"file",file},{"model",configuration},{"require_login",requireLogin->isChecked()},{"expected_state",expectedState->currentData().toString()}});
         key->clear();
         for (auto *field : QList<QWidget *>{provider,model,key,allowSummary,requireLogin,expectedState,rememberProfile,forgetKey})
             field->setEnabled(false);
     }
     submit->setEnabled(false);
-    cancel->setEnabled(false);
 }
 
 void AiTaskDialog::writeFrame(const QString &type, const QJsonObject &payload)
@@ -408,6 +435,8 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
         else
             conversation->appendPlainText(report["window_observed"]==true
                 ? tr("试装已验证应用窗口。") : tr("试装未通过窗口验证。"));
+    } else if (type=="input_required" && cancelling) {
+        return;
     } else if (type=="input_required" && payload["field"]=="plan_source") {
         const auto builtin=payload["builtin"].toObject();
         const auto report=payload["appdb"].toObject();
@@ -450,6 +479,20 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
         retry.setTextFormat(Qt::PlainText);
         retry.setDefaultButton(QMessageBox::No);
         writeFrame("input",{{"retry",retry.exec()==QMessageBox::Yes}});
+    } else if (type=="input_required" && payload["field"]=="ready_window") {
+        QStringList titles;
+        for (const auto &title : payload["observed_window_titles"].toArray())
+            if (!title.toString().isEmpty()) titles.append(title.toString());
+        bool accepted=false;
+        const auto title=titles.isEmpty()?QString{}:QInputDialog::getItem(this,tr("确认已观察到的窗口"),
+            payload["message"].toString(),titles,0,false,&accepted);
+        if (accepted)
+            writeFrame("input",{{"ready_window",title}});
+        else
+            reject();
+    } else if (type=="input_required") {
+        conversation->appendPlainText(tr("当前客户端无法处理此确认请求，正在取消任务。"));
+        reject();
     } else if (type=="diagnosis") {
         conversation->appendPlainText((stage=="diagnose_formal"?tr("正式安装诊断 · %1"):tr("试装诊断 · %1"))
             .arg(payload["message"].toString()));
@@ -492,6 +535,7 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
         conversation->appendPlainText(records>0?tr("检查到 %1 条卸载注册记录。").arg(records)
                                              :tr("本次没有新写入卸载注册项。"));
     } else if (type=="approval_required") {
+        if (cancelling) return;
         planToken=payload["plan_token"].toString();
         const auto plan=payload["plan"].toObject();
         const auto vendorInstaller=payload["vendor_full_installer"].toString();
@@ -557,6 +601,7 @@ void AiTaskDialog::stopWithMessage(const QString &message)
     terminal=true;
     conversation->appendPlainText(message);
     submit->setEnabled(false);
+    cancel->setText(tr("关闭"));
     cancel->setEnabled(true);
 }
 
@@ -564,11 +609,13 @@ void AiTaskDialog::reject()
 {
     if (process.state()==QProcess::NotRunning || terminal) {
         QDialog::reject();
-    } else if (!planToken.isEmpty()) {
-        writeFrame("cancel");
+    } else if (!cancelling) {
+        cancelling=true;
         process.closeWriteChannel();
+        process.terminate();
         planToken.clear();
         submit->setEnabled(false);
         cancel->setEnabled(false);
+        conversation->appendPlainText(tr("正在取消安装。如果已开始写入容器，程序会先清理或回滚。"));
     }
 }

@@ -63,5 +63,6 @@ private:
     bool interactiveInstaller = false;
     QJsonObject handoff;
     bool terminal = false;
+    bool cancelling = false;
     bool auditWarning = false;
 };

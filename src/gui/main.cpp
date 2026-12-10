@@ -60,16 +60,22 @@ QString backendPath()
 struct ProcessResult {
     QByteArray output;
     QString error;
+    bool cancelled = false;
 
     QJsonDocument json() const { return QJsonDocument::fromJson(output); }
 };
 
 using Completion = std::function<void(ProcessResult)>;
 
-void runBackend(const QStringList &arguments, QObject *context, Completion complete,
-                const QByteArray &input = {})
+QProcess *runBackend(const QStringList &arguments, QObject *context, Completion complete,
+                     const QByteArray &input = {},bool cancellable=false)
 {
     auto *process = new QProcess(context);
+    if (cancellable) {
+        auto environment=QProcessEnvironment::systemEnvironment();
+        environment.insert("EXEHARBOR_CANCELLABLE","1");
+        process->setProcessEnvironment(environment);
+    }
     QObject::connect(process, &QProcess::errorOccurred, context, [process, complete](auto error) {
         if (error == QProcess::FailedToStart) {
             const QString message = process->errorString();
@@ -87,7 +93,7 @@ void runBackend(const QStringList &arguments, QObject *context, Completion compl
                 error = QStringLiteral("安装服务退出码：%1").arg(code);
         }
         process->deleteLater();
-        complete({output, error});
+        complete({output,error,code==130 || status==QProcess::CrashExit});
     });
     QObject::connect(process, &QProcess::started, context, [process, input] {
         if (!input.isEmpty())
@@ -95,6 +101,7 @@ void runBackend(const QStringList &arguments, QObject *context, Completion compl
         process->closeWriteChannel();
     });
     process->start(backendPath(), arguments);
+    return process;
 }
 
 QString value(const QJsonObject &object, const char *key)
@@ -296,7 +303,7 @@ public:
         layout->addWidget(label);
         auto *row = new QHBoxLayout;
         path = new QLineEdit(this);
-        path->setPlaceholderText(tr("留空使用系统 Wine"));
+        path->setPlaceholderText(tr("留空使用随包 Wine（可用时）"));
         label->setBuddy(path);
         path->setAccessibleName(label->text());
         row->addWidget(path);
@@ -308,12 +315,14 @@ public:
         status->setWordWrap(true);
         layout->addWidget(status);
         buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Close, this);
+        auto *useSystem=buttons->addButton(tr("使用系统 Wine"),QDialogButtonBox::ActionRole);
         layout->addWidget(buttons);
         connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
         connect(buttons, &QDialogButtonBox::accepted, this, [this] {
             const auto chosen=path->text().trimmed();
             request(chosen.isEmpty()?QStringList{"reset"}:QStringList{"set",chosen});
         });
+        connect(useSystem,&QPushButton::clicked,this,[this] { request({"system"}); });
         connect(browse, &QPushButton::clicked, this, [this] {
             const auto selected=QFileDialog::getOpenFileName(this,tr("选择 Wine 的 bin/wine"),path->text());
             if (!selected.isEmpty())
@@ -336,13 +345,15 @@ private:
                 return;
             }
             const auto settings=result.json().object();
-            path->setText(value(settings,"directory"));
+            path->setText(value(settings,"configured_directory"));
             if (settings["available"]!=true) {
                 status->setText(value(settings,"message"));
                 return;
             }
             const auto version=value(settings,"version");
-            status->setText(settings["wow64"]==true?tr("%1 · WoW64").arg(version):version);
+            const auto origin=value(settings,"source");
+            const auto source=origin=="bundled"?tr("随包 Wine"):origin=="custom"?tr("指定路径"):tr("系统 Wine");
+            status->setText(tr("%1 · %2").arg(source,settings["wow64"]==true?tr("%1 · WoW64").arg(version):version));
         });
     }
 
@@ -531,6 +542,7 @@ public:
         layout->addWidget(launch);
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
         action = buttons->addButton(QStringLiteral("开始安装"), QDialogButtonBox::ActionRole);
+        cancelButton = buttons->button(QDialogButtonBox::Cancel);
         layout->addWidget(buttons);
         connect(buttons, &QDialogButtonBox::rejected, this, &InstallDialog::reject);
         connect(addLocal, &QPushButton::clicked, this, [this] { addLocalFiles(); });
@@ -564,11 +576,35 @@ public:
 
     void reject() override
     {
-        if (!busy)
+        if (!busy) {
             QDialog::reject();
+        } else if (active && !cancelling) {
+            cancelling=true;
+            cancelButton->setEnabled(false);
+            status->setText(tr("正在取消安装。程序会清理本次任务的文件或回滚容器。"));
+            if (active->state()==QProcess::Running)
+                active->terminate();
+        }
     }
 
 private:
+    void runInstallationStep(const QStringList &arguments, Completion complete, const QByteArray &input = {})
+    {
+        active=runBackend(arguments,this,[this,complete](const ProcessResult &result) {
+            active=nullptr;
+            if (cancelling && result.cancelled) {
+                QDialog::reject();
+                return;
+            }
+            cancelling=false;
+            cancelButton->setEnabled(true);
+            complete(result);
+        },input,true);
+        connect(active,&QProcess::started,this,[this] {
+            if (cancelling && active) active->terminate();
+        });
+    }
+
     void setBusy(bool running, const QString &message)
     {
         busy = running;
@@ -664,8 +700,8 @@ private:
             return;
         const QString previousStatus = status->text();
         setBusy(true, QStringLiteral("正在读取本地依赖和 SHA-256…"));
-        runBackend(QStringList{QStringLiteral("--json"), QStringLiteral("inspect-dependencies"),
-                              QStringLiteral("--")} + files, this,
+        runInstallationStep(QStringList{QStringLiteral("--json"), QStringLiteral("inspect-dependencies"),
+                                       QStringLiteral("--")} + files,
                    [this, previousStatus](const ProcessResult &result) {
             setBusy(false, previousStatus);
             if (!result.error.isEmpty() || !result.json().isArray()) {
@@ -688,8 +724,8 @@ private:
             return;
         const QString previousStatus = status->text();
         setBusy(true, QStringLiteral("正在下载并校验依赖…"));
-        runBackend({QStringLiteral("--json"), QStringLiteral("remote-artifact"), QStringLiteral("download"),
-                    QStringLiteral("--expected-url"), url, QStringLiteral("--"), sha}, this,
+        runInstallationStep({QStringLiteral("--json"), QStringLiteral("remote-artifact"), QStringLiteral("download"),
+                             QStringLiteral("--expected-url"), url, QStringLiteral("--"), sha},
                    [this, previousStatus](const ProcessResult &result) {
             setBusy(false, previousStatus);
             if (!result.error.isEmpty() || !result.json().isObject()) {
@@ -806,7 +842,7 @@ private:
         setBusy(true, QStringLiteral("正在分析安装文件…"));
         QStringList arguments{QStringLiteral("--json"), QStringLiteral("prepare")};
         arguments << options << QStringLiteral("--") << file;
-        runBackend(arguments, this, [this](const ProcessResult &result) {
+        runInstallationStep(arguments, [this](const ProcessResult &result) {
             if (!result.error.isEmpty()) {
                 showFailure(result.error);
                 return;
@@ -907,7 +943,7 @@ private:
             QStringList args{QStringLiteral("run"),value(prepared,"appid")};
             if (requireLogin)
                 args << QStringLiteral("--require-login");
-            runBackend(args, this,
+            runInstallationStep(args,
                        [this](const ProcessResult &result) {
                 busy = false;
                 if (result.error.isEmpty())
@@ -965,7 +1001,7 @@ private:
         setBusy(true, automate
             ? QStringLiteral("正在自动操作安装向导。需要确认协议或选项时，请在 Windows 安装窗口操作。")
             : QStringLiteral("正在试装或安装 Windows 程序…"));
-        runBackend(args, this, [this](const ProcessResult &result) {
+        runInstallationStep(args, [this](const ProcessResult &result) {
             if (!result.error.isEmpty()) {
                 showFailure(result.error);
                 return;
@@ -1018,8 +1054,8 @@ private:
             return;
         }
         setBusy(true, QStringLiteral("正在共享安装指纹…"));
-        runBackend({QStringLiteral("publish-fingerprint"), QStringLiteral("--reviewed-plan"), QString::number(planId),
-                    QStringLiteral("--expected-url"), url, QStringLiteral("--"), file}, this,
+        runInstallationStep({QStringLiteral("publish-fingerprint"), QStringLiteral("--reviewed-plan"), QString::number(planId),
+                             QStringLiteral("--expected-url"), url, QStringLiteral("--"), file},
                    [this](const ProcessResult &result) {
             busy = false;
             if (result.error.isEmpty())
@@ -1039,6 +1075,8 @@ private:
     QJsonArray custom;
     bool busy = false;
     bool trialAvailable = false;
+    bool cancelling = false;
+    QProcess *active = nullptr;
     QLabel *status = nullptr;
     QPlainTextEdit *details = nullptr;
     QWidget *localPanel = nullptr;
@@ -1053,6 +1091,7 @@ private:
     QCheckBox *autoWizard = nullptr;
     QCheckBox *launch = nullptr;
     QPushButton *action = nullptr;
+    QPushButton *cancelButton = nullptr;
 };
 
 class ProcessDialog final : public QDialog
