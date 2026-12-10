@@ -451,9 +451,9 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
     } else if (type=="diagnosis") {
         conversation->appendPlainText((stage=="diagnose_formal"?tr("正式安装诊断 · %1"):tr("试装诊断 · %1"))
             .arg(payload["message"].toString()));
-        if (payload["decision_source"]=="local_evidence")
-            conversation->appendPlainText(tr("模型未给出有效决定，已按本机证据继续处理。"));
         const auto action=payload["action"].toString();
+        if (payload["decision_source"]=="local_evidence" && action!="await_user_configuration")
+            conversation->appendPlainText(tr("模型未给出有效决定，已按本机证据继续处理。"));
         if (action=="retry_x64")
             conversation->appendPlainText(tr("AI 选择使用 64 位 Wine 前缀重新试装。"));
         else if (action=="retry_win10")

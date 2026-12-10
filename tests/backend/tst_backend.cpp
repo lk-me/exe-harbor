@@ -306,10 +306,17 @@ private slots:
         for (const auto &caption : {"Disclaimer - App","Welcome","Please wait while the application opens"})
             QCOMPARE(blockingWindowReason({{"title",caption},{"editable",0}}),QStringLiteral("introductory_window_only"));
         QCOMPARE(blockingWindowReason({{"title","Welcome"},{"editable",0},{"fixed_dialog",true},{"startup_input_notice",true}}),
-                 QStringLiteral("first_run_review_required"));
+                 QStringLiteral("first_run_input_required"));
+        QCOMPARE(blockingWindowReason({{"title","Welcome"},{"editable",0},{"fixed_dialog",true}}),
+                 QStringLiteral("introductory_window_only"));
         QCOMPARE(blockingWindowReason({{"title","Welcome"},{"editable",0},{"fixed_dialog",false},{"startup_input_notice",true}}),
                  QStringLiteral("introductory_window_only"));
         QVERIFY(blockingWindowReason({{"title","Markdown Viewer - Welcome"}}).isEmpty());
+        QCOMPARE(blockingWindowReason({{"title","Set a project name"},{"editable",1},{"fixed_dialog",true},{"startup_input_form",true}}),
+                 QStringLiteral("first_run_input_required"));
+        QVERIFY(blockingWindowReason({{"title","Set a project name"},{"editable",1},{"fixed_dialog",true}}).isEmpty());
+        QCOMPARE(blockingWindowReason({{"title","Set a project name"},{"editable",1},{"fixed_dialog",false},{"startup_input_form",true}}),
+                 QStringLiteral("first_run_input_required"));
         const QString question="Always show tabs for Microsoft Office?";
         QCOMPARE(blockingWindowReason({{"title",question},{"fixed_dialog",true},{"editable",0}}),
                  QStringLiteral("first_run_review_required"));
@@ -396,6 +403,7 @@ private slots:
         QCOMPARE(installationCase("startup_verification")["category"].toString(),QStringLiteral("startup"));
         QCOMPARE(installationCase("windows_java_runtime_missing")["category"].toString(),QStringLiteral("dependency"));
         QCOMPARE(installationCase("first_run_vault_creation")["category"].toString(),QStringLiteral("wizard"));
+        QCOMPARE(installationCase("first_run_input_required")["category"].toString(),QStringLiteral("wizard"));
         for (const auto reason : {"installer_host_application_required", "plugin_host_unavailable", "plugin_function_unverified"})
             QCOMPARE(installationCase(reason)["category"].toString(),QStringLiteral("host_component"));
         QCOMPARE(installationCase("blank_window")["category"].toString(),QStringLiteral("startup"));

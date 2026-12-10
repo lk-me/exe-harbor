@@ -1756,7 +1756,9 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
             readiness=inspectReadiness(entry,arch,env,&actions);
             observation.observe(readiness,wait.elapsed());
             observed=(title!=DetectLogin || readiness["mode"]=="login") && observation.stable(readiness,wait.elapsed());
-            if (readiness["reason"]=="application_error_window" || readiness["reason"]=="managed_entry_framework_required" || readiness["reason"]=="webview2_runtime_missing" || readiness["reason"]=="first_run_vault_creation")
+            const auto reason=value(readiness,"reason");
+            if (reason=="application_error_window" || reason=="managed_entry_framework_required" || reason=="webview2_runtime_missing"
+                    || reason=="first_run_vault_creation" || reason=="first_run_input_required")
                 break;
         } else {
             observed=visibleApplicationWindow(entry,title,env,false,&titles);
@@ -2169,6 +2171,9 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
     auto reason=value(evidence,"reason");
     if (reason=="interactive_installer_window" && isSha(packageSha))
         reason=startupSetupReason(reason,packageSha,sha256(entry));
+    if (reason=="first_run_input_required")
+        throw Error(QStringLiteral("程序首次运行等待用户填写本地设置，尚未完成启动验收。"),1,
+                    {{"reason",reason},{"window_observations",observation.counts}});
     if (reason=="first_run_review_required")
         throw Error(QStringLiteral("已安装程序仍停在首启设置或确认页面，尚未达到要求的验收状态。"),1,
                     {{"reason",reason},{"window_observations",observation.counts}});

@@ -232,11 +232,14 @@ QString blockingWindowReason(const QJsonObject &window,const QString &entry)
         return QStringLiteral("first_run_trial_notice");
     static const QRegularExpression preferenceQuestion(
         QStringLiteral(R"(^always (?:show|use|enable|allow) .+\?$)"),QRegularExpression::CaseInsensitiveOption);
-    const bool startupInput=caption.compare("Welcome",Qt::CaseInsensitive)==0 && window["startup_input_notice"]==true;
-    if (window["fixed_dialog"]==true && window["editable"].toInt(-1)==0
-            && (startupInput || preferenceQuestion.match(caption).hasMatch()
-                || caption.compare("Unable to locate data",Qt::CaseInsensitive)==0))
-        return QStringLiteral("first_run_review_required");
+    if (window["startup_input_form"]==true)
+        return QStringLiteral("first_run_input_required");
+    if (window["fixed_dialog"]==true && window["editable"].toInt(-1)==0) {
+        if (caption.compare("Welcome",Qt::CaseInsensitive)==0 && window["startup_input_notice"]==true)
+            return QStringLiteral("first_run_input_required");
+        if (preferenceQuestion.match(caption).hasMatch() || caption.compare("Unable to locate data",Qt::CaseInsensitive)==0)
+            return QStringLiteral("first_run_review_required");
+    }
     if (caption.endsWith(" Options",Qt::CaseInsensitive) && !window.contains("required_executable"))
         return QStringLiteral("first_run_review_required");
     if (window["required_executable"].isString() && !window["required_executable"].toString().isEmpty())

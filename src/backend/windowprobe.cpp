@@ -41,6 +41,10 @@ struct Controls {
     bool accessible = false;
     bool installButton = false;
     bool startupInputNotice = false;
+    bool inspectSetupName = false;
+    std::vector<HWND> setupNameLabels;
+    std::vector<HWND> setupNameEdits;
+    std::vector<HWND> setupNameButtons;
     bool signWithCertificate = false;
     bool verifySignature = false;
     std::vector<HWND> signInButtons;
@@ -111,6 +115,39 @@ bool leftAlignedCaption(HWND label,HWND edit)
         && e.left>=l.right && e.left-l.right<=24 && std::abs((e.top+e.bottom)-(l.top+l.bottom))<=12;
 }
 
+void inspectSetupNameControl(Controls &controls,HWND window,const wchar_t *windowClass)
+{
+    static const std::wregex prompt(
+        LR"(^\s*(?:please\s+)?(?:enter|type|provide|choose|set)\s+(?:the\s+)?(?:name|label)\s+of\s+(?:your|the)\s+[a-z][a-z -]{0,26}\s*[:.]?\s*$)",
+        std::regex_constants::icase);
+    const std::wstring name=windowClass;
+    const auto isClass=[&](const wchar_t *native,const wchar_t *winForms) {
+        return !_wcsicmp(name.c_str(),native) || !_wcsnicmp(name.c_str(),winForms,std::wcslen(winForms));
+    };
+    if (isClass(L"Static",L"WindowsForms10.STATIC.") && controls.setupNameLabels.size()<2
+            && std::regex_match(labelText(window),prompt))
+        controls.setupNameLabels.push_back(window);
+    if (isClass(L"Edit",L"WindowsForms10.EDIT.") && controls.setupNameEdits.size()<2)
+        controls.setupNameEdits.push_back(window);
+    if (isClass(L"Button",L"WindowsForms10.BUTTON.") && controls.setupNameButtons.size()<2) {
+        const auto caption=buttonLabel(labelText(window));
+        if (caption==L"ok" || caption==L"continue" || caption==L"save" || caption==L"create" || caption==L"submit")
+            controls.setupNameButtons.push_back(window);
+    }
+}
+
+bool setupNameForm(const Controls &controls)
+{
+    if (!controls.inspectSetupName || controls.login || controls.password || controls.account || controls.server
+            || controls.setupNameLabels.size()!=1 || controls.setupNameEdits.size()!=1 || controls.setupNameButtons.size()!=1)
+        return false;
+    const auto edit=controls.setupNameEdits.front();
+    if (GetWindowLongPtrW(edit,GWL_STYLE)&(ES_PASSWORD|ES_READONLY|ES_MULTILINE))
+        return false;
+    const auto parent=GetParent(controls.setupNameLabels.front());
+    return parent && parent==GetParent(edit) && parent==GetParent(controls.setupNameButtons.front());
+}
+
 BOOL CALLBACK nativeControl(HWND window, LPARAM argument)
 {
     auto &controls=*reinterpret_cast<Controls *>(argument);
@@ -129,6 +166,7 @@ BOOL CALLBACK nativeControl(HWND window, LPARAM argument)
     if (button && (caption==L"create vault" || caption==L"criar cofre" || caption==L"创建密码库"))
         controls.createVault=window;
     if (!IsWindowEnabled(window)) return TRUE;
+    if (controls.inspectSetupName) inspectSetupNameControl(controls,window,name);
     if (controls.settings && controls.requiredExecutable.empty() && !contains(name,{L"edit",L"textbox"})) {
         static const std::wregex required(LR"(^\s*([a-zA-Z0-9_.+-]{1,70}\.exe)\s+(?:location|path)\s*\(required\)\s*$)",std::regex_constants::icase);
         const auto label=labelText(window);
@@ -838,7 +876,13 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
     const auto render=clientRender(window,compact);
     if (compact && render!=ClientRender::Painted)
         return TRUE;
+    const auto style=GetWindowLongPtrW(window,GWL_STYLE);
+    const bool fixedDialog=!(style&WS_MAXIMIZEBOX) && !GetMenu(window) && rect.right-rect.left<=640 && rect.bottom-rect.top<=500;
+    static const std::wregex nameDialog(
+        LR"(^(?:set|create|choose|enter)\s+(?:(?:a|the|your)\s+)?(?:[a-z][a-z -]{0,25}\s+)?(?:name|label)$)",
+        std::regex_constants::icase);
     Controls controls;
+    controls.inspectSetupName=!GetMenu(window) && std::regex_match(title,nameDialog);
     controls.settings=contains(title,{L"options",L"preferences",L"settings",L"设置"});
     controls.login=loginLabel(title);
     EnumChildWindows(window,nativeControl,reinterpret_cast<LPARAM>(&controls));
@@ -862,7 +906,6 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
         std::putchar(',');
     std::printf("{\"observation_window\":\"%p\",\"title\":",static_cast<void *>(window));
     jsonText(title);
-    const auto style=GetWindowLongPtrW(window,GWL_STYLE);
     if (controls.createVault && controls.newPasswordEdit && controls.confirmPasswordEdit
             && GetParent(controls.newPasswordEdit)==GetParent(controls.createVault)
             && GetParent(controls.confirmPasswordEdit)==GetParent(controls.createVault))
@@ -871,10 +914,11 @@ BOOL CALLBACK inspectWindow(HWND window, LPARAM argument)
     else if (controls.accountCaption) std::printf(",\"label_source\":\"upper_static_caption\"");
     if (compact) std::printf(",\"compact_render_verified\":true");
     if (tkEditor) std::printf(",\"editor_surface\":\"tk_caret\"");
-    const bool fixedDialog=!(style&WS_MAXIMIZEBOX) && !GetMenu(window) && rect.right-rect.left<=640 && rect.bottom-rect.top<=500;
     std::printf(",\"fixed_dialog\":%s",fixedDialog?"true":"false");
     if (fixedDialog && !_wcsicmp(windowClass,L"#32770") && controls.startupInputNotice)
         std::printf(",\"startup_input_notice\":true");
+    if (setupNameForm(controls))
+        std::printf(",\"startup_input_form\":true");
     if (!fixedDialog && controls.signWithCertificate && controls.verifySignature && controls.signInButtons.empty()
             && !loginLabel(title) && !controls.account && !controls.endpointCaption)
         std::printf(",\"credential_scope\":\"certificate\"");

@@ -57,7 +57,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 94;
+constexpr int RulesVersion = 95;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -223,6 +223,7 @@ QString trialFailureMessage(const QString &reason)
         {"installer_restart_failed",QStringLiteral("Windows Installer 已执行完毕，但 Wine 前缀未在时限内完成重启。")},
         {"interactive_installer_window",QStringLiteral("试装只观察到了安装向导，需要继续处理安装步骤。")},
         {"first_run_review_required",QStringLiteral("已安装程序仍停在首启设置或确认页面，需要核对原验收目标。")},
+        {"first_run_input_required",QStringLiteral("程序首次运行需要填写本地设置。请由用户在产品界面填写，之后继续验证原目标。")},
         {"installer_network_unresolved",QStringLiteral("安装器访问网络时无法解析服务器名称。请核对离线安装包或其依赖。")},
         {"installer_framework_missing",QStringLiteral("安装器未找到所需的 .NET Framework。")},
         {"installer_prerequisite_unidentified",QStringLiteral("安装器正在等待前置组件。请核对该安装包声明的组件和版本。")},
@@ -552,18 +553,21 @@ private:
 
     void diagnoseFormalFailure(const Error &error,QString failed)
     {
-        QString decisionSource="model";
-        try {
-            choose("diagnose_formal",{{"failed_stage",failed},{"reason",error.evidence["reason"]},{"status","verification_failed"},{"startup_evidence",error.evidence}},
-                   QJsonArray{"stop_install"});
-        } catch (const Error &) {
-            decisionSource="model_unavailable";
-        } catch (const Cancelled &) {
-            decisionSource="cancelled";
+        const bool pendingInput=error.evidence["reason"]=="first_run_input_required";
+        QString decisionSource=pendingInput?QStringLiteral("local_evidence"):QStringLiteral("model");
+        if (!pendingInput) {
+            try {
+                choose("diagnose_formal",{{"failed_stage",failed},{"reason",error.evidence["reason"]},{"status","verification_failed"},{"startup_evidence",error.evidence}},
+                       QJsonArray{"stop_install"});
+            } catch (const Error &) {
+                decisionSource="model_unavailable";
+            } catch (const Cancelled &) {
+                decisionSource="cancelled";
+            }
         }
         publish("diagnosis","diagnose_formal",{{"message",QString::fromUtf8(error.what())},
-                {"action","stop_install"},{"failed_stage",failed},{"reason",error.evidence["reason"]},{"startup_evidence",error.evidence},
-                {"decision_source",decisionSource}});
+                {"action",pendingInput?"await_user_configuration":"stop_install"},{"failed_stage",failed},
+                {"reason",error.evidence["reason"]},{"startup_evidence",error.evidence},{"decision_source",decisionSource}});
         stage=failed;
     }
 
@@ -800,6 +804,15 @@ private:
                 QJsonObject decision{{"reason",reason},{"failure_owner","wine_code"},{"failure_stage",evidence["failure_stage"]},
                     {"message",message},{"action","stop_trial"},{"decision_source","local_evidence"},{"attempt",attempt},
                     {"wine_missing_api",api},{"installer_log_evidence",evidence["installer_log_evidence"]}};
+                dialogue("diagnose_trial","user",compact(decision));
+                publish("diagnosis","diagnose_trial",decision);
+                throw Error(message,1,{{"reason",reason}});
+            }
+            if (reason=="first_run_input_required") {
+                const auto message=trialFailureMessage(reason);
+                QJsonObject decision{{"reason",reason},{"failure_owner","user_configuration"},{"failure_stage",evidence["failure_stage"]},
+                    {"message",message},{"action","await_user_configuration"},{"decision_source","local_evidence"},{"attempt",attempt},
+                    {"install_observation",evidence["install_observation"]}};
                 dialogue("diagnose_trial","user",compact(decision));
                 publish("diagnosis","diagnose_trial",decision);
                 throw Error(message,1,{{"reason",reason}});
