@@ -918,7 +918,7 @@ QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch
         return {"dotnet48"};
     if (reason=="windows_developer_mode_required") return {DeveloperMode};
     if (reason=="local_packages_directory_missing") return {LocalPackagesFolder};
-    if ((reason=="webview2_runtime_candidate" || reason=="webview2_runtime_missing") && (arch=="x64" || (arch=="x86" && wineRuntimeWow64()))
+    if ((reason=="webview2_runtime_candidate" || reason=="webview2_runtime_missing") && (arch=="x64" || arch=="unknown" || arch.isEmpty() || (arch=="x86" && wineRuntimeWow64()))
             && QVersionNumber::fromString(value(offlineRuntimeCatalog().value(WebView2Runtime).toObject(),"version")).majorVersion()
                 >=failure["installer_log_evidence"].toObject()["burn_min_webview2_major"].toInt()
             && !cachedOfflineRuntime(WebView2Runtime).isEmpty())
@@ -1468,8 +1468,18 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
                                            [&](const auto &entry) { return verb == entry.verb; });
             deps.append(dependency(verb, "winetricks", "winetricks -q " + verb, rule->description, "runtime", true));
         }
-        if (runtimeLibraries.contains("webview2loader.dll") || blob.contains("webview2"))
+        if (runtimeLibraries.contains("webview2loader.dll") || blob.contains("webview2")) {
             deps.append(dependency("Microsoft Edge WebView2 Runtime","manual",{},QStringLiteral("需手动安装"),"runtime",false));
+            if (runtime == "Win32/C++" || runtime == "Win32 安装器")
+                runtime = blob.contains("tauri") ? QStringLiteral("WebView2/Tauri") : QStringLiteral("WebView2");
+        } else if (runtime == "Win32/C++" || runtime == "Win32 安装器") {
+            if (runtimeLibraries.contains("libcef.dll") || blob.contains("app.asar") || blob.contains("electron"))
+                runtime = QStringLiteral("Electron/CEF");
+            else if (runtimeLibraries.contains("qt6core.dll") || runtimeLibraries.contains("qt5core.dll"))
+                runtime = QStringLiteral("Qt");
+            else if (runtimeLibraries.contains("jvm.dll") || blob.contains("javaw.exe"))
+                runtime = QStringLiteral("Java");
+        }
         structure = {{"machine",arch},{"subsystem",subsystem},{"pe32_plus",plus},{"dotnet",bool(dataDirectory(14))},
                      {"resources",bool(dataDirectory(2))},{"sections",jsonArray(sectionNames)},{"imports",jsonArray(signatures)},
                      {"framework",runtime},{"installer",installer},{"dep_profile",QString{}}};

@@ -1412,6 +1412,23 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
                 failure={{"reason","managed_entry_framework_required"},
                          {"installer_log_evidence",QJsonObject{{"framework_version",declaredFramework}}}};
             }
+            if (failure.isEmpty() && blocked=="application_error_window") {
+                const QDir entryDir(QFileInfo(entry).absolutePath());
+                const bool hasWebViewLoader = !entryDir.entryList(QStringList{"WebView2Loader.dll"}, QDir::Files | QDir::NoSymLinks).isEmpty();
+                const QString prefixRoot = environment.value("WINEPREFIX");
+                bool webViewInstalled = false;
+                if (!prefixRoot.isEmpty()) {
+                    const QDir edgeDir(prefixRoot + "/drive_c/Program Files (x86)/Microsoft/EdgeWebView/Application");
+                    for (const auto &ver : edgeDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks)) {
+                        if (QFileInfo(edgeDir.filePath(ver + "/msedgewebview2.exe")).isFile()) {
+                            webViewInstalled = true;
+                            break;
+                        }
+                    }
+                }
+                if (hasWebViewLoader && !webViewInstalled)
+                    failure = {{"reason", "webview2_runtime_missing"}};
+            }
             if (failure.isEmpty()) failure["reason"]=blocked;
             if (blocked=="application_error_window" && caption.compare("Error Connecting",Qt::CaseInsensitive)==0)
                 failure["startup_connection_dialog"]=true;
@@ -2158,8 +2175,51 @@ QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QStri
         R"rea((?:^|[\r\n])wine: Unhandled page fault on (read|write|execute) access to (?:0x)?[0-9a-f]+ at address (?:0x)?[0-9a-f]+)rea"),
         QRegularExpression::CaseInsensitiveOption);
     const auto fault=pageFault.match(text);
-    if (fault.hasMatch())
-        return {{"reason","startup_access_violation"},{"access",fault.captured(1).toLower()}};
+    if (fault.hasMatch()) {
+        QJsonObject info{{"reason","startup_access_violation"},{"access",fault.captured(1).toLower()}};
+        static const QRegularExpression frameSymbol(QStringLiteral(
+            R"rea((?:=>0|0)\s+(?:0x)?[0-9a-f]+\s+([A-Za-z_][A-Za-z0-9_@$.:]{1,120})\+(0x[0-9a-f]+)\s+in\s+([A-Za-z0-9_.-]{1,64}))rea"),
+            QRegularExpression::CaseInsensitiveOption);
+        static const QRegularExpression moduleOffset(QStringLiteral(
+            R"rea((?:=>0|0)\s+(?:0x)?[0-9a-f]+\s+in\s+([A-Za-z0-9_.-]{1,64})\s+\(\+(0x[0-9a-f]+)\))rea"),
+            QRegularExpression::CaseInsensitiveOption);
+        static const QRegularExpression bangSymbol(QStringLiteral(
+            R"rea(\b([A-Za-z0-9_.-]{1,48})!([A-Za-z_][A-Za-z0-9_@$.]{1,120})(?:\+(0x[0-9a-f]+))?)rea"),
+            QRegularExpression::CaseInsensitiveOption);
+        if (const auto m=frameSymbol.match(text); m.hasMatch()) {
+            info["fault_symbol"]=m.captured(1);
+            info["fault_offset"]=m.captured(2);
+            info["fault_module"]=m.captured(3).toLower();
+        } else if (const auto m=moduleOffset.match(text); m.hasMatch()) {
+            info["fault_module"]=m.captured(1).toLower();
+            info["fault_offset"]=m.captured(2);
+        } else if (const auto m=bangSymbol.match(text); m.hasMatch()) {
+            info["fault_module"]=m.captured(1).toLower();
+            info["fault_symbol"]=m.captured(2);
+            if (!m.captured(3).isEmpty())
+                info["fault_offset"]=m.captured(3);
+        }
+        static const QRegularExpression fixmeRe(QStringLiteral(
+            R"rea(\bfixme:([a-z0-9_]+:[A-Za-z0-9_]+)\b)rea"),
+            QRegularExpression::CaseInsensitiveOption);
+        QStringList stubs;
+        for (auto it=fixmeRe.globalMatch(text); it.hasNext() && stubs.size()<8;) {
+            const auto stub=it.next().captured(1);
+            if (!stubs.contains(stub))
+                stubs.append(stub);
+        }
+        if (!stubs.isEmpty())
+            info["fixme_stubs"]=jsonArray(stubs);
+        const auto mod=info["fault_module"].toString();
+        const auto sym=info["fault_symbol"].toString();
+        if (mod=="ole32" && sym=="IDropTarget_Release") {
+            info["known_wine_bug"]="ole32_idroptarget_release";
+            info["failure_owner"]="wine_code";
+        }
+        if (info["fault_module"].toString().isEmpty() && !prefix.isEmpty())
+            enrichFaultFromWineDbg(info, prefix);
+        return info;
+    }
     static const QRegularExpression expired(QStringLiteral(
         R"rea((?:^|[\r\n])[ \t]*(?:error:[ \t]*)?(?:the |your )?licen[cs]e (?:has expired|is expired)[.!]?[ \t]*(?:[\r\n]|$))rea"),
         QRegularExpression::CaseInsensitiveOption);
@@ -2526,6 +2586,57 @@ QString controlPanelProgram(QString command)
     if (!target.hasMatch() || QDir::cleanPath(path)!=path || path.contains(QStringLiteral(".exe "),Qt::CaseInsensitive))
         return {};
     return "drive_c/"+target.captured(1).toLower();
+}
+
+void enrichFaultFromWineDbg(QJsonObject &failure, const QString &prefix)
+{
+    if (prefix.isEmpty() || value(failure, "reason") != "startup_access_violation"
+            || !value(failure, "fault_module").isEmpty())
+        return;
+    const QString drive = prefix + "/drive_c";
+    QStringList folders{drive + "/windows/temp"};
+    const QDir usersDir(drive + "/users");
+    if (usersDir.exists()) {
+        for (const auto &user : usersDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks)) {
+            folders.append(usersDir.filePath(user + "/Temp"));
+            folders.append(usersDir.filePath(user + "/AppData/Local/Temp"));
+        }
+    }
+    static const QRegularExpression frameRe(QStringLiteral(
+        R"rea((?m)^\s*=>\s*0\s+(?:0x)?[0-9a-f]+\s+(?:([A-Za-z_][A-Za-z0-9_@$.:]{1,120})(?:\+0x[0-9a-f]+)?(?:\([^)\r\n]*\))?\s+)?in\s+([A-Za-z0-9_.+-]{1,90})(?:\s+\(\+(0x[0-9a-f]{1,12})\))?)rea"),
+        QRegularExpression::CaseInsensitiveOption);
+    for (const auto &folder : folders) {
+        const QFileInfo dirInfo(folder);
+        if (!dirInfo.isDir() || dirInfo.isSymLink())
+            continue;
+        const auto reports = QDir(folder).entryInfoList(QStringList{"wdb*.tmp"}, QDir::Files | QDir::NoSymLinks, QDir::Time);
+        int inspected = 0;
+        for (const auto &report : reports) {
+            if (++inspected > 12)
+                break;
+            QFile f(report.filePath());
+            if (!f.open(QIODevice::ReadOnly))
+                continue;
+            const auto text = QString::fromUtf8(f.read(128 * 1024));
+            const auto m = frameRe.match(text);
+            if (!m.hasMatch())
+                continue;
+            const auto sym = m.captured(1);
+            const auto mod = m.captured(2).toLower();
+            const auto off = m.captured(3).toLower();
+            if (!mod.isEmpty())
+                failure["fault_module"] = mod;
+            if (!sym.isEmpty())
+                failure["fault_symbol"] = sym;
+            if (!off.isEmpty())
+                failure["fault_offset"] = off;
+            if (mod == "ole32" && sym == "IDropTarget_Release") {
+                failure["known_wine_bug"] = "ole32_idroptarget_release";
+                failure["failure_owner"] = "wine_code";
+            }
+            return;
+        }
+    }
 }
 
 }

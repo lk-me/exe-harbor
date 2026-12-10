@@ -5,6 +5,7 @@
 #include "network.h"
 #include "remote.h"
 #include "readiness.h"
+#include "recipe.h"
 #include "wineruntime.h"
 
 #include <QDir>
@@ -12,6 +13,7 @@
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QSysInfo>
+#include <QTemporaryDir>
 #include <algorithm>
 #include <functional>
 #include <optional>
@@ -21,12 +23,22 @@ namespace ExeHarbor {
 QJsonObject installationCase(const QString &reason)
 {
     static const auto cases=parseJson(readFile(":/exeharbor/prompts/installer-cases.json")).toObject();
+    auto build=[](const QString &category, const QJsonObject &policy) {
+        QJsonObject out{{"category",category},{"handling",policy["handling"]}};
+        if (policy.contains("candidate_recipes"))
+            out["candidate_recipes"]=policy["candidate_recipes"];
+        if (policy.contains("acceptance"))
+            out["acceptance"]=policy["acceptance"];
+        if (policy.contains("ownership_rules"))
+            out["ownership_rules"]=policy["ownership_rules"];
+        return out;
+    };
     for (auto it=cases.begin();it!=cases.end();++it) {
         const auto policy=it.value().toObject();
         if (policy["reasons"].toArray().contains(reason))
-            return {{"category",it.key()},{"handling",policy["handling"]}};
+            return build(it.key(),policy);
     }
-    return {{"category","unclassified"},{"handling",cases["unclassified"].toObject()["handling"]}};
+    return build(QStringLiteral("unclassified"),cases["unclassified"].toObject());
 }
 
 QString msiDiagnosisCode(const QJsonObject &log)
@@ -59,7 +71,7 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 99;
+constexpr int RulesVersion = 100;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -314,6 +326,7 @@ public:
                                 {"api_key",requested["api_key"]}};
             QString window=requestedTitle(payload["ready_window"]);
             requireLogin=payload["require_login"]==true;
+            acceptInstallerLicense=payload["accept_installer_license"]==true;
             const auto expected=value(payload,"expected_state");
             if (payload.contains("expected_state") && (!payload["expected_state"].isString()
                     || !QStringList{"automatic","component","service"}.contains(expected)
@@ -435,9 +448,12 @@ public:
                               {"component_verified",componentProof(evidence)},{"background_verified",backgroundProof(evidence)},{"console_verified",consoleProof(evidence)},{"user_approved",true}});
             InstallOptions installation;
             installation.requireLogin=requireLogin;
+            installation.acceptInstallerLicense=acceptInstallerLicense;
             installation.reviewed.expectedSha=scan.expectedSha;
             installation.reviewed.reviewedPlan=prepared["plan_id"].toInteger();
             installation.reviewed.modelOperated=true;
+            if (plan.contains("recipe") && plan["recipe"].isObject())
+                installation.recipe=plan["recipe"].toObject();
             const auto arch=value(plan,"arch");
             installation.verifiedWindow={{"title",detectsWindow(window)?value(evidence["window"].toObject(),"title"):window},
                 {"arch",arch.isEmpty() || arch=="unknown"?QStringLiteral("x64"):arch},
@@ -575,6 +591,7 @@ private:
     QString failureSha;
     QString failureEnvironment;
     QString verifiedTrialEnvironment;
+    bool acceptInstallerLicense = false;
 
     void diagnoseFormalFailure(const Error &error,QString failed)
     {
@@ -650,7 +667,8 @@ private:
     QJsonObject verifyTrial(const QString &file,const QString &sha,QJsonObject &plan,const QString &wine,
                             QString &window,const QJsonObject &compatibility,const QJsonObject &appDbOption)
     {
-        constexpr int MaxAttempts=3;
+        constexpr int MaxInstallAttempts=3;
+        constexpr int MaxTotalAttempts=6;
         const bool canTryX64=plan["arch"]=="x86" && plan["installer"]=="nsis"
             && QSysInfo::currentCpuArchitecture()=="x86_64";
         const auto signatureFor=[&](const QJsonObject &attemptPlan) {
@@ -658,6 +676,9 @@ private:
                 {"arch",attemptPlan["arch"]},{"wine",wine},{"installer",attemptPlan["installer"]},
                 {"args",jsonArray(installerArguments(attemptPlan))},
                 {"dependencies",jsonArray(runtimeVerbs(attemptPlan))},{"window",window}};
+            const auto recipeFp=recipeFingerprint(attemptPlan["recipe"].toObject());
+            if (!recipeFp.isEmpty())
+                environment["recipe"]=recipeFp;
             const auto runtime=wineRuntimeDirectory();
             if (!runtime.isEmpty())
                 environment["wine_runtime"]=runtime;
@@ -774,14 +795,26 @@ private:
         }
         failureSha=sha;
         failureEnvironment=requested;
-        for (int attempt=1;attempt<=MaxAttempts;++attempt) {
+        makeDirectory(paths.cache+"/preinstall");
+        QTemporaryDir snapshotDir(paths.cache+"/preinstall/snap-XXXXXX");
+        bool snapshotReady=false;
+        bool reuseNextSnapshot=false;
+        int installAttempts=0;
+        QStringList triedRecipes;
+        for (int attempt=1;attempt<=MaxTotalAttempts;++attempt) {
+            if (!reuseNextSnapshot)
+                ++installAttempts;
             const auto signature=signatureFor(plan);
             auto evidence=retryTrial || !appliedAppDb.isEmpty()?QJsonObject{}:findProof(signature);
             if (!evidence.isEmpty())
                 return reuse(evidence,attempt);
             QJsonObject attemptContext{{"architecture",plan["arch"]},{"installer",plan["installer"]},
+                {"framework",plan["framework"]},
                 {"windows_target",plan["win_version"]},{"attempt",attempt},{"wine_version",wine},{"readiness_hint",plan["readiness_hint"]},
-                {"plan_source",appliedAppDb.isEmpty()?"builtin":"appdb"},{"runtime_verbs",jsonArray(runtimeVerbs(plan))}};
+                {"plan_source",appliedAppDb.isEmpty()?"builtin":"appdb"},{"runtime_verbs",jsonArray(runtimeVerbs(plan))},
+                {"snapshot_reused",reuseNextSnapshot}};
+            if (plan.contains("recipe") && !plan["recipe"].toObject().isEmpty())
+                attemptContext["recipe"]=plan["recipe"].toObject();
             if (!appliedAppDb.isEmpty())
                 attemptContext["reported_codes"]=appliedAppDb["reported_codes"];
             if (attempt==1 && !compatibility.isEmpty())
@@ -791,16 +824,23 @@ private:
             else
                 publish("tool","trial",attemptContext);
             try {
-                evidence=runLocalModelTrial(file,plan,wine,window,extension);
+                evidence=runLocalModelTrial(file,plan,wine,window,extension,
+                                            snapshotDir.isValid()?snapshotDir.path():QString{},reuseNextSnapshot,
+                                            acceptInstallerLicense);
             } catch (const Error &error) {
                 evidence={{"status","failed"},{"reason","sandbox_unavailable"},{"failure_stage","sandbox"},
                           {"detail",QString::fromUtf8(error.what()).left(800)}};
             }
+            reuseNextSnapshot=false;
+            if (evidence["snapshot_saved"]==true)
+                snapshotReady=true;
             if (!appliedRepairs.isEmpty()) {
                 evidence["runtime_repairs"]=jsonArray(appliedRepairs);
                 evidence["verified_arch"]=plan["arch"];
                 evidence["verified_windows"]=plan["win_version"];
             }
+            if (plan.contains("recipe") && !plan["recipe"].toObject().isEmpty())
+                evidence["recipe"]=plan["recipe"].toObject();
             if (!appliedAppDb.isEmpty())
                 evidence["appdb_repair"]=appliedAppDb;
             publish("evidence","trial",{{"reused",false},{"attempt",attempt},{"arch",plan["arch"]},{"report",evidence}});
@@ -824,17 +864,24 @@ private:
                              {sha,requested});
                 return evidence;
             }
-            if (reason=="wine_unimplemented_api") {
+            if (reason=="wine_unimplemented_api" || value(evidence,"failure_owner")=="wine_code") {
                 const auto api=value(evidence,"wine_missing_api");
+                const auto knownBug=value(evidence,"known_wine_bug");
                 auto message=trialFailureMessage(reason);
                 if (!api.isEmpty())
                     message+=QStringLiteral("接口 %1。").arg(api);
+                else if (!knownBug.isEmpty())
+                    message+=QStringLiteral(" 已识别 Wine 已知缺陷 %1（%2!%3）。")
+                        .arg(knownBug,value(evidence,"fault_module"),value(evidence,"fault_symbol"));
                 QJsonObject decision{{"reason",reason},{"failure_owner","wine_code"},{"failure_stage",evidence["failure_stage"]},
                     {"message",message},{"action","stop_trial"},{"decision_source","local_evidence"},{"attempt",attempt},
-                    {"wine_missing_api",api},{"installer_log_evidence",evidence["installer_log_evidence"]}};
+                    {"wine_missing_api",api},{"known_wine_bug",knownBug},
+                    {"fault_module",evidence["fault_module"]},{"fault_symbol",evidence["fault_symbol"]},
+                    {"fault_offset",evidence["fault_offset"]},{"fixme_stubs",evidence["fixme_stubs"]},
+                    {"installer_log_evidence",evidence["installer_log_evidence"]}};
                 dialogue("diagnose_trial","user",compact(decision));
                 publish("diagnosis","diagnose_trial",decision);
-                throw Error(message,1,{{"reason",reason}});
+                throw Error(message,1,{{"reason",reason},{"failure_owner","wine_code"},{"known_wine_bug",knownBug}});
             }
             if (reason=="first_run_input_required" || reason=="startup_account_login_required") {
                 const auto message=trialFailureMessage(reason);
@@ -861,7 +908,8 @@ private:
             const auto detail=value(evidence,"detail");
             const auto current=runtimeVerbs(plan);
             QStringList offlineRepairs;
-            if (attempt<MaxAttempts) {
+            const bool canReinstall=installAttempts<MaxInstallAttempts && attempt<MaxTotalAttempts;
+            if (canReinstall) {
                 for (const auto &verb : offlineStartupRepairs(evidence,value(plan,"arch"),value(plan,"sha256"),wine))
                     if (!current.contains(verb))
                         offlineRepairs.append(verb);
@@ -879,13 +927,17 @@ private:
             const bool managedStartup=(reason=="missing_runtime" && missing.contains("mscoree.dll"))
                 || ((reason=="application_exited" || reason=="launch_error_log") && evidence["entry_managed"]==true);
             const bool monoStore=installerLog["msi_mono_certificate_store_unimplemented"]==true;
-            const bool offlineMono=attempt<MaxAttempts && !monoStore && !offlineNativeFramework && !framework.startsWith("4.8")
+            const bool offlineMono=canReinstall && !monoStore && !offlineNativeFramework && !framework.startsWith("4.8")
                 && !current.contains("wine-mono")
                 && (failedFramework || managedStartup || reason=="installer_framework_missing"
                     || reason=="installer_msi_framework_required")
                 && !cachedWineMono(wine).isEmpty();
             if (offlineMono)
                 actions.append("retry_cached_mono");
+            const auto candidateRecipes=suggestFrameworkRecipes(value(plan,"framework"),reason,evidence,
+                                                                value(plan,"win_version"),triedRecipes);
+            if (!candidateRecipes.isEmpty() && attempt<MaxTotalAttempts)
+                actions.append("apply_recipe");
             const bool canSatisfyAssemblySupport=offlineMono && reason=="installer_msi_framework_required"
                 && (framework=="2.0" || framework=="4.0");
             const auto owner=reason=="first_run_vault_creation"?QStringLiteral("user_configuration"):
@@ -900,7 +952,7 @@ private:
                     || reason=="shader_compiler_resource_array" || reason=="installer_payload_unavailable")
                     ?QStringLiteral("container_dependency"):QStringLiteral("unknown");
             const bool timedOut=reason=="window_timeout" || reason=="installer_timeout";
-            const bool canExtend=timedOut && extension==TrialExtension::None && attempt<MaxAttempts;
+            const bool canExtend=timedOut && extension==TrialExtension::None && canReinstall;
             if (canExtend)
                 actions.append("retry_timeout");
             // NSIS uses exit code 2 for script aborts, including choices unavailable in silent mode.
@@ -911,7 +963,7 @@ private:
                 || (reason=="installer_timeout" && plan["kind"]=="installer" && !canExtend);
             if (offerWizard)
                 actions.append("open_interactive");
-            if (attempt<MaxAttempts) {
+            if (canReinstall) {
                 if (reason=="no_program_entry" && canTryX64 && plan["arch"]=="x86" && !wineRuntimeWow64())
                     actions.append("retry_x64");
                 if (reason=="window_title_mismatch" && acceptanceTarget=="named_window" && !titles.isEmpty())
@@ -980,8 +1032,12 @@ private:
                     : QStringLiteral("服务 %1 启动失败，错误码 %2。").arg(service).arg(code);
             }
             QJsonObject facts{{"reason",reason},{"failure_stage",evidence["failure_stage"]},{"failure_owner",owner},
-                {"architecture",plan["arch"]},{"installer",plan["installer"]},
-                {"attempt",attempt},{"attempt_limit",MaxAttempts},{"installer_execution",evidence["installer_execution"]},
+                {"architecture",plan["arch"]},{"installer",plan["installer"]},{"framework",plan["framework"]},
+                {"attempt",attempt},{"attempt_limit",MaxTotalAttempts},{"install_attempts",installAttempts},
+                {"snapshot_available",snapshotReady},{"candidate_recipes",candidateRecipes},
+                {"fault_module",evidence["fault_module"]},{"fault_symbol",evidence["fault_symbol"]},
+                {"fault_offset",evidence["fault_offset"]},{"fixme_stubs",evidence["fixme_stubs"]},
+                {"installer_execution",evidence["installer_execution"]},
                 {"install_observation",evidence["install_observation"]},
                 {"installer_timeout_seconds",evidence["installer_timeout_seconds"]},{"startup_timeout_seconds",evidence["startup_timeout_seconds"]},
                 {"installer_exit_code",evidence["exit_code"]},{"installer_native_exit_code",evidence["installer_native_exit_code"]},
@@ -1008,21 +1064,29 @@ private:
                 facts["verification"]=verificationFacts(evidence);
             }
             QString action;
+            QJsonObject chosenRecipe;
             QString decisionSource="model";
             try {
-                action=value(choose("diagnose_trial",facts,actions),"action");
+                const auto decision=choose("diagnose_trial",facts,actions);
+                action=value(decision,"action");
+                if (decision["recipe"].isObject())
+                    chosenRecipe=decision["recipe"].toObject();
             } catch (const Error &) {
                 // Continue only with the recovery already justified by local evidence.
                 const auto safe=actions.first().toString();
                 const bool confirmedWin10=safe=="retry_win10" && reason=="installer_windows_version_rejected"
                     && installerLog["installer_required_windows"]=="win10";
-                if (!confirmedWin10 && !QStringList{"retry_cached_runtime","retry_cached_mono","retry_timeout","open_interactive"}.contains(safe)) {
+                const bool safeSnapshotRecipe=safe=="apply_recipe" && snapshotReady && !candidateRecipes.isEmpty()
+                    && !recipeRequiresReinstall(plan["recipe"].toObject(),candidateRecipes.first().toObject()["recipe"].toObject());
+                if (!confirmedWin10 && !safeSnapshotRecipe && !QStringList{"retry_cached_runtime","retry_cached_mono","retry_timeout","open_interactive"}.contains(safe)) {
                     publish("diagnosis","diagnose_trial",{{"reason",reason},{"message",message},{"action","model_unavailable"},
                         {"failure_stage",evidence["failure_stage"]},{"installer_log_evidence",installerLog},
                         {"launch_exit_code",evidence["launch_exit_code"]},{"startup_exception_codes",evidence["startup_exception_codes"]}});
                     throw Error(message+QStringLiteral(" AI 未能给出有效的处理决定。"),1,{{"reason",reason}});
                 }
                 action=safe;
+                if (safeSnapshotRecipe)
+                    chosenRecipe=candidateRecipes.first().toObject()["recipe"].toObject();
                 decisionSource="local_evidence";
                 dialogue("diagnose_trial","user",compact(QJsonObject{{"decision_source",decisionSource},
                     {"action",action},{"attempt",attempt},{"reason",reason}}));
@@ -1048,10 +1112,17 @@ private:
                 {"probe_arch",evidence["probe_arch"]},{"probe_exit",evidence["probe_exit"]},{"required_host_application",evidence["required_host_application"]},{"module_interface",evidence["module_interface"]},{"host_files_present",evidence["host_files_present"]},{"plugin_sha256",evidence["plugin_sha256"]},{"host_profile",evidence["host_profile"]},
                 {"host_requirement",evidence["host_requirement"]},{"dotnet_host",evidence["dotnet_host"]},
                 {"runtime_hints",jsonArray(hints)},{"available_cached_runtimes",jsonArray(offlineRepairs)}});
+            const auto invalidateSnapshot=[&] {
+                snapshotReady=false;
+                if (snapshotDir.isValid())
+                    QDir(snapshotDir.path()+"/prefix").removeRecursively();
+            };
             if (action=="retry_x64") {
                 plan["arch"]="x64";
+                invalidateSnapshot();
             } else if (action=="retry_win10") {
                 plan["win_version"]="win10";
+                invalidateSnapshot();
             } else if (action=="retry_cached_runtime") {
                 addRuntimeRepairs(plan,offlineRepairs);
                 if (monoStore && offlineRepairs.contains("dotnet48"))
@@ -1062,9 +1133,11 @@ private:
                 if ((modernDotnet || declaredWindows || offlineRepairs.contains(WebView2Runtime)
                         || offlineRepairs.contains(LocalPackagesFolder) || offlineRepairs.contains(DeveloperMode)) && plan["win_version"]=="win7")
                     plan["win_version"]="win10";
+                invalidateSnapshot();
             } else if (action=="retry_cached_mono") {
                 addRuntimeRepairs(plan,QStringList{"wine-mono"});
                 appliedRepairs.append("wine-mono");
+                invalidateSnapshot();
             } else if (action=="confirm_window_title") {
                 publish("input_required","trial",{{"field","ready_window"},{"observed_window_titles",titles},
                     {"message",QStringLiteral("请从观察到的窗口中确认实际的登录窗口标题。")}});
@@ -1073,6 +1146,38 @@ private:
                     throw Error(QStringLiteral("请从本次观察到的窗口中选择新的目标标题，然后重试。"),1,{{"reason","window_title_mismatch"}});
                 window=corrected;
                 publish("input_received","trial",{{"ready_window",window}});
+            } else if (action=="apply_recipe") {
+                if (chosenRecipe.isEmpty() && !candidateRecipes.isEmpty())
+                    chosenRecipe=candidateRecipes.first().toObject()["recipe"].toObject();
+                const auto checked=validateRecipe(chosenRecipe,allowedRuntimes());
+                if (!checked.ok)
+                    throw Error(QStringLiteral("AI 提出的修复配方未通过白名单校验。"),1,{{"reason","model_invalid_action"}});
+                const auto previousRecipe=plan["recipe"].toObject();
+                const auto nextRecipe=mergeRecipes(previousRecipe,checked.recipe);
+                const auto fp=recipeFingerprint(nextRecipe);
+                if (fp.isEmpty() || triedRecipes.contains(fp))
+                    throw Error(message,1,{{"reason",reason}});
+                triedRecipes.append(fp);
+                const bool needsReinstall=recipeRequiresReinstall(previousRecipe,nextRecipe);
+                if (needsReinstall) {
+                    if (installAttempts>=MaxInstallAttempts)
+                        throw Error(QStringLiteral("已达到隔离试装次数上限。"),1,{{"reason","retry_limit"}});
+                    if (nextRecipe.contains("win_version"))
+                        plan["win_version"]=nextRecipe["win_version"];
+                    if (nextRecipe.contains("arch"))
+                        plan["arch"]=nextRecipe["arch"];
+                    const auto extraVerbs=strings(nextRecipe["runtime_verbs"].toArray());
+                    if (!extraVerbs.isEmpty()) {
+                        addRuntimeRepairs(plan,extraVerbs);
+                        appliedRepairs.append(extraVerbs);
+                    }
+                    snapshotReady=false;
+                    if (snapshotDir.isValid())
+                        QDir(snapshotDir.path()+"/prefix").removeRecursively();
+                } else if (snapshotReady) {
+                    reuseNextSnapshot=true;
+                }
+                plan["recipe"]=nextRecipe;
             } else if (action=="retry_timeout") {
                 extension=reason=="installer_timeout"?TrialExtension::Installer:TrialExtension::Startup;
             } else if (action=="open_interactive") {
@@ -1164,6 +1269,26 @@ private:
                 if (selected.size()<3 && available.contains(source) && !selected.contains(source))
                     selected.append(source);
             accepted["appdb_review_sources"]=selected;
+        }
+        if (tool=="diagnose_trial" && decision["action"]=="apply_recipe") {
+            QJsonObject rawRecipe;
+            if (decision["recipe"].isObject()) {
+                rawRecipe=decision["recipe"].toObject();
+            } else if (decision["recipe_id"].isString()) {
+                const auto wantId=decision["recipe_id"].toString();
+                for (const auto &item : facts["candidate_recipes"].toArray()) {
+                    const auto candidate=item.toObject();
+                    if (candidate["id"].toString()==wantId) {
+                        rawRecipe=candidate["recipe"].toObject();
+                        break;
+                    }
+                }
+            }
+            if (!rawRecipe.isEmpty()) {
+                const auto checked=validateRecipe(rawRecipe,allowedRuntimes());
+                if (checked.ok)
+                    accepted["recipe"]=checked.recipe;
+            }
         }
         dialogue(tool,"assistant",compact(accepted));
         if (!pendingProfile.isEmpty()) {

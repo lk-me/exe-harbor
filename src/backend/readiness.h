@@ -66,6 +66,7 @@ bool supportsDotnet48Repair(const QString &version);
 QByteArray redactPowerShellArguments(const QByteArray &log);
 QStringList startupExceptionCodes(const QByteArray &log);
 QJsonObject launchFailure(const QByteArray &log, const QString &entry = {}, const QString &prefix = {});
+void enrichFaultFromWineDbg(QJsonObject &failure, const QString &prefix);
 QJsonObject directWriteFontFailure(const QString &text);
 bool wineMonoLoadedForEntry(const QByteArray &log, const QString &entry);
 QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObject &installerLog,

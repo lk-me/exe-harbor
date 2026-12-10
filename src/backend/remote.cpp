@@ -3,6 +3,7 @@
 #include "lifecycle.h"
 #include "network.h"
 #include "readiness.h"
+#include "recipe.h"
 #include "pluginhost.h"
 #include "wineruntime.h"
 
@@ -104,16 +105,39 @@ QJsonObject summary(const QJsonObject &plan)
 
 QJsonObject spec(const QJsonObject &request,bool allowPortable=false)
 {
-    if (request.size()!=4)
+    int expected=4;
+    if (allowPortable && request.contains("recipe")) {
+        if (!request["recipe"].isObject())
+            throw Error("invalid_trial",400);
+        ++expected;
+    }
+    if (allowPortable && request.contains("reuse_snapshot")) {
+        if (!request["reuse_snapshot"].isBool())
+            throw Error("invalid_trial",400);
+        ++expected;
+    }
+    if (allowPortable && request.contains("accept_installer_license")) {
+        if (!request["accept_installer_license"].isBool())
+            throw Error("invalid_trial",400);
+        ++expected;
+    }
+    if (request.size()!=expected)
         throw Error("invalid_trial",400);
     hashValue(request,"sha256");
     environmentHash(request["environment"].toObject());
-    if (allowPortable && (request["installer"]=="none" || request["installer"]=="pyinstaller") && request["args"]==QJsonArray{})
-        return request;
-    const auto arguments = silentArguments(value(request,"installer"),value(request,"sha256"));
-    if (arguments.isEmpty() || request["args"] != jsonArray(installerArguments({{"installer",request["installer"]},{"sha256",request["sha256"]},{"silent_args",arguments}})))
+    auto validated=request;
+    if (validated.contains("recipe")) {
+        const auto check=validateRecipe(validated["recipe"].toObject(),allowedRuntimes());
+        if (!check.ok && !validated["recipe"].toObject().isEmpty())
+            throw Error("invalid_trial_recipe",400);
+        validated["recipe"]=check.recipe;
+    }
+    if (allowPortable && (validated["installer"]=="none" || validated["installer"]=="pyinstaller") && validated.value("args").toArray().isEmpty())
+        return validated;
+    const auto arguments = silentArguments(value(validated,"installer"),value(validated,"sha256"));
+    if (arguments.isEmpty() || validated.value("args").toArray() != jsonArray(installerArguments({{"installer",validated["installer"]},{"sha256",validated["sha256"]},{"silent_args",arguments}})))
         throw Error("unsupported_silent_profile",400);
-    return request;
+    return validated;
 }
 
 bool safeFilename(const QString &name)
@@ -292,7 +316,8 @@ QStringList isolatedLoopback()
 
 QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject &request, const QString &xvfb,
                     const QString &window = {}, const QStringList &verbs = {},
-                    TrialExtension extension = TrialExtension::None)
+                    TrialExtension extension = TrialExtension::None,
+                    const QString &snapshotDir = {})
 {
     const auto hash=sha256(path);
     if (hash!=value(request,"sha256"))
@@ -327,7 +352,7 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
     const auto descriptors=getrlimit(RLIMIT_NOFILE,&descriptorLimit)==0
         ? qMin(descriptorBudget,descriptorLimit.rlim_max) : descriptorBudget;
     const auto launcher=bubblewrapExecutable();
-    QStringList args{"--cpu=60",webview?"--fsize=536870912":"--fsize=268435456",
+    QStringList args{(webview || classicFramework)?"--cpu=300":"--cpu=60",webview?"--fsize=536870912":"--fsize=268435456",
         "--nofile="+QString::number(qulonglong(descriptors)),"--",
         launcher,"--unshare-user","--unshare-pid","--unshare-net","--unshare-ipc","--unshare-uts",
         "--disable-userns","--die-with-parent","--new-session","--clearenv"};
@@ -414,6 +439,10 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
                 throw Error(QStringLiteral("安装缺少 Windows 窗口探针。"));
             args << "--ro-bind" << probe << "/opt/probes/"+QFileInfo(probe).fileName();
         }
+    }
+    if (!snapshotDir.isEmpty()) {
+        makeDirectory(snapshotDir);
+        args << "--bind" << snapshotDir << "/work/snapshot";
     }
     const auto loopback=isolatedLoopback();
     if (!loopback.isEmpty()) {
@@ -911,7 +940,9 @@ int serve(const Paths &paths, int port, bool json)
 }
 
 QJsonObject runLocalModelTrial(const QString &file, const QJsonObject &plan, const QString &wine,
-                               const QString &expectedWindow, TrialExtension extension)
+                               const QString &expectedWindow, TrialExtension extension,
+                               const QString &snapshotDir, bool reuseSnapshot,
+                               bool acceptInstallerLicense)
 {
     const auto xvfb=QStandardPaths::findExecutable("Xvfb");
     const auto suffix=QFileInfo(file).suffix().toLower();
@@ -922,11 +953,17 @@ QJsonObject runLocalModelTrial(const QString &file, const QJsonObject &plan, con
             || QStandardPaths::findExecutable("prlimit").isEmpty())
         throw Error(QStringLiteral("隔离窗口验证需要 Bubblewrap、Xvfb、x11-utils 和 prlimit。"));
     const auto arch=value(plan,"arch");
-    const QJsonObject request{{"sha256",plan["sha256"]},{"installer",plan["installer"]},
+    QJsonObject request{{"sha256",plan["sha256"]},{"installer",plan["installer"]},
         {"args",jsonArray(installerArguments(plan))},{"environment",QJsonObject{
             {"arch",arch=="unknown"?QStringLiteral("x64"):arch},{"win_version",plan["win_version"]},{"wine",wine}}}};
+    if (plan.contains("recipe") && plan["recipe"].isObject() && !plan["recipe"].toObject().isEmpty())
+        request["recipe"]=plan["recipe"].toObject();
+    if (reuseSnapshot && !snapshotDir.isEmpty())
+        request["reuse_snapshot"]=true;
+    if (acceptInstallerLicense)
+        request["accept_installer_license"]=true;
     try {
-        return sandbox(file,suffix,spec(request,true),xvfb,expectedWindow,runtimeVerbs(plan),extension);
+        return sandbox(file,suffix,spec(request,true),xvfb,expectedWindow,runtimeVerbs(plan),extension,snapshotDir);
     } catch (const Error &error) {
         throw Error(QStringLiteral("无法运行隔离试装。%1").arg(QString::fromUtf8(error.what())));
     }
@@ -976,8 +1013,15 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
     const bool runtimeRecovery=verbs.contains("wine-mono") || hasOfflineDotnet(verbs) || verbs.contains(WebView2Runtime);
     const int runtimeSeconds=(verbs.contains("dotnet48") || verbs.contains("dotnet40") || verbs.contains(WebView2Runtime))?TrialFrameworkRecoverySeconds:
         runtimeRecovery?TrialRuntimeRecoverySeconds:TrialRuntimeSeconds;
-    const auto outcome=performTrial(paths,installer,analysis,verbs,{runtimeSeconds,installerSeconds,startupMilliseconds},
-                                    nullptr,{},expectedWindow);
+    TrialTimeouts limits{runtimeSeconds,installerSeconds,startupMilliseconds};
+    if (trial.contains("recipe") && trial["recipe"].isObject())
+        limits.recipe=trial["recipe"].toObject();
+    if (QFileInfo("/work/snapshot").isDir()) {
+        limits.snapshotPath=QStringLiteral("/work/snapshot/prefix");
+        limits.reuseSnapshot=trial["reuse_snapshot"].toBool();
+    }
+    const auto outcome=performTrial(paths,installer,analysis,verbs,limits,
+                                    nullptr,{},expectedWindow,trial["accept_installer_license"].toBool());
     if (value(outcome,"status")!="ok" && !value(outcome,"log_tail").isEmpty())
         QTextStream(stderr) << value(outcome,"log_tail").right(400) << Qt::endl;
     if (display.state()!=QProcess::NotRunning) {
@@ -1027,6 +1071,8 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
                                "font_evidence","font_family","trial_notice_acknowledged",
                                "startup_services",
                                "declared_entry_scan","products","architecture_exclusions","verified_product_count","verified_registry_files","framework_sdk","msbuild_tools",
+                               "fault_module","fault_symbol","fault_offset","fixme_stubs","known_wine_bug","failure_owner",
+                               "recipe","snapshot_saved","snapshot_reused",
                                "installer_log_evidence"})
             if (outcome.contains(key))
                 result[key]=outcome[key];

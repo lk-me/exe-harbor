@@ -37,6 +37,8 @@
   },
   "timeout": {
     "handling": "Distinguish installer timeout from startup timeout. Check the last progress, actual window owner and installed architecture-specific entry. If the backend observes an installer-owned native framework extraction followed by a timeout with the prerequisite still unregistered, use its versioned offline repair evidence. Inspect stable rendered content for compact windows.",
+    "candidate_recipes": ["installer_auto_wizard", "launch_virtual_desktop_software", "switch_win10"],
+    "acceptance": "Verify stable rendered window, console output, service or component proof matching the original acceptance_target.",
     "reasons": ["installer_timeout", "window_timeout", "launch_window_timeout", "isolated_trial_timeout", "dependency_timeout", "timeout_unattributed"]
   },
   "wizard": {
@@ -52,7 +54,10 @@
     "reasons": ["no_program_entry", "no_installed_entry", "bundled_helper_entry", "installer_cache_entry", "launch_unavailable"]
   },
   "startup": {
-    "handling": "Inspect product logs, process, service and window observations. Keep ownership unresolved until direct evidence identifies the cause.",
+    "handling": "Inspect product logs, process, service, fault module/symbol/offset, fixme stubs and window observations. When snapshot_available is true and candidate_recipes are offered, prefer launch-only apply_recipe retries (software rendering, WebView2/Electron GPU/sandbox flags, virtual desktop) before reinstalling or stopping. Stop immediately when failure_owner is wine_code.",
+    "candidate_recipes": ["webview2_software_nosandbox", "webview2_inprocess_virtual_desktop", "electron_software_nosandbox", "electron_swiftshader_desktop", "qt_software_opengl", "java2d_noddraw_software", "generic_software_renderer", "generic_virtual_desktop_gdi", "switch_win10"],
+    "ownership_rules": "Attribute to wine_code only with direct unimplemented API or verified Wine fault signature (e.g. ole32!IDropTarget_Release). Keep ownership unresolved otherwise.",
+    "acceptance": "Formal installation must pass the same startup verification using the verified recipe.",
     "reasons": ["application_state_uninitialized", "startup_verification", "application_exited", "startup_access_violation", "application_error_window", "launch_error_log", "blank_window", "service_not_running", "companion_service_not_running", "service_evidence_missing", "component_evidence_missing", "shell_handler_unverified", "vulkan_runtime_unverified", "expected_state_unverified"]
   },
   "acceptance": {
@@ -64,7 +69,8 @@
     "reasons": ["risk_review", "trial_risk_flags"]
   },
   "wine_implementation": {
-    "handling": "Preserve the verified failing operation and API or implementation evidence. Stop automatic repairs for the verified gap.",
+    "handling": "Preserve the verified failing operation, fault module/symbol and API implementation evidence. Stop automatic repairs for the verified Wine gap.",
+    "ownership_rules": "Record failure_owner=wine_code and do not retry unrelated container recipes.",
     "reasons": ["wine_unimplemented_api"]
   },
   "unclassified": {

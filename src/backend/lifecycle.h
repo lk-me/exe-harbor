@@ -34,6 +34,7 @@ struct InstallOptions {
     QString expectedState;
     QJsonArray offlineRetry;
     QJsonObject verifiedWindow;
+    QJsonObject recipe;
     std::function<void(const QString &)> reportStage;
     std::function<void(const QJsonObject &)> verifyFormal;
 };
@@ -66,6 +67,9 @@ struct TrialTimeouts {
     int runtimeSeconds;
     int installerSeconds;
     int startupMilliseconds=18000;
+    QJsonObject recipe;
+    QString snapshotPath;
+    bool reuseSnapshot=false;
 };
 
 QJsonObject performTrial(const Paths &paths, const QString &source, const QJsonObject &plan,

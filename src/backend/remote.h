@@ -20,6 +20,8 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &spec, co
                            TrialExtension extension = TrialExtension::None);
 QJsonObject runLocalModelTrial(const QString &file, const QJsonObject &plan,
                                const QString &wine, const QString &expectedWindow,
-                               TrialExtension extension = TrialExtension::None);
+                               TrialExtension extension = TrialExtension::None,
+                               const QString &snapshotDir = {}, bool reuseSnapshot = false,
+                               bool acceptInstallerLicense = false);
 
 }

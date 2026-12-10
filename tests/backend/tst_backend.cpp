@@ -6,6 +6,7 @@
 #include "lifecycle.h"
 #include "remote.h"
 #include "readiness.h"
+#include "recipe.h"
 #include "browserreadiness.h"
 #include "pluginhost.h"
 #include "taskstream.h"
@@ -2735,6 +2736,105 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         QVERIFY_EXCEPTION_THROWN(endpoint("http://example.com:8765"),Error);
         QVERIFY_EXCEPTION_THROWN(endpoint("https://user@host/"),Error);
         QVERIFY_EXCEPTION_THROWN(endpoint("https://host/path"),Error);
+    }
+
+    void recipeValidationAndWhitelisting()
+    {
+        const QSet<QString> allowed{"vcrun2022", "dotnet48", "wine-mono"};
+        const QJsonObject raw{
+            {"win_version", "win10"},
+            {"arch", "x64"},
+            {"runtime_verbs", QJsonArray{"vcrun2022", "evil_verb"}},
+            {"dll_overrides", QJsonObject{{"d3d11.dll", "b"}, {"evil_custom", "n"}, {"ole32", "invalid"}}},
+            {"env_vars", QJsonObject{
+                {"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--disable-gpu --no-sandbox"},
+                {"LD_PRELOAD", "/tmp/evil.so"},
+                {"QT_OPENGL", "software; rm -rf /"}
+            }},
+            {"launch_args", QJsonArray{"--disable-gpu", "--no-sandbox", "--arbitrary-flag"}},
+            {"renderer", "software"},
+            {"virtual_desktop", true}
+        };
+        const auto checked = validateRecipe(raw, allowed);
+        QVERIFY(checked.ok);
+        QCOMPARE(checked.recipe["win_version"].toString(), QStringLiteral("win10"));
+        QCOMPARE(checked.recipe["runtime_verbs"].toArray(), QJsonArray{"vcrun2022"});
+        QCOMPARE(checked.recipe["dll_overrides"].toObject().keys(), QStringList{"d3d11"});
+        QCOMPARE(checked.recipe["env_vars"].toObject().keys(), QStringList{"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"});
+        QCOMPARE(checked.recipe["launch_args"].toArray(), QJsonArray({"--disable-gpu", "--no-sandbox"}));
+        QVERIFY(checked.rejected.contains("runtime_verb:evil_verb"));
+        QVERIFY(checked.rejected.contains("env_var:LD_PRELOAD"));
+        QVERIFY(checked.rejected.contains("env_var:QT_OPENGL"));
+        QVERIFY(checked.rejected.contains("launch_arg:--arbitrary-flag"));
+
+        const QJsonObject base{{"win_version", "win10"}, {"renderer", "gdi"}};
+        const QJsonObject launchOnly{{"win_version", "win10"}, {"renderer", "software"}, {"virtual_desktop", true}};
+        const QJsonObject reinstall{{"win_version", "win11"}, {"renderer", "software"}};
+        QVERIFY(!recipeRequiresReinstall(base, launchOnly));
+        QVERIFY(recipeRequiresReinstall(base, reinstall));
+
+        QProcessEnvironment env;
+        env.insert("WINEDLLOVERRIDES", "winemenubuilder.exe=");
+        applyRecipeToEnvironment(env, checked.recipe);
+        QCOMPARE(env.value("LIBGL_ALWAYS_SOFTWARE"), QStringLiteral("1"));
+        QCOMPARE(env.value("WINE_D3D_CONFIG"), QStringLiteral("renderer=gdi"));
+        QCOMPARE(env.value("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"), QStringLiteral("--disable-gpu --no-sandbox"));
+        QVERIFY(env.value("WINEDLLOVERRIDES").contains("d3d11=b"));
+
+        QStringList args{QStringLiteral("C:\\app\\test.exe")};
+        applyRecipeToEntryArguments(args, checked.recipe);
+        QCOMPARE(args.first(), QStringLiteral("explorer"));
+        QCOMPARE(args.at(1), QStringLiteral("/desktop=ExeHarbor,1280x800"));
+        QVERIFY(args.contains("--disable-gpu"));
+        QVERIFY(args.contains("--no-sandbox"));
+    }
+
+    void frameworkRecipeSuggestionsAndDeduplication()
+    {
+        const auto webview = suggestFrameworkRecipes("WebView2/Tauri", "blank_window", {}, "win7", {});
+        QVERIFY(webview.size() >= 2);
+        QCOMPARE(webview.first().toObject()["id"].toString(), QStringLiteral("webview2_software_nosandbox"));
+        const auto firstFp = webview.first().toObject()["fingerprint"].toString();
+        QVERIFY(!firstFp.isEmpty());
+        const auto deduped = suggestFrameworkRecipes("WebView2/Tauri", "blank_window", {}, "win7", {firstFp});
+        QVERIFY(deduped.first().toObject()["id"].toString() != QStringLiteral("webview2_software_nosandbox"));
+
+        const auto electron = suggestFrameworkRecipes("Electron/CEF", "blank_window", {}, "win10", {});
+        QCOMPARE(electron.first().toObject()["id"].toString(), QStringLiteral("electron_software_nosandbox"));
+
+        const auto timeout = suggestFrameworkRecipes("Win32/C++", "installer_timeout", {}, "win7", {});
+        QCOMPARE(timeout.first().toObject()["id"].toString(), QStringLiteral("installer_auto_wizard"));
+    }
+
+    void faultEvidenceAndKnownWineBug()
+    {
+        const QByteArray oleCrash(
+            "0048:fixme:ole:CoInitializeSecurity stub\n"
+            "0048:fixme:win:RegisterPowerSettingNotification stub\n"
+            "wine: Unhandled page fault on read access to 0000000000000000 at address 00006ffffe123456\n"
+            "  =>0 0x00006ffffe123456 IDropTarget_Release+0x1a in ole32\n");
+        const auto parsed = launchFailure(oleCrash);
+        QCOMPARE(value(parsed, "reason"), QStringLiteral("startup_access_violation"));
+        QCOMPARE(value(parsed, "fault_module"), QStringLiteral("ole32"));
+        QCOMPARE(value(parsed, "fault_symbol"), QStringLiteral("IDropTarget_Release"));
+        QCOMPARE(value(parsed, "fault_offset"), QStringLiteral("0x1a"));
+        QCOMPARE(value(parsed, "known_wine_bug"), QStringLiteral("ole32_idroptarget_release"));
+        QCOMPARE(value(parsed, "failure_owner"), QStringLiteral("wine_code"));
+        QCOMPARE(parsed["fixme_stubs"].toArray().size(), 2);
+
+        QTemporaryDir tempPrefix;
+        QVERIFY(tempPrefix.isValid());
+        const auto wdbDir = tempPrefix.path() + "/drive_c/windows/temp";
+        QVERIFY(QDir().mkpath(wdbDir));
+        writeFile(wdbDir + "/wdb1234.tmp",
+                  "Backtrace:\n=>0 0x00006ffffe110020 IDropTarget_Release+0x1a() in ole32 (+0x42a10)\n");
+        const auto fromWdb = launchFailure("wine: Unhandled page fault on read access to 00000000 at address 00006ffffe110020\n",
+                                           {}, tempPrefix.path());
+        QCOMPARE(value(fromWdb, "fault_module"), QStringLiteral("ole32"));
+        QCOMPARE(value(fromWdb, "fault_symbol"), QStringLiteral("IDropTarget_Release"));
+        QCOMPARE(value(fromWdb, "fault_offset"), QStringLiteral("0x42a10"));
+        QCOMPARE(value(fromWdb, "known_wine_bug"), QStringLiteral("ole32_idroptarget_release"));
+        QCOMPARE(value(fromWdb, "failure_owner"), QStringLiteral("wine_code"));
     }
 };
 
