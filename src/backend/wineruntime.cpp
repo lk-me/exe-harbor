@@ -174,6 +174,112 @@ QString winetricksPath()
     return usable(QStandardPaths::findExecutable(QStringLiteral("winetricks")));
 }
 
+static bool hasFontFiles(const QString &dir)
+{
+    const QFileInfo info(dir);
+    if (dir.isEmpty() || !info.isDir())
+        return false;
+    const QStringList filters{QStringLiteral("*.ttf"), QStringLiteral("*.TTF"),
+                              QStringLiteral("*.ttc"), QStringLiteral("*.TTC"),
+                              QStringLiteral("*.otf"), QStringLiteral("*.OTF")};
+    return !QDir(dir).entryList(filters, QDir::Files | QDir::Readable).isEmpty();
+}
+
+QString bundledFontsDirectory()
+{
+    auto usableDir = [](const QString &candidate) -> QString {
+        const QFileInfo info(candidate);
+        if (candidate.isEmpty() || !info.isDir())
+            return {};
+        const auto resolved = info.canonicalFilePath().isEmpty() ? info.absoluteFilePath() : info.canonicalFilePath();
+        return hasFontFiles(resolved) ? resolved : QString{};
+    };
+    const auto envDirs = qEnvironmentVariable("EXE_MANAGER_FONTS_DIR").split(QDir::listSeparator(), Qt::SkipEmptyParts);
+    for (const auto &entry : envDirs) {
+        if (const auto found = usableDir(entry); !found.isEmpty())
+            return found;
+    }
+#ifdef EXEHARBOR_BUNDLED_FONTS
+    if (const auto installed = usableDir(QStringLiteral(EXEHARBOR_BUNDLED_FONTS)); !installed.isEmpty())
+        return installed;
+#endif
+    const auto appDir = QCoreApplication::applicationDirPath();
+    for (const auto &rel : {QStringLiteral("fonts"),
+                            QStringLiteral("../fonts"),
+                            QStringLiteral("../share/exeharbor/fonts"),
+                            QStringLiteral("../../share/exeharbor/fonts")}) {
+        if (const auto found = usableDir(QDir(appDir).filePath(rel)); !found.isEmpty())
+            return found;
+    }
+    return {};
+}
+
+QStringList collectSeedFontFiles()
+{
+    QStringList files;
+    QSet<QString> seenNames;
+    auto addFile = [&](const QString &path) {
+        const QFileInfo info(path);
+        if (!info.isFile() || !info.isReadable())
+            return;
+        const auto lower = info.fileName().toLower();
+        if (!lower.endsWith(QLatin1String(".ttf")) && !lower.endsWith(QLatin1String(".ttc"))
+                && !lower.endsWith(QLatin1String(".otf")))
+            return;
+        if (seenNames.contains(lower))
+            return;
+        seenNames.insert(lower);
+        const auto canonical = info.canonicalFilePath();
+        files.append(canonical.isEmpty() ? info.absoluteFilePath() : canonical);
+    };
+    auto addDir = [&](const QString &dir) {
+        if (dir.isEmpty() || !QFileInfo(dir).isDir())
+            return;
+        const QStringList filters{QStringLiteral("*.ttf"), QStringLiteral("*.TTF"),
+                                  QStringLiteral("*.ttc"), QStringLiteral("*.TTC"),
+                                  QStringLiteral("*.otf"), QStringLiteral("*.OTF")};
+        const auto entries = QDir(dir).entryInfoList(filters, QDir::Files | QDir::Readable, QDir::Name);
+        for (const auto &entry : entries)
+            addFile(entry.absoluteFilePath());
+    };
+
+    const auto envDirs = qEnvironmentVariable("EXE_MANAGER_FONTS_DIR").split(QDir::listSeparator(), Qt::SkipEmptyParts);
+    for (const auto &entry : envDirs)
+        addDir(entry);
+    if (const auto bundled = bundledFontsDirectory(); !bundled.isEmpty())
+        addDir(bundled);
+
+    // Core open-source CJK & metric-compatible printing fonts fallback from host system directories.
+    // Skipped if EXE_MANAGER_FONTS_NO_SYSTEM=1 (used by isolated unit tests).
+    if (qEnvironmentVariable("EXE_MANAGER_FONTS_NO_SYSTEM") != QLatin1String("1")) {
+        static const char *const SystemFallbacks[] = {
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-BoldItalic.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSerif-BoldItalic.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        };
+        for (const char *candidate : SystemFallbacks)
+            addFile(QString::fromLatin1(candidate));
+    }
+    return files;
+}
+
 QString winetricksCache()
 {
     const auto standard=QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)+"/winetricks";

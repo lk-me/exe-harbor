@@ -35,6 +35,47 @@ install -m 755 "$bwrap" "$root$private/bwrap"
 install -m 644 "$bwrap_source" "$docs/"
 install -m 644 "$project/scripts/debian-package.md" "$docs/"
 
+fonts_stage="$root/usr/share/exeharbor/fonts"
+mkdir -p "$fonts_stage"
+copy_font_dir() {
+    local src=$1
+    [[ -d "$src" ]] || return 0
+    while IFS= read -r -d '' f; do
+        install -m 644 "$f" "$fonts_stage/$(basename "$f")"
+    done < <(find "$src" -maxdepth 2 -type f \( -iname '*.ttf' -o -iname '*.ttc' -o -iname '*.otf' \) -print0)
+}
+# Optional proprietary/custom Windows fonts (e.g. simsun.ttc, msyh.ttc, simhei.ttf, arial.ttf, times.ttf, cour.ttf)
+copy_font_dir "$project/third_party/fonts"
+if [[ -n "${EXEHARBOR_EXTRA_FONTS_DIR:-}" ]]; then
+    copy_font_dir "$EXEHARBOR_EXTRA_FONTS_DIR"
+fi
+# Always bundle core open-source CJK and metric-compatible printing fonts to prevent tofu boxes out of the box.
+for font_candidate in \
+    /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc \
+    /usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc \
+    /usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc \
+    /usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc \
+    /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc \
+    /usr/share/fonts/truetype/wqy/wqy-microhei.ttc \
+    /usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf \
+    /usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf \
+    /usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf \
+    /usr/share/fonts/truetype/liberation/LiberationSans-BoldItalic.ttf \
+    /usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf \
+    /usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf \
+    /usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf \
+    /usr/share/fonts/truetype/liberation/LiberationSerif-BoldItalic.ttf \
+    /usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf \
+    /usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf \
+    /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf \
+    /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf \
+    /usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf \
+    /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf; do
+    if [[ -f "$font_candidate" && ! -f "$fonts_stage/$(basename "$font_candidate")" ]]; then
+        install -m 644 "$font_candidate" "$fonts_stage/$(basename "$font_candidate")"
+    fi
+done
+
 test -x "$analysis/node/bin/node"
 test -x "$analysis/jdk/bin/javac"
 test -x "$analysis/ghidra/support/analyzeHeadless"
@@ -170,7 +211,7 @@ Section: utils
 Priority: optional
 Maintainer: ExeHarbor contributors <lk-me@users.noreply.github.com>
 Depends: libc6 (>= 2.28), libcap2, libqt5widgets5 (>= 5.11), ca-certificates, desktop-file-utils, hicolor-icon-theme, shared-mime-info, xdg-utils, file, icoutils, xvfb, x11-utils, util-linux, libstdc++6, procps, fontconfig, fonts-dejavu-core, fonts-wqy-zenhei | fonts-noto-cjk, libx11-6, libxext6, libxrender1, libxrandr2, libfreetype6, libgl1, libgnutls30 | libgnutls30t64
-Recommends: msitools, tesseract-ocr, tesseract-ocr-eng, 7zip | p7zip-full, unzip, cabextract
+Recommends: msitools, tesseract-ocr, tesseract-ocr-eng, 7zip | p7zip-full, unzip, cabextract, fonts-liberation, fonts-noto-cjk
 Suggests: wine
 Homepage: https://github.com/lk-me/exe-harbor
 Description: Install and verify Windows programs with Wine

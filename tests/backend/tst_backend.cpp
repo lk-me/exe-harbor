@@ -2887,7 +2887,7 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         const auto analyzed = analyze(paths, samplePath, false, false);
         QCOMPARE(value(analyzed.plan, "md5"), fileMd5);
         QCOMPARE(value(analyzed.binary, "md5"), fileMd5);
-        QCOMPARE(analyzed.plan["ai_rules_revision"].toInt(), 102);
+        QCOMPARE(analyzed.plan["ai_rules_revision"].toInt(), 103);
 
         // prepare() must NOT write unverified plans to plan_signatures.
         {
@@ -2961,6 +2961,124 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         writeFile(plainPe, plain);
         const auto resPlain = analyze(paths, plainPe, false, false);
         QVERIFY(value(resPlain.plan, "framework") != QStringLiteral("VB6"));
+    }
+
+    void requiredFontDetection()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const Paths paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        paths.ensure();
+
+        // 1. PE containing UTF-16LE "宋体", UTF-8 "微软雅黑", printing Latin fonts and winspool.drv
+        const auto chinesePrintPe = temp.filePath("chinese_print.exe");
+        auto bytes = minimalPe(200);
+        auto appendUtf16Le = [&](const QString &text) {
+            for (const QChar ch : text) {
+                const quint16 unit = ch.unicode();
+                bytes.append(char(unit & 0xFF));
+                bytes.append(char((unit >> 8) & 0xFF));
+            }
+            bytes.append('\0');
+            bytes.append('\0');
+        };
+        appendUtf16Le(QStringLiteral("宋体"));
+        bytes.append(QStringLiteral("微软雅黑").toUtf8());
+        bytes.append(" Times New Roman Courier New Consolas Wingdings winspool.drv ");
+        writeFile(chinesePrintPe, bytes);
+
+        const auto profile = detectRequiredFonts(chinesePrintPe);
+        const auto fonts = strings(profile["required_fonts"].toArray());
+        QVERIFY(fonts.contains(QStringLiteral("SimSun")));
+        QVERIFY(fonts.contains(QStringLiteral("Microsoft YaHei")));
+        QVERIFY(fonts.contains(QStringLiteral("Times New Roman")));
+        QVERIFY(fonts.contains(QStringLiteral("Courier New")));
+        QVERIFY(fonts.contains(QStringLiteral("Consolas")));
+        QVERIFY(fonts.contains(QStringLiteral("Wingdings")));
+        QVERIFY(profile["uses_printing"].toBool());
+        const auto cats = strings(profile["categories"].toArray());
+        QVERIFY(cats.contains(QStringLiteral("cjk")));
+        QVERIFY(cats.contains(QStringLiteral("printing")));
+        QVERIFY(cats.contains(QStringLiteral("symbol")));
+        const auto hints = strings(profile["runtime_hints"].toArray());
+        QVERIFY(hints.contains(QStringLiteral("cjkfonts")));
+        QVERIFY(hints.contains(QStringLiteral("corefonts")));
+        QVERIFY(hints.contains(QStringLiteral("consolas")));
+
+        const auto analyzed = analyze(paths, chinesePrintPe, false, false);
+        QVERIFY(strings(analyzed.plan["required_fonts"].toArray()).contains(QStringLiteral("SimSun")));
+        QVERIFY(strings(analyzed.plan["evidence"].toArray()).contains(QStringLiteral("fonts:printing_api")));
+
+        // 2. Clean PE with lookalike words ("material", "symbol_table") must not false-positive
+        const auto cleanPe = temp.filePath("clean_words.exe");
+        auto cleanBytes = minimalPe(201);
+        cleanBytes.append(" material_design serial_port symbol_table ");
+        writeFile(cleanPe, cleanBytes);
+        const auto cleanProfile = detectRequiredFonts(cleanPe);
+        QVERIFY(!strings(cleanProfile["required_fonts"].toArray()).contains(QStringLiteral("Arial")));
+        QVERIFY(!strings(cleanProfile["required_fonts"].toArray()).contains(QStringLiteral("Symbol")));
+    }
+
+    void prefixFontSeedingAndRegistry()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+
+        const QByteArray oldFontsDir = qgetenv("EXE_MANAGER_FONTS_DIR");
+        const QByteArray oldNoSys = qgetenv("EXE_MANAGER_FONTS_NO_SYSTEM");
+        auto restoreEnv = [&]() {
+            if (oldFontsDir.isEmpty()) qunsetenv("EXE_MANAGER_FONTS_DIR");
+            else qputenv("EXE_MANAGER_FONTS_DIR", oldFontsDir);
+            if (oldNoSys.isEmpty()) qunsetenv("EXE_MANAGER_FONTS_NO_SYSTEM");
+            else qputenv("EXE_MANAGER_FONTS_NO_SYSTEM", oldNoSys);
+        };
+
+        // Case 1: Open-source bundled CJK + Liberation fonts
+        const auto bundleDir = temp.filePath("bundle-oss");
+        makeDirectory(bundleDir);
+        for (const char *name : {"NotoSansCJK-Regular.ttc", "NotoSerifCJK-Regular.ttc",
+                                 "LiberationSans-Regular.ttf", "LiberationSerif-Regular.ttf",
+                                 "LiberationMono-Regular.ttf"}) {
+            writeFile(bundleDir + '/' + QString::fromLatin1(name), QByteArray("DUMMYFONT"));
+        }
+        qputenv("EXE_MANAGER_FONTS_DIR", bundleDir.toUtf8());
+        qputenv("EXE_MANAGER_FONTS_NO_SYSTEM", "1");
+
+        const auto prefixOss = temp.filePath("prefix-oss");
+        makeDirectory(prefixOss + "/drive_c/windows/Fonts");
+        const auto seedReport = seedPrefixFonts(prefixOss, QStringLiteral("x64"), false);
+        QVERIFY(seedReport["seeded"].toBool());
+        QCOMPARE(seedReport["copied_count"].toInt(), 5);
+        QVERIFY(QFileInfo(prefixOss + "/drive_c/windows/Fonts/NotoSansCJK-Regular.ttc").isFile());
+        QVERIFY(QFileInfo(prefixOss + "/drive_c/windows/Fonts/LiberationSerif-Regular.ttf").isFile());
+
+        const auto regOss = buildPrefixFontsRegistry(prefixOss + "/drive_c/windows/Fonts");
+        QVERIFY(regOss.contains(QStringLiteral("\"SimSun\"=\"Noto Serif CJK SC\"")));
+        QVERIFY(regOss.contains(QStringLiteral("\"宋体\"=\"Noto Serif CJK SC\"")));
+        QVERIFY(regOss.contains(QStringLiteral("\"Microsoft YaHei\"=\"Noto Sans CJK SC\"")));
+        QVERIFY(regOss.contains(QStringLiteral("\"微软雅黑\"=\"Noto Sans CJK SC\"")));
+        QVERIFY(regOss.contains(QStringLiteral("\"MS Shell Dlg 2\"=\"Noto Sans CJK SC\"")));
+        QVERIFY(regOss.contains(QStringLiteral("\"Arial\"=\"Liberation Sans\"")));
+        QVERIFY(regOss.contains(QStringLiteral("\"Times New Roman\"=\"Liberation Serif\"")));
+        QVERIFY(regOss.contains(QStringLiteral("\"Consolas\"=\"Liberation Mono\"")));
+        QVERIFY(regOss.contains(QStringLiteral("[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows NT\\CurrentVersion\\FontLink\\SystemLink]")));
+        QVERIFY(regOss.contains(QStringLiteral("\"Tahoma\"=hex(7):")));
+
+        // Case 2: Genuine Microsoft fonts present -> prefer native MS faces without overriding Arial/Times
+        const auto msFontsDir = temp.filePath("fonts-ms");
+        makeDirectory(msFontsDir);
+        for (const char *name : {"simsun.ttc", "msyh.ttc", "arial.ttf", "times.ttf", "LiberationSans-Regular.ttf"})
+            writeFile(msFontsDir + '/' + QString::fromLatin1(name), QByteArray("DUMMYMSFONT"));
+
+        const auto regMs = buildPrefixFontsRegistry(msFontsDir);
+        QVERIFY(regMs.contains(QStringLiteral("\"SimSun & NSimSun (TrueType)\"=\"simsun.ttc\"")));
+        QVERIFY(regMs.contains(QStringLiteral("\"宋体\"=\"SimSun\"")));
+        QVERIFY(regMs.contains(QStringLiteral("\"微软雅黑\"=\"Microsoft YaHei\"")));
+        QVERIFY(regMs.contains(QStringLiteral("\"MS Shell Dlg 2\"=\"Microsoft YaHei\"")));
+        QVERIFY(!regMs.contains(QStringLiteral("\"Arial\"=\"Liberation Sans\"")));
+        QVERIFY(!regMs.contains(QStringLiteral("\"Times New Roman\"=\"Liberation Serif\"")));
+
+        restoreEnv();
     }
 };
 

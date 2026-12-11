@@ -414,6 +414,11 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
                  << "--setenv" << "W_CACHE" << "/opt/harbor-runtime-cache"
                  << "--setenv" << "EXEHARBOR_RUNTIME_CACHE" << "/opt/harbor-runtime-cache";
     }
+    const auto bundledFonts = bundledFontsDirectory();
+    if (!bundledFonts.isEmpty()) {
+        args << "--ro-bind" << bundledFonts << "/opt/harbor-fonts"
+             << "--setenv" << "EXE_MANAGER_FONTS_DIR" << "/opt/harbor-fonts";
+    }
     // appwiz.cpl discovers Gecko in the Wine user's cache on the first MSHTML request.
     for (const auto &addon : cachedWineGecko(value(request["environment"].toObject(),"wine")))
         args << "--ro-bind" << addon << "/work/home/.cache/wine/"+QFileInfo(addon).fileName();
@@ -1091,7 +1096,7 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
                                "package_sha256","activated_handlers","lossless_bgr24","decoded_bytes",
                                "mode","window","windows","browser_route","registered_process","registration","service","product_code","product_name","installed_files","verified_key_files","verified_payload_files","console_probe","entry_managed","font_runtime_hints",
                                "registry_install_records","install_observation","installer_error_log","failure_stage","managed_runtime","portable_archive_files",
-                               "font_evidence","font_family","trial_notice_acknowledged",
+                               "font_evidence","font_family","required_fonts","entry_font_profile","trial_notice_acknowledged",
                                "startup_services",
                                "declared_entry_scan","products","architecture_exclusions","verified_product_count","verified_registry_files","framework_sdk","msbuild_tools",
                                "fault_module","fault_symbol","fault_offset","fixme_stubs","known_wine_bug","failure_owner",

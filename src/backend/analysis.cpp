@@ -1040,6 +1040,204 @@ QStringList fontRuntimeHints(const QString &path)
     }
 }
 
+namespace {
+
+QByteArray utf16LeBytes(const QString &text)
+{
+    QByteArray out;
+    out.reserve(text.size() * 2);
+    for (const QChar ch : text) {
+        const quint16 unit = ch.unicode();
+        out.append(char(unit & 0xFF));
+        out.append(char((unit >> 8) & 0xFF));
+    }
+    return out;
+}
+
+QByteArray readPeResourceSection(const Image &image, quint64 maxBytes = 8 * 1024 * 1024)
+{
+    const auto nt = image.header();
+    if (!nt)
+        return {};
+    const auto sections = image.number<quint16>(nt + 6);
+    const auto optionalSize = image.number<quint16>(nt + 20);
+    const auto table = nt + 24 + optionalSize;
+    for (quint16 index = 0; index < sections; ++index) {
+        const auto offset = table + quint64(index) * 40;
+        if (!image.has(offset, 40))
+            break;
+        const auto name = image.cString(offset, 8).toLower();
+        if (name == QLatin1String(".rsrc")) {
+            const auto rawSize = image.number<quint32>(offset + 16);
+            const auto rawPtr = image.number<quint32>(offset + 20);
+            if (rawSize > 0 && rawPtr > 0 && image.has(rawPtr, 1))
+                return image.slice(rawPtr, std::min<quint64>(rawSize, maxBytes));
+        }
+    }
+    return {};
+}
+
+QString extractAsciiAndUtf16LatinLower(const QByteArray &raw)
+{
+    QString result = QString::fromLatin1(raw).toLower();
+    QString wide;
+    wide.reserve(raw.size() / 2);
+    for (int parity : {0, 1}) {
+        wide.clear();
+        for (qsizetype offset = parity; offset + 1 < raw.size(); offset += 2) {
+            const char ch = raw[offset];
+            wide.append(raw[offset + 1] == '\0' && ch >= 32 && ch <= 126
+                        ? QLatin1Char(ch) : QLatin1Char('\n'));
+        }
+        result += QLatin1Char('\n');
+        result += wide.toLower();
+    }
+    return result;
+}
+
+struct RequiredFontDescriptor {
+    const char *canonical;
+    const char *category;     // "cjk", "latin", "printing", "symbol", "barcode"
+    const char *runtimeHint;  // e.g. "corefonts", "tahoma", "consolas", "cjkfonts", or ""
+    const char *latinPattern; // lowercase regex (nullptr if none)
+    const char *utf8Aliases;  // pipe-separated UTF-8 CJK aliases (nullptr if none)
+};
+
+constexpr RequiredFontDescriptor RequiredFontCatalog[] = {
+    // Chinese & CJK UI / official printing fonts
+    {"SimSun",          "cjk",      "cjkfonts",  R"(\bsimsun\b|simsun\.ttc)",           "宋体"},
+    {"NSimSun",         "cjk",      "cjkfonts",  R"(\bnsimsun\b)",                      "新宋体"},
+    {"Microsoft YaHei", "cjk",      "cjkfonts",  R"(microsoft yahei|msyh\.tt[cf])",     "微软雅黑"},
+    {"SimHei",          "cjk",      "cjkfonts",  R"(\bsimhei\b|simhei\.ttf)",           "黑体"},
+    {"KaiTi",           "printing", "cjkfonts",  R"(\bkaiti\b|kaiti_gb2312|simkai\.ttf)","楷体"},
+    {"FangSong",        "printing", "cjkfonts",  R"(\bfangsong\b|fangsong_gb2312|simfang\.ttf)","仿宋"},
+    {"STSong",          "printing", "cjkfonts",  R"(\bstsong\b)",                       "华文宋体"},
+    {"DengXian",        "cjk",      "cjkfonts",  R"(\bdengxian\b|deng\.ttf)",           "等线"},
+    {"MingLiU",         "cjk",      "cjkfonts",  R"(\bp?mingliu\b)",                    "細明體|新細明體"},
+    {"YouYuan",         "cjk",      "cjkfonts",  R"(\byouyuan\b|simyou\.ttf)",          "幼圆"},
+    {"LiSu",            "printing", "cjkfonts",  R"(\blisu\b|simli\.ttf)",              "隶书"},
+    // Latin UI & office / printing fonts
+    {"Arial",           "latin",    "corefonts", R"(\barial\b|arial\.ttf)",             nullptr},
+    {"Times New Roman", "printing", "corefonts", R"(times new roman|times\.ttf)",       nullptr},
+    {"Courier New",     "printing", "corefonts", R"(courier new|cour\.ttf)",            nullptr},
+    {"Calibri",         "latin",    "",          R"(\bcalibri\b|calibri\.ttf)",         nullptr},
+    {"Cambria",         "printing", "",          R"(\bcambria\b|cambria\.tt[cf])",      nullptr},
+    {"Consolas",        "printing", "consolas",  R"(\bconsolas\b|consola\.ttf)",        nullptr},
+    {"Segoe UI",        "latin",    "",          R"(segoe ui|segoeui\.ttf)",            nullptr},
+    {"Tahoma",          "latin",    "tahoma",    R"(\btahoma\b|tahoma\.ttf)",           nullptr},
+    {"Verdana",         "latin",    "corefonts", R"(\bverdana\b|verdana\.ttf)",         nullptr},
+    {"Trebuchet MS",    "latin",    "corefonts", R"(trebuchet ms|trebuc\.ttf)",         nullptr},
+    {"Comic Sans MS",   "latin",    "corefonts", R"(comic sans ms|comic\.ttf)",         nullptr},
+    {"Microsoft Sans Serif","latin","",          R"(microsoft sans serif|micross\.ttf)",nullptr},
+    {"MS Shell Dlg",    "latin",    "",          R"(ms shell dlg(?:\s*2)?)",            nullptr},
+    // Symbol & barcode printing fonts
+    {"Wingdings",       "symbol",   "",          R"(\bwingdings\b|wingding\.ttf)",      nullptr},
+    {"Webdings",        "symbol",   "corefonts", R"(\bwebdings\b|webdings\.ttf)",       nullptr},
+    {"Symbol",          "symbol",   "",          R"(symbol\.ttf)",                      nullptr},
+    {"Barcode Font",    "barcode",  "",          R"(free 3 of 9|code\s*39\s*barcode|code\s*128\s*barcode|idautomation)", nullptr},
+};
+
+}
+
+QJsonObject detectRequiredFonts(const QString &path, const QString &installer, const QStringList &imports)
+{
+    Q_UNUSED(installer);
+    QStringList requiredFonts;
+    QStringList categories;
+    QStringList hints;
+    bool usesPrinting = false;
+
+    for (const auto &lib : imports) {
+        if (lib.compare(QLatin1String("winspool.drv"), Qt::CaseInsensitive) == 0)
+            usesPrinting = true;
+    }
+
+    try {
+        const Image image(path);
+        QList<QByteArray> chunks;
+        chunks.append(image.slice(0, std::min<quint64>(image.size(), 4 * 1024 * 1024)));
+        if (image.header()) {
+            const auto rsrc = readPeResourceSection(image, 8 * 1024 * 1024);
+            if (!rsrc.isEmpty())
+                chunks.append(rsrc);
+        }
+
+        QString latinBlob;
+        for (const auto &chunk : chunks) {
+            latinBlob += extractAsciiAndUtf16LatinLower(chunk);
+            latinBlob += QLatin1Char('\n');
+        }
+
+        if (!usesPrinting) {
+            if (latinBlob.contains(QLatin1String("winspool.drv"))
+                    || latinBlob.contains(QLatin1String("printdlgw"))
+                    || latinBlob.contains(QLatin1String("printdlga"))
+                    || latinBlob.contains(QLatin1String("startdocw"))
+                    || latinBlob.contains(QLatin1String("pagesetupdlgw"))) {
+                usesPrinting = true;
+            }
+        }
+
+        for (const auto &desc : RequiredFontCatalog) {
+            bool matched = false;
+            if (desc.latinPattern) {
+                const QRegularExpression rx(QString::fromLatin1(desc.latinPattern));
+                if (rx.match(latinBlob).hasMatch())
+                    matched = true;
+            }
+            if (!matched && desc.utf8Aliases) {
+                const auto aliases = QString::fromUtf8(desc.utf8Aliases).split(QLatin1Char('|'), Qt::SkipEmptyParts);
+                for (const auto &alias : aliases) {
+                    const auto utf8 = alias.toUtf8();
+                    const auto utf16 = utf16LeBytes(alias);
+                    for (const auto &chunk : chunks) {
+                        if (chunk.contains(utf8) || chunk.contains(utf16)) {
+                            matched = true;
+                            break;
+                        }
+                    }
+                    if (matched)
+                        break;
+                }
+            }
+            if (matched) {
+                const auto canonical = QString::fromLatin1(desc.canonical);
+                if (!requiredFonts.contains(canonical))
+                    requiredFonts.append(canonical);
+                const auto cat = QString::fromLatin1(desc.category);
+                if (!categories.contains(cat))
+                    categories.append(cat);
+                if (cat == QLatin1String("printing") || canonical == QLatin1String("SimSun")
+                        || canonical == QLatin1String("NSimSun") || canonical == QLatin1String("SimHei")) {
+                    if (!categories.contains(QStringLiteral("cjk")) && (canonical == QLatin1String("KaiTi")
+                            || canonical == QLatin1String("FangSong") || canonical == QLatin1String("STSong")
+                            || canonical == QLatin1String("LiSu")))
+                        categories.append(QStringLiteral("cjk"));
+                }
+                if (desc.runtimeHint && desc.runtimeHint[0] != '\0') {
+                    const auto hint = QString::fromLatin1(desc.runtimeHint);
+                    if (!hints.contains(hint))
+                        hints.append(hint);
+                }
+            }
+        }
+    } catch (const Error &) {
+        return {};
+    }
+
+    if (usesPrinting && !categories.contains(QStringLiteral("printing")))
+        categories.append(QStringLiteral("printing"));
+    requiredFonts.sort();
+    categories.sort();
+    hints.sort();
+    return QJsonObject{
+        {"required_fonts", jsonArray(requiredFonts)},
+        {"categories", jsonArray(categories)},
+        {"runtime_hints", jsonArray(hints)},
+        {"uses_printing", usesPrinting}
+    };
+}
+
 bool referencesDirectWrite(const QString &path)
 {
     try {
@@ -1277,12 +1475,13 @@ struct InnerPayloadInfo {
     QString arch;
     QString framework;
     QStringList markers;
+    QStringList bundledFonts;
 };
 
 static InnerPayloadInfo inspectInnerPayload(const QString &path, const QString &installer,
                                             const QString &currentArch, const QString &currentRuntime)
 {
-    InnerPayloadInfo info{currentArch, currentRuntime, {}};
+    InnerPayloadInfo info{currentArch, currentRuntime, {}, {}};
     static const QSet<QString> inspectableInstallers{
         "nsis", "inno", "msi", "wix", "burn", "squirrel", "7z-sfx", "sfx-wrapper",
         "manifest-exe", "7zip", "cabinet-setup"
@@ -1298,8 +1497,17 @@ static InnerPayloadInfo inspectInnerPayload(const QString &path, const QString &
         const auto sevenZip = QStandardPaths::findExecutable(QStringLiteral("7z"));
         if (!sevenZip.isEmpty()) {
             const auto listed = command(sevenZip, {QStringLiteral("l"), QStringLiteral("-ba"), path}, 6000);
-            if (!listed.timedOut && listed.exitCode == 0)
+            if (!listed.timedOut && listed.exitCode == 0) {
                 listing = QString::fromUtf8(listed.output).toLower();
+                static const QRegularExpression fontEntryRx(QStringLiteral(R"(([^/\r\n\\]+\.(?:ttf|ttc|otf))\b)"));
+                auto it = fontEntryRx.globalMatch(listing);
+                while (it.hasNext()) {
+                    const auto fname = it.next().captured(1).trimmed();
+                    if (!fname.isEmpty() && !info.bundledFonts.contains(fname))
+                        info.bundledFonts.append(fname);
+                }
+                info.bundledFonts.sort();
+            }
         }
     }
 
@@ -1620,6 +1828,16 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
     }
     if (!innerPayload.markers.isEmpty())
         structure.insert("payload_markers", jsonArray(innerPayload.markers));
+    auto fontProfile = detectRequiredFonts(path, installer, runtimeLibraries);
+    if (!innerPayload.bundledFonts.isEmpty())
+        fontProfile.insert("bundled_font_files", jsonArray(innerPayload.bundledFonts));
+    const auto detectedFonts = strings(fontProfile["required_fonts"].toArray());
+    if (!detectedFonts.isEmpty())
+        evidence.append("fonts:required=" + detectedFonts.join(','));
+    if (fontProfile["uses_printing"].toBool())
+        evidence.append("fonts:printing_api");
+    if (!innerPayload.bundledFonts.isEmpty())
+        evidence.append("fonts:bundled=" + innerPayload.bundledFonts.join(','));
     const auto detectedInstaller=installer;
     if (pe && !silentArguments("manifest-exe",hash).isEmpty()) {
         installer="manifest-exe";
@@ -1650,7 +1868,8 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         {"kind",kind},{"installer",installer},{"framework",runtime},{"silent_args",silentArguments(installer,hash)},
         {"dependencies",deps},{"imports",jsonArray(libraries)},{"notes",notes},{"evidence",evidence},
         {"confidence",pe ? (libraries.isEmpty() ? .6 : .85) : .4},
-        {"backend","rules"},{"installer_rules_revision",10},{"ai_rules_revision",102},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
+        {"backend","rules"},{"installer_rules_revision",10},{"ai_rules_revision",103},{"needs_extraction",extraction},{"needs_manual",manual || extraction},
+        {"required_fonts",fontProfile["required_fonts"]},{"font_profile",fontProfile}};
     if (installer=="portable-python-sfx")
         plan["portable_distribution"]=portableDistribution;
     const auto applicationWindows=installerApplicationWindows(hash);

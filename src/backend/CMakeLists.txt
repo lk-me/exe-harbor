@@ -51,6 +51,29 @@ add_custom_command(OUTPUT "${bundled_winetricks_bin}"
 add_custom_target(exeharbor_bundled_winetricks ALL DEPENDS "${bundled_winetricks_bin}")
 install(PROGRAMS "${bundled_winetricks_src}" DESTINATION "${CMAKE_INSTALL_LIBEXECDIR}/exeharbor/tools")
 
+file(GLOB bundled_font_files CONFIGURE_DEPENDS
+    "${PROJECT_SOURCE_DIR}/third_party/fonts/*.ttf"
+    "${PROJECT_SOURCE_DIR}/third_party/fonts/*.TTF"
+    "${PROJECT_SOURCE_DIR}/third_party/fonts/*.ttc"
+    "${PROJECT_SOURCE_DIR}/third_party/fonts/*.TTC"
+    "${PROJECT_SOURCE_DIR}/third_party/fonts/*.otf"
+    "${PROJECT_SOURCE_DIR}/third_party/fonts/*.OTF")
+if(bundled_font_files)
+    set(bundled_fonts_outputs)
+    foreach(font_src IN LISTS bundled_font_files)
+        get_filename_component(font_name "${font_src}" NAME)
+        set(font_dst "${PROJECT_BINARY_DIR}/fonts/${font_name}")
+        add_custom_command(OUTPUT "${font_dst}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${PROJECT_BINARY_DIR}/fonts"
+            COMMAND ${CMAKE_COMMAND} -E copy "${font_src}" "${font_dst}"
+            DEPENDS "${font_src}"
+            VERBATIM)
+        list(APPEND bundled_fonts_outputs "${font_dst}")
+    endforeach()
+    add_custom_target(exeharbor_bundled_fonts ALL DEPENDS ${bundled_fonts_outputs})
+    install(FILES ${bundled_font_files} DESTINATION "${CMAKE_INSTALL_DATADIR}/exeharbor/fonts")
+endif()
+
 add_library(exeharbor_backend STATIC
     common.cpp
     common.h
@@ -85,6 +108,9 @@ add_library(exeharbor_backend STATIC
     ${backend_resources}
 )
 add_dependencies(exeharbor_backend exeharbor_window_probes exeharbor_bundled_winetricks)
+if(TARGET exeharbor_bundled_fonts)
+    add_dependencies(exeharbor_backend exeharbor_bundled_fonts)
+endif()
 target_compile_features(exeharbor_backend PUBLIC cxx_std_17)
 target_include_directories(exeharbor_backend PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(exeharbor_backend PUBLIC EXEHARBOR_VERSION="${PROJECT_VERSION}")
@@ -99,6 +125,9 @@ if(EXEHARBOR_BUBBLEWRAP)
 endif()
 if(EXEHARBOR_BUNDLED_WINETRICKS)
     target_compile_definitions(exeharbor_backend PRIVATE EXEHARBOR_BUNDLED_WINETRICKS="${EXEHARBOR_BUNDLED_WINETRICKS}")
+endif()
+if(EXEHARBOR_BUNDLED_FONTS)
+    target_compile_definitions(exeharbor_backend PRIVATE EXEHARBOR_BUNDLED_FONTS="${EXEHARBOR_BUNDLED_FONTS}")
 endif()
 target_link_libraries(exeharbor_backend PUBLIC Qt6::Core Qt6::Network Qt6::Sql PRIVATE ZLIB::ZLIB LibXml2::LibXml2)
 

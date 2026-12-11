@@ -8,6 +8,7 @@ set(EXEHARBOR_PRIVATE_QT_PLUGINS "" CACHE PATH "Optional installed directory for
 set(EXEHARBOR_BUNDLED_ANALYSIS "" CACHE PATH "Installed directory for the bundled analysis tools")
 set(EXEHARBOR_BUBBLEWRAP "" CACHE FILEPATH "Optional installed path to a private Bubblewrap executable")
 set(EXEHARBOR_BUNDLED_WINETRICKS "" CACHE FILEPATH "Optional installed path to the bundled winetricks script")
+set(EXEHARBOR_BUNDLED_FONTS "" CACHE PATH "Optional installed directory for bundled Wine container fonts")
 option(EXEHARBOR_BUILD_GUI "Build the Qt 5 desktop frontend" ON)
 find_package(Qt6 REQUIRED COMPONENTS Core Network Sql)
 find_package(ZLIB REQUIRED)

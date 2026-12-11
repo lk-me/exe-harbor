@@ -13,6 +13,8 @@ QString wineRuntimeLibrary();
 bool wineRuntimeWow64(const QString &prefix = {});
 QString wineTool(const QString &name, const QString &prefix = {});
 QString winetricksPath();
+QString bundledFontsDirectory();
+QStringList collectSeedFontFiles();
 QString winetricksCache();
 QString cachedWineMono(const QString &wine);
 QStringList cachedWineGecko(const QString &wine);

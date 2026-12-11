@@ -31,6 +31,7 @@ QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch
 QStringList runtimeHints(const QStringList &imports);
 QStringList declaredFontFileRepairs(const QString &path);
 QStringList fontRuntimeHints(const QString &path);
+QJsonObject detectRequiredFonts(const QString &path, const QString &installer = {}, const QStringList &imports = {});
 bool referencesDirectWrite(const QString &path);
 QString runtimeCacheSubdirectory(const QString &verb);
 QStringList runtimeVerbs(const QJsonObject &plan);

@@ -70,6 +70,8 @@ and compiler paths:
 -DCMAKE_INSTALL_PREFIX=/usr
 -DEXEHARBOR_PRIVATE_QT_PLUGINS=/usr/lib/exeharbor/plugins
 -DEXEHARBOR_BUBBLEWRAP=/usr/lib/exeharbor/bwrap
+-DEXEHARBOR_BUNDLED_WINETRICKS=/usr/libexec/exeharbor/tools/winetricks
+-DEXEHARBOR_BUNDLED_FONTS=/usr/share/exeharbor/fonts
 ```
 
 Build Bubblewrap for the same glibc baseline with user namespaces enabled.

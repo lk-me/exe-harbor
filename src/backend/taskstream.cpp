@@ -621,11 +621,18 @@ private:
         const auto installer=value(plan,"installer");
         const auto winVer=value(plan,"win_version");
         const auto recipe=plan["recipe"].isObject()?compact(plan["recipe"].toObject()):QString{};
-        const int rulesRev=plan["ai_rules_revision"].toInt(102);
+        const int rulesRev=plan["ai_rules_revision"].toInt(103);
+        auto mergedFonts = strings(plan["required_fonts"].toArray());
+        for (const auto &f : strings(evidence["required_fonts"].toArray()))
+            if (!mergedFonts.contains(f))
+                mergedFonts.append(f);
+        mergedFonts.sort();
         const QJsonObject analysisSummary{
             {"arch",arch},{"framework",framework},{"installer",installer},
             {"win_version",winVer},{"silent_args",plan["silent_args"]},
             {"dependencies",plan["dependencies"]},{"imports",plan["imports"]},
+            {"required_fonts",jsonArray(mergedFonts)},
+            {"font_profile",evidence["entry_font_profile"].isObject()?evidence["entry_font_profile"]:plan["font_profile"]},
             {"ai_rules_revision",rulesRev}
         };
         audit->query(
@@ -1167,6 +1174,7 @@ private:
                 {"exception_code",evidence["exception_code"]},{"exception_kind",evidence["exception_kind"]},{"state_type",evidence["state_type"]},
                 {"network_evidence",evidence["network_evidence"]},{"font_evidence",evidence["font_evidence"]},
                 {"font_family",evidence["font_family"]},
+                {"required_fonts",evidence["required_fonts"].isArray()?evidence["required_fonts"]:plan["required_fonts"]},
                 {"startup_services",evidence["startup_services"]},
                 {"probe_arch",evidence["probe_arch"]},{"probe_exit",evidence["probe_exit"]},{"required_host_application",evidence["required_host_application"]},{"module_interface",evidence["module_interface"]},{"host_files_present",evidence["host_files_present"]},{"plugin_sha256",evidence["plugin_sha256"]},{"host_profile",evidence["host_profile"]},
                 {"host_requirement",evidence["host_requirement"]},{"dotnet_host",evidence["dotnet_host"]},
@@ -1228,6 +1236,7 @@ private:
                 {"exception_code",evidence["exception_code"]},{"exception_kind",evidence["exception_kind"]},{"state_type",evidence["state_type"]},
                 {"network_evidence",evidence["network_evidence"]},{"font_evidence",evidence["font_evidence"]},
                 {"font_family",evidence["font_family"]},
+                {"required_fonts",evidence["required_fonts"].isArray()?evidence["required_fonts"]:plan["required_fonts"]},
                 {"startup_services",evidence["startup_services"]},
                 {"probe_arch",evidence["probe_arch"]},{"probe_exit",evidence["probe_exit"]},{"required_host_application",evidence["required_host_application"]},{"module_interface",evidence["module_interface"]},{"host_files_present",evidence["host_files_present"]},{"plugin_sha256",evidence["plugin_sha256"]},{"host_profile",evidence["host_profile"]},
                 {"host_requirement",evidence["host_requirement"]},{"dotnet_host",evidence["dotnet_host"]},

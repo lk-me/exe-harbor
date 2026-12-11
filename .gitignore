@@ -33,3 +33,12 @@ credentials.json
 .idea/
 .vscode/
 .DS_Store
+
+# Optional local proprietary fonts dropped in for private packaging (do not commit copyrighted fonts)
+third_party/fonts/*.ttf
+third_party/fonts/*.TTF
+third_party/fonts/*.ttc
+third_party/fonts/*.TTC
+third_party/fonts/*.otf
+third_party/fonts/*.OTF
+

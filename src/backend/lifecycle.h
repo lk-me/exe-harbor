@@ -63,6 +63,8 @@ private:
 
 QString wineVersion();
 QString requirementSignature(const QJsonObject &plan);
+QString buildPrefixFontsRegistry(const QString &fontsDir);
+QJsonObject seedPrefixFonts(const QString &prefix, const QString &arch, bool applyRegistry = true);
 struct TrialTimeouts {
     int runtimeSeconds;
     int installerSeconds;
