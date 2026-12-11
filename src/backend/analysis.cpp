@@ -1273,6 +1273,104 @@ bool isConsoleExecutable(const QString &path)
     }
 }
 
+struct InnerPayloadInfo {
+    QString arch;
+    QString framework;
+    QStringList markers;
+};
+
+static InnerPayloadInfo inspectInnerPayload(const QString &path, const QString &installer,
+                                            const QString &currentArch, const QString &currentRuntime)
+{
+    InnerPayloadInfo info{currentArch, currentRuntime, {}};
+    static const QSet<QString> inspectableInstallers{
+        "nsis", "inno", "msi", "wix", "burn", "squirrel", "7z-sfx", "sfx-wrapper",
+        "manifest-exe", "7zip", "cabinet-setup"
+    };
+    const bool isContainer = inspectableInstallers.contains(installer) || path.endsWith(".msi", Qt::CaseInsensitive);
+    const bool genericRuntime = currentRuntime.isEmpty() || currentRuntime == "unknown"
+        || currentRuntime == "Win32/C++" || currentRuntime == QStringLiteral("Win32 安装器");
+    if (!isContainer && !genericRuntime)
+        return info;
+
+    QString listing;
+    if (isContainer) {
+        const auto sevenZip = QStandardPaths::findExecutable(QStringLiteral("7z"));
+        if (!sevenZip.isEmpty()) {
+            const auto listed = command(sevenZip, {QStringLiteral("l"), QStringLiteral("-ba"), path}, 6000);
+            if (!listed.timedOut && listed.exitCode == 0)
+                listing = QString::fromUtf8(listed.output).toLower();
+        }
+    }
+
+    QByteArray rawHead;
+    QFile file(path);
+    if (file.open(QIODevice::ReadOnly))
+        rawHead = file.read(2 * 1024 * 1024);
+
+    QByteArray u16Stripped;
+    u16Stripped.reserve(rawHead.size() / 2);
+    for (qsizetype i = 0; i < rawHead.size(); i += 2)
+        u16Stripped.append(rawHead.at(i));
+
+    const QString full = listing + '\n'
+        + QString::fromLatin1(rawHead).toLower() + '\n'
+        + QString::fromLatin1(u16Stripped).toLower();
+
+    // MSI/WiX architecture detection when PE header is absent.
+    if ((installer == "msi" || installer == "wix" || path.endsWith(".msi", Qt::CaseInsensitive))
+            && (info.arch.isEmpty() || info.arch == "unknown")) {
+        if (full.contains("x64;") || full.contains("amd64;"))
+            info.arch = QStringLiteral("x64");
+        else if (full.contains("intel;"))
+            info.arch = QStringLiteral("x86");
+    }
+
+    // Strict unambiguous inner framework markers only (avoid short 2-3 char false positives).
+    if (genericRuntime) {
+        if (full.contains("webview2loader.dll") || full.contains("msedgewebview2.exe")) {
+            info.framework = QStringLiteral("WebView2/Tauri");
+            info.markers.append(QStringLiteral("webview2loader.dll"));
+        } else if (listing.contains("app.asar") || full.contains("electron.exe")
+                || full.contains("libcef.dll") || full.contains("chrome_elf.dll")) {
+            info.framework = QStringLiteral("Electron/CEF");
+            info.markers.append(QStringLiteral("electron/cef"));
+        } else if (full.contains("qt6core.dll") || full.contains("qt6widgets.dll")) {
+            info.framework = QStringLiteral("Qt6");
+            info.markers.append(QStringLiteral("qt6core.dll"));
+        } else if (full.contains("qt5core.dll") || full.contains("qt5widgets.dll")) {
+            info.framework = QStringLiteral("Qt5");
+            info.markers.append(QStringLiteral("qt5core.dll"));
+        } else if (full.contains("coreclr.dll") || full.contains(".runtimeconfig.json")
+                || full.contains("hostfxr.dll")) {
+            info.framework = QStringLiteral(".NET (Core/5+)");
+            info.markers.append(QStringLiteral("coreclr/hostfxr"));
+        } else if (full.contains("mscoree.dll") || full.contains("system.windows.forms")
+                || full.contains("presentationframework")) {
+            info.framework = QStringLiteral(".NET Framework");
+            info.markers.append(QStringLiteral("mscoree/netfx"));
+        } else if (full.contains("jvm.dll") || full.contains("javaw.exe") || listing.contains(".jar")) {
+            info.framework = QStringLiteral("Java");
+            info.markers.append(QStringLiteral("java"));
+        } else if (listing.contains("python3") && listing.contains(".pyd")) {
+            info.framework = QStringLiteral("Python");
+            info.markers.append(QStringLiteral("python"));
+        } else if (listing.contains("wxmsw") || listing.contains("wxbase")) {
+            info.framework = QStringLiteral("wxWidgets");
+            info.markers.append(QStringLiteral("wxwidgets"));
+        } else if (full.contains("libgtk-3") || full.contains("libgtk-4")) {
+            info.framework = QStringLiteral("GTK");
+            info.markers.append(QStringLiteral("gtk"));
+        } else if (full.contains("msvbvm60.dll")) {
+            info.framework = QStringLiteral("VB6");
+            info.markers.append(QStringLiteral("msvbvm60.dll"));
+        }
+    }
+    info.markers.removeDuplicates();
+    info.markers.sort();
+    return info;
+}
+
 Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool useModel)
 {
     const QString path = absolutePath(source);
@@ -1510,6 +1608,18 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         structure.insert("archive", archive);
         evidence.append("magic:" + archive);
     }
+    const auto innerPayload = inspectInnerPayload(path, installer, arch, runtime);
+    if (innerPayload.arch != arch && !innerPayload.arch.isEmpty()) {
+        arch = innerPayload.arch;
+        evidence.append("payload:arch=" + arch);
+    }
+    if (innerPayload.framework != runtime && !innerPayload.framework.isEmpty()) {
+        runtime = innerPayload.framework;
+        evidence.append("payload:framework=" + runtime);
+        structure.insert("framework", runtime);
+    }
+    if (!innerPayload.markers.isEmpty())
+        structure.insert("payload_markers", jsonArray(innerPayload.markers));
     const auto detectedInstaller=installer;
     if (pe && !silentArguments("manifest-exe",hash).isEmpty()) {
         installer="manifest-exe";
@@ -1600,7 +1710,8 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         plan["delay_imports"] = jsonArray(delayedLibraries);
     if (!pe && suffix == "msi") {
         structure = QJsonObject{{"kind","msi"},{"installer",installer},{"arch",targetArch},
-                                {"framework",runtime},{"name",name.toLower()}};
+                                {"framework",runtime},{"name",name.toLower()},
+                                {"payload_markers",jsonArray(innerPayload.markers)}};
     }
     binary.insert("key_hash", digest(structure));
     for (const auto &key : {"sha256","md5","size","framework","installer","arch","ai_rules_revision"})

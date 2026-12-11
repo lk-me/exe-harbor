@@ -2924,6 +2924,44 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
             QVERIFY(plan["recipe"].toObject()["virtual_desktop"].toBool());
         }
     }
+
+    void innerPayloadFrameworkDetection()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const Paths paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        paths.ensure();
+
+        // 1) NSIS stub carrying Qt6Core.dll inner marker -> detects Qt6, not just Win32/C++.
+        const auto nsisQt = temp.filePath(QStringLiteral("app-qt6.exe"));
+        QByteArray qtPe = minimalPe(1);
+        qtPe.append("NullsoftInst");
+        qtPe.append("Qt6Core.dll");
+        writeFile(nsisQt, qtPe);
+        const auto resQt = analyze(paths, nsisQt, false, false);
+        QCOMPARE(value(resQt.plan, "framework"), QStringLiteral("Qt6"));
+        QVERIFY(resQt.plan["evidence"].toArray().contains(QStringLiteral("payload:framework=Qt6")));
+
+        // 2) MSI with OLE magic + x64; + WebView2Loader.dll -> detects x64 & WebView2/Tauri.
+        const auto msiWv2 = temp.filePath(QStringLiteral("app-wv2.msi"));
+        QByteArray msiBytes = QByteArray::fromHex("d0cf11e0a1b11ae1");
+        msiBytes.append(QByteArray(512, '\0'));
+        msiBytes.append("x64;1033");
+        msiBytes.append('\0');
+        msiBytes.append("WebView2Loader.dll");
+        writeFile(msiWv2, msiBytes);
+        const auto resMsi = analyze(paths, msiWv2, false, false);
+        QCOMPARE(value(resMsi.plan, "arch"), QStringLiteral("x64"));
+        QCOMPARE(value(resMsi.plan, "framework"), QStringLiteral("WebView2/Tauri"));
+
+        // 3) Random 3-char "vb6" string must NOT false-positive as VB6 (only msvbvm60.dll does).
+        const auto plainPe = temp.filePath(QStringLiteral("plain.exe"));
+        QByteArray plain = minimalPe(2);
+        plain.append("random_vb6_token");
+        writeFile(plainPe, plain);
+        const auto resPlain = analyze(paths, plainPe, false, false);
+        QVERIFY(value(resPlain.plan, "framework") != QStringLiteral("VB6"));
+    }
 };
 
 QTEST_GUILESS_MAIN(BackendTest)

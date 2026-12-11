@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 import time
 
 KNOWN_VERBS = [
@@ -34,6 +35,62 @@ def file_md5(path: str) -> str:
         while chunk := f.read(1024 * 1024):
             h.update(chunk)
     return h.hexdigest()
+
+
+def detect_inner_payload(path: str, cur_arch: str, cur_fw: str, cur_inst: str) -> tuple[str, str, list[str]]:
+    arch = cur_arch or "unknown"
+    fw = cur_fw or "unknown"
+    markers: list[str] = []
+    if not path or not os.path.isfile(path):
+        return arch, fw, markers
+    try:
+        p = subprocess.run(["7z", "l", "-ba", path], capture_output=True, text=True, timeout=8)
+        listing = p.stdout.lower() if p.returncode == 0 else ""
+    except Exception:
+        listing = ""
+    raw_head = b""
+    try:
+        with open(path, "rb") as f:
+            raw_head = f.read(2 * 1024 * 1024)
+    except Exception:
+        pass
+    full = listing + "\n" + raw_head.decode("latin1", errors="ignore").lower() + "\n" + raw_head[::2].decode("latin1", errors="ignore").lower()
+    if cur_inst in ("msi", "wix") or path.lower().endswith(".msi"):
+        if "x64;" in full or "amd64;" in full or "_x64.msi" in path.lower():
+            arch = "x64"
+        elif "intel;" in full or "_x86.msi" in path.lower():
+            arch = "x86"
+    elif arch in ("", "unknown") or (cur_inst in ("nsis", "inno", "burn") and "_x64." in path.lower()):
+        if "_x64." in path.lower():
+            arch = "x64"
+        elif "_x86." in path.lower():
+            arch = "x86"
+
+    if "webview2loader.dll" in full or "msedgewebview2.exe" in full:
+        fw, markers = "WebView2/Tauri", ["webview2loader.dll"]
+    elif "app.asar" in listing or "electron.exe" in full or "libcef.dll" in full or "chrome_elf.dll" in full:
+        fw, markers = "Electron/CEF", ["electron/cef"]
+    elif "qt6core.dll" in full or "qt6widgets.dll" in full:
+        fw, markers = "Qt6", ["qt6core.dll"]
+    elif "qt5core.dll" in full or "qt5widgets.dll" in full:
+        fw, markers = "Qt5", ["qt5core.dll"]
+    elif "coreclr.dll" in full or ".runtimeconfig.json" in full or "hostfxr.dll" in full:
+        fw, markers = ".NET (Core/5+)", ["coreclr/hostfxr"]
+    elif "mscoree.dll" in full or "system.windows.forms" in full or "presentationframework" in full:
+        fw, markers = ".NET Framework", ["mscoree/netfx"]
+    elif "jvm.dll" in full or "javaw.exe" in full or ".jar" in listing:
+        fw, markers = "Java", ["java"]
+    elif "python3" in listing and ".pyd" in listing:
+        fw, markers = "Python", ["python"]
+    elif "wxmsw" in listing or "wxbase" in listing:
+        fw, markers = "wxWidgets", ["wxwidgets"]
+    elif "libgtk-3" in full or "libgtk-4" in full:
+        fw, markers = "GTK", ["gtk"]
+    elif "msvbvm60.dll" in full:
+        fw, markers = "VB6", ["msvbvm60.dll"]
+    elif fw in ("", "unknown"):
+        fw = "Win32/C++"
+    return arch, fw, markers
 
 
 def ensure_schema(con: sqlite3.Connection) -> None:
@@ -118,11 +175,15 @@ def sync_regression(dst: sqlite3.Connection, reg_path: str, corpus_dir: str) -> 
 
             local_path = corpus.get(sample, "")
             md5_hex = ""
+            payload_markers: list[str] = []
             if local_path and os.path.isfile(local_path):
                 md5_hex = file_md5(local_path)
                 md5_computed += 1
                 if size <= 0:
                     size = os.path.getsize(local_path)
+                arch, framework, payload_markers = detect_inner_payload(local_path, arch, framework, installer)
+                sig_obj = {"arch": arch, "framework": framework, "installer": installer, "markers": payload_markers}
+                key_hash = hashlib.sha256(json.dumps(sig_obj, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
             plan["sha256"] = sha
             if md5_hex:
