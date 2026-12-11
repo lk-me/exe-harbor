@@ -2496,6 +2496,14 @@ QString wineVersion()
     return version.exitCode == 0 ? QString::fromUtf8(version.output).trimmed() : QString{};
 }
 
+static bool isGenericInstallerShell(const QString &installer)
+{
+    static const QSet<QString> shells{
+        "nsis", "inno", "wix", "burn", "squirrel", "7z-sfx", "sfx-wrapper", "msi"
+    };
+    return shells.contains(installer.trimmed().toLower());
+}
+
 QString requirementSignature(const QJsonObject &plan)
 {
     const auto imports = plan["imports"].toArray();
@@ -3002,6 +3010,52 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
             throw Error(QStringLiteral("已确认的安装计划不再可用，请重新打开向导。"));
         return prepared(plan,"sha256",options.reviewedPlan);
     }
+    // L1 fast path: formally verified installation record (matched by sha256 or md5) bypasses reverse analysis.
+    {
+        const auto fileMd5 = md5(path);
+        const auto verified = db.one(
+            "SELECT sha256, md5, arch, framework, installer, win_version, recipe_json, ai_rules_revision, result_json "
+            "FROM verified_installations "
+            "WHERE (sha256=? OR (md5 IS NOT NULL AND md5<>'' AND md5=?)) "
+            "AND (json_extract(result_json,'$.formal_launch_verified')=1 "
+            "     OR json_extract(result_json,'$.formal_component_verified')=1 "
+            "     OR json_extract(result_json,'$.seed_verified')=1) "
+            "ORDER BY created_at DESC LIMIT 1",
+            {hash, fileMd5});
+        if (!verified.isEmpty()) {
+            const auto matchedSha = value(verified, "sha256");
+            const auto binRow = db.one("SELECT id FROM binaries WHERE sha256=?", {matchedSha});
+            const auto binId = identifier(binRow);
+            const auto planRow = binId
+                ? db.one("SELECT * FROM plans WHERE binary_id=? ORDER BY id DESC LIMIT 1", {binId})
+                : QJsonObject{};
+            auto plan = !planRow.isEmpty() ? cachedPlan(planRow, path) : localRules().plan;
+            plan["sha256"] = hash;
+            plan["md5"] = fileMd5;
+            if (!value(verified, "win_version").isEmpty())
+                plan["win_version"] = value(verified, "win_version");
+            if (!value(verified, "arch").isEmpty())
+                plan["arch"] = value(verified, "arch");
+            if (!value(verified, "framework").isEmpty())
+                plan["framework"] = value(verified, "framework");
+            if (!value(verified, "installer").isEmpty())
+                plan["installer"] = value(verified, "installer");
+            if (verified["ai_rules_revision"].toInt() > 0)
+                plan["ai_rules_revision"] = verified["ai_rules_revision"];
+            const auto recipeText = value(verified, "recipe_json");
+            if (!recipeText.isEmpty() && recipeText != "{}") {
+                const auto parsedRecipe = parseJson(recipeText.toUtf8()).toObject();
+                if (!parsedRecipe.isEmpty())
+                    plan["recipe"] = parsedRecipe;
+            }
+            const auto proof = parseJson(value(verified, "result_json").toUtf8()).toObject();
+            const auto repairs = strings(proof["runtime_repairs"].toArray());
+            if (!repairs.isEmpty())
+                addRuntimeRepairs(plan, repairs);
+            plan["verified_cache_hit"] = true;
+            return prepared(plan, "sha256", identifier(planRow));
+        }
+    }
     if (id) {
         if (!options.modelOperated && mode == "remote" && (options.offerRemote || approved)) {
             const auto stored = db.one("SELECT * FROM plans WHERE binary_id=? AND windows_version=? AND source=? "
@@ -3031,7 +3085,7 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
     const auto signature = requirementSignature(quick.plan);
     qint64 dependencyPlanId = 0;
     Analysis analysis = quick;
-    if (!approved && !signature.isEmpty()) {
+    if (!approved && !signature.isEmpty() && !isGenericInstallerShell(value(quick.plan,"installer"))) {
         const auto prior = db.one("SELECT p.* FROM plan_signatures s JOIN plans p ON p.id=s.plan_id "
             "WHERE s.signature=? AND p.source IN ('local','key_hash','data_bundle')",{signature});
         if (!prior.isEmpty()) {
@@ -3141,7 +3195,7 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
     const auto planId = saved.lastInsertId().toLongLong();
     if (dependencyPlanId) {
         db.audit("plan.signature",value(plan,"appid"),plan["dependency_reuse"].toObject());
-    } else if (!signature.isEmpty() && !usedRemote) {
+    } else if (!signature.isEmpty() && !usedRemote && !isGenericInstallerShell(value(plan,"installer"))) {
         db.query("INSERT INTO plan_signatures(signature,plan_id,created_at) VALUES(?,?,?) "
                  "ON CONFLICT(signature) DO UPDATE SET plan_id=excluded.plan_id,created_at=excluded.created_at",
                  {signature,planId,now()});
@@ -3825,6 +3879,17 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
              {appid,name,hash,containerId,installDirectory,entry,desktop,now(),path});
     db.audit("app.install",appid,{{"entry",entry},{"desktop",desktop},{"container",prefix},{"hit",info["hit"]},
                                  {"plan_id",info["plan_id"]},{"recovery_task",options.recoveryTask}});
+    // Record plan_signatures only after successful installation, and never for generic outer installer shells.
+    if (const auto sig = requirementSignature(plan); !sig.isEmpty() && !isGenericInstallerShell(installer)) {
+        const auto pid = identifier(info, "plan_id");
+        if (pid > 0) {
+            try {
+                db.query("INSERT INTO plan_signatures(signature,plan_id,created_at) VALUES(?,?,?) "
+                         "ON CONFLICT(signature) DO UPDATE SET plan_id=excluded.plan_id,created_at=excluded.created_at",
+                         {sig, pid, now()});
+            } catch (const Error &) {}
+        }
+    }
     if (value(info,"hit")=="new" || value(info,"hit")=="key_hash") {
         try {
             const auto binary=db.one("SELECT id,key_hash FROM binaries WHERE sha256=?",{hash});

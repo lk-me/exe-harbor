@@ -191,6 +191,15 @@ QString sha256(const QString &path)
     return QString::fromLatin1(hash.result().toHex());
 }
 
+QString md5(const QString &path)
+{
+    QFile file(path);
+    QCryptographicHash hash(QCryptographicHash::Md5);
+    if (!file.open(QIODevice::ReadOnly) || !hash.addData(&file))
+        throw Error(QStringLiteral("无法计算文件 MD5 %1。").arg(path));
+    return QString::fromLatin1(hash.result().toHex());
+}
+
 QString randomKey()
 {
     return QString::fromLatin1(randomBytes().toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
@@ -319,8 +328,29 @@ Database::Database(const QString &path, const QString &schema, bool readOnly)
             for (const auto &statement : statements)
                 if (!statement.trimmed().isEmpty())
                     query(statement);
-            if (schema.endsWith("manager.sql"))
-                query("PRAGMA user_version = 1");
+            if (schema.endsWith("manager.sql")) {
+                auto ensureColumn = [&](const QString &table, const QString &column, const QString &definition) {
+                    const auto cols = all("PRAGMA table_info(" + table + ")");
+                    for (const auto &item : cols)
+                        if (item.toObject()["name"].toString() == column)
+                            return;
+                    query("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
+                };
+                ensureColumn("binaries", "md5", "TEXT");
+                ensureColumn("binaries", "ai_rules_revision", "INTEGER");
+                ensureColumn("verified_installations", "md5", "TEXT");
+                ensureColumn("verified_installations", "arch", "TEXT");
+                ensureColumn("verified_installations", "framework", "TEXT");
+                ensureColumn("verified_installations", "installer", "TEXT");
+                ensureColumn("verified_installations", "win_version", "TEXT");
+                ensureColumn("verified_installations", "recipe_json", "TEXT");
+                ensureColumn("verified_installations", "ai_rules_revision", "INTEGER");
+                ensureColumn("verified_installations", "analysis_json", "TEXT");
+                query("CREATE INDEX IF NOT EXISTS idx_binaries_md5 ON binaries(md5)");
+                query("CREATE INDEX IF NOT EXISTS idx_verified_md5 ON verified_installations(md5)");
+                query("CREATE INDEX IF NOT EXISTS idx_verified_arch_fw ON verified_installations(arch, framework, installer)");
+                query("PRAGMA user_version = 2");
+            }
         }
     } catch (...) {
         db = QSqlDatabase();

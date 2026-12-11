@@ -535,7 +535,7 @@ public:
                 auto proof=evidence;
                 proof["formal_launch_verified"]=result["launch_verified"]==true;
                 proof["formal_component_verified"]=formalComponent;
-                saveTrial(scan.expectedSha,verifiedTrialEnvironment,proof);
+                saveTrial(scan.expectedSha,verifiedTrialEnvironment,proof,plan);
             }
             try {
                 audit->query("DELETE FROM installation_failures WHERE sha256=? AND environment=?",{failureSha,failureEnvironment});
@@ -613,11 +613,34 @@ private:
         stage=failed;
     }
 
-    void saveTrial(const QString &sha,const QString &environment,const QJsonObject &evidence)
+    void saveTrial(const QString &sha,const QString &environment,const QJsonObject &evidence,const QJsonObject &plan={})
     {
-        audit->query("INSERT INTO verified_installations(sha256,environment,result_json,created_at) VALUES(?,?,?,?) "
-                     "ON CONFLICT(sha256,environment) DO UPDATE SET result_json=excluded.result_json,created_at=excluded.created_at",
-                     {sha,environment,compact(evidence),now()});
+        const auto fileMd5=value(plan,"md5");
+        const auto arch=value(plan,"arch");
+        const auto framework=value(plan,"framework");
+        const auto installer=value(plan,"installer");
+        const auto winVer=value(plan,"win_version");
+        const auto recipe=plan["recipe"].isObject()?compact(plan["recipe"].toObject()):QString{};
+        const int rulesRev=plan["ai_rules_revision"].toInt(102);
+        const QJsonObject analysisSummary{
+            {"arch",arch},{"framework",framework},{"installer",installer},
+            {"win_version",winVer},{"silent_args",plan["silent_args"]},
+            {"dependencies",plan["dependencies"]},{"imports",plan["imports"]},
+            {"ai_rules_revision",rulesRev}
+        };
+        audit->query(
+            "INSERT INTO verified_installations(sha256,environment,result_json,created_at,md5,arch,framework,installer,win_version,recipe_json,ai_rules_revision,analysis_json) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(sha256,environment) DO UPDATE SET result_json=excluded.result_json,created_at=excluded.created_at,"
+            "md5=COALESCE(NULLIF(excluded.md5,''),verified_installations.md5),"
+            "arch=COALESCE(NULLIF(excluded.arch,''),verified_installations.arch),"
+            "framework=COALESCE(NULLIF(excluded.framework,''),verified_installations.framework),"
+            "installer=COALESCE(NULLIF(excluded.installer,''),verified_installations.installer),"
+            "win_version=COALESCE(NULLIF(excluded.win_version,''),verified_installations.win_version),"
+            "recipe_json=COALESCE(NULLIF(excluded.recipe_json,''),verified_installations.recipe_json),"
+            "ai_rules_revision=COALESCE(excluded.ai_rules_revision,verified_installations.ai_rules_revision),"
+            "analysis_json=COALESCE(NULLIF(excluded.analysis_json,''),verified_installations.analysis_json)",
+            {sha,environment,compact(evidence),now(),fileMd5,arch,framework,installer,winVer,recipe,rulesRev,compact(analysisSummary)});
     }
 
     void verifyReadiness(const QString &phase,const QJsonObject &report)
@@ -754,6 +777,43 @@ private:
                 }
             }
         }
+        // L1 fallback: reuse formally verified records (including recipe-fixed, md5-matched, or path-independent records).
+        if (cached.isEmpty()) {
+            const auto fileMd5=value(plan,"md5");
+            const auto rows=audit->all(
+                "SELECT sha256, md5, arch, framework, installer, win_version, recipe_json, result_json "
+                "FROM verified_installations "
+                "WHERE (sha256=? OR (md5 IS NOT NULL AND md5<>'' AND md5=?)) "
+                "AND (json_extract(result_json,'$.formal_launch_verified')=1 "
+                "     OR json_extract(result_json,'$.formal_component_verified')=1 "
+                "     OR json_extract(result_json,'$.seed_verified')=1) "
+                "ORDER BY created_at DESC LIMIT 8",{sha,fileMd5});
+            const auto allowed=allowedRuntimes();
+            for (const auto &item : rows) {
+                const auto row=item.toObject();
+                const auto proof=parseJson(value(row,"result_json").toUtf8()).toObject();
+                const bool seeded=proof["seed_verified"]==true;
+                if (!seeded && (!targetProof(window,proof) || !trialFailure(proof,value(plan,"name")).isEmpty()))
+                    continue;
+                auto alternative=plan;
+                if (!value(row,"win_version").isEmpty())
+                    alternative["win_version"]=value(row,"win_version");
+                if (!value(row,"arch").isEmpty())
+                    alternative["arch"]=value(row,"arch");
+                const auto verbs=strings(proof["runtime_repairs"].toArray());
+                if (!verbs.isEmpty() && std::all_of(verbs.cbegin(),verbs.cend(),[&](const auto &v){ return allowed.contains(v); }))
+                    addRuntimeRepairs(alternative,verbs);
+                const auto recipeText=value(row,"recipe_json");
+                if (!recipeText.isEmpty() && recipeText!="{}") {
+                    const auto checked=validateRecipe(parseJson(recipeText.toUtf8()).toObject(),allowed);
+                    if (checked.ok && !checked.recipe.isEmpty())
+                        alternative["recipe"]=checked.recipe;
+                }
+                cached=proof;
+                resolved=alternative;
+                break;
+            }
+        }
         const auto failed=previousFailure(sha,requested,plan,window,!cached.isEmpty());
         const auto previousStage=value(failed,"stage");
         const bool retryTrial=!failed.isEmpty() && previousStage!="install" && !previousStage.startsWith("formal_");
@@ -772,6 +832,61 @@ private:
         if (!cached.isEmpty() && !retryTrial) {
             plan=resolved;
             return reuse(cached,0);
+        }
+        // L2 fast path: same verified (arch, framework, installer) peer -> AI checks arch & dependency consistency to skip pre-install trial.
+        if (!retryTrial) {
+            const auto fw=value(plan,"framework");
+            const auto arch=value(plan,"arch");
+            const auto inst=value(plan,"installer");
+            if (!fw.isEmpty() && fw!="unknown" && !arch.isEmpty() && arch!="unknown" && !inst.isEmpty()) {
+                const auto peer=audit->one(
+                    "SELECT sha256, md5, arch, framework, installer, win_version, recipe_json, analysis_json, result_json "
+                    "FROM verified_installations "
+                    "WHERE sha256<>? AND arch=? AND framework=? AND installer=? "
+                    "AND (json_extract(result_json,'$.formal_launch_verified')=1 OR json_extract(result_json,'$.seed_verified')=1) "
+                    "ORDER BY created_at DESC LIMIT 1",{sha,arch,fw,inst});
+                if (!peer.isEmpty()) {
+                    const auto peerAnalysis=parseJson(value(peer,"analysis_json").toUtf8()).toObject();
+                    const auto peerProof=parseJson(value(peer,"result_json").toUtf8()).toObject();
+                    const auto peerRecipeText=value(peer,"recipe_json");
+                    const auto peerRecipe=(!peerRecipeText.isEmpty() && peerRecipeText!="{}")
+                        ? parseJson(peerRecipeText.toUtf8()).toObject() : QJsonObject{};
+                    const QJsonObject facts{
+                        {"target_arch",arch},{"target_framework",fw},{"target_installer",inst},
+                        {"target_imports",plan["imports"]},{"target_dependencies",plan["dependencies"]},
+                        {"peer_sha256",peer["sha256"]},{"peer_arch",peer["arch"]},{"peer_framework",peer["framework"]},
+                        {"peer_installer",peer["installer"]},{"peer_win_version",peer["win_version"]},
+                        {"peer_dependencies",peerAnalysis["dependencies"].isArray()?peerAnalysis["dependencies"]:peerProof["runtime_repairs"]},
+                        {"peer_imports",peerAnalysis["imports"]},{"peer_recipe",peerRecipe}
+                    };
+                    try {
+                        const auto decision=choose("verify_peer_match",facts,QJsonArray{"skip_trial_reuse_peer","run_trial"});
+                        if (value(decision,"action")=="skip_trial_reuse_peer") {
+                            const auto allowed=allowedRuntimes();
+                            if (!value(peer,"win_version").isEmpty())
+                                plan["win_version"]=value(peer,"win_version");
+                            const auto peerVerbs=strings(peerProof["runtime_repairs"].toArray());
+                            if (!peerVerbs.isEmpty() && std::all_of(peerVerbs.cbegin(),peerVerbs.cend(),[&](const auto &v){ return allowed.contains(v); }))
+                                addRuntimeRepairs(plan,peerVerbs);
+                            if (!peerRecipe.isEmpty()) {
+                                const auto checked=validateRecipe(peerRecipe,allowed);
+                                if (checked.ok && !checked.recipe.isEmpty())
+                                    plan["recipe"]=checked.recipe;
+                            }
+                            QJsonObject peerEvidence{
+                                {"mode","main"},{"peer_verified_reuse",true},{"peer_sha256",peer["sha256"]},
+                                {"verified_arch",plan["arch"]},{"verified_windows",plan["win_version"]},
+                                {"verified_environment",signatureFor(plan)},{"requested_environment",requested}
+                            };
+                            publish("tool","reuse_peer_trial",{{"peer_sha256",peer["sha256"]},{"arch",arch},{"framework",fw}});
+                            publish("evidence","trial",{{"reused",true},{"peer_reuse",true},{"attempt",0},{"arch",plan["arch"]},{"report",peerEvidence}});
+                            return peerEvidence;
+                        }
+                    } catch (const Error &) {
+                        // Model unavailable or declined peer shortcut: proceed cleanly with standard isolated trial.
+                    }
+                }
+            }
         }
         auto extension=TrialExtension::None;
         QStringList appliedRepairs;

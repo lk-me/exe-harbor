@@ -217,7 +217,7 @@ def verify_cached_results(work, cli, app, sample):
              "window": {"stable_samples": 3, "stable_ms": 3200},
              "verified_entry": "drive_c/Program Files/Fixture.exe", "entry_sha256": "1" * 64}
     with sqlite3.connect(home / "manager.db") as db:
-        db.execute("INSERT INTO verified_installations VALUES (?,?,?,?)", (prepared["sha256"], key, json.dumps(proof), time.time()))
+        db.execute("INSERT INTO verified_installations(sha256,environment,result_json,created_at) VALUES (?,?,?,?)", (prepared["sha256"], key, json.dumps(proof), time.time()))
     with task(cli, sample, home, model="invalid-tool") as (send, until, events, process):
         until("approval_required")
         assert any(event["type"] == "evidence" and event["payload"].get("report") == proof for event in events)
@@ -524,7 +524,7 @@ esac
             evidence = json.loads(raw)
             assert evidence["formal_launch_verified"] is True
             evidence["entry_sha256"] = "0" * 64
-            altered.execute("INSERT INTO verified_installations VALUES(?,?,?,?)",
+            altered.execute("INSERT INTO verified_installations(sha256,environment,result_json,created_at) VALUES(?,?,?,?)",
                             (sha, environment, json.dumps(evidence), created))
         with task(cli, sample, wrong_entry) as (send, until, events, process):
             approval = until("approval_required")

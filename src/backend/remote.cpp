@@ -86,7 +86,10 @@ QString environmentHash(const QJsonObject &environment)
 
 QJsonObject summary(const QJsonObject &plan)
 {
-    if (plan.size()!=3 || !plan.value("dependencies").isArray()
+    int expected = 3;
+    if (plan.contains("win_version")) ++expected;
+    if (plan.contains("recipe")) ++expected;
+    if (plan.size()!=expected || !plan.value("dependencies").isArray()
             || !plan.value("installer").isString() || !plan.value("framework").isString()
             || value(plan,"installer").size()>80 || value(plan,"framework").size()>80
             || plan.value("dependencies").toArray().size()>32)
@@ -100,7 +103,23 @@ QJsonObject summary(const QJsonObject &plan)
     }
     result.removeDuplicates();
     result.sort();
-    return {{"installer",plan["installer"]},{"framework",plan["framework"]},{"dependencies",jsonArray(result)}};
+    QJsonObject out{{"installer",plan["installer"]},{"framework",plan["framework"]},{"dependencies",jsonArray(result)}};
+    if (plan.contains("win_version")) {
+        const auto winVer = value(plan, "win_version");
+        if (winVer != "win7" && winVer != "win10" && winVer != "win11" && winVer != "winxp")
+            throw Error("invalid_summary", 400);
+        out["win_version"] = winVer;
+    }
+    if (plan.contains("recipe")) {
+        if (!plan["recipe"].isObject())
+            throw Error("invalid_summary", 400);
+        const auto checked = validateRecipe(plan["recipe"].toObject(), allowed);
+        if (!checked.ok)
+            throw Error("invalid_summary", 400);
+        if (!checked.recipe.isEmpty())
+            out["recipe"] = checked.recipe;
+    }
+    return out;
 }
 
 QJsonObject spec(const QJsonObject &request,bool allowPortable=false)

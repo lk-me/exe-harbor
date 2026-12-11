@@ -1534,12 +1534,13 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         evidence.append("installer:payload-architecture="+targetArch);
     const auto targetWindows=installerWindowsVersion(hash,targetArch);
     if (targetWindows!=windowsVersion(targetArch)) evidence.append("installer:minimum-windows="+targetWindows);
-    QJsonObject plan{{"schema_version",1},{"appid",slug+'-'+hash.left(8)},{"name",name},{"sha256",hash},
+    const auto fileMd5 = md5(path);
+    QJsonObject plan{{"schema_version",1},{"appid",slug+'-'+hash.left(8)},{"name",name},{"sha256",hash},{"md5",fileMd5},
         {"size",double(image.size())},{"source_exe",path},{"win_version",targetWindows},{"arch",targetArch},
         {"kind",kind},{"installer",installer},{"framework",runtime},{"silent_args",silentArguments(installer,hash)},
         {"dependencies",deps},{"imports",jsonArray(libraries)},{"notes",notes},{"evidence",evidence},
         {"confidence",pe ? (libraries.isEmpty() ? .6 : .85) : .4},
-        {"backend","rules"},{"installer_rules_revision",10},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
+        {"backend","rules"},{"installer_rules_revision",10},{"ai_rules_revision",102},{"needs_extraction",extraction},{"needs_manual",manual || extraction}};
     if (installer=="portable-python-sfx")
         plan["portable_distribution"]=portableDistribution;
     const auto applicationWindows=installerApplicationWindows(hash);
@@ -1597,8 +1598,12 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
     if (obsModule) plan["module_interface"]="obs_module";
     if (importsComplete)
         plan["delay_imports"] = jsonArray(delayedLibraries);
+    if (!pe && suffix == "msi") {
+        structure = QJsonObject{{"kind","msi"},{"installer",installer},{"arch",targetArch},
+                                {"framework",runtime},{"name",name.toLower()}};
+    }
     binary.insert("key_hash", digest(structure));
-    for (const auto &key : {"sha256","size","framework","installer","arch"})
+    for (const auto &key : {"sha256","md5","size","framework","installer","arch","ai_rules_revision"})
         binary.insert(key, plan[key]);
     binary.insert("file_type", kind);
     binary.insert("compression_format",kind=="archive"?installer:QString{});

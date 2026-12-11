@@ -2515,7 +2515,7 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
             auto plan=summary["plan"].toObject();
             addHint(plan,"version.dll","recorded dependency","dll");
             db.query("UPDATE plans SET plan_json=? WHERE id=?",{compact(plan),summary["plan_id"].toInteger()});
-            db.query("INSERT INTO verified_installations VALUES(?,?,?,?)",{hash,environment,"{}",now()});
+            db.query("INSERT INTO verified_installations(sha256,environment,result_json,created_at) VALUES(?,?,?,?)",{hash,environment,"{}",now()});
             db.audit("ai.task.dialogue",task,{{"seq",1},{"stage","start"},
                 {"payload",QJsonObject{{"role","system"},{"content","historical evidence"},{"api_key","remove-me"}}}});
         }
@@ -2867,6 +2867,62 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         qputenv("EXE_MANAGER_WINETRICKS", fakeWt.toUtf8());
         QCOMPARE(winetricksPath(), QFileInfo(fakeWt).canonicalFilePath());
         qunsetenv("EXE_MANAGER_WINETRICKS");
+    }
+
+    void md5AndVerifiedFastPathAndShellGuard()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto samplePath = temp.filePath(QStringLiteral("sample-nsis.exe"));
+        QByteArray pe = minimalPe(1);
+        pe.append("NullsoftInst");
+        writeFile(samplePath, pe);
+
+        const auto hash = sha256(samplePath);
+        const auto fileMd5 = md5(samplePath);
+        QCOMPARE(fileMd5.size(), 32);
+
+        const Paths paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        paths.ensure();
+        const auto analyzed = analyze(paths, samplePath, false, false);
+        QCOMPARE(value(analyzed.plan, "md5"), fileMd5);
+        QCOMPARE(value(analyzed.binary, "md5"), fileMd5);
+        QCOMPARE(analyzed.plan["ai_rules_revision"].toInt(), 102);
+
+        // prepare() must NOT write unverified plans to plan_signatures.
+        {
+            Lifecycle lifecycle(paths);
+            const auto prep = lifecycle.prepare(samplePath);
+            QCOMPARE(value(prep, "hit"), QStringLiteral("new"));
+        }
+        {
+            Database db(paths.database(), QStringLiteral(":/exeharbor/manager.sql"));
+            QCOMPARE(db.all("SELECT * FROM plan_signatures").size(), 0);
+            // Seed a formally verified record with win10 + recipe and verify L1 instant hit.
+            const QJsonObject proof{
+                {"mode", "main"},
+                {"formal_launch_verified", true},
+                {"verified_arch", "x86"},
+                {"verified_windows", "win10"}
+            };
+            const QJsonObject recipe{{"renderer", "gdi"}, {"virtual_desktop", true}};
+            db.query("INSERT INTO verified_installations(sha256,environment,result_json,created_at,md5,arch,framework,installer,win_version,recipe_json,ai_rules_revision,analysis_json) "
+                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                     {hash, QStringLiteral("env-test-1"), compact(proof), now(), fileMd5,
+                      QStringLiteral("x86"), QStringLiteral("Win32/C++"), QStringLiteral("nsis"),
+                      QStringLiteral("win10"), compact(recipe), 102, QStringLiteral("{}")});
+        }
+        {
+            Lifecycle lifecycle(paths);
+            const auto fast = lifecycle.prepare(samplePath);
+            QCOMPARE(value(fast, "hit"), QStringLiteral("sha256"));
+            const auto plan = fast["plan"].toObject();
+            QVERIFY(plan["verified_cache_hit"].toBool());
+            QCOMPARE(value(plan, "win_version"), QStringLiteral("win10"));
+            QCOMPARE(value(plan, "md5"), fileMd5);
+            QCOMPARE(value(plan["recipe"].toObject(), "renderer"), QStringLiteral("gdi"));
+            QVERIFY(plan["recipe"].toObject()["virtual_desktop"].toBool());
+        }
     }
 };
 

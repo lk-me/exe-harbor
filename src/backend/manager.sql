@@ -1,6 +1,7 @@
 CREATE TABLE IF NOT EXISTS binaries (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   sha256 TEXT NOT NULL UNIQUE,
+  md5 TEXT,
   size INTEGER NOT NULL,
   file_type TEXT,
   pe_machine TEXT,
@@ -17,6 +18,7 @@ CREATE TABLE IF NOT EXISTS binaries (
   installer TEXT,
   arch TEXT,
   key_hash TEXT,
+  ai_rules_revision INTEGER,
   path TEXT,
   raw_json TEXT,
   created_at REAL NOT NULL
@@ -110,6 +112,14 @@ CREATE TABLE IF NOT EXISTS verified_installations (
   environment TEXT NOT NULL,
   result_json TEXT NOT NULL,
   created_at REAL NOT NULL,
+  md5 TEXT,
+  arch TEXT,
+  framework TEXT,
+  installer TEXT,
+  win_version TEXT,
+  recipe_json TEXT,
+  ai_rules_revision INTEGER,
+  analysis_json TEXT,
   PRIMARY KEY (sha256, environment)
 );
 

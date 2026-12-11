@@ -114,6 +114,7 @@ QString compact(const QJsonObject &object);
 QString compact(const QJsonArray &array);
 QJsonValue parseJson(const QByteArray &data);
 QString sha256(const QString &path);
+QString md5(const QString &path);
 QString digest(const QByteArray &data);
 QString digest(const QJsonObject &object);
 QString randomKey();
