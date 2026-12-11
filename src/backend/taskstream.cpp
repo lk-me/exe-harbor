@@ -1078,9 +1078,17 @@ private:
             const bool canExtend=timedOut && extension==TrialExtension::None && canReinstall;
             if (canExtend)
                 actions.append("retry_timeout");
-            // NSIS uses exit code 2 for script aborts, including Win10 version checks or choices unavailable in silent mode.
-            const bool abortedNsis=reason=="installer_failed" && plan["installer"]=="nsis" && evidence["exit_code"]==2;
-            const bool nsisWin10First=abortedNsis && plan["win_version"]=="win7" && canReinstall;
+            // Modern Inno (exit 1), NSIS (exit 2/118), WiX (exit 1), or MSI LaunchConditions (1603)
+            // frequently abort on win7 because the installer requires Windows 10+.
+            const auto instName = value(plan, "installer");
+            const int exitCode = evidence["exit_code"].toInt(-1);
+            const bool abortedNsis = reason=="installer_failed" && instName=="nsis" && (exitCode==2 || exitCode==118);
+            const bool abortedModernInstaller = reason=="installer_failed" && (
+                abortedNsis
+                || ((instName=="inno" || instName=="inno-vscode") && exitCode==1)
+                || (instName=="wix" && exitCode==1)
+                || (instName=="msi" && (exitCode==1603 || exitCode==67)));
+            const bool nsisWin10First = abortedModernInstaller && plan["win_version"]=="win7" && canReinstall;
             if (nsisWin10First)
                 actions.append("retry_win10");
             const bool offerWizard=reason=="interactive_installer_window" || reason=="installer_license_required"

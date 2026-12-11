@@ -22,6 +22,7 @@ bool cachedShaderCompiler47();
 bool cachedConsolas();
 bool cachedDotnet40();
 bool cachedDotnet48();
+QString cachedDotnetDesktop(int major, const QString &arch = QStringLiteral("x64"));
 const QJsonObject &offlineRuntimeCatalog();
 bool hasOfflineDotnet(const QStringList &verbs);
 // 只有确认真实 PowerShell 能执行命令后，才能登记其发现路径。

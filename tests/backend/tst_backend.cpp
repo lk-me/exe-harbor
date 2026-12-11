@@ -3348,6 +3348,118 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         QVERIFY(plan["evidence"].toArray().contains(QStringLiteral("fingerprint:peer_framework_skip_rea")));
         QVERIFY(!plan["verified_cache_hit"].toBool());
     }
+
+    void modernInstallerDetectionAndWin10AndDiagnostics()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const Paths paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        paths.ensure();
+
+        // 1. inno-vscode -> win10 + /CURRENTUSER /MERGETASKS=!runcode
+        const auto vscodeExe = temp.filePath(QStringLiteral("VSCodeUserSetup-x64.exe"));
+        QByteArray vscode = minimalPe(601);
+        vscode.append("Inno Setup Setup Data Visual Studio Code");
+        writeFile(vscodeExe, vscode);
+        const auto vscodePlan = analyze(paths, vscodeExe, false, false).plan;
+        QCOMPARE(value(vscodePlan, "installer"), QStringLiteral("inno-vscode"));
+        QCOMPARE(value(vscodePlan, "win_version"), QStringLiteral("win10"));
+        QVERIFY(value(vscodePlan, "silent_args").contains(QStringLiteral("/CURRENTUSER")));
+        QVERIFY(value(vscodePlan, "silent_args").contains(QStringLiteral("!runcode")));
+
+        // 2. AutoHotkey / Bandizip / SumatraPDF generic installer detection
+        const auto ahkExe = temp.filePath(QStringLiteral("AutoHotkey_2.0_setup.exe"));
+        QByteArray ahk = minimalPe(602);
+        ahk.append("AutoHotkey /silent install.ahk");
+        writeFile(ahkExe, ahk);
+        QCOMPARE(value(analyze(paths, ahkExe, false, false).plan, "installer"), QStringLiteral("autohotkey-setup"));
+        QCOMPARE(value(analyze(paths, ahkExe, false, false).plan, "silent_args"), QStringLiteral("/silent"));
+
+        const auto bzipExe = temp.filePath(QStringLiteral("Bandizip-Setup.exe"));
+        QByteArray bzip = minimalPe(603);
+        bzip.append("Bandizip Bandisoft Archive");
+        writeFile(bzipExe, bzip);
+        QCOMPARE(value(analyze(paths, bzipExe, false, false).plan, "installer"), QStringLiteral("bandizip-setup"));
+        QCOMPARE(value(analyze(paths, bzipExe, false, false).plan, "silent_args"), QStringLiteral("/S"));
+
+        const auto sumatraExe = temp.filePath(QStringLiteral("SumatraPDF-install.exe"));
+        QByteArray sumatra = minimalPe(604);
+        sumatra.append("SumatraPDF -install -with-filter");
+        writeFile(sumatraExe, sumatra);
+        QCOMPARE(value(analyze(paths, sumatraExe, false, false).plan, "installer"), QStringLiteral("sumatrapdf-installer"));
+        QCOMPARE(value(analyze(paths, sumatraExe, false, false).plan, "silent_args"), QStringLiteral("-install -s"));
+
+        // 3. Static Win10 detection from Win10-only manifest GUID
+        const auto modernExe = temp.filePath(QStringLiteral("ModernApp.exe"));
+        QByteArray modern = minimalPe(605);
+        modern.append("<supportedOS Id=\"{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}\"/>");
+        writeFile(modernExe, modern);
+        QCOMPARE(value(analyze(paths, modernExe, false, false).plan, "win_version"), QStringLiteral("win10"));
+
+        // 4. PrepareOptions::noRea skips REA even when modelOperated=true and REA is absent
+        const QByteArray oldRea = qgetenv("EXE_MANAGER_REA");
+        qputenv("EXE_MANAGER_REA", "/nonexistent/rea");
+        const auto restoreRea = qScopeGuard([&] {
+            if (oldRea.isEmpty()) qunsetenv("EXE_MANAGER_REA");
+            else qputenv("EXE_MANAGER_REA", oldRea);
+        });
+        Lifecycle lifecycle(paths);
+        PrepareOptions noReaOpts;
+        noReaOpts.modelOperated = true;
+        noReaOpts.noRea = true;
+        const auto prep = lifecycle.prepare(modernExe, noReaOpts);
+        QCOMPARE(value(prep["plan"].toObject(), "win_version"), QStringLiteral("win10"));
+
+        // 5. Rust/DirectWrite FontNotFound parsing & Inno modern .NET runtime parsing
+        const auto fontFail = launchFailure(
+            QByteArrayLiteral("Error: FontNotFound(FontDesc { name: \"Consolas\", style: Description { slant: Normal } })"));
+        QCOMPARE(value(fontFail, "reason"), QStringLiteral("missing_font_family"));
+        QCOMPARE(value(fontFail, "font_family"), QStringLiteral("Consolas"));
+        QVERIFY(fontFail["font_runtime_hints"].toArray().contains(QStringLiteral("consolas")));
+
+        const auto dotnet10 = installerLogEvidence(
+            QByteArrayLiteral("2026-12-11 No .NET 10.x runtime found\r\nSubtitle Edit requires the .NET 10 Runtime."));
+        QCOMPARE(dotnet10["framework_installer_missing"].toBool(), true);
+        QCOMPARE(value(dotnet10, "framework_version"), QStringLiteral("10.0"));
+        QCOMPARE(dotnet10["modern_dotnet_major"].toInt(), 10);
+
+        // 6. Truncated PE detection via Authenticode Security Data Directory
+        const auto truncExe = temp.filePath(QStringLiteral("TruncatedSetup.exe"));
+        QByteArray trunc = minimalPe(606);
+        // Set Security Data Directory (index 4) at optional header + 96 + 32 = nt(64) + 24 + 128 = 216
+        qToLittleEndian<quint32>(1024 * 1024, trunc.data() + 216);
+        qToLittleEndian<quint32>(8192, trunc.data() + 220);
+        writeFile(truncExe, trunc);
+        const auto truncPlan = analyze(paths, truncExe, false, false).plan;
+        QVERIFY(truncPlan["truncated_installer"].toBool());
+        QVERIFY(truncPlan["expected_size"].toDouble() > truncPlan["size"].toDouble());
+
+        // 7. ConPTY unsupported diagnosis & Windows version dialog blocking reason
+        const auto conpty = launchFailure(QByteArrayLiteral("ERROR wezterm_gui > spawn: failed to create psuedo console: HRESULT -805306355"));
+        QCOMPARE(value(conpty, "reason"), QStringLiteral("wine_conpty_unsupported"));
+        QCOMPARE(blockingWindowReason(QJsonObject{{"title", QStringLiteral("不支持的 Windows 版本")}}),
+                 QStringLiteral("installer_windows_version_rejected"));
+
+        // 8. entryArguments for AutoHotkeyUX.exe (with ui-dash.ahk) & alacritty.exe
+        const auto fakePrefix = temp.filePath(QStringLiteral("prefix"));
+        const auto ahkDir = fakePrefix + QStringLiteral("/drive_c/App/UX");
+        QDir().mkpath(ahkDir);
+        const auto ahkUx = ahkDir + QStringLiteral("/AutoHotkeyUX.exe");
+        const auto ahkDash = ahkDir + QStringLiteral("/ui-dash.ahk");
+        writeFile(ahkUx, minimalPe(607));
+        writeFile(ahkDash, "; dash\n");
+        const auto ahkArgs = entryArguments(fakePrefix, ahkUx);
+        QCOMPARE(ahkArgs.size(), 2);
+        QVERIFY(ahkArgs[1].endsWith(QStringLiteral("ui-dash.ahk")));
+
+        const auto alacritty = fakePrefix + QStringLiteral("/drive_c/Program Files/Alacritty/alacritty.exe");
+        QDir().mkpath(QFileInfo(alacritty).absolutePath());
+        writeFile(alacritty, minimalPe(608));
+        const auto alaArgs = entryArguments(fakePrefix, alacritty);
+        QCOMPARE(alaArgs.size(), 3);
+        QCOMPARE(alaArgs[1], QStringLiteral("-e"));
+        QCOMPARE(alaArgs[2], QStringLiteral("cmd.exe"));
+    }
 };
 
 QTEST_GUILESS_MAIN(BackendTest)

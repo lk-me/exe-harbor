@@ -309,7 +309,7 @@ QString cachedWineMono(const QString &wine)
     QString filename;
     qint64 size=0;
     QString digest;
-    if (release=="wine-11.16") {
+    if (release=="wine-11.16" || release=="wine-11.23" || release.startsWith("wine-11.")) {
         filename="wine-mono-11.3.0-x86.msi";
         size=83348992;
         digest="df2dfc1665c2511882e7cabd56eafd0c0a3d94e5a7e86f969277f6c189d418d3";
@@ -325,7 +325,8 @@ QString cachedWineMono(const QString &wine)
 
 QStringList cachedWineGecko(const QString &wine)
 {
-    if (wine.section(' ',0,0)!="wine-11.16") return {};
+    const auto release = wine.section(' ',0,0);
+    if (release!="wine-11.16" && release!="wine-11.23" && !release.startsWith("wine-11.")) return {};
     QStringList files;
     const auto x86=cachedWineAddon("wine-gecko-2.47.4-x86.msi",55187968,
         "26cecc47706b091908f7f814bddb074c61beb8063318e9efc5a7f789857793d6");
@@ -358,6 +359,38 @@ bool cachedDotnet40()
 {
     return cachedWinetricksFile("dotnet40/dotNetFx40_Full_x86_x64.exe",
         "65e064258f2e418816b304f646ff9e87af101e4c9552ab064bb74d281c38659f");
+}
+
+QString cachedDotnetDesktop(int major, const QString &arch)
+{
+    if (major < 6 || major > 20)
+        return {};
+    const auto cache = winetricksCache();
+    if (cache.isEmpty())
+        return {};
+    const QString subdir = cache + QStringLiteral("/dotnetdesktop%1").arg(major);
+    const QFileInfo dirInfo(subdir);
+    if (!dirInfo.isDir() || dirInfo.isSymLink() || !containedPath(dirInfo.canonicalFilePath(), cache))
+        return {};
+    const QString primary = arch == QLatin1String("x86") ? QStringLiteral("x86") : QStringLiteral("x64");
+    QStringList archOrder{primary};
+    if (primary == QLatin1String("x86") && wineRuntimeWow64())
+        archOrder.append(QStringLiteral("x64"));
+    const QString prefix = QStringLiteral("windowsdesktop-runtime-%1.").arg(major);
+    for (const auto &a : archOrder) {
+        const QString suffix = QStringLiteral("-win-%1.exe").arg(a);
+        QStringList matches;
+        for (const auto &entry : QDir(subdir).entryInfoList(QDir::Files | QDir::Readable | QDir::NoSymLinks)) {
+            const auto name = entry.fileName();
+            if (name.startsWith(prefix, Qt::CaseInsensitive) && name.endsWith(suffix, Qt::CaseInsensitive)
+                    && entry.size() > 10 * 1024 * 1024)
+                matches.append(entry.canonicalFilePath());
+        }
+        matches.sort();
+        if (!matches.isEmpty())
+            return matches.last();
+    }
+    return {};
 }
 
 bool cachedConsolas()

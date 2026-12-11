@@ -285,6 +285,20 @@ void installVerbGroup(const Paths &paths, const QString &prefix, const QString &
         if (result.exitCode!=0)
             throw Error(QStringLiteral("离线 Wine Mono 安装失败。%1").arg(result.detail()));
     }
+    for (const int major : {6, 8, 9, 10}) {
+        const auto verb = QStringLiteral("dotnetdesktop%1").arg(major);
+        if (!winetricksVerbs.removeAll(verb))
+            continue;
+        const auto package = cachedDotnetDesktop(major, arch);
+        if (package.isEmpty())
+            throw Error(QStringLiteral("未找到离线 .NET %1 Desktop Runtime 缓存包。").arg(major));
+        const auto tool = wineTool("wine", prefix);
+        appendLog(paths, "container.log", QStringLiteral(".NET %1 Desktop Runtime: %2\n").arg(major).arg(package).toUtf8());
+        const auto result = command(tool, {package, "/install", "/quiet", "/norestart"}, timeout * 1000, environment);
+        appendLog(paths, "container.log", result.output.right(4000) + result.error.right(4000));
+        if (result.exitCode != 0)
+            throw Error(QStringLiteral("离线 .NET %1 Desktop Runtime 安装失败。%2").arg(major).arg(result.detail()));
+    }
     for (const auto &verb : offlineRuntimeCatalog().keys()) {
         if (!winetricksVerbs.removeAll(verb))
             continue;
@@ -1214,11 +1228,19 @@ QMap<QPair<QString,qint64>,DeclaredMsiEntry> msiDesktopEntries(const QString &pr
     return desktopEntries;
 }
 
-bool installerMaintenanceEntry(const QString &base)
+bool installerMaintenanceEntry(const QString &base, const QString &target = {})
 {
     static const QStringList excluded{"unins","uninstall","setup.exe","install.exe","update.exe",
                                       "vc_redist","vcredist_","msiexec","crashpad_handler","crashreporter"};
-    return std::any_of(excluded.cbegin(),excluded.cend(),[&](const auto &name) { return base.contains(name); });
+    const auto lower = base.toLower();
+    if (!target.isEmpty() && target.contains(QStringLiteral("uninst"), Qt::CaseInsensitive)
+            && !lower.startsWith(QStringLiteral("unins0")) && !lower.startsWith(QStringLiteral("uninstall"))) {
+        // Product itself is an uninstaller tool (e.g., BCUninstaller.exe, GeekUninstaller.exe).
+        static const QStringList nonUninst{"setup.exe","install.exe","update.exe",
+                                           "vc_redist","vcredist_","msiexec","crashpad_handler","crashreporter"};
+        return std::any_of(nonUninst.cbegin(), nonUninst.cend(), [&](const auto &name) { return lower.contains(name); });
+    }
+    return std::any_of(excluded.cbegin(),excluded.cend(),[&](const auto &name) { return lower.contains(name); });
 }
 
 QSet<QString> changedShortcutTargets(const QString &prefix,const QJsonObject &plan,const QMap<QString,QString> &files,
@@ -1346,7 +1368,7 @@ QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const 
                 || (sevenZip && base != "7zfm.exe")
                 || (previous && previous->value(file.key()) == file.value()))
             continue;
-        if (installerMaintenanceEntry(base))
+        if (installerMaintenanceEntry(base, target))
             continue;
         const auto stem = QFileInfo(base).completeBaseName();
         auto normalizedStem=stem;
@@ -1362,13 +1384,25 @@ QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const 
         const bool productIcon=registeredName.size()>=4 && normalizedTarget.contains(registeredName);
         const int priority=qMax(controlPanels.contains(relative)?24:(targets.contains(relative)?20:(productIcon?3:0)),
             desktopEntries.value(qMakePair(base,file.value().section(':',0,0).toLongLong())).priority);
+        const auto fullPath = prefix + '/' + file.key();
+        const bool consoleHelper = !servicesFirst && value(plan, "readiness_hint") != "pe_console_subsystem"
+            && (stem.endsWith("-console") || stem.endsWith("_console") || stem == "console"
+                || stem.endsWith("-cli") || stem.endsWith("_cli") || stem == "cli"
+                || isConsoleExecutable(fullPath));
+        const bool testOrToolHelper = stem.contains("testapp") || stem.endsWith("test")
+            || relative.contains("/pkg/tool/") || relative.contains("/tools/");
+        const bool primaryBinDir = relative.contains("/bin/") && !relative.contains("/pkg/tool/");
         const int score = 32*priority + (suiteCommands.contains(relative)?3:0) + (stem == target ? 8 : stem.contains(target) ? 5 : 0)
             + (productStem.size()>=4 && normalizedTarget.contains(productStem)?4:0)
             + (productStem.size()>=4 && folder==productStem?2:0)
             + (folder.size()>=4 && normalizedTarget.contains(folder)?3:0)
-            + (relative.contains("program files") || relative.contains("/appdata/local/")?2:0);
-        const auto candidate=qMakePair(score,prefix+'/'+file.key());
-        if (priority>1) desktopRanked.append(candidate);
+            + (relative.contains("program files") || relative.contains("/appdata/local/")?2:0)
+            + (primaryBinDir ? 6 : 0)
+            + (primaryBinDir && !normalizedTarget.isEmpty() && normalizedTarget.startsWith(stem) && stem.size() >= 2 ? 12 : 0)
+            - (testOrToolHelper ? 18 : 0)
+            - (consoleHelper ? 24 : 0);
+        const auto candidate=qMakePair(score,fullPath);
+        if (priority>1 && !consoleHelper) desktopRanked.append(candidate);
         else if (priority==1) serviceRanked.append(candidate);
         else ranked.append(candidate);
     }
@@ -2500,7 +2534,8 @@ QString wineVersion()
 static bool isGenericInstallerShell(const QString &installer)
 {
     static const QSet<QString> shells{
-        "nsis", "inno", "wix", "burn", "squirrel", "7z-sfx", "sfx-wrapper", "mozilla-sfx", "winrar-sfx", "msi"
+        "nsis", "inno", "inno-vscode", "wix", "burn", "squirrel", "7z-sfx", "sfx-wrapper",
+        "mozilla-sfx", "winrar-sfx", "msi", "autohotkey-setup", "bandizip-setup", "sumatrapdf-installer", "omaha"
     };
     return shells.contains(installer.trimmed().toLower());
 }
@@ -2569,6 +2604,14 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
     if (!activeRecipe.isEmpty())
         effectivePlan["recipe"] = activeRecipe;
     const auto installer = value(plan,"installer");
+    if (plan["truncated_installer"].toBool()) {
+        const double actualMb = plan["size"].toDouble() / (1024.0 * 1024.0);
+        const double expectedMb = plan["expected_size"].toDouble() / (1024.0 * 1024.0);
+        throw Error(QStringLiteral("安装文件下载不完整或已截断（实际 %1 MB，预期 %2 MB），请重新下载完整安装包。")
+            .arg(actualMb, 0, 'f', 1).arg(expectedMb, 0, 'f', 1),
+            1, {{"reason", "corrupted_or_truncated_installer"},
+                {"actual_size", plan["size"]}, {"expected_size", plan["expected_size"]}});
+    }
     const auto logFamily=installerRunLogFamily(installer,value(plan,"sha256"),prefix,arch);
     QElapsedTimer timer;
     timer.start();
@@ -2941,7 +2984,9 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
     auto binary = db.one("SELECT * FROM binaries WHERE sha256=?",{hash});
     const auto id = identifier(binary);
     auto version = installerWindowsVersion(hash,value(binary,"arch"));
-    if (value(binary,"installer")=="mozilla-sfx" && version=="win7")
+    if ((value(binary,"installer")=="mozilla-sfx" || value(binary,"installer")=="inno-vscode"
+            || value(binary,"installer")=="bandizip-setup" || value(binary,"installer")=="squirrel"
+            || value(binary,"installer")=="autohotkey-setup") && version=="win7")
         version=QStringLiteral("win10");
     const auto remoteSource = "remote:" + digest(url.toUtf8());
     std::optional<bool> sevenZip,installBuilder,squirrelSetup,omahaSetup;
@@ -3210,11 +3255,11 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
     if (!dependencyPlanId && !peerFrameworkSkippedRea) {
         if (options.cacheOnly)
             return decorate({{"hit","miss"}});
-        const bool requireRea = options.modelOperated
+        const bool requireRea = !options.noRea && options.modelOperated
             && QFileInfo(path).suffix().compare("exe",Qt::CaseInsensitive) == 0;
         if (requireRea && findRea(paths).isEmpty())
             throw Error(QStringLiteral("此 EXE 没有可复用的分析证据。请先部署 REA 和 Ghidra，再重试 AI 安装。"),1,{{"reason","analysis_tool_unavailable"}});
-        analysis = analyze(paths,path,!approved && (options.modelOperated || mode != "offline"),!options.modelOperated);
+        analysis = analyze(paths,path,!options.noRea && !approved && (options.modelOperated || mode != "offline"),!options.modelOperated);
         const auto evidence = analysis.plan["evidence"].toArray();
         if (requireRea && !evidence.contains("rea:json") && !evidence.contains("rea:structure")
             && !evidence.contains("rea:pe-imports"))
@@ -3417,9 +3462,17 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         db.audit("deps.offline.retry",appid,{{"sha256",hash},{"reasons",reasons},
                     {"runtime_verbs",jsonArray(repairs)},{"win_version",plan["win_version"]}});
     }
-    const auto version = value(plan,"win_version");
+    auto version = value(plan,"win_version");
     const auto installer = value(plan,"installer");
-    const auto args = options.forceInstaller?QStringList{}:installerArguments(plan);
+    if (plan["truncated_installer"].toBool()) {
+        const double actualMb = plan["size"].toDouble() / (1024.0 * 1024.0);
+        const double expectedMb = plan["expected_size"].toDouble() / (1024.0 * 1024.0);
+        throw Error(QStringLiteral("安装文件下载不完整或已截断（实际 %1 MB，预期 %2 MB），请重新下载完整安装包。")
+            .arg(actualMb, 0, 'f', 1).arg(expectedMb, 0, 'f', 1),
+            1, {{"reason", "corrupted_or_truncated_installer"},
+                {"actual_size", plan["size"]}, {"expected_size", plan["expected_size"]}});
+    }
+    auto args = options.forceInstaller?QStringList{}:installerArguments(plan);
     const auto applicationWindows=installerApplicationWindows(hash);
     const bool shared=wineRuntimeWow64() && options.remoteTrialUrl.isEmpty();
     const auto owner=shared?QStringLiteral("shared-wow64"):appid;
@@ -3590,10 +3643,10 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     const auto readinessMode=serviceOnly?QStringLiteral("background"):options.requireLogin?QStringLiteral("login"):value(options.verifiedWindow,"mode");
     const bool console=readinessMode=="console";
     const auto inferredApp = classifyAppType(readinessMode, recordedState, console, serviceOnly, componentOnly);
-    const QString appType = !value(options.verifiedWindow, "app_type").isEmpty()
+    QString appType = !value(options.verifiedWindow, "app_type").isEmpty()
         ? value(options.verifiedWindow, "app_type")
         : (!value(plan, "app_type").isEmpty() ? value(plan, "app_type") : inferredApp.first);
-    const bool hasMainWindow = options.verifiedWindow.contains("has_main_window")
+    bool hasMainWindow = options.verifiedWindow.contains("has_main_window")
         ? options.verifiedWindow["has_main_window"].toBool()
         : (plan.contains("has_main_window") ? plan["has_main_window"].toBool() : inferredApp.second);
     const auto name=value(plan,"name");
@@ -3709,8 +3762,177 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                 if (diagnostic->isValid())
                     logPath=diagnostic->filePath("setup.log");
             }
-            const auto execution=runInstaller(paths,prefix,arch,path,installer,args,timeout,false,options.autoWizard,logPath,options.acceptInstallerLicense,hash,
+            if (installer == "squirrel" && !verbs.contains(QStringLiteral("wine-mono")) && !cachedWineMono(wine).isEmpty()) {
+                try {
+                    installVerbs(paths, prefix, arch, {QStringLiteral("wine-mono")}, qMin(runtimeTimeout, 180), version, hash);
+                    verbs.append(QStringLiteral("wine-mono"));
+                    notes.append(QStringLiteral("Squirrel 安装引导器需要 .NET 运行时，已自动装入本机缓存的 Wine Mono。"));
+                    appendLog(paths, "container.log", "proactively installed cached wine-mono for squirrel installer\n");
+                } catch (const Error &) {}
+            }
+            auto execution=runInstaller(paths,prefix,arch,path,installer,args,timeout,false,options.autoWizard,logPath,options.acceptInstallerLicense,hash,
                                               options.verifiedWindow.value("installer_payload").toObject(),version);
+            auto installerFailed = [](const InstallerRun &exec) {
+                if (exec.needsRestart()) return false;
+                if (!exec.burnFailure.isEmpty()) return true;
+                if (exec.process.timedOut) return true;
+                if (exec.nativeExit >= 0) return exec.nativeExit != 0;
+                return exec.process.exitCode != 0;
+            };
+            auto decodeLog = [](const QByteArray &raw) -> QString {
+                if (raw.isEmpty()) return {};
+                const auto enc = QStringConverter::encodingForData(raw).value_or(QStringConverter::Utf8);
+                QStringDecoder dec(enc);
+                return dec(raw);
+            };
+            // Generic Inno Setup post-install [Run] hang recovery:
+            // if setup.log explicitly recorded "Installation process succeeded." or "Log closed.",
+            // the installer finished cleanly and only a spawned background/tray child kept pipes open.
+            auto checkInnoCompletedLog = [&](InstallerRun &exec) {
+                if (!exec.process.timedOut || logFamily != "inno" || logPath.isEmpty())
+                    return;
+                const auto logText = decodeLog(readInstallerLog(logPath, logFamily));
+                if (logText.contains(QStringLiteral("Installation process succeeded."))
+                        || logText.contains(QStringLiteral("Log closed."))) {
+                    const auto env = wineEnv(prefix, arch);
+                    command(wineTool("wineserver", prefix), {"-k"}, 15000, env);
+                    exec.process.timedOut = false;
+                    exec.process.exitCode = 0;
+                    exec.nativeExit = 0;
+                    notes.append(QStringLiteral("Inno 安装日志已确认安装成功（结束时残留托盘/自启子进程），已安全收尾。"));
+                    appendLog(paths, "container.log", "inno setup.log confirmed completion after post-install child hang\n");
+                }
+            };
+            checkInnoCompletedLog(execution);
+            // Generic deterministic fallback: upgrade win7 -> win10 when installer exits with
+            // version-check / LaunchConditions / modern-shell failure codes.
+            if (installerFailed(execution) && !execution.process.timedOut && version == "win7" && !options.autoWizard) {
+                const int code = execution.nativeExit >= 0 ? execution.nativeExit : execution.process.exitCode;
+                const bool win10Retryable = execution.windowsRejected
+                    || ((installer == "inno" || installer == "inno-vscode") && code == 1)
+                    || (installer == "nsis" && (code == 2 || code == 118))
+                    || (installer == "wix" && code == 1)
+                    || (installer == "msi" && (code == 1603 || code == 67));
+                if (win10Retryable) {
+                    const auto env = wineEnv(prefix, arch);
+                    const auto cfg = command(wineTool("wine", prefix), {"winecfg", "-v", "win10"}, 30000, env);
+                    command(wineTool("wineserver", prefix), {"-w"}, 15000, env);
+                    if (cfg.exitCode == 0) {
+                        version = QStringLiteral("win10");
+                        plan["win_version"] = version;
+                        notes.append(QStringLiteral("安装器在 win7 下退出码 %1，已自动切换容器为 win10 重试安装。").arg(code));
+                        appendLog(paths, "container.log",
+                                  QStringLiteral("auto-upgraded prefix to win10 after %1 exit=%2\n").arg(installer).arg(code).toUtf8());
+                        execution = runInstaller(paths, prefix, arch, path, installer, args, timeout, false,
+                                                 options.autoWizard, logPath, options.acceptInstallerLicense, hash,
+                                                 options.verifiedWindow.value("installer_payload").toObject(), version);
+                        checkInnoCompletedLog(execution);
+                    }
+                }
+            }
+            // Generic NSIS MultiUser fallback: exit code 36 when silent mode omits /allusers or /currentuser.
+            if (installerFailed(execution) && !execution.process.timedOut && installer == "nsis" && !options.autoWizard) {
+                const int code = execution.nativeExit >= 0 ? execution.nativeExit : execution.process.exitCode;
+                const bool hasScope = std::any_of(args.cbegin(), args.cend(), [](const QString &a) {
+                    return a.compare(QStringLiteral("/allusers"), Qt::CaseInsensitive) == 0
+                        || a.compare(QStringLiteral("/currentuser"), Qt::CaseInsensitive) == 0;
+                });
+                if (code == 36 && !hasScope) {
+                    auto retryArgs = args;
+                    retryArgs.append(QStringLiteral("/allusers"));
+                    notes.append(QStringLiteral("NSIS MultiUser 返回退出码 36，已自动追加 /allusers 重试安装。"));
+                    appendLog(paths, "container.log", "auto-retrying NSIS MultiUser installer with /allusers\n");
+                    execution = runInstaller(paths, prefix, arch, path, installer, retryArgs, timeout, false,
+                                             options.autoWizard, logPath, options.acceptInstallerLicense, hash,
+                                             options.verifiedWindow.value("installer_payload").toObject(), version);
+                }
+            }
+            // Generic Inno broken-localization fallback (e.g. Greenshot missing custom message "lcid" on zh_CN):
+            // retry with /LANG=english when setup.log reports "Unknown custom message name".
+            if (installerFailed(execution) && !execution.process.timedOut && logFamily == "inno" && !options.autoWizard) {
+                const auto logText = decodeLog(readInstallerLog(logPath, logFamily));
+                const bool hasLang = std::any_of(args.cbegin(), args.cend(), [](const QString &a) {
+                    return a.startsWith(QStringLiteral("/LANG="), Qt::CaseInsensitive);
+                });
+                if (!hasLang && logText.contains(QStringLiteral("Unknown custom message name"), Qt::CaseInsensitive)) {
+                    auto retryArgs = args;
+                    retryArgs.append(QStringLiteral("/LANG=english"));
+                    notes.append(QStringLiteral("Inno 安装脚本在当前语言缺少自定义消息定义，已自动切换 /LANG=english 重试安装。"));
+                    appendLog(paths, "container.log", "auto-retrying Inno installer with /LANG=english after missing custom message\n");
+                    execution = runInstaller(paths, prefix, arch, path, installer, retryArgs, timeout, false,
+                                             options.autoWizard, logPath, options.acceptInstallerLicense, hash,
+                                             options.verifiedWindow.value("installer_payload").toObject(), version);
+                    checkInnoCompletedLog(execution);
+                }
+            }
+            // Generic Inno .NET (modern .NET 6/8/10 or classic .NET 4.x via Wine Mono) prerequisite fallback.
+            // Handles both immediate exit=1 aborts and MsgBox(Yes/No) timeouts (e.g. SubtitleEdit asking to download .NET 10).
+            if (installerFailed(execution) && logFamily == "inno" && !options.autoWizard) {
+                const int code = execution.nativeExit >= 0 ? execution.nativeExit : execution.process.exitCode;
+                const auto logData = readInstallerLog(logPath, logFamily);
+                const auto logText = decodeLog(logData);
+                const auto logEvidence = installerLogEvidence(logData, execution.process.output + '\n' + execution.process.error, execution.process.timedOut, hash);
+                const int modernMajor = logEvidence["modern_dotnet_major"].toInt(0);
+                if (modernMajor >= 6 && !cachedDotnetDesktop(modernMajor, arch).isEmpty()) {
+                    const auto dnVerb = QStringLiteral("dotnetdesktop%1").arg(modernMajor);
+                    if (!verbs.contains(dnVerb)) {
+                        try {
+                            if (execution.process.timedOut)
+                                command(wineTool("wineserver", prefix), {"-k"}, 15000, wineEnv(prefix, arch));
+                            installVerbs(paths, prefix, arch, {dnVerb}, qMin(runtimeTimeout, 180), version, hash);
+                            verbs.append(dnVerb);
+                            notes.append(QStringLiteral("Inno 安装前置要求 .NET %1 Runtime，已自动装入本机离线缓存并重试安装。").arg(modernMajor));
+                            appendLog(paths, "container.log", QStringLiteral("auto-installed cached %1 after inno failure\n").arg(dnVerb).toUtf8());
+                            execution = runInstaller(paths, prefix, arch, path, installer, args, timeout, false,
+                                                     options.autoWizard, logPath, options.acceptInstallerLicense, hash,
+                                                     options.verifiedWindow.value("installer_payload").toObject(), version);
+                            checkInnoCompletedLog(execution);
+                        } catch (const Error &) {}
+                    }
+                } else if (!execution.process.timedOut && code == 1 && modernMajor < 6
+                           && !cachedWineMono(wine).isEmpty() && !verbs.contains(QStringLiteral("wine-mono"))) {
+                    const bool dotnetMention = logText.contains(QStringLiteral(".NET"), Qt::CaseInsensitive)
+                        || logText.contains(QStringLiteral("DotNet"), Qt::CaseInsensitive)
+                        || logText.contains(QStringLiteral("InitializeSetup returned False"), Qt::CaseInsensitive)
+                        || logText.contains(QStringLiteral("InitializeSetup raised an exception"), Qt::CaseInsensitive)
+                        || logText.isEmpty();
+                    if (dotnetMention) {
+                        try {
+                            installVerbs(paths, prefix, arch, {QStringLiteral("wine-mono")}, qMin(runtimeTimeout, 180), version, hash);
+                            verbs.append(QStringLiteral("wine-mono"));
+                            notes.append(QStringLiteral("Inno 前置检查失败，已自动装入本机缓存的 Wine Mono 运行库并重试安装。"));
+                            appendLog(paths, "container.log", "auto-installed cached wine-mono after inno exit=1\n");
+                            execution = runInstaller(paths, prefix, arch, path, installer, args, timeout, false,
+                                                     options.autoWizard, logPath, options.acceptInstallerLicense, hash,
+                                                     options.verifiedWindow.value("installer_payload").toObject(), version);
+                            checkInnoCompletedLog(execution);
+                        } catch (const Error &) {}
+                    }
+                }
+            }
+            // Generic MSI .url shortcut creation failure (e.g. Node.js "Node.js website.url" 1603):
+            // retry with core runtime features excluding web-link shortcuts.
+            if (installerFailed(execution) && !execution.process.timedOut && installer == "msi" && !options.autoWizard) {
+                const int code = execution.nativeExit >= 0 ? execution.nativeExit : execution.process.exitCode;
+                const auto rawLog = readInstallerLog(logPath, logFamily);
+                const auto enc = QStringConverter::encodingForData(rawLog).value_or(QStringConverter::Utf8);
+                QStringDecoder dec(enc);
+                const QString combinedOutput = QString::fromUtf8(execution.process.output + '\n' + execution.process.error)
+                    + QLatin1Char('\n') + dec(rawLog);
+                const bool hasAddLocal = std::any_of(args.cbegin(), args.cend(), [](const QString &a) {
+                    return a.startsWith(QStringLiteral("ADDLOCAL="), Qt::CaseInsensitive);
+                });
+                if ((code == 1603 || code == 67) && !hasAddLocal
+                        && combinedOutput.contains(QStringLiteral("Node.js website.url"), Qt::CaseInsensitive)) {
+                    auto retryArgs = args;
+                    retryArgs.append(QStringLiteral("ADDLOCAL=NodeRuntime,npm"));
+                    notes.append(QStringLiteral("MSI 在写入 .url 快捷方式时返回 1603，已使用 ADDLOCAL=NodeRuntime,npm 自动重试。"));
+                    appendLog(paths, "container.log", "auto-retrying Node.js MSI with ADDLOCAL=NodeRuntime,npm\n");
+                    execution = runInstaller(paths, prefix, arch, path, installer, retryArgs, timeout, false,
+                                             options.autoWizard, logPath, options.acceptInstallerLicense, hash,
+                                             options.verifiedWindow.value("installer_payload").toObject(), version);
+                }
+            }
             if (!execution.installerPayload.isEmpty()) dependencyResult["installer_payload"]=execution.installerPayload;
             if (!execution.bootstrapEvidence.isEmpty()) dependencyResult["bootstrap_environment"]=execution.bootstrapEvidence;
             if (!execution.runtimeFile.isEmpty()) installerState["runtime_file_repair"]=execution.runtimeFile;
@@ -3877,6 +4099,77 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         if ((entry.isEmpty() || !QFileInfo(drivePath(prefix,entry)).isFile())
                 && !(skipFormalVerify && !hasMainWindow))
             throw Error(QStringLiteral("未在 Wine 前缀中找到可启动的程序。"));
+        if (!options.verifiedWindow.contains("app_type") && !entry.isEmpty()
+                && appType == "gui" && isConsoleExecutable(entry)) {
+            appType = QStringLiteral("console");
+            hasMainWindow = false;
+        }
+        // Generic modern .NET Desktop Runtime auto-provisioning from sibling <App>.runtimeconfig.json
+        // OR single-file apphost embedded runtimeconfig JSON (e.g. HandBrake.exe).
+        if (!entry.isEmpty()) {
+            const QFileInfo entryInfo(entry);
+            int neededMajor = 0;
+            const QString rcPath = entryInfo.dir().filePath(entryInfo.completeBaseName() + QStringLiteral(".runtimeconfig.json"));
+            if (QFileInfo(rcPath).isFile()) {
+                QByteArray raw = readFile(rcPath);
+                if (raw.startsWith("\xEF\xBB\xBF"))
+                    raw = raw.mid(3);
+                const auto rcDoc = parseJson(raw).toObject();
+                const auto ro = rcDoc["runtimeOptions"].toObject();
+                QList<QJsonObject> fws;
+                if (ro["framework"].isObject())
+                    fws.append(ro["framework"].toObject());
+                for (const auto &v : ro["frameworks"].toArray())
+                    if (v.isObject()) fws.append(v.toObject());
+                for (const auto &fw : fws) {
+                    const auto fwName = value(fw, "name");
+                    const auto fwVer = value(fw, "version");
+                    if (fwName.contains(QStringLiteral("WindowsDesktop"), Qt::CaseInsensitive)
+                            || fwName.contains(QStringLiteral("NETCore"), Qt::CaseInsensitive)) {
+                        const int maj = fwVer.section('.', 0, 0).toInt();
+                        if (maj >= 6 && maj > neededMajor)
+                            neededMajor = maj;
+                    }
+                }
+            }
+            if (neededMajor == 0 && entryInfo.isFile() && entryInfo.size() <= 128 * 1024 * 1024) {
+                QFile bin(entry);
+                if (bin.open(QIODevice::ReadOnly)) {
+                    // Single-file .NET bundles may place runtimeconfig JSON near the head or tail of the binary.
+                    QByteArray sample = bin.read(2 * 1024 * 1024);
+                    constexpr qint64 tailLimit = 4 * 1024 * 1024;
+                    if (entryInfo.size() > 2 * 1024 * 1024) {
+                        const qint64 tailPos = qMax<qint64>(2 * 1024 * 1024, entryInfo.size() - tailLimit);
+                        if (bin.seek(tailPos))
+                            sample.append(bin.read(tailLimit));
+                    }
+                    if (sample.contains("Microsoft.WindowsDesktop.App") || sample.contains("Microsoft.NETCore.App")) {
+                        static const QRegularExpression embeddedFw(
+                            R"rx("name"\s*:\s*"Microsoft\.(?:WindowsDesktop|NETCore)\.App"\s*,\s*"version"\s*:\s*"(\d{1,2})\.)rx");
+                        const auto text = QString::fromLatin1(sample);
+                        for (auto it = embeddedFw.globalMatch(text); it.hasNext();) {
+                            const int maj = it.next().captured(1).toInt();
+                            if (maj >= 6 && maj > neededMajor)
+                                neededMajor = maj;
+                        }
+                    }
+                }
+            }
+            if (neededMajor >= 6 && !cachedDotnetDesktop(neededMajor, arch).isEmpty()) {
+                const QString sharedDir = prefix + QStringLiteral("/drive_c/Program Files/dotnet/shared/Microsoft.WindowsDesktop.App");
+                const auto installedVers = QDir(sharedDir).entryList(
+                    {QStringLiteral("%1.*").arg(neededMajor)}, QDir::Dirs | QDir::NoDotAndDotDot);
+                const auto dnVerb = QStringLiteral("dotnetdesktop%1").arg(neededMajor);
+                if (installedVers.isEmpty() && !verbs.contains(dnVerb)) {
+                    try {
+                        installVerbs(paths, prefix, arch, {dnVerb}, qMin(runtimeTimeout, 180), version, hash);
+                        verbs.append(dnVerb);
+                        notes.append(QStringLiteral("检测到应用依赖 .NET %1 Desktop Runtime，已自动从本地缓存装入。").arg(neededMajor));
+                        appendLog(paths, "container.log", QStringLiteral("auto-installed %1 for %2\n").arg(dnVerb, entryInfo.fileName()).toUtf8());
+                    } catch (const Error &) {}
+                }
+            }
+        }
         if (!entry.isEmpty() && shared && !db.one("SELECT id FROM apps WHERE container_id=? AND lower(entry)=lower(?) AND appid<>?",
                               {containerId,entry,appid}).isEmpty())
             throw Error(QStringLiteral("此安装器会覆盖共用前缀内的其他已安装应用，已停止安装。"));
@@ -3993,8 +4286,8 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                      {"wine_runtime",wineRuntimeDirectory(prefix)},{"recovery_task",options.recoveryTask}});
         }
         reportStage("formal_shortcut");
-        if (!entry.isEmpty() && (hasMainWindow || console))
-            desktop=appShortcut(paths,appid,name,entry,console);
+        if (!entry.isEmpty() && (hasMainWindow || console || appType == "console"))
+            desktop=appShortcut(paths,appid,name,entry,console || appType == "console");
     } catch (const TaskCancelled &) {
         rollbackInstall();
         db.audit("app.install",appid,{{"reason","user_cancelled"},{"stage",stage},{"sha256",hash},
@@ -4892,21 +5185,91 @@ QString buildPrefixFontsRegistry(const QString &fontsDir)
     return lines.join(QStringLiteral("\r\n"));
 }
 
+static void seedWinetricksCachedFonts(const QString &fontsDir, QSet<QString> &existingLower, QStringList &copied)
+{
+    if (qEnvironmentVariable("EXE_MANAGER_FONTS_NO_SYSTEM") == QLatin1String("1"))
+        return;
+    const auto cabextract = QStandardPaths::findExecutable(QStringLiteral("cabextract"));
+    if (cabextract.isEmpty())
+        return;
+    const auto cache = winetricksCache();
+    if (cache.isEmpty() || !QFileInfo(cache).isDir())
+        return;
+
+    auto copyExtractedFonts = [&](const QString &dirPath) {
+        QDirIterator it(dirPath, {QStringLiteral("*.ttf"), QStringLiteral("*.TTF"),
+                                  QStringLiteral("*.ttc"), QStringLiteral("*.TTC"),
+                                  QStringLiteral("*.otf"), QStringLiteral("*.OTF")},
+                        QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            const QFileInfo info(it.next());
+            const auto lower = info.fileName().toLower();
+            if (existingLower.contains(lower))
+                continue;
+            const auto dst = fontsDir + QLatin1Char('/') + lower;
+            if (QFile::copy(info.absoluteFilePath(), dst)) {
+                existingLower.insert(lower);
+                copied.append(lower);
+            }
+        }
+    };
+
+    // 1. PowerPointViewer cache contains genuine Consolas / Calibri / Cambria TrueType fonts
+    //    needed by DirectWrite applications (e.g. Alacritty, WPF, Office tools).
+    if (!existingLower.contains(QStringLiteral("consola.ttf"))) {
+        const auto ppv = cache + QStringLiteral("/PowerPointViewer/PowerPointViewer.exe");
+        if (QFileInfo(ppv).isFile()) {
+            QTemporaryDir tmp;
+            if (tmp.isValid()) {
+                const auto stage1 = command(cabextract, {QStringLiteral("-q"), QStringLiteral("-L"),
+                                                         QStringLiteral("-F"), QStringLiteral("ppviewer.cab"),
+                                                         QStringLiteral("-d"), tmp.path(), ppv}, 20000);
+                const auto innerCab = tmp.filePath(QStringLiteral("ppviewer.cab"));
+                if (stage1.exitCode == 0 && QFileInfo(innerCab).isFile()) {
+                    const auto innerDir = tmp.filePath(QStringLiteral("fonts"));
+                    makeDirectory(innerDir);
+                    command(cabextract, {QStringLiteral("-q"), QStringLiteral("-L"),
+                                         QStringLiteral("-F"), QStringLiteral("*.[tT][tT][fFcC]"),
+                                         QStringLiteral("-d"), innerDir, innerCab}, 20000);
+                    copyExtractedFonts(innerDir);
+                }
+            }
+        }
+    }
+
+    // 2. corefonts cache (Arial, Times New Roman, Courier New, Verdana, Georgia, Trebuchet, etc.).
+    if (!existingLower.contains(QStringLiteral("arial.ttf"))
+            || !existingLower.contains(QStringLiteral("cour.ttf"))
+            || !existingLower.contains(QStringLiteral("times.ttf"))) {
+        const auto coreDir = cache + QStringLiteral("/corefonts");
+        if (QFileInfo(coreDir).isDir()) {
+            QTemporaryDir tmp;
+            if (tmp.isValid()) {
+                const auto archives = QDir(coreDir).entryInfoList(
+                    {QStringLiteral("*.exe"), QStringLiteral("*.EXE")}, QDir::Files | QDir::Readable);
+                for (const auto &archive : archives) {
+                    command(cabextract, {QStringLiteral("-q"), QStringLiteral("-L"),
+                                         QStringLiteral("-F"), QStringLiteral("*.[tT][tT][fFcC]"),
+                                         QStringLiteral("-d"), tmp.path(), archive.absoluteFilePath()}, 15000);
+                }
+                copyExtractedFonts(tmp.path());
+            }
+        }
+    }
+}
+
 QJsonObject seedPrefixFonts(const QString &prefix, const QString &arch, bool applyRegistry)
 {
     QJsonObject report{{"seeded", false}, {"copied_count", 0}, {"registry_applied", false}};
     if (prefix.isEmpty() || !QFileInfo(prefix + QStringLiteral("/drive_c")).isDir())
         return report;
-    const QString marker = prefix + QStringLiteral("/.exeharbor-fonts-seeded-v1");
+    const QString marker = prefix + QStringLiteral("/.exeharbor-fonts-seeded-v3");
     if (applyRegistry && QFileInfo(marker).isFile()) {
         report["seeded"] = true;
         report["skipped_existing"] = true;
         return report;
     }
     const auto sources = collectSeedFontFiles();
-    if (sources.isEmpty())
-        return report;
-
     const auto fontsDir = locatePrefixFontsDir(prefix);
     QSet<QString> existingLower;
     for (const auto &entry : QDir(fontsDir).entryList(QDir::Files | QDir::Readable))
@@ -4924,6 +5287,9 @@ QJsonObject seedPrefixFonts(const QString &prefix, const QString &arch, bool app
             copied.append(info.fileName());
         }
     }
+    seedWinetricksCachedFonts(fontsDir, existingLower, copied);
+    if (existingLower.isEmpty())
+        return report;
 
     report["fonts_dir"] = fontsDir;
     report["copied_count"] = copied.size();
@@ -4949,7 +5315,7 @@ QJsonObject seedPrefixFonts(const QString &prefix, const QString &arch, bool app
             if (regRes.exitCode == 0) {
                 QFile done(marker);
                 if (done.open(QIODevice::WriteOnly | QIODevice::Truncate))
-                    done.write("v1\n");
+                    done.write("v3\n");
             }
         }
     }

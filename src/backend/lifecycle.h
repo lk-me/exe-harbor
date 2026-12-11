@@ -13,6 +13,7 @@ struct PrepareOptions {
     qint64 reviewedPlan = 0;
     bool cacheOnly = false;
     bool modelOperated = false;
+    bool noRea = false;
 };
 
 struct InstallOptions {

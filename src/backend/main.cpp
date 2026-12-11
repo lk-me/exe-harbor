@@ -377,7 +377,7 @@ int dispatch(const QCommandLineParser &parser)
     Lifecycle lifecycle(paths);
     if (operation=="prepare") {
         require(1);
-        PrepareOptions options{parser.isSet("offer-remote"),parser.value("remote-url"),parser.value("expected-sha"),0};
+        PrepareOptions options{parser.isSet("offer-remote"),parser.value("remote-url"),parser.value("expected-sha"),0,false,false,parser.isSet("no-rea")};
         if (!options.remoteUrl.isEmpty() && (options.expectedSha.isEmpty() || options.offerRemote))
             throw Error(QStringLiteral("远程分析须指定已确认的 SHA-256。"),2);
         const auto result=lifecycle.prepare(target,options);
@@ -398,6 +398,7 @@ int dispatch(const QCommandLineParser &parser)
         InstallOptions options;
         options.reviewed.expectedSha=parser.value("expected-sha");
         options.reviewed.reviewedPlan=planId(parser);
+        options.reviewed.noRea=parser.isSet("no-rea");
         options.remoteTrialUrl=parser.value("remote-trial-url");
         options.recoveryTask=parser.value("recovery-task");
         if ((options.reviewed.reviewedPlan && options.reviewed.expectedSha.isEmpty()) ||

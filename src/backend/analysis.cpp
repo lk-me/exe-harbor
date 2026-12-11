@@ -422,7 +422,7 @@ QString installerType(const QString &suffix, const QString &blob)
     if (blob.contains("idc_eulacheck") && blob.contains("/extract:") && blob.contains("/quiet"))
         return "cabinet-setup";
     if (blob.contains("inno setup") || blob.contains("innosetup"))
-        return "inno";
+        return blob.contains("visual studio code") ? QStringLiteral("inno-vscode") : QStringLiteral("inno");
     static const QRegularExpression nsisToken(R"((?<![a-z0-9])nsis(?![a-z0-9]))");
     if (blob.contains("nullsoft") || nsisToken.match(blob).hasMatch())
         return "nsis";
@@ -436,6 +436,12 @@ QString installerType(const QString &suffix, const QString &blob)
     if (blob.contains("rar!\x1a\x07") && blob.contains("winrar")
             && (blob.contains("winrar.exe") || blob.contains("uninstall.exe") || blob.contains("rarreg")))
         return "winrar-sfx";
+    if (blob.contains("autohotkey") && blob.contains("/silent") && blob.contains("install.ahk"))
+        return "autohotkey-setup";
+    if (blob.contains("bandizip") && blob.contains("bandisoft") && !blob.contains("inno setup"))
+        return "bandizip-setup";
+    if (blob.contains("sumatrapdf") && blob.contains("-install") && blob.contains("-with-filter"))
+        return "sumatrapdf-installer";
     const QList<QPair<QStringList, QString>> types = {
         {{"installshield"},"installshield"}, {{"wixbundle","wix toolset"},"wix"},
         {{"squirrel"},"squirrel"}, {{"pyinstaller"},"pyinstaller"},
@@ -685,7 +691,7 @@ QString silentArguments(const QString &installer, const QString &sha256)
     if (installer=="manifest-exe") {
         return value(installerProfiles().value(sha256).toObject(),"silent");
     }
-    return QHash<QString,QString>{{"installbuilder","--mode unattended --unattendedmodeui none"},{"nsis","/S"},{"iexpress","/Q"},{"cabinet-setup","/quiet"},{"sse-setup","/SILENT"},{"7zip","/S"},{"mozilla-sfx","/S"},{"winrar-sfx","/S"},{"inno","/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-"},
+    return QHash<QString,QString>{{"installbuilder","--mode unattended --unattendedmodeui none"},{"nsis","/S"},{"iexpress","/Q"},{"cabinet-setup","/quiet"},{"sse-setup","/SILENT"},{"7zip","/S"},{"mozilla-sfx","/S"},{"winrar-sfx","/S"},{"autohotkey-setup","/silent"},{"bandizip-setup","/S"},{"sumatrapdf-installer","-install -s"},{"inno","/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-"},{"inno-vscode","/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CURRENTUSER /MERGETASKS=!runcode"},
         {"installshield","/s /v\"/qn\""},{"msi","/qn /norestart"},{"wix","/quiet"},{"squirrel","--silent"},{"portable-python-sfx","-y"}}
         .value(installer);
 }
@@ -750,8 +756,8 @@ QString installerLogFamily(const QString &installer, const QString &sha256)
     const auto family = installer == "manifest-exe"
         ? value(installerProfiles().value(sha256).toObject(), "log_family")
         : installer;
-    if (family == "wix" || family == "inno" || family == "installshield" || (family == "msi" && installer == "msi"))
-        return family;
+    if (family == "wix" || family == "inno" || family == "inno-vscode" || family == "installshield" || (family == "msi" && installer == "msi"))
+        return family == "inno-vscode" ? QStringLiteral("inno") : family;
     return {};
 }
 
@@ -1493,8 +1499,9 @@ static InnerPayloadInfo inspectInnerPayload(const QString &path, const QString &
 {
     InnerPayloadInfo info{currentArch, currentRuntime, {}, {}};
     static const QSet<QString> inspectableInstallers{
-        "nsis", "inno", "msi", "wix", "burn", "squirrel", "7z-sfx", "sfx-wrapper",
-        "mozilla-sfx", "winrar-sfx", "manifest-exe", "7zip", "cabinet-setup"
+        "nsis", "inno", "inno-vscode", "msi", "wix", "burn", "squirrel", "7z-sfx", "sfx-wrapper",
+        "mozilla-sfx", "winrar-sfx", "autohotkey-setup", "bandizip-setup", "sumatrapdf-installer",
+        "manifest-exe", "7zip", "cabinet-setup"
     };
     const bool isContainer = inspectableInstallers.contains(installer) || path.endsWith(".msi", Qt::CaseInsensitive);
     const bool genericRuntime = currentRuntime.isEmpty() || currentRuntime == "unknown"
@@ -1902,8 +1909,61 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
     if (targetArch!=arch)
         evidence.append("installer:payload-architecture="+targetArch);
     auto targetWindows=installerWindowsVersion(hash,targetArch);
-    if (installer=="mozilla-sfx" && targetWindows=="win7")
-        targetWindows=QStringLiteral("win10");
+    if (targetWindows=="win7") {
+        bool needWin10 = (installer=="mozilla-sfx" || installer=="inno-vscode"
+                          || installer=="bandizip-setup" || installer=="squirrel"
+                          || installer=="autohotkey-setup");
+        if (!needWin10 && pe) {
+            const auto optOff = nt + 24;
+            const quint16 majorOs = image.number<quint16>(optOff + 40);
+            const quint16 majorSub = image.number<quint16>(optOff + 48);
+            if (majorOs >= 10 || majorSub >= 10)
+                needWin10 = true;
+        }
+        if (!needWin10 && !blob.isEmpty()) {
+            // Respect official Windows 10 supportedOS manifest GUID as well as explicit Win10 text.
+            bool hasWin10Guid = blob.contains("8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a");
+            if (!hasWin10Guid && pe && image.size() > 2 * 1024 * 1024) {
+                const quint64 tailSize = std::min<quint64>(image.size(), 512 * 1024);
+                const auto tail = image.slice(image.size() - tailSize, tailSize).toLower();
+                hasWin10Guid = tail.contains("8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a");
+            }
+            if (hasWin10Guid
+                    || blob.contains("windows 10 or later") || blob.contains("windows 10 or newer")
+                    || blob.contains("windows 10 or higher") || blob.contains("requires windows 10")
+                    || blob.contains("supported on windows 10") || blob.contains("windows 8 or later")
+                    || blob.contains("versionnt >= 1000") || blob.contains("versionnt >= 603"))
+                needWin10 = true;
+        }
+        if (!needWin10 && !pe && suffix == "msi") {
+            const auto msiHead = image.slice(0, std::min<quint64>(image.size(), 4 * 1024 * 1024)).toLower();
+            if (msiHead.contains("windows 10") || msiHead.contains("versionnt >= 603") || msiHead.contains("versionnt >= 1000")
+                    || msiHead.contains("versionnt>=603") || msiHead.contains("versionnt>=1000"))
+                needWin10 = true;
+        }
+        if (needWin10)
+            targetWindows=QStringLiteral("win10");
+    }
+    bool truncatedInstaller = false;
+    quint64 expectedInstallerSize = 0;
+    if (pe) {
+        const auto optOff = nt + 24;
+        const quint16 magic = image.number<quint16>(optOff);
+        const auto ddOff = optOff + (magic == 0x20b ? 112 : 96);
+        const auto certOff = image.number<quint32>(ddOff + 4 * 8);
+        const auto certSz = image.number<quint32>(ddOff + 4 * 8 + 4);
+        if (certOff > 0 && certSz > 0) {
+            const quint64 expectedEnd = quint64(certOff) + quint64(certSz);
+            if (image.size() + 65536 < expectedEnd) {
+                truncatedInstaller = true;
+                expectedInstallerSize = expectedEnd;
+                evidence.append(QStringLiteral("integrity:truncated_pe=%1/%2").arg(image.size()).arg(expectedEnd));
+                notes.append(QStringLiteral("检测到安装文件下载不完整（实际 %1 MB，签名表预期 %2 MB），请重新下载完整安装包。")
+                    .arg(double(image.size()) / (1024.0 * 1024.0), 0, 'f', 1)
+                    .arg(double(expectedEnd) / (1024.0 * 1024.0), 0, 'f', 1));
+            }
+        }
+    }
     if (targetWindows!=windowsVersion(targetArch)) evidence.append("installer:minimum-windows="+targetWindows);
     const auto fileMd5 = md5(path);
     QJsonObject plan{{"schema_version",1},{"appid",slug+'-'+hash.left(8)},{"name",name},{"sha256",hash},{"md5",fileMd5},
@@ -1913,6 +1973,10 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         {"confidence",pe ? (libraries.isEmpty() ? .6 : .85) : .4},
         {"backend","rules"},{"installer_rules_revision",10},{"ai_rules_revision",103},{"needs_extraction",extraction},{"needs_manual",manual || extraction},
         {"required_fonts",fontProfile["required_fonts"]},{"font_profile",fontProfile}};
+    if (truncatedInstaller) {
+        plan["truncated_installer"] = true;
+        plan["expected_size"] = double(expectedInstallerSize);
+    }
     if (installer=="portable-python-sfx")
         plan["portable_distribution"]=portableDistribution;
     const auto applicationWindows=installerApplicationWindows(hash);

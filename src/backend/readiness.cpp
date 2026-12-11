@@ -191,6 +191,22 @@ QString javaGuiJar(const QString &entry)
 QStringList entryArguments(const QString &prefix,const QString &entry,const QStringList &args)
 {
     const auto path=windowsEntry(prefix,entry);
+    if (args.isEmpty()) {
+        const auto base = QFileInfo(entry).fileName();
+        // AutoHotkey v2 UX launcher opens "AutoHotkey Setup" without arguments; pass its Dashboard or WindowSpy script when present.
+        if (base.compare(QStringLiteral("AutoHotkeyUX.exe"), Qt::CaseInsensitive) == 0) {
+            const auto uxDir = QFileInfo(entry).dir();
+            const auto dash = uxDir.filePath(QStringLiteral("ui-dash.ahk"));
+            if (QFileInfo(dash).isFile())
+                return QStringList{path, windowsEntry(prefix, dash)};
+            const auto spy = QFileInfo(uxDir.filePath(QStringLiteral("../WindowSpy.ahk"))).canonicalFilePath();
+            if (!spy.isEmpty() && QFileInfo(spy).isFile())
+                return QStringList{path, windowsEntry(prefix, spy)};
+        }
+        // Alacritty defaults to Windows PowerShell, which is an immediate-exit stub in Wine; use cmd.exe so the terminal stays open.
+        if (base.compare(QStringLiteral("alacritty.exe"), Qt::CaseInsensitive) == 0)
+            return QStringList{path, QStringLiteral("-e"), QStringLiteral("cmd.exe")};
+    }
     if (!entry.endsWith(".bat",Qt::CaseInsensitive)) return QStringList{path}+args;
     JavaClassLauncher recipe;
     if (!javaConsoleLauncher(entry) && javaGuiJar(entry,recipe).isEmpty())
@@ -218,6 +234,9 @@ QString blockingWindowReason(const QJsonObject &window,const QString &entry)
     static const QRegularExpression introduction(
         R"(^(?:welcome|please wait while (?:the |this )?application opens[. …]*|disclaimer(?:\s+[-–—]\s+.*)?)$)",
         QRegularExpression::CaseInsensitiveOption);
+    if (caption.contains(QStringLiteral("不支持的 Windows 版本"))
+            || caption.contains(QStringLiteral("Unsupported Windows"), Qt::CaseInsensitive))
+        return QStringLiteral("installer_windows_version_rejected");
     if (window["error"]==true || failure.match(caption).hasMatch()) return QStringLiteral("application_error_window");
     if (window["fixed_dialog"]==true && window["editable"]==0
             && QStringList{"missing requirement","missing requirements","missing prerequisite","missing prerequisites",
@@ -1347,6 +1366,34 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
     }
     if (result.exitCode!=0 || !report["windows"].isArray())
         return {{"reason","window_probe_unavailable"}};
+    // Generic self-relocating portable app fallback (e.g. rustdesk-1.5.5-x86_64.exe -> AppData\Local\rustdesk\rustdesk.exe):
+    // if the launched image itself has no visible window, check for a same-product relocated binary in the same prefix.
+    if (jar.isEmpty() && report["windows"].toArray().isEmpty()) {
+        const auto baseStem = QFileInfo(entry).completeBaseName().toLower();
+        static const QRegularExpression prodRe(QStringLiteral("^([a-z][a-z0-9]{2,31})(?:[-_.]\\d|[-_.](?:x64|x86|win|setup))"));
+        const auto m = prodRe.match(baseStem);
+        if (m.hasMatch()) {
+            const auto product = m.captured(1);
+            const QDir usersDir(prefix + QStringLiteral("/drive_c/users"));
+            for (const auto &user : usersDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+                const QString relocated = usersDir.filePath(
+                    user + QStringLiteral("/AppData/Local/%1/%1.exe").arg(product));
+                if (QFileInfo(relocated).isFile() && QFileInfo(relocated).canonicalFilePath() != QFileInfo(entry).canonicalFilePath()) {
+                    const auto relTarget = windowsEntry(prefix, relocated);
+                    auto relRes = command(executable, QStringList{probe, relTarget}, 3500, environment);
+                    auto relReport = QJsonDocument::fromJson(relRes.output).object();
+                    if (relRes.exitCode != 0 || !relReport["windows"].isArray()) {
+                        relRes = command(executable, QStringList{probe, relTarget, QStringLiteral("--native")}, 3500, environment);
+                        relReport = QJsonDocument::fromJson(relRes.output).object();
+                    }
+                    if (relRes.exitCode == 0 && !relReport["windows"].toArray().isEmpty()) {
+                        report = relReport;
+                        break;
+                    }
+                }
+            }
+        }
+    }
     if (!jar.isEmpty() && javaWindowImage(jar,recipe,prefix,environment)!=target)
         return {{"reason","window_timeout"},{"windows",QJsonArray{}}};
     QJsonArray windows;
@@ -1652,6 +1699,21 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
         evidence["framework_installer_missing"]=true;
         evidence["framework_version"]=innoFramework.captured(1);
         evidence["inno_prerequisite_abort"]=true;
+    } else {
+        static const QRegularExpression suppressedModernDotnet(
+            R"rea((?:No \.NET (\d{1,2})\.x runtime found|requires (?:the )?\.NET (\d{1,2})(?:\.\d+)?(?: Desktop)? Runtime))rea",
+            QRegularExpression::CaseInsensitiveOption);
+        const auto innoModernDotnet = suppressedModernDotnet.match(text);
+        if (innoModernDotnet.hasMatch()) {
+            const auto ver = !innoModernDotnet.captured(1).isEmpty() ? innoModernDotnet.captured(1) : innoModernDotnet.captured(2);
+            const int maj = ver.toInt();
+            if (maj >= 6) {
+                evidence["framework_installer_missing"] = true;
+                evidence["framework_version"] = ver + QStringLiteral(".0");
+                evidence["modern_dotnet_major"] = maj;
+                evidence["inno_prerequisite_abort"] = true;
+            }
+        }
     }
     if (timedOut) {
         static const QRegularExpression clientDialog(
@@ -2158,6 +2220,16 @@ QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QStri
                 {"font_runtime_hints",QJsonArray{"corefonts"}}};
     if (text.contains("[GDI+ status: FontFamilyNotFound]",Qt::CaseInsensitive))
         return {{"reason","missing_font_family"}};
+    static const QRegularExpression rustFontNotFound(QStringLiteral(
+        R"rx(FontNotFound\(FontDesc\s*\{\s*name:\s*"([^"\r\n]{1,80})")rx"));
+    if (const auto match = rustFontNotFound.match(text); match.hasMatch()) {
+        QJsonObject failure{{"reason", "missing_font_family"},
+                            {"font_evidence", "directwrite_no_font"},
+                            {"font_family", match.captured(1)}};
+        if (match.captured(1).compare(QStringLiteral("Consolas"), Qt::CaseInsensitive) == 0)
+            failure["font_runtime_hints"] = QJsonArray{QStringLiteral("consolas")};
+        return failure;
+    }
     if (const auto directWrite=directWriteFontFailure(text); !directWrite.isEmpty())
         return directWrite;
     static const QRegularExpression missingPackages(QStringLiteral(
@@ -2168,6 +2240,9 @@ QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QStri
     static const QRegularExpression unimplemented(QStringLiteral(
         R"rea((?:^|[\r\n])wine: Call from (?:0x)?[0-9a-f]+ to unimplemented function ([A-Za-z0-9_.@+-]{1,160}), aborting)rea"),
         QRegularExpression::CaseInsensitiveOption);
+    if (text.contains(QStringLiteral("failed to create psuedo console"), Qt::CaseInsensitive)
+            || text.contains(QStringLiteral("failed to create pseudo console"), Qt::CaseInsensitive))
+        return {{"reason", "wine_conpty_unsupported"}};
     const auto api=unimplemented.match(text);
     if (api.hasMatch())
         return {{"reason","wine_unimplemented_api"},{"wine_missing_api",api.captured(1)}};

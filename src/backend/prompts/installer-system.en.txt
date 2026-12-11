@@ -23,7 +23,13 @@ Recipe DSL and prefix snapshot strategy
   - Generic blank_window or launch_window_timeout: try generic_software_renderer, then generic_virtual_desktop_gdi.
   - Installer timeout or blocking standard wizard: try installer_auto_wizard or open_interactive.
 - When a cached runtime or Wine Mono directly matches missing_dlls, dotnet_host, managed_entry or MSI LaunchConditions, prefer retry_cached_runtime or retry_cached_mono before switching Windows version.
-- Switch to win10 (retry_win10 or recipe win_version=win10) immediately when an NSIS installer exits with code 2 on win7, when an installer or runtime requires Windows 10, or when win7 fails installation or startup after runtime and snapshot launch recipes.
+- Switch to win10 (retry_win10 or recipe win_version=win10) immediately when an NSIS installer exits with code 2/118, an Inno Setup / Inno-VSCode installer exits with code 1, a WiX Burn installer exits with code 1, or an MSI LaunchConditions check exits with 1603 on win7; when an installer or runtime requires Windows 10; or when win7 fails installation or startup after runtime and snapshot launch recipes.
+- When an MSI fails with exit code 1603 creating `.url` Start Menu shortcuts (such as Node.js `Node.js website.url`), prefer retrying with runtime features (`ADDLOCAL=NodeRuntime,npm`) rather than aborting.
+- When startup logs report `FontNotFound(FontDesc { name: "Consolas" ... })` or DirectWrite `missing_font_family`, seed real TrueType fonts (Consolas/corefonts from cached winetricks packages) into `drive_c/windows/Fonts/` because Wine DirectWrite ignores GDI FontSubstitutes.
+- When an Inno Setup log explicitly reports `No .NET N.x runtime found` or `requires the .NET N Runtime`, diagnose as `installer_framework_missing` with the required modern .NET Desktop Runtime major version.
+- Respect official Windows 10 `supportedOS` manifest GUID (`8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a`) as a win10 target. When an NSIS MultiUser installer exits with code 36, retry with `/allusers`. When an Inno Setup log ends with `Installation process succeeded.` or `Log closed.` before timeout, treat the installation as complete and clean up post-install child processes.
+- Attribute `wine_conpty_unsupported` (e.g. `CreatePseudoConsole` failure) and `corrupted_or_truncated_installer` (PE Authenticode size exceeding actual file size) accurately and stop without wasted retries.
+- Auto-provision cached Wine Mono (for Wine 11.x Squirrel/Inno .NET 4.x installers) and cached modern `.NET Desktop Runtime` (`dotnetdesktop6/8/10`) whenever Inno logs or the installed `<App>.runtimeconfig.json` declares a modern .NET major version.
 - Do not repeat a recipe fingerprint that already failed. Stop with stop_trial when evidence exhausts applicable recipes or confirms an external blocker.
 
 Evidence and failure ownership
