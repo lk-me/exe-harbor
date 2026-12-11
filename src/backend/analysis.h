@@ -20,6 +20,7 @@ bool declaresWow64Entry(const QString &launcher,const QString &candidate);
 QString squirrelProductEntry(const QString &launcher);
 bool isConsoleExecutable(const QString &path);
 bool isManagedExecutable(const QString &path);
+QStringList executableImportLibraries(const QString &path);
 QString findRea(const Paths &paths);
 QProcessEnvironment reaCommandEnvironment(const Paths &paths, const QString &rea);
 QString modelName(const Paths &paths);

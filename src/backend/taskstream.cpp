@@ -1050,7 +1050,7 @@ private:
             const bool managedStartup=(reason=="missing_runtime" && missing.contains("mscoree.dll"))
                 || ((reason=="application_exited" || reason=="launch_error_log") && evidence["entry_managed"]==true);
             const bool monoStore=installerLog["msi_mono_certificate_store_unimplemented"]==true;
-            const bool offlineMono=canReinstall && !monoStore && !offlineNativeFramework && !framework.startsWith("4.8")
+            const bool offlineMono=canReinstall && !monoStore && !offlineNativeFramework
                 && !current.contains("wine-mono")
                 && (failedFramework || managedStartup || reason=="installer_framework_missing"
                     || reason=="installer_msi_framework_required")

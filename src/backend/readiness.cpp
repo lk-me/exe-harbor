@@ -1122,6 +1122,14 @@ QString consoleProbeOutput(const QString &argument,const QByteArray &output)
     if (help && (usage.match(text).hasMatch()
             || (argument=="/?" && parameters.match(text).hasMatch() && windowsOption.match(text).hasMatch())))
         return QStringLiteral("help");
+    if (argument=="/?") {
+        static const QRegularExpression winExeSyntax(
+            R"((?m)^[ \t]*(?:[A-Za-z]:\\[^\r\n]{1,200}\.exe|[A-Za-z0-9_.-]+\.exe)[ \t]+\[[^\r\n\]]+\])",
+            QRegularExpression::CaseInsensitiveOption);
+        static const QRegularExpression bracketParam(R"((?m)^[ \t]+\[[A-Za-z0-9_/-]+\][ \t]{2,}\S)");
+        if (winExeSyntax.match(text).hasMatch() && bracketParam.match(text).hasMatch())
+            return QStringLiteral("help");
+    }
     if (argument=="--version" && version.match(text).hasMatch())
         return QStringLiteral("version");
     if (help && prompt.match(text).hasMatch()) {
@@ -2163,7 +2171,7 @@ QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QStri
         return {{"reason","shader_compiler_resource_array"}};
 
     if ((text.contains("CreateWebview(WebView2Error(") && text.contains("0x80070002"))
-            || text.contains("Cannot create WebViewEnvironment: File not found.",Qt::CaseInsensitive))
+            || text.contains("Cannot create WebViewEnvironment:",Qt::CaseInsensitive))
         return {{"reason","webview2_runtime_candidate"}};
     if (text.contains("System.IO.IOException: Bad device type") && text.contains(R"(\\.\pipe\)")
             && text.contains("System.IO.Enumeration.FileSystemEnumerator"))
@@ -2190,7 +2198,8 @@ QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QStri
             && text.contains("Failed to create CoreCLR",Qt::CaseInsensitive))
         return {{"reason","coreclr_gc_os_initialization_failed"}};
     if (text.contains("Developer mode is not enabled.",Qt::CaseInsensitive)
-            && text.contains("Failed to initialize:",Qt::CaseInsensitive))
+            && (text.contains("Failed to initialize:",Qt::CaseInsensitive)
+                || text.contains("Enable it through Settings",Qt::CaseInsensitive)))
         return {{"reason","windows_developer_mode_required"}};
     const bool wpfFailFast=text.contains("MS.Internal.Invariant.FailFast(")
         || (text.contains("err:eventlog:ReportEventW") && text.contains("System.Environment.FailFast("));
@@ -2238,14 +2247,17 @@ QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QStri
     if (missingPackages.match(text).hasMatch())
         return {{"reason","local_packages_directory_missing"}};
     static const QRegularExpression unimplemented(QStringLiteral(
-        R"rea((?:^|[\r\n])wine: Call from (?:0x)?[0-9a-f]+ to unimplemented function ([A-Za-z0-9_.@+-]{1,160}), aborting)rea"),
+        R"rea((?:^|[\r\n])wine: Call from (?:0x)?[0-9a-f]+(?:\s+\([^)\r\n]{1,120}\))? to unimplemented function ([A-Za-z0-9_.@+-]{1,160}), aborting)rea"),
         QRegularExpression::CaseInsensitiveOption);
     if (text.contains(QStringLiteral("failed to create psuedo console"), Qt::CaseInsensitive)
             || text.contains(QStringLiteral("failed to create pseudo console"), Qt::CaseInsensitive))
         return {{"reason", "wine_conpty_unsupported"}};
     const auto api=unimplemented.match(text);
-    if (api.hasMatch())
+    if (api.hasMatch()) {
+        if (api.captured(1).startsWith(QStringLiteral("mscoree.dll."), Qt::CaseInsensitive))
+            return {{"reason","missing_runtime"},{"missing_dlls",QJsonArray{QStringLiteral("mscoree.dll")}},{"wine_mono_missing",true}};
         return {{"reason","wine_unimplemented_api"},{"wine_missing_api",api.captured(1)}};
+    }
     static const QRegularExpression pageFault(QStringLiteral(
         R"rea((?:^|[\r\n])wine: Unhandled page fault on (read|write|execute) access to (?:0x)?[0-9a-f]+ at address (?:0x)?[0-9a-f]+)rea"),
         QRegularExpression::CaseInsensitiveOption);

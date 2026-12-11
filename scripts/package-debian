@@ -225,7 +225,7 @@ strip --strip-unneeded "$frontend" "${entry_points[@]}" "${qt_plugins[@]}"
 
 version=$(sed -nE 's/^project\(ExeHarbor VERSION ([^ ]+) .*$/\1/p' "$project/CMakeLists.txt")
 test -n "$version"
-version="$version-19"
+version="$version-21"
 cat > "$root/DEBIAN/control" <<EOF
 Package: exeharbor
 Version: $version

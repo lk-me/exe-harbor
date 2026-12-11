@@ -3483,6 +3483,47 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
             QVERIFY(cachedWineMono(QStringLiteral("wine-11.23")).isEmpty());
         }
     }
+
+    void corpusRetestFrameworkUpgrades()
+    {
+        // 1. Wine 11.x (module+offset) unimplemented API diagnostics
+        const auto unimplNt = launchFailure(QByteArrayLiteral(
+            "wine: Call from 00006F0E95A9DFCA (ntdll.dll+0008dfca) to unimplemented function ntdll.dll.RtlDosSearchPath_Ustr, aborting\n"));
+        QCOMPARE(value(unimplNt, "reason"), QStringLiteral("wine_unimplemented_api"));
+        QCOMPARE(value(unimplNt, "wine_missing_api"), QStringLiteral("ntdll.dll.RtlDosSearchPath_Ustr"));
+
+        // 2. Wine 11.x mscoree.dll.CorBindToRuntimeEx maps to missing_runtime (wine_mono_missing)
+        const auto unimplClr = launchFailure(QByteArrayLiteral(
+            "wine: Call from 000000007BADCDD7 (kernelbase.dll+0005cdd7) to unimplemented function mscoree.dll.CorBindToRuntimeEx, aborting\n"));
+        QCOMPARE(value(unimplClr, "reason"), QStringLiteral("missing_runtime"));
+        QCOMPARE(unimplClr["wine_mono_missing"].toBool(), true);
+        QCOMPARE(unimplClr["missing_dlls"].toArray(), QJsonArray{QStringLiteral("mscoree.dll")});
+
+        // 3. Localized Cannot create WebViewEnvironment (e.g. zh_CN) -> webview2_runtime_candidate
+        const auto wv2Cn = launchFailure(QStringLiteral(
+            "Unhandled Exception: PlatformException(0, Cannot create WebViewEnvironment: 找不到文件。, null, null)\n").toUtf8());
+        QCOMPARE(value(wv2Cn, "reason"), QStringLiteral("webview2_runtime_candidate"));
+
+        // 4. UTF-16LE Developer mode console output without "Failed to initialize:" -> windows_developer_mode_required
+        QByteArray devUtf16;
+        for (char c : QByteArray("Developer mode is not enabled. Enable it through Settings and restart"))
+            devUtf16.append(c).append('\0');
+        QCOMPARE(value(launchFailure(devUtf16), "reason"), QStringLiteral("windows_developer_mode_required"));
+
+        // 5. Windows bracketed console /? help syntax (e.g. WinAppDriver.exe /?)
+        const QByteArray wadHelp =
+            "Starts Windows Application Driver on the given URL and port number.\r\n\r\n"
+            "C:\\Program Files (x86)\\Windows Application Driver\\WinAppDriver.exe [IP] [PORT] [/forcequit]\r\n\r\n"
+            "  [IP]         Specifies IP address\r\n";
+        QCOMPARE(consoleProbeOutput(QStringLiteral("/?"), wadHelp), QStringLiteral("help"));
+
+        // 6. executableImportLibraries safely returns empty on minimal PE without imports
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto pePath = temp.filePath(QStringLiteral("minimal.exe"));
+        writeFile(pePath, minimalPe(701));
+        QVERIFY(executableImportLibraries(pePath).isEmpty());
+    }
 };
 
 QTEST_GUILESS_MAIN(BackendTest)

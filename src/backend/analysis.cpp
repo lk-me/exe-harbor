@@ -1386,6 +1386,60 @@ bool isManagedExecutable(const QString &path)
     }
 }
 
+QStringList executableImportLibraries(const QString &path)
+{
+    QStringList libraries;
+    try {
+        const Image image(path);
+        const auto header = image.header();
+        if (!header)
+            return {};
+        const auto sectionCount = image.number<quint16>(header + 6);
+        const auto optSize = image.number<quint16>(header + 20);
+        const auto option = header + 24;
+        const auto magic = image.number<quint16>(option);
+        if ((magic != 0x10b && magic != 0x20b) || !image.has(option, optSize))
+            return {};
+        const bool plus = (magic == 0x20b);
+        const auto dirs = option + (plus ? 112 : 96);
+        if (dirs + 16 > option + optSize || image.number<quint32>(dirs - 4) < 2)
+            return {};
+        const auto importRva = image.number<quint32>(dirs + 8);
+        if (!importRva)
+            return {};
+        struct Sec { quint64 va, rawSize, rawOff; };
+        QList<Sec> sections;
+        const auto secTable = option + optSize;
+        for (int i = 0; i < sectionCount && i < 256; ++i) {
+            const auto off = secTable + quint64(i) * 40;
+            if (!image.has(off, 40))
+                break;
+            sections.append({image.number<quint32>(off + 12), image.number<quint32>(off + 16), image.number<quint32>(off + 20)});
+        }
+        const auto locate = [&](quint64 rva) -> quint64 {
+            for (const auto &s : sections)
+                if (rva >= s.va && rva - s.va < s.rawSize)
+                    return s.rawOff + (rva - s.va);
+            return 0;
+        };
+        const auto start = locate(importRva);
+        for (int i = 0; start && i < 4096; ++i) {
+            const auto desc = start + quint64(i) * 20;
+            if (!image.has(desc, 20))
+                break;
+            const auto nameOff = locate(image.number<quint32>(desc + 12));
+            const auto lib = nameOff ? image.cString(nameOff).toLower() : QString{};
+            if (lib.isEmpty())
+                break;
+            if (!libraries.contains(lib))
+                libraries.append(lib);
+        }
+    } catch (const Error &) {
+        return {};
+    }
+    return libraries;
+}
+
 static QJsonObject managedInstallerFramework(const QString &source,const QString &hash,const QString &installer)
 {
     const auto profile=reviewedManagedInstaller(hash);
@@ -1584,9 +1638,12 @@ static InnerPayloadInfo inspectInnerPayload(const QString &path, const QString &
 
     // Strict unambiguous inner framework markers only (avoid short 2-3 char false positives).
     if (genericRuntime) {
-        if (full.contains("webview2loader.dll") || full.contains("msedgewebview2.exe")) {
+        if (full.contains("webview2loader.dll") || full.contains("msedgewebview2.exe")
+                || full.contains("nsis_tauri_utils") || full.contains("microsoftedgewebview2setup")) {
             info.framework = QStringLiteral("WebView2/Tauri");
-            info.markers.append(QStringLiteral("webview2loader.dll"));
+            info.markers.append(full.contains("nsis_tauri_utils")
+                                    ? QStringLiteral("nsis_tauri_utils")
+                                    : QStringLiteral("webview2loader.dll"));
         } else if (listing.contains("app.asar") || full.contains("electron.exe")
                 || full.contains("libcef.dll") || full.contains("chrome_elf.dll")) {
             info.framework = QStringLiteral("Electron/CEF");
@@ -1941,6 +1998,11 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
                     || msiHead.contains("versionnt>=603") || msiHead.contains("versionnt>=1000"))
                 needWin10 = true;
         }
+        // Modern frameworks (Qt6, Electron/CEF, WebView2/Tauri, .NET Core/5+) dropped Windows 7 support.
+        if (!needWin10 && (runtime == "Qt6" || runtime == "Electron/CEF"
+                || runtime.startsWith("WebView2") || runtime.startsWith(".NET Core")
+                || runtime.startsWith(".NET (Core")))
+            needWin10 = true;
         if (needWin10)
             targetWindows=QStringLiteral("win10");
     }

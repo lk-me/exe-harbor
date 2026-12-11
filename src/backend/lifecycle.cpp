@@ -2125,10 +2125,23 @@ QJsonObject observeConsole(const QString &entry,QProcessEnvironment env,
             return {};
         arguments={verifiedArgument};
     }
-    for (const auto &arg : arguments) {
+    bool triedDeveloperMode = false;
+    for (int idx = 0; idx < arguments.size(); ++idx) {
+        const auto arg = arguments.at(idx);
         const auto result=command(wineTool("wine",prefix),entryArguments(prefix,entry,{arg}),
                                   bootstrapReceipt.isEmpty()?15000:75000,env,QFileInfo(entry).absolutePath());
         const auto output=result.output.left(32*1024)+'\n'+result.error.left(8192);
+        if (!triedDeveloperMode && launchFailure(output, entry, prefix).value("reason") == "windows_developer_mode_required") {
+            triedDeveloperMode = true;
+            QStringList regArgs{"reg", "add", R"(HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock)",
+                                "/v", "AllowDevelopmentWithoutDevLicense", "/t", "REG_DWORD", "/d", "1", "/f"};
+            if (wineRuntimeWow64(prefix) || env.value("WINEARCH") != "win32")
+                regArgs.append("/reg:64");
+            if (command(wineTool("wine", prefix), regArgs, 10000, env).exitCode == 0) {
+                --idx;
+                continue;
+            }
+        }
         if (arg=="--list-runtimes" && result.exitCode==0 && !result.timedOut) {
             const QRegularExpression line(QStringLiteral(
                 R"(^((?:Microsoft\.NETCore|Microsoft\.WindowsDesktop|Microsoft\.AspNetCore)\.App) ([0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?) \[([^\]]+)\]$)"));
@@ -2160,8 +2173,14 @@ QJsonObject observeConsole(const QString &entry,QProcessEnvironment env,
             if (!message.contains(executable.completeBaseName().toLower().toUtf8())) continue;
         }
         const auto type=consoleProbeOutput(arg,output);
-        if (!result.timedOut && result.exitCode==0 && !type.isEmpty() && !startupError(output)) {
-            QJsonObject probe{{"argument",arg},{"evidence",type},{"exit_code",0}};
+        const bool helpNonZeroOk = (arg == "--help" || arg == "/?")
+            && (result.exitCode == 1 || result.exitCode == 2)
+            && type == "help"
+            && launchFailure(output, entry, prefix).isEmpty()
+            && !output.toLower().contains("license has expired")
+            && !output.toLower().contains("not enabled");
+        if (!result.timedOut && (result.exitCode==0 || helpNonZeroOk) && !type.isEmpty() && !startupError(output)) {
+            QJsonObject probe{{"argument",arg},{"evidence",type},{"exit_code",result.exitCode}};
             if (!bootstrapReceipt.isEmpty()) {
                 if (arg!="--version" || QString::fromUtf8(result.output).trimmed()!=profile["version_output"])
                     throw Error(QStringLiteral("离线引导后的产品版本与发行记录不符。"),1,{{"reason","console_bootstrap_version_mismatch"}});
@@ -2224,7 +2243,7 @@ QJsonObject publisherBrowser(const Paths &paths,const QString &package,const QSt
 QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const QString &prefix,
                                  const QString &arch,const QString &mode,bool reuseRunning=false,
                                  const QString &expectedTitle = {},const QString &packageSha = {},
-                                 const QJsonObject &recipe = {})
+                                 const QJsonObject &recipe = {},int timeoutMs = 45000)
 {
     QTemporaryFile log(paths.logs()+"/formal-startup-XXXXXX");
     if (!log.open())
@@ -2253,7 +2272,7 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
     QJsonObject evidence;
     WindowObservation observation;
     ReadinessActions actions{packageSha,{},{}};
-    while (wait.elapsed()<45000) {
+    while (wait.elapsed()<timeoutMs) {
         evidence=inspectReadiness(entry,arch,env,&actions);
         observation.observe(evidence,wait.elapsed());
         const auto output=startupLogSample(log);
@@ -2984,9 +3003,12 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
     auto binary = db.one("SELECT * FROM binaries WHERE sha256=?",{hash});
     const auto id = identifier(binary);
     auto version = installerWindowsVersion(hash,value(binary,"arch"));
-    if ((value(binary,"installer")=="mozilla-sfx" || value(binary,"installer")=="inno-vscode"
+    const auto fw = value(binary, "framework");
+    if (version=="win7" && (value(binary,"installer")=="mozilla-sfx" || value(binary,"installer")=="inno-vscode"
             || value(binary,"installer")=="bandizip-setup" || value(binary,"installer")=="squirrel"
-            || value(binary,"installer")=="autohotkey-setup") && version=="win7")
+            || value(binary,"installer")=="autohotkey-setup"
+            || fw=="Qt6" || fw=="Electron/CEF" || fw.startsWith("WebView2")
+            || fw.startsWith(".NET Core") || fw.startsWith(".NET (Core")))
         version=QStringLiteral("win10");
     const auto remoteSource = "remote:" + digest(url.toUtf8());
     std::optional<bool> sevenZip,installBuilder,squirrelSetup,omahaSetup;
@@ -3440,8 +3462,8 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             const bool missingMono=failure["reason"]=="missing_runtime" && failure["wine_mono_missing"]==true;
             const auto framework=classicFrameworkVersion(log);
             const bool missingFramework=(failure["reason"]=="installer_framework_missing"
-                    && log["framework_installer_missing"]==true && !framework.startsWith("4.8"))
-                    || (failure["reason"]=="installer_msi_framework_required" && framework=="2.0");
+                    && log["framework_installer_missing"]==true && log["msi_mono_certificate_store_unimplemented"]!=true)
+                    || (failure["reason"]=="installer_msi_framework_required" && log["msi_mono_certificate_store_unimplemented"]!=true);
             if ((missingMono || (proposed.isEmpty() && missingFramework)) && !cachedWineMono(wine).isEmpty())
                 proposed={"wine-mono"};
             const bool windows=(failure["reason"]=="installer_windows_version_rejected" && plan["win_version"]=="win7")
@@ -3507,6 +3529,15 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     const auto runtimeTimeout=options.runtimeTimeout>0?options.runtimeTimeout:timeout;
     QJsonObject trial;
     QJsonArray notes;
+    // Prefer bundled offline Wine Mono (provides .NET Framework 2.0-4.8.1, Release=0x82348)
+    // on initial install instead of slow winetricks dotnet48 (which downgrades to win7 and frequently times out);
+    // reserve native dotnet48 for explicit offlineRetry (e.g. msi_mono_certificate_store_unimplemented / managed_field_missing).
+    if (verbs.contains(QStringLiteral("dotnet48")) && options.offlineRetry.isEmpty() && !cachedWineMono(wine).isEmpty()) {
+        verbs.removeAll(QStringLiteral("dotnet48"));
+        if (!verbs.contains(QStringLiteral("wine-mono")))
+            verbs.append(QStringLiteral("wine-mono"));
+        notes.append(QStringLiteral("初装已自动优先使用内置离线 Wine Mono（支持 .NET Framework 2.0–4.8.1）替代耗时较长的原生 dotnet48。"));
+    }
     if (!options.remoteTrialUrl.isEmpty()) {
         const auto remote = provider(paths);
         if (value(remote,"provider")!="remote" || value(remote,"url")!=options.remoteTrialUrl
@@ -3602,7 +3633,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                     {{"reason","installer_framework_missing"},{"installer_log_evidence",evidence}},arch,hash,wine);
                 const QString repair=matching.isEmpty()?QStringLiteral("wine-mono"):matching.first();
                 if (attemptedFrameworks.contains(repair) || (matching.isEmpty()
-                        && (monoStore || framework.startsWith("4.8") || cachedWineMono(wine).isEmpty())))
+                        && (monoStore || cachedWineMono(wine).isEmpty())))
                     break;
                 for (const auto &previous : {QStringLiteral("dotnet40"),QStringLiteral("dotnet48"),QStringLiteral("wine-mono")})
                     verbs.removeAll(previous);
@@ -3804,6 +3835,26 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                 }
             };
             checkInnoCompletedLog(execution);
+            // Generic MSI completed-install hang recovery:
+            // if msiexec setup.log already recorded INSTALL completion without action failure,
+            // only a spawned post-install helper/browser process kept handles open.
+            auto checkMsiCompletedLog = [&](InstallerRun &exec) {
+                if (!exec.process.timedOut || installer != "msi" || logPath.isEmpty())
+                    return;
+                const auto logEv = installerLogEvidence(readInstallerLog(logPath, logFamily),
+                                                        exec.process.output + '\n' + exec.process.error, true, hash);
+                if (logEv["msi_last_action"] == "INSTALL"
+                        && logEv["msi_last_action_completed"] == true
+                        && logEv["msi_action_failed"] != true) {
+                    command(wineTool("wineserver", prefix), {"-k"}, 15000, wineEnv(prefix, arch));
+                    exec.process.timedOut = false;
+                    exec.process.exitCode = 0;
+                    exec.nativeExit = 0;
+                    notes.append(QStringLiteral("MSI 安装日志已确认 INSTALL 完成（残留后置子进程导致超时），已安全收尾。"));
+                    appendLog(paths, "container.log", "msi setup.log confirmed INSTALL completion after post-install child hang\n");
+                }
+            };
+            checkMsiCompletedLog(execution);
             // Generic deterministic fallback: upgrade win7 -> win10 when installer exits with
             // version-check / LaunchConditions / modern-shell failure codes.
             if (installerFailed(execution) && !execution.process.timedOut && version == "win7" && !options.autoWizard) {
@@ -3931,6 +3982,71 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                     execution = runInstaller(paths, prefix, arch, path, installer, retryArgs, timeout, false,
                                              options.autoWizard, logPath, options.acceptInstallerLicense, hash,
                                              options.verifiedWindow.value("installer_payload").toObject(), version);
+                    checkMsiCompletedLog(execution);
+                }
+            }
+            // Generic installer-stage runtime auto-recovery across all installer families (MSI, WiX, Inno, SSE-Setup, NSIS):
+            // 1) Classic .NET Framework 2.0-4.8 prerequisite or CLR custom-action missing -> install bundled Wine Mono and retry.
+            // 2) Missing runtime DLL during setup (e.g. MSVBVM60.DLL -> vb6run) -> install cached winetricks runtime and retry.
+            if (installerFailed(execution) && !options.autoWizard) {
+                const auto combinedRaw = execution.process.output + '\n' + execution.process.error;
+                auto failLog = installerLogEvidence(readInstallerLog(logPath, logFamily), combinedRaw, execution.process.timedOut, hash);
+                for (auto it = execution.burnFailure.constBegin(); it != execution.burnFailure.constEnd(); ++it)
+                    failLog.insert(it.key(), it.value());
+                for (auto it = execution.childMsiFailure.constBegin(); it != execution.childMsiFailure.constEnd(); ++it)
+                    failLog.insert(it.key(), it.value());
+                if (installer == "msi" && !execution.process.timedOut)
+                    addMsiFailureEvidence(failLog, path, prefix, arch, version, execution.nativeExit, execution.process.exitCode);
+                const auto execFail = installerExecutionFailure(execution.process.timedOut, execution.process.exitCode, failLog, combinedRaw);
+                const auto failReason = value(execFail, "reason");
+                const bool monoStore = failLog["msi_mono_certificate_store_unimplemented"] == true;
+                const bool needsClassicClr = !monoStore
+                    && (failReason == "installer_framework_missing"
+                        || failReason == "installer_msi_framework_required"
+                        || failLog["custom_action_clr_missing"] == true
+                        || failLog["framework_installer_missing"] == true
+                        || failLog["inno_framework_wait"] == true
+                        || strings(execFail["missing_dlls"].toArray()).contains(QStringLiteral("mscoree.dll")));
+                if (needsClassicClr && !verbs.contains(QStringLiteral("wine-mono")) && !cachedWineMono(wine).isEmpty()) {
+                    try {
+                        if (execution.process.timedOut)
+                            command(wineTool("wineserver", prefix), {"-k"}, 15000, wineEnv(prefix, arch));
+                        installVerbs(paths, prefix, arch, {QStringLiteral("wine-mono")}, qMin(runtimeTimeout, 180), version, hash);
+                        verbs.append(QStringLiteral("wine-mono"));
+                        notes.append(QStringLiteral("安装阶段检测到 .NET Framework / CLR 依赖缺失（%1），已自动装入内置离线 Wine Mono 并重试安装。").arg(failReason));
+                        appendLog(paths, "container.log", QStringLiteral("auto-installed bundled wine-mono after %1\n").arg(failReason).toUtf8());
+                        execution = runInstaller(paths, prefix, arch, path, installer, args, timeout, false,
+                                                 options.autoWizard, logPath, options.acceptInstallerLicense, hash,
+                                                 options.verifiedWindow.value("installer_payload").toObject(), version);
+                        checkInnoCompletedLog(execution);
+                        checkMsiCompletedLog(execution);
+                    } catch (const Error &) {}
+                } else if (!execution.process.timedOut && failReason == "missing_runtime") {
+                    const auto hinted = runtimeHints(strings(execFail["missing_dlls"].toArray()));
+                    const auto cache = winetricksCache();
+                    QStringList cachedRepairs;
+                    if (!cache.isEmpty()) {
+                        for (const auto &v : hinted) {
+                            if (verbs.contains(v)) continue;
+                            const QFileInfo folder(cache + '/' + runtimeCacheSubdirectory(v));
+                            if (!folder.isSymLink() && folder.isDir()
+                                    && !QDir(folder.filePath()).entryList(QDir::Files | QDir::Readable | QDir::NoSymLinks).isEmpty())
+                                cachedRepairs.append(v);
+                        }
+                    }
+                    if (!cachedRepairs.isEmpty()) {
+                        try {
+                            installVerbs(paths, prefix, arch, cachedRepairs, qMin(runtimeTimeout, 180), version, hash);
+                            verbs.append(cachedRepairs);
+                            notes.append(QStringLiteral("安装程序缺少系统运行库（%1），已自动从本地 winetricks 缓存补齐并重试安装。").arg(cachedRepairs.join(", ")));
+                            appendLog(paths, "container.log", QStringLiteral("auto-installed cached %1 after installer missing_runtime\n").arg(cachedRepairs.join(",")).toUtf8());
+                            execution = runInstaller(paths, prefix, arch, path, installer, args, timeout, false,
+                                                     options.autoWizard, logPath, options.acceptInstallerLicense, hash,
+                                                     options.verifiedWindow.value("installer_payload").toObject(), version);
+                            checkInnoCompletedLog(execution);
+                            checkMsiCompletedLog(execution);
+                        } catch (const Error &) {}
+                    }
                 }
             }
             if (!execution.installerPayload.isEmpty()) dependencyResult["installer_payload"]=execution.installerPayload;
@@ -4167,6 +4283,51 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                         notes.append(QStringLiteral("检测到应用依赖 .NET %1 Desktop Runtime，已自动从本地缓存装入。").arg(neededMajor));
                         appendLog(paths, "container.log", QStringLiteral("auto-installed %1 for %2\n").arg(dnVerb, entryInfo.fileName()).toUtf8());
                     } catch (const Error &) {}
+                }
+            }
+            // Generic classic .NET Framework (2.0-4.8) auto-provisioning from bundled Wine Mono
+            // whenever the installed entry is a managed CLR executable OR native launcher importing mscoree.dll.
+            const auto entryImports = executableImportLibraries(entry);
+            if (neededMajor == 0 && (isManagedExecutable(entry) || entryImports.contains(QStringLiteral("mscoree.dll")))
+                    && !verbs.contains(QStringLiteral("wine-mono"))
+                    && !cachedWineMono(wine).isEmpty()
+                    && !QDir(prefix + QStringLiteral("/drive_c/windows/mono")).exists()) {
+                try {
+                    installVerbs(paths, prefix, arch, {QStringLiteral("wine-mono")}, qMin(runtimeTimeout, 180), version, hash);
+                    verbs.append(QStringLiteral("wine-mono"));
+                    notes.append(QStringLiteral("检测到已安装入口依赖经典 .NET CLR，已自动装入内置离线 Wine Mono。"));
+                    appendLog(paths, "container.log", QStringLiteral("auto-installed bundled wine-mono for managed entry %1\n").arg(entryInfo.fileName()).toUtf8());
+                } catch (const Error &) {}
+            }
+            // Generic post-install PE import runtime check (e.g. VB6 msvbvm60.dll -> vb6run, MFC42 -> vcrun6sp6)
+            // using locally cached winetricks packages so direct installs succeed on first launch.
+            if (!entryImports.isEmpty()) {
+                const auto cache = winetricksCache();
+                if (!cache.isEmpty()) {
+                    const auto hinted = runtimeHints(entryImports);
+                    QStringList neededCached;
+                    for (const auto &v : hinted) {
+                        if (verbs.contains(v)) continue;
+                        if (v != QStringLiteral("vb6run") && v != QStringLiteral("vcrun6sp6")) continue;
+                        const bool alreadyPresent = (v == QStringLiteral("vb6run"))
+                            ? (QFileInfo::exists(prefix + QStringLiteral("/drive_c/windows/system32/msvbvm60.dll"))
+                                || QFileInfo::exists(prefix + QStringLiteral("/drive_c/windows/syswow64/msvbvm60.dll")))
+                            : (QFileInfo::exists(prefix + QStringLiteral("/drive_c/windows/system32/mfc42.dll"))
+                                || QFileInfo::exists(prefix + QStringLiteral("/drive_c/windows/syswow64/mfc42.dll")));
+                        if (alreadyPresent) continue;
+                        const QFileInfo folder(cache + '/' + runtimeCacheSubdirectory(v));
+                        if (!folder.isSymLink() && folder.isDir()
+                                && !QDir(folder.filePath()).entryList(QDir::Files | QDir::Readable | QDir::NoSymLinks).isEmpty())
+                            neededCached.append(v);
+                    }
+                    if (!neededCached.isEmpty()) {
+                        try {
+                            installVerbs(paths, prefix, arch, neededCached, qMin(runtimeTimeout, 180), version, hash);
+                            verbs.append(neededCached);
+                            notes.append(QStringLiteral("检测到已安装程序导入经典运行库（%1），已自动从本地 winetricks 缓存补齐。").arg(neededCached.join(", ")));
+                            appendLog(paths, "container.log", QStringLiteral("auto-installed cached %1 for %2\n").arg(neededCached.join(","), entryInfo.fileName()).toUtf8());
+                        } catch (const Error &) {}
+                    }
                 }
             }
         }
@@ -4486,8 +4647,33 @@ QJsonObject Lifecycle::verifyLaunch(const QString &appid,bool requireLogin,bool 
         if (evidence.isEmpty()) {
             const auto last=db.one("SELECT result FROM audit WHERE action='app.launch_verify' AND target=? ORDER BY id DESC LIMIT 1",{appid});
             // A failed launch can leave a dependency dialog owned by the application's process.
-            evidence=verifyDetectedWindow(paths,entry,prefix,arch,login?QStringLiteral("login"):QString{},last["result"]!="failed",
-                                          {},value(app,"exe_sha256"));
+            try {
+                evidence=verifyDetectedWindow(paths,entry,prefix,arch,login?QStringLiteral("login"):QString{},last["result"]!="failed",
+                                              {},value(app,"exe_sha256"));
+            } catch (const Error &blankErr) {
+                if (blankErr.evidence.value("reason") != "blank_window")
+                    throw;
+                // Generic no-3D / VM software-rendering fallback when a GUI window renders blank on first probe.
+                command(wineTool("wineserver", prefix), {"-k"}, 15000, wineEnv(prefix, arch));
+                QJsonObject softRecipe{
+                    {"env_vars", QJsonObject{
+                        {"LIBGL_ALWAYS_SOFTWARE", "1"},
+                        {"ELECTRON_DISABLE_GPU", "1"},
+                        {"QT_OPENGL", "software"},
+                        {"QT_QUICK_BACKEND", "software"}
+                    }},
+                    {"renderer", "gdi"}
+                };
+                const QDir appDir(QFileInfo(entry).absolutePath());
+                if (QFileInfo::exists(appDir.filePath("chrome_elf.dll"))
+                        || QFileInfo::exists(appDir.filePath("libcef.dll"))
+                        || QFileInfo::exists(appDir.filePath("resources/app.asar"))) {
+                    softRecipe["launch_args"] = QJsonArray{"--disable-gpu", "--disable-gpu-compositing", "--no-sandbox"};
+                }
+                evidence = verifyDetectedWindow(paths, entry, prefix, arch, login?QStringLiteral("login"):QString{},
+                                                false, {}, value(app, "exe_sha256"), softRecipe, 30000);
+                evidence["auto_software_recipe"] = softRecipe;
+            }
         }
         db.audit("app.launch_verify",appid,evidence);
         return evidence;
