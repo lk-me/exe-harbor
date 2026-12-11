@@ -955,8 +955,11 @@ private:
             const bool canExtend=timedOut && extension==TrialExtension::None && canReinstall;
             if (canExtend)
                 actions.append("retry_timeout");
-            // NSIS uses exit code 2 for script aborts, including choices unavailable in silent mode.
+            // NSIS uses exit code 2 for script aborts, including Win10 version checks or choices unavailable in silent mode.
             const bool abortedNsis=reason=="installer_failed" && plan["installer"]=="nsis" && evidence["exit_code"]==2;
+            const bool nsisWin10First=abortedNsis && plan["win_version"]=="win7" && canReinstall;
+            if (nsisWin10First)
+                actions.append("retry_win10");
             const bool offerWizard=reason=="interactive_installer_window" || reason=="installer_license_required"
                 || reason=="installer_prerequisite_unidentified"
                 || reason=="installer_user_input_required" || abortedNsis
@@ -969,9 +972,9 @@ private:
                 if (reason=="window_title_mismatch" && acceptanceTarget=="named_window" && !titles.isEmpty())
                     actions.append("confirm_window_title");
                 const bool previousFrameworkRepair=reason=="installer_msi_framework_required" && current.contains("wine-mono");
-                if (plan["win_version"]=="win7" && (previousFrameworkRepair
-                        || QStringList{"installer_failed","installer_msi_windows_required","installer_windows_version_rejected","no_program_entry","window_timeout","application_error_window",
-                                       "application_exited","launch_error_log","blank_window"}.contains(reason)))
+                if (!nsisWin10First && plan["win_version"]=="win7" && (previousFrameworkRepair
+                        || QStringList{"installer_failed","installer_timeout","installer_msi_windows_required","installer_windows_version_rejected","no_program_entry","window_timeout","application_error_window",
+                                       "application_exited","launch_error_log","blank_window","startup_access_violation"}.contains(reason)))
                     actions.append("retry_win10");
             }
             if (!canSatisfyAssemblySupport && offlineRepairs.isEmpty())
@@ -1074,18 +1077,20 @@ private:
             } catch (const Error &) {
                 // Continue only with the recovery already justified by local evidence.
                 const auto safe=actions.first().toString();
-                const bool confirmedWin10=safe=="retry_win10" && reason=="installer_windows_version_rejected"
-                    && installerLog["installer_required_windows"]=="win10";
+                const bool confirmedWin10=safe=="retry_win10" && ((reason=="installer_windows_version_rejected"
+                    && installerLog["installer_required_windows"]=="win10") || nsisWin10First);
                 const bool safeSnapshotRecipe=safe=="apply_recipe" && snapshotReady && !candidateRecipes.isEmpty()
                     && !recipeRequiresReinstall(plan["recipe"].toObject(),candidateRecipes.first().toObject()["recipe"].toObject());
-                if (!confirmedWin10 && !safeSnapshotRecipe && !QStringList{"retry_cached_runtime","retry_cached_mono","retry_timeout","open_interactive"}.contains(safe)) {
+                const bool safeWin10Recipe=safe=="apply_recipe" && canReinstall && !candidateRecipes.isEmpty()
+                    && value(candidateRecipes.first().toObject(),"id")=="switch_win10";
+                if (!confirmedWin10 && !safeSnapshotRecipe && !safeWin10Recipe && !QStringList{"retry_cached_runtime","retry_cached_mono","retry_timeout","open_interactive"}.contains(safe)) {
                     publish("diagnosis","diagnose_trial",{{"reason",reason},{"message",message},{"action","model_unavailable"},
                         {"failure_stage",evidence["failure_stage"]},{"installer_log_evidence",installerLog},
                         {"launch_exit_code",evidence["launch_exit_code"]},{"startup_exception_codes",evidence["startup_exception_codes"]}});
                     throw Error(message+QStringLiteral(" AI 未能给出有效的处理决定。"),1,{{"reason",reason}});
                 }
                 action=safe;
-                if (safeSnapshotRecipe)
+                if (safeSnapshotRecipe || safeWin10Recipe)
                     chosenRecipe=candidateRecipes.first().toObject()["recipe"].toObject();
                 decisionSource="local_evidence";
                 dialogue("diagnose_trial","user",compact(QJsonObject{{"decision_source",decisionSource},

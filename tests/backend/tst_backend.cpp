@@ -2804,6 +2804,20 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
 
         const auto timeout = suggestFrameworkRecipes("Win32/C++", "installer_timeout", {}, "win7", {});
         QCOMPARE(timeout.first().toObject()["id"].toString(), QStringLiteral("installer_auto_wizard"));
+        QVERIFY(timeout.size() >= 2);
+        QCOMPARE(timeout.at(1).toObject()["id"].toString(), QStringLiteral("switch_win10"));
+
+        const auto winTimeout = suggestFrameworkRecipes("Win32/C++", "window_timeout", {}, "win7", {});
+        QVERIFY(winTimeout.size() >= 3);
+        QCOMPARE(winTimeout.at(0).toObject()["id"].toString(), QStringLiteral("launch_virtual_desktop_software"));
+        QCOMPARE(winTimeout.at(1).toObject()["id"].toString(), QStringLiteral("generic_virtual_desktop_gdi"));
+        QCOMPARE(winTimeout.at(2).toObject()["id"].toString(), QStringLiteral("switch_win10"));
+
+        const auto dcompCheck = validateRecipe(QJsonObject{
+            {"dll_overrides", QJsonObject{{"dcomp", ""}}},
+            {"launch_args", QJsonArray{"--disable-direct-composition", "--use-gl=disabled"}}
+        }, {});
+        QVERIFY(dcompCheck.ok);
     }
 
     void faultEvidenceAndKnownWineBug()

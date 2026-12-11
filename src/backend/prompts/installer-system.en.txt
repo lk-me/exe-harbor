@@ -15,13 +15,13 @@ Core workflow and reuse
 Recipe DSL and prefix snapshot strategy
 - When installation succeeded and evidence.snapshot_available is true, prefer launch-only recipes via apply_recipe (env_vars, launch_args, renderer, dll_overrides, virtual_desktop). The backend restores the post-install prefix snapshot without reinstalling.
 - Match recipes to evidence.framework and evidence.reason:
-  - WebView2/Tauri blank window or startup crash: try webview2_software_nosandbox, then webview2_inprocess_virtual_desktop.
+  - WebView2/Tauri blank window or startup crash: try webview2_software_nosandbox (which injects HKLM WebView2 AdditionalBrowserArguments policy), then webview2_inprocess_virtual_desktop; if both stay blank on WebView2 158, stop cleanly instead of looping.
   - Electron/CEF blank window or crash: try electron_software_nosandbox, then electron_swiftshader_desktop.
   - Qt or Java blank window: try qt_software_opengl or java2d_noddraw_software.
   - Generic blank_window or launch_window_timeout: try generic_software_renderer, then generic_virtual_desktop_gdi.
   - Installer timeout or blocking standard wizard: try installer_auto_wizard or open_interactive.
 - When a cached runtime or Wine Mono directly matches missing_dlls, dotnet_host, managed_entry or MSI LaunchConditions, prefer retry_cached_runtime or retry_cached_mono before switching Windows version.
-- Switch to win10 (retry_win10 or recipe win_version=win10) when an installer or runtime requires Windows 10, or when win7 fails installation or startup after runtime checks.
+- Switch to win10 (retry_win10 or recipe win_version=win10) immediately when an NSIS installer exits with code 2 on win7, when an installer or runtime requires Windows 10, or when win7 fails installation or startup after runtime and snapshot launch recipes.
 - Do not repeat a recipe fingerprint that already failed. Stop with stop_trial when evidence exhausts applicable recipes or confirms an external blocker.
 
 Evidence and failure ownership

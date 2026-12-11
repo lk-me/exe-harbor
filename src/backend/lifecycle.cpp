@@ -1766,6 +1766,31 @@ bool missingJavaGuiRuntime(const QString &entry,const QString &arch,const QProce
     return !probe.isEmpty() && command(wineTool("wine",prefix),{probe,"--java-gui-availability"},5000,env).exitCode==3;
 }
 
+void applyRecipeWebView2Policy(const QString &prefix, const QString &entry,
+                               const QProcessEnvironment &env, const QJsonObject &recipe)
+{
+    const auto args = value(recipe["env_vars"].toObject(), "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").trimmed();
+    if (args.isEmpty() || prefix.isEmpty())
+        return;
+    const QString key = QStringLiteral("HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments");
+    QStringList names{QStringLiteral("*")};
+    const auto exeName = QFileInfo(entry).fileName();
+    if (!exeName.isEmpty() && !names.contains(exeName, Qt::CaseInsensitive))
+        names.append(exeName);
+    auto regEnv = env;
+    regEnv.insert("WINEDEBUG", "-all");
+    for (const auto &name : names) {
+        QProcess reg;
+        reg.setProcessEnvironment(regEnv);
+        reg.start(wineTool("wine", prefix),
+                  {"reg", "add", key, "/v", name, "/t", "REG_SZ", "/d", args, "/f"});
+        if (!reg.waitForFinished(10000)) {
+            reg.kill();
+            reg.waitForFinished(2000);
+        }
+    }
+}
+
 QJsonObject observeTrialWindow(const QString &entry,const QString &title,const QString &arch,const QProcessEnvironment &env,
                                int deadline,const QString &installerSha,bool traceMono,const QJsonObject &plan,
                                const QMap<QString,QString> &before)
@@ -1799,6 +1824,7 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
     logging.insert("WINEDEBUG",QString::fromLatin1(debug));
     const auto activeRecipe=plan["recipe"].toObject();
     applyRecipeToEnvironment(logging,activeRecipe);
+    applyRecipeWebView2Policy(prefix,entry,logging,activeRecipe);
     auto launchArgs=entryArguments(prefix,entry);
     applyRecipeToEntryArguments(launchArgs,activeRecipe);
     application.setProcessEnvironment(logging);
@@ -2174,6 +2200,7 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
         debug+=",trace+dwrite,trace+seh";
     env.insert("WINEDEBUG",debug);
     applyRecipeToEnvironment(env,recipe);
+    applyRecipeWebView2Policy(prefix,entry,env,recipe);
     if (missingJavaGuiRuntime(entry,arch,env))
         throw Error(QStringLiteral("产品图形启动脚本需要 Windows Java 运行时。"),1,{{"reason","windows_java_runtime_missing"}});
     const bool alreadyVisible=reuseRunning && running(prefix,arch)
@@ -3822,6 +3849,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             auto launchEnv = wineEnv(prefix,arch);
             const auto activeRecipe = !options.recipe.isEmpty() ? options.recipe : plan["recipe"].toObject();
             applyRecipeToEnvironment(launchEnv, activeRecipe);
+            applyRecipeWebView2Policy(prefix, entry, launchEnv, activeRecipe);
             auto launchArgs = entryArguments(prefix,entry);
             applyRecipeToEntryArguments(launchArgs, activeRecipe);
             detached(paths,wineTool("wine",prefix),launchArgs,"launch.log",launchEnv,QFileInfo(entry).absolutePath());

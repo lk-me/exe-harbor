@@ -11,7 +11,7 @@ namespace {
 const QSet<QString> &allowedDllNames()
 {
     static const QSet<QString> names{
-        "d3d11", "d3d10", "d3d10_1", "d3d10core", "d3d9", "dxgi", "d2d1", "dwrite",
+        "d3d11", "d3d10", "d3d10_1", "d3d10core", "d3d9", "dxgi", "d2d1", "dwrite", "dcomp",
         "d3dcompiler_47", "d3dcompiler_43", "opengl32", "vulkan-1", "ole32", "oleaut32",
         "mshtml", "mscoree", "ucrtbase", "vcruntime140", "vcruntime140_1", "msvcp140",
         "winhttp", "wininet", "gdiplus", "comctl32", "riched20", "dbghelp", "concrt140",
@@ -62,6 +62,8 @@ const QSet<QString> &allowedLaunchArgs()
         "--disable-software-rasterizer",
         "--disable-dev-shm-usage",
         "--disable-features=RendererCodeIntegrity",
+        "--disable-direct-composition",
+        "--use-gl=disabled",
         "--enable-logging=stderr",
         "--software-rendering"
     };
@@ -498,6 +500,12 @@ QJsonArray suggestFrameworkRecipes(const QString &framework, const QString &reas
                  {"renderer", "software"},
                  {"virtual_desktop", true}
              });
+        push("generic_virtual_desktop_gdi",
+             QStringLiteral("Run in a 1280x800 Wine virtual desktop with GDI renderer"),
+             QJsonObject{
+                 {"renderer", "gdi"},
+                 {"virtual_desktop", true}
+             });
     } else if (reason == "application_exited") {
         const auto exCodes = strings(evidence["startup_exception_codes"].toArray());
         if (exCodes.contains("0xe06d7363")) {
@@ -522,7 +530,8 @@ QJsonArray suggestFrameworkRecipes(const QString &framework, const QString &reas
              });
     }
 
-    if (currentWinVersion == "win7" && (startupVisual || reason == "installer_failed" || reason == "no_program_entry")) {
+    if (currentWinVersion == "win7" && (startupVisual || reason == "installer_failed" || reason == "no_program_entry"
+            || reason == "installer_timeout" || reason == "application_exited" || reason == "interactive_installer_window")) {
         push("switch_win10",
              QStringLiteral("Retry in a clean Windows 10 prefix"),
              QJsonObject{
