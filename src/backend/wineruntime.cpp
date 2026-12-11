@@ -100,6 +100,9 @@ QJsonObject wineRuntimeStatus(const Paths &paths)
         status["version"]=detectVersion(runtime);
         status["wow64"]=runtime.wow64;
         status["available"]=true;
+        const auto mono = cachedWineMono(status["version"].toString());
+        status["wine_mono"] = mono;
+        status["wine_mono_available"] = !mono.isEmpty();
     } catch (const Error &error) {
         status["message"]=QString::fromUtf8(error.what());
     }
@@ -287,18 +290,39 @@ QString winetricksCache()
     return !path.isEmpty() && path!=QDir::rootPath() && QFileInfo(path).isDir()?path:QString{};
 }
 
-static QString cachedWineAddon(const QString &filename,qint64 size,const QString &digest)
+static QString cachedWineAddon(const QString &filename,qint64 size,const QString &digest,const QString &bundledSubdir = {})
 {
-    const auto standard=QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)+"/wine";
-    const auto cache=qEnvironmentVariable("EXEHARBOR_WINE_ADDON_CACHE",standard);
-    const QFileInfo package(cache+'/'+filename);
-    if (!package.isFile() || !package.isReadable() || package.isSymLink() || package.size()!=size)
-        return {};
-    try {
-        return sha256(package.filePath())==digest?package.canonicalFilePath():QString{};
-    } catch (const Error &) {
-        return {};
+    QStringList candidates;
+    const QByteArray overrideCache = qgetenv("EXEHARBOR_WINE_ADDON_CACHE");
+    if (!overrideCache.isEmpty())
+        candidates.append(QString::fromLocal8Bit(overrideCache) + '/' + filename);
+
+    // Bundled add-ons shipped inside the Wine runtime (e.g. /usr/lib/exeharbor/wine/share/wine/mono/
+    // or /opt/exeharbor-wine/share/wine/mono/ inside Bubblewrap) work offline on brand-new hosts.
+    if (!bundledSubdir.isEmpty() && qEnvironmentVariable("EXEHARBOR_WINE_ADDON_NO_BUNDLED") != QLatin1String("1")) {
+        if (!activeRuntime.directory.isEmpty())
+            candidates.append(activeRuntime.directory + QStringLiteral("/share/wine/") + bundledSubdir + '/' + filename);
+        const QString bundledPath = QLatin1String(BundledWine) + QStringLiteral("/share/wine/") + bundledSubdir + '/' + filename;
+        if (!candidates.contains(bundledPath))
+            candidates.append(bundledPath);
     }
+
+    if (overrideCache.isEmpty()) {
+        const auto standard = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + QStringLiteral("/wine");
+        candidates.append(standard + '/' + filename);
+    }
+
+    for (const auto &candidate : candidates) {
+        const QFileInfo package(candidate);
+        if (!package.isFile() || !package.isReadable() || package.isSymLink() || package.size()!=size)
+            continue;
+        try {
+            if (sha256(package.filePath())==digest)
+                return package.canonicalFilePath();
+        } catch (const Error &) {
+        }
+    }
+    return {};
 }
 
 QString cachedWineMono(const QString &wine)
@@ -320,7 +344,7 @@ QString cachedWineMono(const QString &wine)
     } else {
         return {};
     }
-    return cachedWineAddon(filename,size,digest);
+    return cachedWineAddon(filename,size,digest,QStringLiteral("mono"));
 }
 
 QStringList cachedWineGecko(const QString &wine)
@@ -329,9 +353,9 @@ QStringList cachedWineGecko(const QString &wine)
     if (release!="wine-11.16" && release!="wine-11.23" && !release.startsWith("wine-11.")) return {};
     QStringList files;
     const auto x86=cachedWineAddon("wine-gecko-2.47.4-x86.msi",55187968,
-        "26cecc47706b091908f7f814bddb074c61beb8063318e9efc5a7f789857793d6");
+        "26cecc47706b091908f7f814bddb074c61beb8063318e9efc5a7f789857793d6",QStringLiteral("gecko"));
     const auto x64=cachedWineAddon("wine-gecko-2.47.4-x86_64.msi",53898752,
-        "e590b7d988a32d6aa4cf1d8aa3aa3d33766fdd4cf4c89c2dcc2095ecb28d066f");
+        "e590b7d988a32d6aa4cf1d8aa3aa3d33766fdd4cf4c89c2dcc2095ecb28d066f",QStringLiteral("gecko"));
     if (!x86.isEmpty()) files.append(x86);
     if (!x64.isEmpty()) files.append(x64);
     return files;

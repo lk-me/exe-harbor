@@ -3459,6 +3459,29 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         QCOMPARE(alaArgs.size(), 3);
         QCOMPARE(alaArgs[1], QStringLiteral("-e"));
         QCOMPARE(alaArgs[2], QStringLiteral("cmd.exe"));
+
+        // 9. Wine 11.23 cachedWineMono lookup rejects tampered/empty cache cleanly
+        {
+            QTemporaryDir emptyCache;
+            QVERIFY(emptyCache.isValid());
+            const auto oldCache = qgetenv("EXEHARBOR_WINE_ADDON_CACHE");
+            const auto oldNoBundled = qgetenv("EXEHARBOR_WINE_ADDON_NO_BUNDLED");
+            const auto restoreEnv = qScopeGuard([&] {
+                if (oldCache.isNull()) qunsetenv("EXEHARBOR_WINE_ADDON_CACHE");
+                else qputenv("EXEHARBOR_WINE_ADDON_CACHE", oldCache);
+                if (oldNoBundled.isNull()) qunsetenv("EXEHARBOR_WINE_ADDON_NO_BUNDLED");
+                else qputenv("EXEHARBOR_WINE_ADDON_NO_BUNDLED", oldNoBundled);
+            });
+            qputenv("EXEHARBOR_WINE_ADDON_CACHE", QFile::encodeName(emptyCache.path()));
+            qputenv("EXEHARBOR_WINE_ADDON_NO_BUNDLED", "1");
+            QVERIFY(cachedWineMono(QStringLiteral("wine-11.23")).isEmpty());
+            // Tampered size/digest file in cache must still be rejected
+            QFile badMono(emptyCache.filePath(QStringLiteral("wine-mono-11.3.0-x86.msi")));
+            QVERIFY(badMono.open(QIODevice::WriteOnly));
+            badMono.write("corrupt");
+            badMono.close();
+            QVERIFY(cachedWineMono(QStringLiteral("wine-11.23")).isEmpty());
+        }
     }
 };
 

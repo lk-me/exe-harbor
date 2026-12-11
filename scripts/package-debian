@@ -103,9 +103,33 @@ while IFS= read -r -d '' link; do
 done < <(find "$wine" -type l -print0)
 cp -a "$wine" "$wine_stage"
 find "$wine_stage" -type f ! -perm -u+w -exec chmod u+w {} +
+# Bundle verified Wine Mono 11.3.0 MSI for offline .NET Framework 2.0-4.8 support.
+mono_name="wine-mono-11.3.0-x86.msi"
+mono_sha="df2dfc1665c2511882e7cabd56eafd0c0a3d94e5a7e86f969277f6c189d418d3"
+mono_src="${EXEHARBOR_WINE_MONO:-}"
+if [[ -z "$mono_src" ]]; then
+    for cand in "$wine/share/wine/mono/$mono_name" "$HOME/.cache/wine/$mono_name"; do
+        if [[ -f "$cand" ]]; then
+            mono_src="$cand"
+            break
+        fi
+    done
+fi
+if [[ -n "$mono_src" && -f "$mono_src" ]]; then
+    actual_mono_sha=$(sha256sum "$mono_src" | awk '{print $1}')
+    if [[ "$actual_mono_sha" != "$mono_sha" ]]; then
+        printf 'Wine Mono SHA-256 mismatch: %s (%s != %s)\n' "$mono_src" "$actual_mono_sha" "$mono_sha" >&2
+        exit 1
+    fi
+    install -D -m 644 "$mono_src" "$wine_stage/share/wine/mono/$mono_name"
+fi
 install -m 644 /usr/share/common-licenses/LGPL-2.1 "$docs/Wine-LGPL-2.1"
 printf '%s\n' 'Wine 11.23 upstream source: https://dl.winehq.org/wine/source/11.x/wine-11.23.tar.xz' > "$docs/wine-runtime.txt"
 (cd "$wine_stage" && sha256sum bin/wine bin/wineserver) >> "$docs/wine-runtime.txt"
+if [[ -f "$wine_stage/share/wine/mono/$mono_name" ]]; then
+    printf '%s\n' 'Wine Mono 11.3.0 upstream source: https://dl.winehq.org/wine/wine-mono/11.3.0/wine-mono-11.3.0-x86.msi' >> "$docs/wine-runtime.txt"
+    (cd "$wine_stage" && sha256sum "share/wine/mono/$mono_name") >> "$docs/wine-runtime.txt"
+fi
 
 sqlite_plugin=$(find "$sdk" -path '*/sqldrivers/libqsqlite.so' -print -quit)
 test -n "$sqlite_plugin"
@@ -201,7 +225,7 @@ strip --strip-unneeded "$frontend" "${entry_points[@]}" "${qt_plugins[@]}"
 
 version=$(sed -nE 's/^project\(ExeHarbor VERSION ([^ ]+) .*$/\1/p' "$project/CMakeLists.txt")
 test -n "$version"
-version="$version-18"
+version="$version-19"
 cat > "$root/DEBIAN/control" <<EOF
 Package: exeharbor
 Version: $version
