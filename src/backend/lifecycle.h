@@ -35,6 +35,7 @@ struct InstallOptions {
     QJsonArray offlineRetry;
     QJsonObject verifiedWindow;
     QJsonObject recipe;
+    bool trustPreinstalledVerification = false;
     std::function<void(const QString &)> reportStage;
     std::function<void(const QJsonObject &)> verifyFormal;
 };
@@ -63,6 +64,8 @@ private:
 
 QString wineVersion();
 QString requirementSignature(const QJsonObject &plan);
+QPair<QString, bool> classifyAppType(const QString &mode, const QString &expectedState = {},
+                                     bool isConsole = false, bool isService = false, bool isComponent = false);
 QString buildPrefixFontsRegistry(const QString &fontsDir);
 QJsonObject seedPrefixFonts(const QString &prefix, const QString &arch, bool applyRegistry = true);
 struct TrialTimeouts {

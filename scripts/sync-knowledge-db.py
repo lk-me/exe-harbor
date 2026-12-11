@@ -109,9 +109,27 @@ def ensure_schema(con: sqlite3.Connection) -> None:
     ensure_col("verified_installations", "recipe_json", "TEXT")
     ensure_col("verified_installations", "ai_rules_revision", "INTEGER")
     ensure_col("verified_installations", "analysis_json", "TEXT")
+    ensure_col("verified_installations", "verified_entry", "TEXT")
+    ensure_col("verified_installations", "profile_entry", "TEXT")
+    ensure_col("verified_installations", "app_type", "TEXT")
+    ensure_col("verified_installations", "has_main_window", "INTEGER")
+    ensure_col("apps", "app_type", "TEXT")
+    ensure_col("apps", "has_main_window", "INTEGER")
     con.execute("CREATE INDEX IF NOT EXISTS idx_binaries_md5 ON binaries(md5)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_verified_md5 ON verified_installations(md5)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_verified_arch_fw ON verified_installations(arch, framework, installer)")
+    con.execute("PRAGMA user_version = 3")
+
+
+def classify_app_type(mode: str, detail: dict) -> tuple[str, int]:
+    m = (mode or "").lower()
+    if m in ("component_registry", "vulkan_runtime", "vfw_codec", "winmerge_plugin", "shell_extension", "native_messaging_host") or detail.get("formal_component_verified"):
+        return ("component", 0)
+    if m == "background" or detail.get("expected_state") == "service":
+        return ("service", 0)
+    if m == "console":
+        return ("console", 0)
+    return ("gui", 1)
 
 
 def index_corpus(corpus_dir: str) -> dict[str, str]:
@@ -220,13 +238,21 @@ def sync_regression(dst: sqlite3.Connection, reg_path: str, corpus_dir: str) -> 
                             (bin_id, win_version, arch, json.dumps(plan, ensure_ascii=False, separators=(",", ":")), "regression_verified", now_ts))
 
             env_key = hashlib.sha256(f"seed:{sha}:{win_version}:{arch}:{installer}".encode()).hexdigest()
+            mode_val = detail.get("mode") or "main"
+            verified_entry = detail.get("verified_entry") or ""
+            profile_entry = detail.get("profile_entry") or ""
+            app_type, has_main_window = classify_app_type(mode_val, detail)
             result_obj = {
-                "mode": detail.get("mode") or "main",
-                "formal_launch_verified": True,
+                "mode": mode_val,
+                "formal_launch_verified": app_type != "component",
+                "formal_component_verified": app_type == "component",
                 "seed_verified": True,
                 "verified_arch": arch,
                 "verified_windows": win_version,
-                "verified_entry": detail.get("verified_entry") or "",
+                "verified_entry": verified_entry,
+                "profile_entry": profile_entry,
+                "app_type": app_type,
+                "has_main_window": bool(has_main_window),
                 "runtime_repairs": [d["name"] for d in plan.get("dependencies", []) if isinstance(d, dict) and d.get("name")],
             }
             analysis_obj = {
@@ -236,13 +262,18 @@ def sync_regression(dst: sqlite3.Connection, reg_path: str, corpus_dir: str) -> 
                 "win_version": win_version,
                 "dependencies": plan.get("dependencies", []),
                 "imports": plan.get("imports", []),
-                "ai_rules_revision": 102,
+                "verified_entry": verified_entry,
+                "profile_entry": profile_entry,
+                "app_type": app_type,
+                "has_main_window": bool(has_main_window),
+                "ai_rules_revision": 103,
             }
             dst.execute("""
                 INSERT INTO verified_installations(
                     sha256, environment, result_json, created_at,
-                    md5, arch, framework, installer, win_version, recipe_json, ai_rules_revision, analysis_json
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+                    md5, arch, framework, installer, win_version, recipe_json, ai_rules_revision, analysis_json,
+                    verified_entry, profile_entry, app_type, has_main_window
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(sha256, environment) DO UPDATE SET
                     result_json=excluded.result_json,
                     md5=COALESCE(NULLIF(excluded.md5,''), verified_installations.md5),
@@ -252,11 +283,16 @@ def sync_regression(dst: sqlite3.Connection, reg_path: str, corpus_dir: str) -> 
                     win_version=excluded.win_version,
                     recipe_json=COALESCE(NULLIF(excluded.recipe_json,''), verified_installations.recipe_json),
                     ai_rules_revision=excluded.ai_rules_revision,
-                    analysis_json=excluded.analysis_json
+                    analysis_json=excluded.analysis_json,
+                    verified_entry=COALESCE(NULLIF(excluded.verified_entry,''), verified_installations.verified_entry),
+                    profile_entry=COALESCE(NULLIF(excluded.profile_entry,''), verified_installations.profile_entry),
+                    app_type=COALESCE(NULLIF(excluded.app_type,''), verified_installations.app_type),
+                    has_main_window=COALESCE(excluded.has_main_window, verified_installations.has_main_window)
             """, (
                 sha, env_key, json.dumps(result_obj, ensure_ascii=False, separators=(",", ":")), now_ts,
-                md5_hex, arch, framework, installer, win_version, "{}", 102,
-                json.dumps(analysis_obj, ensure_ascii=False, separators=(",", ":"))
+                md5_hex, arch, framework, installer, win_version, "{}", 103,
+                json.dumps(analysis_obj, ensure_ascii=False, separators=(",", ":")),
+                verified_entry, profile_entry, app_type, has_main_window
             ))
             imported += 1
 
@@ -289,17 +325,19 @@ def sync_regression(dst: sqlite3.Connection, reg_path: str, corpus_dir: str) -> 
                 dst.execute("INSERT INTO plans(binary_id, windows_version, arch, plan_json, source, created_at) VALUES(?,?,?,?,?,?)",
                             (bin_id, win_v, arch, json.dumps(plan, ensure_ascii=False, separators=(",", ":")), "regression_verified", now_ts))
             env_key = hashlib.sha256(f"seed:{sha}:{win_v}:{arch}:{installer}".encode()).hexdigest()
-            res_obj = {"mode": "main", "formal_launch_verified": True, "seed_verified": True, "verified_arch": arch, "verified_windows": win_v}
+            res_obj = {"mode": "main", "formal_launch_verified": True, "seed_verified": True, "verified_arch": arch, "verified_windows": win_v, "app_type": "gui", "has_main_window": True}
             dst.execute("""
                 INSERT OR REPLACE INTO verified_installations(
                     sha256, environment, result_json, created_at,
-                    md5, arch, framework, installer, win_version, recipe_json, ai_rules_revision, analysis_json
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+                    md5, arch, framework, installer, win_version, recipe_json, ai_rules_revision, analysis_json,
+                    verified_entry, profile_entry, app_type, has_main_window
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """, (
                 sha, env_key, json.dumps(res_obj, separators=(",", ":")), now_ts,
                 md5_hex, arch, framework, installer, win_v,
                 json.dumps(recipe, separators=(",", ":")) if recipe else "{}",
-                102, json.dumps({"arch": arch, "framework": framework, "installer": installer, "win_version": win_v, "ai_rules_revision": 102}, separators=(",", ":"))
+                103, json.dumps({"arch": arch, "framework": framework, "installer": installer, "win_version": win_v, "app_type": "gui", "has_main_window": True, "ai_rules_revision": 103}, separators=(",", ":")),
+                "", "", "gui", 1
             ))
             imported += 1
             md5_computed += 1
@@ -379,6 +417,36 @@ def sync_appdb(dst: sqlite3.Connection, appdb_path: str) -> tuple[int, int, int]
     return hints_copied, verbs_extracted, winver_extracted
 
 
+def backfill_verified_metadata(dst: sqlite3.Connection) -> int:
+    updated = 0
+    rows = list(dst.execute("""
+        SELECT sha256, environment, result_json, verified_entry, profile_entry, app_type, has_main_window
+        FROM verified_installations
+        WHERE app_type IS NULL OR app_type='' OR has_main_window IS NULL
+           OR ((verified_entry IS NULL OR verified_entry='') AND json_extract(result_json, '$.verified_entry') IS NOT NULL)
+    """))
+    with dst:
+        for sha, env_key, res_raw, cur_entry, cur_prof, cur_type, cur_win in rows:
+            try:
+                res = json.loads(res_raw or "{}")
+            except Exception:
+                res = {}
+            entry = cur_entry or res.get("verified_entry") or ""
+            prof = cur_prof or res.get("profile_entry") or ""
+            inferred_type, inferred_win = classify_app_type(res.get("mode") or "", res)
+            app_type = cur_type or res.get("app_type") or inferred_type
+            has_win = cur_win if cur_win is not None else (
+                (1 if res["has_main_window"] else 0) if "has_main_window" in res else inferred_win
+            )
+            dst.execute("""
+                UPDATE verified_installations
+                SET verified_entry=?, profile_entry=?, app_type=?, has_main_window=?
+                WHERE sha256=? AND environment=?
+            """, (entry, prof, app_type, has_win, sha, env_key))
+            updated += 1
+    return updated
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--target", default=os.path.expanduser("~/.local/share/exe-manager/manager.db"))
@@ -391,13 +459,14 @@ def main() -> None:
     ensure_schema(con)
     reg_cnt, md5_cnt = sync_regression(con, args.regression, args.corpus)
     appdb_cnt, verbs_cnt, win_cnt = sync_appdb(con, args.appdb)
+    backfilled = backfill_verified_metadata(con)
     chk = con.execute("PRAGMA integrity_check").fetchone()[0]
     ver_total = con.execute("SELECT count(DISTINCT sha256) FROM verified_installations").fetchone()[0]
     bin_md5 = con.execute("SELECT count(*) FROM binaries WHERE md5 IS NOT NULL AND md5<>''").fetchone()[0]
     con.close()
 
     print(f"INTEGRITY_CHECK : {chk}")
-    print(f"REGRESSION_SYNC : imported={reg_cnt}, md5_computed={md5_cnt}")
+    print(f"REGRESSION_SYNC : imported={reg_cnt}, md5_computed={md5_cnt}, backfilled_metadata={backfilled}")
     print(f"APPDB_SYNC      : hints={appdb_cnt}, verbs_extracted={verbs_cnt}, win_version_extracted={win_cnt}")
     print(f"TARGET_TOTALS   : verified_apps={ver_total}, binaries_with_md5={bin_md5}")
 

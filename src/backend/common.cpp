@@ -346,10 +346,16 @@ Database::Database(const QString &path, const QString &schema, bool readOnly)
                 ensureColumn("verified_installations", "recipe_json", "TEXT");
                 ensureColumn("verified_installations", "ai_rules_revision", "INTEGER");
                 ensureColumn("verified_installations", "analysis_json", "TEXT");
+                ensureColumn("verified_installations", "verified_entry", "TEXT");
+                ensureColumn("verified_installations", "profile_entry", "TEXT");
+                ensureColumn("verified_installations", "app_type", "TEXT");
+                ensureColumn("verified_installations", "has_main_window", "INTEGER");
+                ensureColumn("apps", "app_type", "TEXT");
+                ensureColumn("apps", "has_main_window", "INTEGER");
                 query("CREATE INDEX IF NOT EXISTS idx_binaries_md5 ON binaries(md5)");
                 query("CREATE INDEX IF NOT EXISTS idx_verified_md5 ON verified_installations(md5)");
                 query("CREATE INDEX IF NOT EXISTS idx_verified_arch_fw ON verified_installations(arch, framework, installer)");
-                query("PRAGMA user_version = 2");
+                query("PRAGMA user_version = 3");
             }
         }
     } catch (...) {

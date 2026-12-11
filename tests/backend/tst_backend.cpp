@@ -3080,6 +3080,174 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
 
         restoreEnv();
     }
+
+    void preinstalledSkipFormalAndDbAppType()
+    {
+        // 1. classifyAppType unit checks
+        QCOMPARE(classifyAppType(QStringLiteral("main")), qMakePair(QStringLiteral("gui"), true));
+        QCOMPARE(classifyAppType(QStringLiteral("login")), qMakePair(QStringLiteral("gui"), true));
+        QCOMPARE(classifyAppType(QStringLiteral("console")), qMakePair(QStringLiteral("console"), false));
+        QCOMPARE(classifyAppType(QStringLiteral("background")), qMakePair(QStringLiteral("service"), false));
+        QCOMPARE(classifyAppType(QStringLiteral(""), QStringLiteral("service")), qMakePair(QStringLiteral("service"), false));
+        QCOMPARE(classifyAppType(QStringLiteral("component_registry")), qMakePair(QStringLiteral("component"), false));
+        QCOMPARE(classifyAppType(QStringLiteral("vulkan_runtime")), qMakePair(QStringLiteral("component"), false));
+
+        // 2. DB schema persistence & L1 prepare() restoration of verified_entry, profile_entry, app_type, has_main_window
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const Paths paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        paths.ensure();
+
+        const auto guiExe = temp.filePath(QStringLiteral("demo-gui.exe"));
+        const auto svcExe = temp.filePath(QStringLiteral("demo-svc.exe"));
+        writeFile(guiExe, minimalPe(301));
+        writeFile(svcExe, minimalPe(302));
+        const auto guiSha = sha256(guiExe);
+        const auto guiMd5 = md5(guiExe);
+        const auto svcSha = sha256(svcExe);
+        const auto svcMd5 = md5(svcExe);
+
+        {
+            Database db(paths.database(), QStringLiteral(":/exeharbor/manager.sql"));
+            QCOMPARE(db.one(QStringLiteral("PRAGMA user_version"))["user_version"].toInt(), 3);
+
+            db.query("INSERT INTO binaries(sha256,md5,size,file_type,framework,installer,arch,key_hash,ai_rules_revision,path,created_at) "
+                     "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                     {guiSha, guiMd5, 1024, "executable", "Win32/C++", "none", "x86", "k-gui", 103, guiExe, 1.0});
+            db.query("INSERT INTO verified_installations(sha256,environment,result_json,created_at,md5,arch,framework,installer,win_version,recipe_json,ai_rules_revision,analysis_json,verified_entry,profile_entry,app_type,has_main_window) "
+                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                     {guiSha, "env-gui", R"({"mode":"main","formal_launch_verified":true,"entry_sha256":")" + guiSha + R"("})",
+                      2.0, guiMd5, "x86", "Win32/C++", "none", "win10", "{}", 103, "{}",
+                      "drive_c/Program Files/DemoGui/demo-gui.exe", "", "gui", 1});
+
+            db.query("INSERT INTO binaries(sha256,md5,size,file_type,framework,installer,arch,key_hash,ai_rules_revision,path,created_at) "
+                     "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                     {svcSha, svcMd5, 1024, "executable", "Win32/C++", "none", "x86", "k-svc", 103, svcExe, 1.0});
+            db.query("INSERT INTO verified_installations(sha256,environment,result_json,created_at,md5,arch,framework,installer,win_version,recipe_json,ai_rules_revision,analysis_json,verified_entry,profile_entry,app_type,has_main_window) "
+                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                     {svcSha, "env-svc", R"({"mode":"background","formal_launch_verified":true})",
+                      2.0, svcMd5, "x86", "Win32/C++", "none", "win10", "{}", 103, "{}",
+                      "drive_c/Program Files/DemoSvc/demo-svc.exe", "", "service", 0});
+        }
+
+        Lifecycle lifecycle(paths);
+        const auto prepGui = lifecycle.prepare(guiExe, PrepareOptions{});
+        const auto guiPlan = prepGui["plan"].toObject();
+        QVERIFY(guiPlan["verified_cache_hit"].toBool());
+        QCOMPARE(value(guiPlan, "verified_entry"), QStringLiteral("drive_c/Program Files/DemoGui/demo-gui.exe"));
+        QCOMPARE(value(guiPlan, "app_type"), QStringLiteral("gui"));
+        QCOMPARE(guiPlan["has_main_window"].toBool(), true);
+
+        const auto prepSvc = lifecycle.prepare(svcExe, PrepareOptions{});
+        const auto svcPlan = prepSvc["plan"].toObject();
+        QVERIFY(svcPlan["verified_cache_hit"].toBool());
+        QCOMPARE(value(svcPlan, "verified_entry"), QStringLiteral("drive_c/Program Files/DemoSvc/demo-svc.exe"));
+        QCOMPARE(value(svcPlan, "app_type"), QStringLiteral("service"));
+        QCOMPARE(svcPlan["has_main_window"].toBool(), false);
+
+        // 3. Verify Lifecycle::install() skips formal re-verification when trustPreinstalledVerification=true:
+        //    - GUI app writes entry + desktop shortcut directly without invoking verifyFormal or xwininfo
+        //    - Service app finishes installation without desktop shortcut or invoking verifyFormal
+        const auto fakeWineRoot = temp.filePath(QStringLiteral("fake-wine"));
+        makeDirectory(fakeWineRoot + QStringLiteral("/bin"));
+        makeDirectory(fakeWineRoot + QStringLiteral("/lib/wine/x86_64-unix"));
+        makeDirectory(fakeWineRoot + QStringLiteral("/lib/wine/x86_64-windows"));
+        makeDirectory(fakeWineRoot + QStringLiteral("/lib/wine/i386-windows"));
+        auto makeScript = [&](const QString &name, const QByteArray &body) {
+            const auto p = fakeWineRoot + QStringLiteral("/bin/") + name;
+            writeFile(p, body);
+            QFile::setPermissions(p, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        };
+        makeScript(QStringLiteral("wine"),
+                   "#!/bin/sh\n"
+                   "if [ \"$1\" = \"--version\" ]; then echo 'wine-11.23'; exit 0; fi\n"
+                   "exit 0\n");
+        makeScript(QStringLiteral("wineboot"),
+                   "#!/bin/sh\n"
+                   "mkdir -p \"$WINEPREFIX/drive_c/windows/Fonts\" \"$WINEPREFIX/drive_c/windows/temp\" \"$WINEPREFIX/drive_c/Program Files\"\n"
+                   "touch \"$WINEPREFIX/system.reg\" \"$WINEPREFIX/user.reg\" \"$WINEPREFIX/userdef.reg\"\n"
+                   "exit 0\n");
+        makeScript(QStringLiteral("wineserver"), "#!/bin/sh\nexit 0\n");
+
+        const QByteArray oldXdgData = qgetenv("XDG_DATA_HOME");
+        const QByteArray oldFontsNoSys = qgetenv("EXE_MANAGER_FONTS_NO_SYSTEM");
+        const QByteArray oldFontsDir = qgetenv("EXE_MANAGER_FONTS_DIR");
+        const auto xdgData = temp.filePath(QStringLiteral("xdg-data"));
+        makeDirectory(xdgData + QStringLiteral("/applications"));
+        qputenv("XDG_DATA_HOME", xdgData.toUtf8());
+        qputenv("EXE_MANAGER_FONTS_NO_SYSTEM", "1");
+        qunsetenv("EXE_MANAGER_FONTS_DIR");
+        saveWineRuntime(paths, fakeWineRoot + QStringLiteral("/bin/wine"));
+        loadWineRuntime(paths);
+        const auto cleanup = qScopeGuard([&] {
+            saveWineRuntime(paths, {});
+            loadWineRuntime(paths);
+            if (oldXdgData.isEmpty()) qunsetenv("XDG_DATA_HOME");
+            else qputenv("XDG_DATA_HOME", oldXdgData);
+            if (oldFontsNoSys.isEmpty()) qunsetenv("EXE_MANAGER_FONTS_NO_SYSTEM");
+            else qputenv("EXE_MANAGER_FONTS_NO_SYSTEM", oldFontsNoSys);
+            if (oldFontsDir.isEmpty()) qunsetenv("EXE_MANAGER_FONTS_DIR");
+            else qputenv("EXE_MANAGER_FONTS_DIR", oldFontsDir);
+        });
+
+        Lifecycle installLifecycle(paths);
+        // 3a. GUI portable app with preinstalled verification -> writes entry & shortcut, skips verifyFormal
+        const auto guiPrep = installLifecycle.prepare(guiExe, PrepareOptions{});
+        int formalVerifyCalls = 0;
+        InstallOptions guiOpts;
+        guiOpts.dependencies = false;
+        guiOpts.launch = false;
+        guiOpts.trustPreinstalledVerification = true;
+        guiOpts.reviewed.expectedSha = guiSha;
+        guiOpts.reviewed.reviewedPlan = guiPrep["plan_id"].toInteger();
+        guiOpts.verifiedWindow = QJsonObject{
+            {"mode", "main"}, {"arch", "x86"}, {"win_version", "win10"},
+            {"app_type", "gui"}, {"has_main_window", true}
+        };
+        guiOpts.verifyFormal = [&](const QJsonObject &) { ++formalVerifyCalls; };
+        const auto guiInstalled = installLifecycle.install(guiExe, guiOpts);
+        QCOMPARE(guiInstalled["status"].toString(), QStringLiteral("installed"));
+        QCOMPARE(formalVerifyCalls, 0);
+        QVERIFY(guiInstalled["formal_verification_skipped"].toBool());
+        QVERIFY(guiInstalled["launch_verified"].toBool());
+        QCOMPARE(value(guiInstalled, "app_type"), QStringLiteral("gui"));
+        QVERIFY(guiInstalled["has_main_window"].toBool());
+        QVERIFY(!value(guiInstalled, "entry").isEmpty());
+        QVERIFY(!value(guiInstalled, "desktop_file").isEmpty());
+
+        // 3b. Service app with preinstalled verification -> finishes directly, skips verifyFormal & desktop shortcut
+        const auto svcPrep = installLifecycle.prepare(svcExe, PrepareOptions{});
+        InstallOptions svcOpts;
+        svcOpts.dependencies = false;
+        svcOpts.expectedState = QStringLiteral("service");
+        svcOpts.trustPreinstalledVerification = true;
+        svcOpts.reviewed.expectedSha = svcSha;
+        svcOpts.reviewed.reviewedPlan = svcPrep["plan_id"].toInteger();
+        svcOpts.verifiedWindow = QJsonObject{
+            {"mode", "background"}, {"expected_state", "service"}, {"arch", "x86"}, {"win_version", "win10"},
+            {"app_type", "service"}, {"has_main_window", false}
+        };
+        svcOpts.verifyFormal = [&](const QJsonObject &) { ++formalVerifyCalls; };
+        const auto svcInstalled = installLifecycle.install(svcExe, svcOpts);
+        QCOMPARE(svcInstalled["status"].toString(), QStringLiteral("installed"));
+        QCOMPARE(formalVerifyCalls, 0);
+        QVERIFY(svcInstalled["formal_verification_skipped"].toBool());
+        QVERIFY(svcInstalled["launch_verified"].toBool());
+        QCOMPARE(value(svcInstalled, "app_type"), QStringLiteral("service"));
+        QCOMPARE(svcInstalled["has_main_window"].toBool(), false);
+        QVERIFY(value(svcInstalled, "desktop_file").isEmpty());
+
+        // Verify persisted app_type & has_main_window in apps table
+        Database verifyDb(paths.database(), QStringLiteral(":/exeharbor/manager.sql"));
+        const auto guiAppRow = verifyDb.one("SELECT app_type, has_main_window, desktop_file FROM apps WHERE exe_sha256=?", {guiSha});
+        QCOMPARE(value(guiAppRow, "app_type"), QStringLiteral("gui"));
+        QCOMPARE(guiAppRow["has_main_window"].toInt(), 1);
+        QVERIFY(!value(guiAppRow, "desktop_file").isEmpty());
+        const auto svcAppRow = verifyDb.one("SELECT app_type, has_main_window, desktop_file FROM apps WHERE exe_sha256=?", {svcSha});
+        QCOMPARE(value(svcAppRow, "app_type"), QStringLiteral("service"));
+        QCOMPARE(svcAppRow["has_main_window"].toInt(), 0);
+        QVERIFY(value(svcAppRow, "desktop_file").isEmpty());
+    }
 };
 
 QTEST_GUILESS_MAIN(BackendTest)

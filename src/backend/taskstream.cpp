@@ -455,11 +455,21 @@ public:
             if (plan.contains("recipe") && plan["recipe"].isObject())
                 installation.recipe=plan["recipe"].toObject();
             const auto arch=value(plan,"arch");
+            const auto classifiedApp=classifyAppType(
+                value(evidence,"mode"),acceptanceTarget,
+                consoleProof(evidence),backgroundProof(evidence),componentProof(evidence));
+            const auto appType=!value(evidence,"app_type").isEmpty()
+                ? value(evidence,"app_type") : classifiedApp.first;
+            const bool hasMainWindow=evidence.contains("has_main_window")
+                ? evidence["has_main_window"].toBool() : classifiedApp.second;
+            installation.trustPreinstalledVerification=
+                (qEnvironmentVariable("EXEHARBOR_STRICT_FORMAL_VERIFY")!=QLatin1String("1"));
             installation.verifiedWindow={{"title",detectsWindow(window)?value(evidence["window"].toObject(),"title"):window},
                 {"arch",arch.isEmpty() || arch=="unknown"?QStringLiteral("x64"):arch},
                 {"win_version",plan["win_version"]},{"verified_entry",evidence["verified_entry"]},
                 {"profile_entry",evidence["profile_entry"]},{"entry_sha256",evidence["entry_sha256"]},
-                {"runtime_repairs",evidence["runtime_repairs"]}};
+                {"runtime_repairs",evidence["runtime_repairs"]},
+                {"app_type",appType},{"has_main_window",hasMainWindow}};
             if (evidence.contains("installer_payload"))
                 installation.verifiedWindow["installer_payload"]=evidence["installer_payload"];
             if (detectsWindow(window)) {
@@ -506,13 +516,15 @@ public:
                 }
                 installation.verifiedWindow["registry_install_records"]=evidence["registry_install_records"];
                 installation.verifiedWindow["console_probe"]=evidence["console_probe"];
-                installation.verifyFormal=[this](const QJsonObject &proof) {
-                    try {
-                        verifyReadiness("verify_formal",proof);
-                    } catch (const Cancelled &) {
-                        throw Error(QStringLiteral("模型取消了正式验收，安装未登记。"));
-                    }
-                };
+                if (!installation.trustPreinstalledVerification) {
+                    installation.verifyFormal=[this](const QJsonObject &proof) {
+                        try {
+                            verifyReadiness("verify_formal",proof);
+                        } catch (const Cancelled &) {
+                            throw Error(QStringLiteral("模型取消了正式验收，安装未登记。"));
+                        }
+                    };
+                }
             }
             installation.reportStage=[this](const QString &phase) {
                 publish("progress",phase,{{"status","running"}});
@@ -535,6 +547,14 @@ public:
                 auto proof=evidence;
                 proof["formal_launch_verified"]=result["launch_verified"]==true;
                 proof["formal_component_verified"]=formalComponent;
+                if (!value(result,"verified_entry").isEmpty())
+                    proof["verified_entry"]=result["verified_entry"];
+                if (!value(result,"entry_sha256").isEmpty())
+                    proof["entry_sha256"]=result["entry_sha256"];
+                if (!value(result,"app_type").isEmpty())
+                    proof["app_type"]=result["app_type"];
+                if (result.contains("has_main_window"))
+                    proof["has_main_window"]=result["has_main_window"];
                 saveTrial(scan.expectedSha,verifiedTrialEnvironment,proof,plan);
             }
             try {
@@ -622,6 +642,18 @@ private:
         const auto winVer=value(plan,"win_version");
         const auto recipe=plan["recipe"].isObject()?compact(plan["recipe"].toObject()):QString{};
         const int rulesRev=plan["ai_rules_revision"].toInt(103);
+        const auto verifiedEntry=!value(evidence,"verified_entry").isEmpty()
+            ? value(evidence,"verified_entry") : value(plan,"verified_entry");
+        const auto profileEntry=!value(evidence,"profile_entry").isEmpty()
+            ? value(evidence,"profile_entry") : value(plan,"profile_entry");
+        const auto classified=classifyAppType(
+            value(evidence,"mode"),value(evidence,"expected_state"),
+            consoleProof(evidence),backgroundProof(evidence),
+            componentProof(evidence) || evidence["formal_component_verified"]==true);
+        const auto appType=!value(evidence,"app_type").isEmpty()
+            ? value(evidence,"app_type") : classified.first;
+        const bool hasMainWindow=evidence.contains("has_main_window")
+            ? evidence["has_main_window"].toBool() : classified.second;
         auto mergedFonts = strings(plan["required_fonts"].toArray());
         for (const auto &f : strings(evidence["required_fonts"].toArray()))
             if (!mergedFonts.contains(f))
@@ -633,11 +665,13 @@ private:
             {"dependencies",plan["dependencies"]},{"imports",plan["imports"]},
             {"required_fonts",jsonArray(mergedFonts)},
             {"font_profile",evidence["entry_font_profile"].isObject()?evidence["entry_font_profile"]:plan["font_profile"]},
+            {"verified_entry",verifiedEntry},{"profile_entry",profileEntry},
+            {"app_type",appType},{"has_main_window",hasMainWindow},
             {"ai_rules_revision",rulesRev}
         };
         audit->query(
-            "INSERT INTO verified_installations(sha256,environment,result_json,created_at,md5,arch,framework,installer,win_version,recipe_json,ai_rules_revision,analysis_json) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
+            "INSERT INTO verified_installations(sha256,environment,result_json,created_at,md5,arch,framework,installer,win_version,recipe_json,ai_rules_revision,analysis_json,verified_entry,profile_entry,app_type,has_main_window) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(sha256,environment) DO UPDATE SET result_json=excluded.result_json,created_at=excluded.created_at,"
             "md5=COALESCE(NULLIF(excluded.md5,''),verified_installations.md5),"
             "arch=COALESCE(NULLIF(excluded.arch,''),verified_installations.arch),"
@@ -646,8 +680,13 @@ private:
             "win_version=COALESCE(NULLIF(excluded.win_version,''),verified_installations.win_version),"
             "recipe_json=COALESCE(NULLIF(excluded.recipe_json,''),verified_installations.recipe_json),"
             "ai_rules_revision=COALESCE(excluded.ai_rules_revision,verified_installations.ai_rules_revision),"
-            "analysis_json=COALESCE(NULLIF(excluded.analysis_json,''),verified_installations.analysis_json)",
-            {sha,environment,compact(evidence),now(),fileMd5,arch,framework,installer,winVer,recipe,rulesRev,compact(analysisSummary)});
+            "analysis_json=COALESCE(NULLIF(excluded.analysis_json,''),verified_installations.analysis_json),"
+            "verified_entry=COALESCE(NULLIF(excluded.verified_entry,''),verified_installations.verified_entry),"
+            "profile_entry=COALESCE(NULLIF(excluded.profile_entry,''),verified_installations.profile_entry),"
+            "app_type=COALESCE(NULLIF(excluded.app_type,''),verified_installations.app_type),"
+            "has_main_window=COALESCE(excluded.has_main_window,verified_installations.has_main_window)",
+            {sha,environment,compact(evidence),now(),fileMd5,arch,framework,installer,winVer,recipe,rulesRev,compact(analysisSummary),
+             verifiedEntry,profileEntry,appType,hasMainWindow?1:0});
     }
 
     void verifyReadiness(const QString &phase,const QJsonObject &report)
@@ -714,12 +753,23 @@ private:
                 environment["wine_runtime"]=runtime;
             return digest(environment);
         };
+        const auto hydrateProofColumns=[](QJsonObject proof,const QJsonObject &row) {
+            if (value(proof,"verified_entry").isEmpty() && !value(row,"verified_entry").isEmpty())
+                proof["verified_entry"]=value(row,"verified_entry");
+            if (value(proof,"profile_entry").isEmpty() && !value(row,"profile_entry").isEmpty())
+                proof["profile_entry"]=value(row,"profile_entry");
+            if (value(proof,"app_type").isEmpty() && !value(row,"app_type").isEmpty())
+                proof["app_type"]=value(row,"app_type");
+            if (!proof.contains("has_main_window") && !row.value("has_main_window").isNull() && !row.value("has_main_window").isUndefined())
+                proof["has_main_window"]=(row["has_main_window"].toInt()!=0);
+            return proof;
+        };
         const auto findProof=[&](const QString &signature) {
-            const auto row=audit->one("SELECT result_json FROM verified_installations WHERE sha256=? AND environment=?",
+            const auto row=audit->one("SELECT result_json,verified_entry,profile_entry,app_type,has_main_window FROM verified_installations WHERE sha256=? AND environment=?",
                                       {sha,signature});
             if (row.isEmpty())
                 return QJsonObject{};
-            const auto proof=parseJson(value(row,"result_json").toUtf8()).toObject();
+            const auto proof=hydrateProofColumns(parseJson(value(row,"result_json").toUtf8()).toObject(),row);
             const auto hint=value(plan,"readiness_hint");
             if ((hint=="framework_sdk" || hint=="msbuild_tools") && !proof.value(hint).isObject())
                 return QJsonObject{};
@@ -788,7 +838,8 @@ private:
         if (cached.isEmpty()) {
             const auto fileMd5=value(plan,"md5");
             const auto rows=audit->all(
-                "SELECT sha256, md5, arch, framework, installer, win_version, recipe_json, result_json "
+                "SELECT sha256, md5, arch, framework, installer, win_version, recipe_json, result_json, "
+                "verified_entry, profile_entry, app_type, has_main_window "
                 "FROM verified_installations "
                 "WHERE (sha256=? OR (md5 IS NOT NULL AND md5<>'' AND md5=?)) "
                 "AND (json_extract(result_json,'$.formal_launch_verified')=1 "
@@ -798,7 +849,7 @@ private:
             const auto allowed=allowedRuntimes();
             for (const auto &item : rows) {
                 const auto row=item.toObject();
-                const auto proof=parseJson(value(row,"result_json").toUtf8()).toObject();
+                const auto proof=hydrateProofColumns(parseJson(value(row,"result_json").toUtf8()).toObject(),row);
                 const bool seeded=proof["seed_verified"]==true;
                 if (!seeded && (!targetProof(window,proof) || !trialFailure(proof,value(plan,"name")).isEmpty()))
                     continue;

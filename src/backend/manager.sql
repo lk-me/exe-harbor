@@ -120,6 +120,10 @@ CREATE TABLE IF NOT EXISTS verified_installations (
   recipe_json TEXT,
   ai_rules_revision INTEGER,
   analysis_json TEXT,
+  verified_entry TEXT,
+  profile_entry TEXT,
+  app_type TEXT,
+  has_main_window INTEGER,
   PRIMARY KEY (sha256, environment)
 );
 
@@ -222,7 +226,9 @@ CREATE TABLE IF NOT EXISTS apps (
   entry TEXT,
   desktop_file TEXT,
   installed_at REAL NOT NULL,
-  source_exe TEXT
+  source_exe TEXT,
+  app_type TEXT,
+  has_main_window INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS audit (

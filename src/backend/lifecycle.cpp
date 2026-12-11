@@ -3030,7 +3030,8 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
     {
         const auto fileMd5 = md5(path);
         const auto verified = db.one(
-            "SELECT sha256, md5, arch, framework, installer, win_version, recipe_json, ai_rules_revision, result_json "
+            "SELECT sha256, md5, arch, framework, installer, win_version, recipe_json, ai_rules_revision, result_json, "
+            "verified_entry, profile_entry, app_type, has_main_window "
             "FROM verified_installations "
             "WHERE (sha256=? OR (md5 IS NOT NULL AND md5<>'' AND md5=?)) "
             "AND (json_extract(result_json,'$.formal_launch_verified')=1 "
@@ -3068,6 +3069,27 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
             const auto repairs = strings(proof["runtime_repairs"].toArray());
             if (!repairs.isEmpty())
                 addRuntimeRepairs(plan, repairs);
+            const auto storedEntry = !value(verified, "verified_entry").isEmpty()
+                ? value(verified, "verified_entry") : value(proof, "verified_entry");
+            const auto storedProfileEntry = !value(verified, "profile_entry").isEmpty()
+                ? value(verified, "profile_entry") : value(proof, "profile_entry");
+            const auto classified = classifyAppType(
+                value(proof, "mode"), value(proof, "expected_state"),
+                value(proof, "mode") == "console",
+                value(proof, "mode") == "background",
+                proof["formal_component_verified"] == true);
+            const auto appType = !value(verified, "app_type").isEmpty()
+                ? value(verified, "app_type") : classified.first;
+            const bool hasMainWindow = verified.value("has_main_window").isNull() || verified.value("has_main_window").isUndefined()
+                ? classified.second : (verified["has_main_window"].toInt() != 0);
+            if (!storedEntry.isEmpty())
+                plan["verified_entry"] = storedEntry;
+            if (!storedProfileEntry.isEmpty())
+                plan["profile_entry"] = storedProfileEntry;
+            if (!value(proof, "entry_sha256").isEmpty())
+                plan["entry_sha256"] = value(proof, "entry_sha256");
+            plan["app_type"] = appType;
+            plan["has_main_window"] = hasMainWindow;
             plan["verified_cache_hit"] = true;
             return prepared(plan, "sha256", identifier(planRow));
         }
@@ -3510,8 +3532,17 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
 
     const bool existed = QFileInfo::exists(prefix);
     const bool requiresWindow=!strictTarget.isEmpty() || options.requireLogin || !options.verifiedWindow.isEmpty() || (options.forceInstaller && options.launch);
+    const bool skipFormalVerify = options.trustPreinstalledVerification
+        && qEnvironmentVariable("EXEHARBOR_STRICT_FORMAL_VERIFY") != QLatin1String("1");
     const auto readinessMode=serviceOnly?QStringLiteral("background"):options.requireLogin?QStringLiteral("login"):value(options.verifiedWindow,"mode");
     const bool console=readinessMode=="console";
+    const auto inferredApp = classifyAppType(readinessMode, recordedState, console, serviceOnly, componentOnly);
+    const QString appType = !value(options.verifiedWindow, "app_type").isEmpty()
+        ? value(options.verifiedWindow, "app_type")
+        : (!value(plan, "app_type").isEmpty() ? value(plan, "app_type") : inferredApp.first);
+    const bool hasMainWindow = options.verifiedWindow.contains("has_main_window")
+        ? options.verifiedWindow["has_main_window"].toBool()
+        : (plan.contains("has_main_window") ? plan["has_main_window"].toBool() : inferredApp.second);
     const auto name=value(plan,"name");
     QString entry;
     QString desktop;
@@ -3565,7 +3596,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     };
     try {
         reportStage("formal_prefix");
-        if (((requiresWindow && !console && !serviceOnly && !componentOnly) || options.autoWizard)
+        if (((requiresWindow && !skipFormalVerify && !console && !serviceOnly && !componentOnly) || options.autoWizard)
                 && command("xwininfo",{"-root","-stats"},2000).exitCode!=0)
             throw Error(QStringLiteral("无法读取正式桌面上的窗口。请在已登录的桌面会话里运行 ExeHarbor。"));
         if (QFileInfo(prefix).isSymLink() || QFileInfo(QFileInfo(prefix).absolutePath()).isSymLink())
@@ -3664,6 +3695,30 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             if ((!readinessMode.isEmpty() || options.forceInstaller)
                     && startupError(execution.process.output+execution.process.error))
                 throw Error(QStringLiteral("安装器退出后仍检测到错误。请检查 container.log。"));
+            if (skipFormalVerify && appType == "component") {
+                QJsonObject component = options.verifiedWindow;
+                if (value(component, "mode").isEmpty())
+                    component["mode"] = readinessMode.isEmpty() ? QStringLiteral("component_registry") : readinessMode;
+                component["installer_native_exit_code"] = installerState["installer_native_exit_code"];
+                component["installer_execution"] = installerState["installer_execution"];
+                component["formal_verification_skipped"] = true;
+                QString componentKey = value(component, "product_code");
+                if (componentKey.isEmpty()) componentKey = QStringLiteral("component:") + hash;
+                if (component["mode"] == "vulkan_runtime") componentKey = "vulkan:" + hash;
+                if (component["mode"] == "vfw_codec") componentKey = "vfw:" + hash;
+                if (component["mode"] == "winmerge_plugin") componentKey = "winmerge:" + hash;
+                if (component["mode"] == "shell_extension") componentKey = "shell:" + hash;
+                if (component["mode"] == "native_messaging_host") componentKey = "native-messaging:" + hash;
+                db.query("INSERT INTO local_components(container_id,product_code,sha256,evidence_json,created_at) "
+                         "VALUES(?,?,?,?,?) ON CONFLICT(container_id,product_code) DO UPDATE SET sha256=excluded.sha256,"
+                         "evidence_json=excluded.evidence_json,created_at=excluded.created_at",
+                         {containerId, componentKey, hash, compact(component), now()});
+                db.audit("component.install", appid, component);
+                return {{"status", "installed-component"}, {"appid", appid}, {"plan", plan}, {"container_path", prefix},
+                        {"component_verified", true}, {"launch_verified", false},
+                        {"formal_verification_skipped", true}, {"app_type", appType},
+                        {"has_main_window", false}, {"readiness", component}};
+            }
             if (!options.requireLogin && !serviceOnly && (handoff.isEmpty() || componentOnly) && custom.isEmpty()
                     && (options.verifiedWindow.isEmpty() || readinessMode=="component_registry" || readinessMode=="vulkan_runtime" || readinessMode=="vfw_codec" || readinessMode=="winmerge_plugin" || readinessMode=="shell_extension" || readinessMode=="native_messaging_host")) {
                 auto component=inspectInstallerComponent(path,installer,arch,wineEnv(prefix,arch),hash,
@@ -3758,17 +3813,21 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                     throw Error(QStringLiteral("无法辨认正式 Wine 前缀的用户目录。"));
                 verifiedEntry="drive_c/users/"+user+'/'+suffix;
             }
-            entry=drivePath(prefix,prefix+'/'+verifiedEntry);
-            if (!verifiedEntry.startsWith("drive_c/") || !QFileInfo(entry).isFile()
-                    || sha256(entry)!=value(options.verifiedWindow,"entry_sha256"))
-                throw Error(QStringLiteral("正式安装的程序入口与试装验证的文件不一致。"));
+            if (!verifiedEntry.isEmpty()) {
+                entry=drivePath(prefix,prefix+'/'+verifiedEntry);
+                const auto expectedEntrySha=value(options.verifiedWindow,"entry_sha256");
+                if (!verifiedEntry.startsWith("drive_c/") || !QFileInfo(entry).isFile()
+                        || (!expectedEntrySha.isEmpty() && sha256(entry)!=expectedEntrySha))
+                    throw Error(QStringLiteral("正式安装的程序入口与试装验证的文件不一致。"));
+            }
         }
-        if (entry.isEmpty() || !QFileInfo(drivePath(prefix,entry)).isFile())
+        if ((entry.isEmpty() || !QFileInfo(drivePath(prefix,entry)).isFile())
+                && !(skipFormalVerify && !hasMainWindow))
             throw Error(QStringLiteral("未在 Wine 前缀中找到可启动的程序。"));
-        if (shared && !db.one("SELECT id FROM apps WHERE container_id=? AND lower(entry)=lower(?) AND appid<>?",
+        if (!entry.isEmpty() && shared && !db.one("SELECT id FROM apps WHERE container_id=? AND lower(entry)=lower(?) AND appid<>?",
                               {containerId,entry,appid}).isEmpty())
             throw Error(QStringLiteral("此安装器会覆盖共用前缀内的其他已安装应用，已停止安装。"));
-        if (shared) {
+        if (!entry.isEmpty() && shared) {
             const auto name=QFileInfo(entry).fileName();
             const auto peers=db.all("SELECT entry,exe_sha256 FROM apps WHERE container_id=? AND appid<>?",{containerId,appid});
             for (const auto &item : peers) {
@@ -3779,7 +3838,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                                 {{"reason","application_windows_version_conflict"}});
             }
         }
-        if (!applicationWindows.isEmpty()) {
+        if (!entry.isEmpty() && !applicationWindows.isEmpty()) {
             if (!matchesApplicationWindows(entry,applicationWindows))
                 throw Error(QStringLiteral("已装入口与审核过的应用级 Windows 版本配置不一致。"),1,
                             {{"reason","application_windows_entry_unverified"}});
@@ -3791,7 +3850,13 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             customResult.append(item);
         if (!custom.isEmpty())
             dependencyResult.insert("custom",customResult);
-        if (requiresWindow) {
+        if (requiresWindow && skipFormalVerify) {
+            db.audit("app.window",appid,{{"entry",entry},{"title",handoff.isEmpty()?options.verifiedWindow["title"]:QJsonValue(expectedTitle)},
+                     {"container",prefix},{"entry_sha256",entry.isEmpty()?QString{}:sha256(entry)},
+                     {"app_type",appType},{"has_main_window",hasMainWindow},
+                     {"formal_verification_skipped",true},
+                     {"wine_runtime",wineRuntimeDirectory(prefix)},{"recovery_task",options.recoveryTask}});
+        } else if (requiresWindow) {
             reportStage("formal_window");
             QJsonObject evidence;
             if (!options.forceInstaller && readinessMode.isEmpty()) {
@@ -3875,7 +3940,8 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                      {"wine_runtime",wineRuntimeDirectory(prefix)},{"recovery_task",options.recoveryTask}});
         }
         reportStage("formal_shortcut");
-        desktop=appShortcut(paths,appid,name,entry,console);
+        if (!entry.isEmpty() && (hasMainWindow || console))
+            desktop=appShortcut(paths,appid,name,entry,console);
     } catch (const TaskCancelled &) {
         rollbackInstall();
         db.audit("app.install",appid,{{"reason","user_cancelled"},{"stage",stage},{"sha256",hash},
@@ -3889,14 +3955,19 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
         throw;
     }
 
-    const auto installDirectory=installer=="portable-python-sfx"?portableSfxDirectory(prefix,hash):QFileInfo(entry).absolutePath();
-    db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,source_exe) "
-             "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(appid) DO UPDATE SET name=excluded.name,exe_sha256=excluded.exe_sha256,"
+    const auto installDirectory=installer=="portable-python-sfx"
+        ? portableSfxDirectory(prefix,hash)
+        : (entry.isEmpty() ? (prefix + QStringLiteral("/drive_c")) : QFileInfo(entry).absolutePath());
+    db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,source_exe,app_type,has_main_window) "
+             "VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(appid) DO UPDATE SET name=excluded.name,exe_sha256=excluded.exe_sha256,"
              "container_id=excluded.container_id,install_dir=excluded.install_dir,entry=excluded.entry,"
-             "desktop_file=excluded.desktop_file,installed_at=excluded.installed_at,source_exe=excluded.source_exe",
-             {appid,name,hash,containerId,installDirectory,entry,desktop,now(),path});
+             "desktop_file=excluded.desktop_file,installed_at=excluded.installed_at,source_exe=excluded.source_exe,"
+             "app_type=excluded.app_type,has_main_window=excluded.has_main_window",
+             {appid,name,hash,containerId,installDirectory,entry,desktop,now(),path,appType,hasMainWindow?1:0});
     db.audit("app.install",appid,{{"entry",entry},{"desktop",desktop},{"container",prefix},{"hit",info["hit"]},
-                                 {"plan_id",info["plan_id"]},{"recovery_task",options.recoveryTask}});
+                                 {"plan_id",info["plan_id"]},{"recovery_task",options.recoveryTask},
+                                 {"app_type",appType},{"has_main_window",hasMainWindow},
+                                 {"formal_verification_skipped",skipFormalVerify}});
     // Record plan_signatures only after successful installation, and never for generic outer installer shells.
     if (const auto sig = requirementSignature(plan); !sig.isEmpty() && !isGenericInstallerShell(installer)) {
         const auto pid = identifier(info, "plan_id");
@@ -3929,8 +4000,8 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             // Prototype telemetry does not prevent a completed installation from launching.
         }
     }
-    bool launched = requiresWindow;
-    if (options.launch && !requiresWindow) {
+    bool launched = requiresWindow && !skipFormalVerify;
+    if (options.launch && !requiresWindow && !entry.isEmpty() && (hasMainWindow || console)) {
         try {
             auto launchEnv = wineEnv(prefix,arch);
             const auto activeRecipe = !options.recipe.isEmpty() ? options.recipe : plan["recipe"].toObject();
@@ -3946,12 +4017,25 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             notes.append(QString::fromUtf8(error.what()));
         }
     }
-    auto result=outcome("installed",{{"appid",appid},{"name",name},{"entry",entry},{"desktop_file",desktop}},
+    QString relativeEntry;
+    if (!entry.isEmpty() && entry.startsWith(prefix + QLatin1Char('/')))
+        relativeEntry = entry.mid(prefix.size() + 1);
+    auto result=outcome("installed",{{"appid",appid},{"name",name},{"entry",entry},{"desktop_file",desktop},
+                                     {"verified_entry",relativeEntry},{"app_type",appType},{"has_main_window",hasMainWindow}},
                         plan,prefix,launched,notes,trial,dependencyResult);
+    result["entry"]=entry;
+    result["desktop_file"]=desktop;
+    result["verified_entry"]=relativeEntry;
+    result["app_type"]=appType;
+    result["has_main_window"]=hasMainWindow;
+    if (!entry.isEmpty() && QFileInfo(entry).isFile())
+        result["entry_sha256"] = sha256(entry);
     if (requiresWindow) {
         result["launch_verified"]=true;
-        result["window_verified"]=!console && readinessMode!="background";
+        result["window_verified"]=hasMainWindow;
         result["launch_mode"]=readinessMode;
+        if (skipFormalVerify)
+            result["formal_verification_skipped"]=true;
     }
     return result;
 }
@@ -4479,6 +4563,23 @@ QString locatePrefixFontsDir(const QString &prefix)
     return created;
 }
 
+}
+
+QPair<QString, bool> classifyAppType(const QString &mode, const QString &expectedState,
+                                     bool isConsole, bool isService, bool isComponent)
+{
+    static const QSet<QString> ComponentModes{
+        QStringLiteral("component_registry"), QStringLiteral("vulkan_runtime"),
+        QStringLiteral("vfw_codec"), QStringLiteral("winmerge_plugin"),
+        QStringLiteral("shell_extension"), QStringLiteral("native_messaging_host")
+    };
+    if (isComponent || expectedState == QLatin1String("component") || ComponentModes.contains(mode))
+        return {QStringLiteral("component"), false};
+    if (isService || expectedState == QLatin1String("service") || mode == QLatin1String("background"))
+        return {QStringLiteral("service"), false};
+    if (isConsole || mode == QLatin1String("console"))
+        return {QStringLiteral("console"), false};
+    return {QStringLiteral("gui"), true};
 }
 
 QString buildPrefixFontsRegistry(const QString &fontsDir)
