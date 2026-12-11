@@ -891,60 +891,10 @@ private:
             plan=resolved;
             return reuse(cached,0);
         }
-        // L2 fast path: same verified (arch, framework, installer) peer -> AI checks arch & dependency consistency to skip pre-install trial.
-        if (!retryTrial) {
-            const auto fw=value(plan,"framework");
-            const auto arch=value(plan,"arch");
-            const auto inst=value(plan,"installer");
-            if (!fw.isEmpty() && fw!="unknown" && !arch.isEmpty() && arch!="unknown" && !inst.isEmpty()) {
-                const auto peer=audit->one(
-                    "SELECT sha256, md5, arch, framework, installer, win_version, recipe_json, analysis_json, result_json "
-                    "FROM verified_installations "
-                    "WHERE sha256<>? AND arch=? AND framework=? AND installer=? "
-                    "AND (json_extract(result_json,'$.formal_launch_verified')=1 OR json_extract(result_json,'$.seed_verified')=1) "
-                    "ORDER BY created_at DESC LIMIT 1",{sha,arch,fw,inst});
-                if (!peer.isEmpty()) {
-                    const auto peerAnalysis=parseJson(value(peer,"analysis_json").toUtf8()).toObject();
-                    const auto peerProof=parseJson(value(peer,"result_json").toUtf8()).toObject();
-                    const auto peerRecipeText=value(peer,"recipe_json");
-                    const auto peerRecipe=(!peerRecipeText.isEmpty() && peerRecipeText!="{}")
-                        ? parseJson(peerRecipeText.toUtf8()).toObject() : QJsonObject{};
-                    const QJsonObject facts{
-                        {"target_arch",arch},{"target_framework",fw},{"target_installer",inst},
-                        {"target_imports",plan["imports"]},{"target_dependencies",plan["dependencies"]},
-                        {"peer_sha256",peer["sha256"]},{"peer_arch",peer["arch"]},{"peer_framework",peer["framework"]},
-                        {"peer_installer",peer["installer"]},{"peer_win_version",peer["win_version"]},
-                        {"peer_dependencies",peerAnalysis["dependencies"].isArray()?peerAnalysis["dependencies"]:peerProof["runtime_repairs"]},
-                        {"peer_imports",peerAnalysis["imports"]},{"peer_recipe",peerRecipe}
-                    };
-                    try {
-                        const auto decision=choose("verify_peer_match",facts,QJsonArray{"skip_trial_reuse_peer","run_trial"});
-                        if (value(decision,"action")=="skip_trial_reuse_peer") {
-                            const auto allowed=allowedRuntimes();
-                            if (!value(peer,"win_version").isEmpty())
-                                plan["win_version"]=value(peer,"win_version");
-                            const auto peerVerbs=strings(peerProof["runtime_repairs"].toArray());
-                            if (!peerVerbs.isEmpty() && std::all_of(peerVerbs.cbegin(),peerVerbs.cend(),[&](const auto &v){ return allowed.contains(v); }))
-                                addRuntimeRepairs(plan,peerVerbs);
-                            if (!peerRecipe.isEmpty()) {
-                                const auto checked=validateRecipe(peerRecipe,allowed);
-                                if (checked.ok && !checked.recipe.isEmpty())
-                                    plan["recipe"]=checked.recipe;
-                            }
-                            QJsonObject peerEvidence{
-                                {"mode","main"},{"peer_verified_reuse",true},{"peer_sha256",peer["sha256"]},
-                                {"verified_arch",plan["arch"]},{"verified_windows",plan["win_version"]},
-                                {"verified_environment",signatureFor(plan)},{"requested_environment",requested}
-                            };
-                            publish("tool","reuse_peer_trial",{{"peer_sha256",peer["sha256"]},{"arch",arch},{"framework",fw}});
-                            publish("evidence","trial",{{"reused",true},{"peer_reuse",true},{"attempt",0},{"arch",plan["arch"]},{"report",peerEvidence}});
-                            return peerEvidence;
-                        }
-                    } catch (const Error &) {
-                        // Model unavailable or declined peer shortcut: proceed cleanly with standard isolated trial.
-                    }
-                }
-            }
+        // L2 rule: different app sharing the same verified (arch, framework, installer) skips reverse analysis
+        // during prepare() and proceeds directly into isolated pre-install trial (then formal install).
+        if (plan["peer_framework_hit"]==true) {
+            publish("tool","peer_framework_trial",plan["peer_framework_match"].toObject());
         }
         auto extension=TrialExtension::None;
         QStringList appliedRepairs;

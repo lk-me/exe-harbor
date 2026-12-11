@@ -2500,7 +2500,7 @@ QString wineVersion()
 static bool isGenericInstallerShell(const QString &installer)
 {
     static const QSet<QString> shells{
-        "nsis", "inno", "wix", "burn", "squirrel", "7z-sfx", "sfx-wrapper", "msi"
+        "nsis", "inno", "wix", "burn", "squirrel", "7z-sfx", "sfx-wrapper", "mozilla-sfx", "winrar-sfx", "msi"
     };
     return shells.contains(installer.trimmed().toLower());
 }
@@ -2940,7 +2940,9 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
     }
     auto binary = db.one("SELECT * FROM binaries WHERE sha256=?",{hash});
     const auto id = identifier(binary);
-    const auto version = installerWindowsVersion(hash,value(binary,"arch"));
+    auto version = installerWindowsVersion(hash,value(binary,"arch"));
+    if (value(binary,"installer")=="mozilla-sfx" && version=="win7")
+        version=QStringLiteral("win10");
     const auto remoteSource = "remote:" + digest(url.toUtf8());
     std::optional<bool> sevenZip,installBuilder,squirrelSetup,omahaSetup;
     std::optional<Analysis> nativePlan;
@@ -3002,8 +3004,10 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
             sevenZip=isSevenZipInstaller(path);
         if (*sevenZip)
             return true;
-        const auto detected=plan["installer"]=="7z-sfx"?localRules().plan.value("installer"):QJsonValue{};
-        return detected=="sfx-wrapper" || detected=="portable-python-sfx";
+        const auto detected=localRules().plan.value("installer");
+        if (plan["installer"]=="none" && detected!="none")
+            return true;
+        return plan["installer"]=="7z-sfx" && (detected=="sfx-wrapper" || detected=="portable-python-sfx" || detected=="mozilla-sfx");
     };
     const auto usable = [&](const QJsonObject &row,const QJsonObject &plan) {
         if (outdated(plan))
@@ -3019,10 +3023,14 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
         return true;
     };
     if (options.reviewedPlan > 0) {
-        const auto stored = db.one("SELECT * FROM plans WHERE id=? AND binary_id=? AND windows_version=?",
-                                  {options.reviewedPlan,id,version});
+        auto stored = db.one("SELECT * FROM plans WHERE id=? AND binary_id=? AND windows_version=?",
+                             {options.reviewedPlan,id,version});
+        if (stored.isEmpty())
+            stored = db.one("SELECT * FROM plans WHERE id=? AND binary_id=?", {options.reviewedPlan,id});
+        if (stored.isEmpty())
+            throw Error(QStringLiteral("已确认的安装计划不再可用，请重新打开向导。"));
         const auto plan=cachedPlan(stored,path);
-        if (stored.isEmpty() || !usable(stored,plan))
+        if (!usable(stored,plan))
             throw Error(QStringLiteral("已确认的安装计划不再可用，请重新打开向导。"));
         return prepared(plan,"sha256",options.reviewedPlan);
     }
@@ -3154,7 +3162,52 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
             }
         }
     }
-    if (!dependencyPlanId) {
+    bool peerFrameworkSkippedRea = false;
+    if (!dependencyPlanId && !approved) {
+        const auto fw = value(quick.plan, "framework");
+        const auto arch = value(quick.plan, "arch");
+        const auto inst = value(quick.plan, "installer");
+        if (!fw.isEmpty() && fw != "unknown" && !arch.isEmpty() && arch != "unknown" && !inst.isEmpty()) {
+            const auto peer = db.one(
+                "SELECT sha256, md5, arch, framework, installer, win_version, recipe_json, result_json "
+                "FROM verified_installations "
+                "WHERE sha256<>? AND arch=? AND framework=? AND installer=? "
+                "AND (json_extract(result_json,'$.formal_launch_verified')=1 "
+                "     OR json_extract(result_json,'$.formal_component_verified')=1 "
+                "     OR json_extract(result_json,'$.seed_verified')=1) "
+                "ORDER BY created_at DESC LIMIT 1",
+                {hash, arch, fw, inst});
+            if (!peer.isEmpty()) {
+                auto &plan = analysis.plan;
+                const auto peerProof = parseJson(value(peer, "result_json").toUtf8()).toObject();
+                const auto allowed = allowedRuntimes();
+                const auto peerVerbs = strings(peerProof["runtime_repairs"].toArray());
+                if (!peerVerbs.isEmpty() && std::all_of(peerVerbs.cbegin(), peerVerbs.cend(),
+                                                        [&](const auto &v) { return allowed.contains(v); }))
+                    addRuntimeRepairs(plan, peerVerbs);
+                const auto peerRecipeText = value(peer, "recipe_json");
+                if (!peerRecipeText.isEmpty() && peerRecipeText != "{}") {
+                    const auto checked = validateRecipe(parseJson(peerRecipeText.toUtf8()).toObject(), allowed);
+                    if (checked.ok && !checked.recipe.isEmpty())
+                        plan["recipe"] = checked.recipe;
+                }
+                plan["peer_framework_hit"] = true;
+                plan["peer_framework_match"] = QJsonObject{
+                    {"peer_sha256", peer["sha256"]}, {"arch", arch}, {"framework", fw}, {"installer", inst},
+                    {"peer_win_version", peer["win_version"]}
+                };
+                auto ev = plan["evidence"].toArray();
+                ev.append(QStringLiteral("fingerprint:peer_framework_skip_rea"));
+                plan["evidence"] = ev;
+                auto notes = plan["notes"].toArray();
+                notes.append(QStringLiteral("命中同框架已验证指纹，已跳过逆向分析，将直接执行预安装与正式安装。"));
+                plan["notes"] = notes;
+                plan["backend"] = QStringLiteral("rules+peer_framework");
+                peerFrameworkSkippedRea = true;
+            }
+        }
+    }
+    if (!dependencyPlanId && !peerFrameworkSkippedRea) {
         if (options.cacheOnly)
             return decorate({{"hit","miss"}});
         const bool requireRea = options.modelOperated

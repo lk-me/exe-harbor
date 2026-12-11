@@ -426,6 +426,16 @@ QString installerType(const QString &suffix, const QString &blob)
     static const QRegularExpression nsisToken(R"((?<![a-z0-9])nsis(?![a-z0-9]))");
     if (blob.contains("nullsoft") || nsisToken.match(blob).hasMatch())
         return "nsis";
+    if (blob.contains(";!@install@!utf-8!") && blob.contains("runprogram=\"setup")
+            && (blob.contains("title=\"mozilla firefox") || blob.contains("title=\"mozilla thunderbird")
+                || blob.contains("title=\"firefox")))
+        return "mozilla-sfx";
+    if (blob.contains(";!@install@!utf-8!")
+            && (blob.contains("runprogram=\"") || blob.contains("executefile=\"")))
+        return "sfx-wrapper";
+    if (blob.contains("rar!\x1a\x07") && blob.contains("winrar")
+            && (blob.contains("winrar.exe") || blob.contains("uninstall.exe") || blob.contains("rarreg")))
+        return "winrar-sfx";
     const QList<QPair<QStringList, QString>> types = {
         {{"installshield"},"installshield"}, {{"wixbundle","wix toolset"},"wix"},
         {{"squirrel"},"squirrel"}, {{"pyinstaller"},"pyinstaller"},
@@ -675,7 +685,7 @@ QString silentArguments(const QString &installer, const QString &sha256)
     if (installer=="manifest-exe") {
         return value(installerProfiles().value(sha256).toObject(),"silent");
     }
-    return QHash<QString,QString>{{"installbuilder","--mode unattended --unattendedmodeui none"},{"nsis","/S"},{"iexpress","/Q"},{"cabinet-setup","/quiet"},{"sse-setup","/SILENT"},{"7zip","/S"},{"inno","/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-"},
+    return QHash<QString,QString>{{"installbuilder","--mode unattended --unattendedmodeui none"},{"nsis","/S"},{"iexpress","/Q"},{"cabinet-setup","/quiet"},{"sse-setup","/SILENT"},{"7zip","/S"},{"mozilla-sfx","/S"},{"winrar-sfx","/S"},{"inno","/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-"},
         {"installshield","/s /v\"/qn\""},{"msi","/qn /norestart"},{"wix","/quiet"},{"squirrel","--silent"},{"portable-python-sfx","-y"}}
         .value(installer);
 }
@@ -1484,7 +1494,7 @@ static InnerPayloadInfo inspectInnerPayload(const QString &path, const QString &
     InnerPayloadInfo info{currentArch, currentRuntime, {}, {}};
     static const QSet<QString> inspectableInstallers{
         "nsis", "inno", "msi", "wix", "burn", "squirrel", "7z-sfx", "sfx-wrapper",
-        "manifest-exe", "7zip", "cabinet-setup"
+        "mozilla-sfx", "winrar-sfx", "manifest-exe", "7zip", "cabinet-setup"
     };
     const bool isContainer = inspectableInstallers.contains(installer) || path.endsWith(".msi", Qt::CaseInsensitive);
     const bool genericRuntime = currentRuntime.isEmpty() || currentRuntime == "unknown"
@@ -1532,6 +1542,37 @@ static InnerPayloadInfo inspectInnerPayload(const QString &path, const QString &
             info.arch = QStringLiteral("x64");
         else if (full.contains("intel;"))
             info.arch = QStringLiteral("x86");
+    }
+
+    // Mozilla 7-Zip SFX (Firefox/Thunderbird): outer stub is 32-bit, inspect inner core executable PE header for real arch.
+    if (installer == "mozilla-sfx") {
+        const auto sevenZip = QStandardPaths::findExecutable(QStringLiteral("7z"));
+        if (!sevenZip.isEmpty()) {
+            for (const QString &member : {QStringLiteral("core/firefox.exe"), QStringLiteral("core/thunderbird.exe")}) {
+                if (!listing.contains(member))
+                    continue;
+                const auto extracted = command(sevenZip, {QStringLiteral("e"), QStringLiteral("-so"), path, member}, 10000);
+                if (!extracted.timedOut && extracted.exitCode == 0 && extracted.output.size() >= 256
+                        && extracted.output.startsWith("MZ")) {
+                    const quint32 peOff = qFromLittleEndian<quint32>(
+                        reinterpret_cast<const uchar *>(extracted.output.constData() + 0x3c));
+                    if (peOff + 6 <= quint32(extracted.output.size())
+                            && extracted.output.mid(peOff, 4) == QByteArray("PE\0\0", 4)) {
+                        const quint16 mach = qFromLittleEndian<quint16>(
+                            reinterpret_cast<const uchar *>(extracted.output.constData() + peOff + 4));
+                        if (mach == 0x8664) {
+                            info.arch = QStringLiteral("x64");
+                            info.markers.append(member + QStringLiteral(":x64"));
+                            break;
+                        } else if (mach == 0x014c) {
+                            info.arch = QStringLiteral("x86");
+                            info.markers.append(member + QStringLiteral(":x86"));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // Strict unambiguous inner framework markers only (avoid short 2-3 char false positives).
@@ -1860,7 +1901,9 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         targetArch=value(portableDistribution,"arch");
     if (targetArch!=arch)
         evidence.append("installer:payload-architecture="+targetArch);
-    const auto targetWindows=installerWindowsVersion(hash,targetArch);
+    auto targetWindows=installerWindowsVersion(hash,targetArch);
+    if (installer=="mozilla-sfx" && targetWindows=="win7")
+        targetWindows=QStringLiteral("win10");
     if (targetWindows!=windowsVersion(targetArch)) evidence.append("installer:minimum-windows="+targetWindows);
     const auto fileMd5 = md5(path);
     QJsonObject plan{{"schema_version",1},{"appid",slug+'-'+hash.left(8)},{"name",name},{"sha256",hash},{"md5",fileMd5},

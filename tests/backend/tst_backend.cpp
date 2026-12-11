@@ -3248,6 +3248,106 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         QCOMPARE(svcAppRow["has_main_window"].toInt(), 0);
         QVERIFY(value(svcAppRow, "desktop_file").isEmpty());
     }
+
+    void mozillaAndSfxInstallerDetection()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const Paths paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        paths.ensure();
+
+        // 1. Mozilla Firefox 7z-SFX -> mozilla-sfx, installer, /S, win10
+        const auto fxExe = temp.filePath(QStringLiteral("Firefox-Setup-Test.exe"));
+        QByteArray fx = minimalPe(401);
+        fx.append(";!@Install@!UTF-8!\r\nTitle=\"Mozilla Firefox\"\r\nRunProgram=\"setup.exe\"\r\n;!@InstallEnd@!");
+        writeFile(fxExe, fx);
+        const auto fxRes = analyze(paths, fxExe, false, false);
+        QCOMPARE(value(fxRes.plan, "installer"), QStringLiteral("mozilla-sfx"));
+        QCOMPARE(value(fxRes.plan, "kind"), QStringLiteral("installer"));
+        QCOMPARE(value(fxRes.plan, "silent_args"), QStringLiteral("/S"));
+        QCOMPARE(value(fxRes.plan, "win_version"), QStringLiteral("win10"));
+
+        // Ensure Lifecycle::prepare() + reviewedPlan lookup succeeds for mozilla-sfx (win10)
+        Lifecycle fxLifecycle(paths);
+        const auto fxPrep1 = fxLifecycle.prepare(fxExe, PrepareOptions{});
+        PrepareOptions revOpts;
+        revOpts.reviewedPlan = fxPrep1["plan_id"].toInteger();
+        revOpts.expectedSha = sha256(fxExe);
+        const auto fxPrep2 = fxLifecycle.prepare(fxExe, revOpts);
+        QCOMPARE(value(fxPrep2["plan"].toObject(), "installer"), QStringLiteral("mozilla-sfx"));
+        QCOMPARE(value(fxPrep2["plan"].toObject(), "win_version"), QStringLiteral("win10"));
+
+        // 2. Generic configured 7z-SFX with RunProgram -> sfx-wrapper, installer (not portable none)
+        const auto sfxExe = temp.filePath(QStringLiteral("Vendor-Wrapper.exe"));
+        QByteArray sfx = minimalPe(402);
+        sfx.append(";!@Install@!UTF-8!\r\nTitle=\"Vendor\"\r\nRunProgram=\"install.exe\"\r\n;!@InstallEnd@!");
+        writeFile(sfxExe, sfx);
+        const auto sfxRes = analyze(paths, sfxExe, false, false);
+        QCOMPARE(value(sfxRes.plan, "installer"), QStringLiteral("sfx-wrapper"));
+        QCOMPARE(value(sfxRes.plan, "kind"), QStringLiteral("installer"));
+
+        // 3. WinRAR official SFX installer -> winrar-sfx, /S
+        const auto rarExe = temp.filePath(QStringLiteral("winrar-x64-test.exe"));
+        QByteArray rar = minimalPe(403);
+        rar.append(QByteArray::fromHex("526172211a070100"));
+        rar.append(" WinRAR WinRAR.exe Uninstall.exe");
+        writeFile(rarExe, rar);
+        const auto rarRes = analyze(paths, rarExe, false, false);
+        QCOMPARE(value(rarRes.plan, "installer"), QStringLiteral("winrar-sfx"));
+        QCOMPARE(value(rarRes.plan, "kind"), QStringLiteral("installer"));
+        QCOMPARE(value(rarRes.plan, "silent_args"), QStringLiteral("/S"));
+    }
+
+    void peerFrameworkSkipsReverseAnalysis()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const Paths paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        paths.ensure();
+
+        // Seed a verified NSIS + Qt6 x86 peer in DB
+        const auto peerExe = temp.filePath(QStringLiteral("peer-qt6.exe"));
+        QByteArray peerBytes = minimalPe(501);
+        peerBytes.append("NullsoftInst Qt6Core.dll");
+        writeFile(peerExe, peerBytes);
+        const auto peerSha = sha256(peerExe);
+
+        {
+            Database db(paths.database(), QStringLiteral(":/exeharbor/manager.sql"));
+            db.query("INSERT INTO binaries(sha256,md5,size,file_type,framework,installer,arch,key_hash,ai_rules_revision,path,created_at) "
+                     "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                     {peerSha, md5(peerExe), 2048, "installer", "Qt6", "nsis", "x86", "k-peer", 103, peerExe, 1.0});
+            db.query("INSERT INTO verified_installations(sha256,environment,result_json,created_at,md5,arch,framework,installer,win_version,recipe_json,ai_rules_revision,analysis_json,verified_entry,profile_entry,app_type,has_main_window) "
+                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                     {peerSha, "env-peer", R"({"mode":"main","formal_launch_verified":true})", 2.0, md5(peerExe),
+                      "x86", "Qt6", "nsis", "win10", R"({"renderer":"gdi"})", 103, "{}",
+                      "drive_c/Program Files/Peer/peer.exe", "", "gui", 1});
+        }
+
+        // Different app, same (x86, Qt6, nsis) framework -> even with modelOperated=true and no REA, skips reverse analysis!
+        const auto newExe = temp.filePath(QStringLiteral("new-qt6-app.exe"));
+        QByteArray newBytes = minimalPe(502);
+        newBytes.append("NullsoftInst Qt6Core.dll DifferentPayload");
+        writeFile(newExe, newBytes);
+
+        const QByteArray oldRea = qgetenv("EXE_MANAGER_REA");
+        qputenv("EXE_MANAGER_REA", "/nonexistent/rea");
+        const auto restoreRea = qScopeGuard([&] {
+            if (oldRea.isEmpty()) qunsetenv("EXE_MANAGER_REA");
+            else qputenv("EXE_MANAGER_REA", oldRea);
+        });
+
+        Lifecycle lifecycle(paths);
+        PrepareOptions opts;
+        opts.modelOperated = true;
+        const auto prep = lifecycle.prepare(newExe, opts);
+        const auto plan = prep["plan"].toObject();
+        QVERIFY(plan["peer_framework_hit"].toBool());
+        QCOMPARE(value(plan, "backend"), QStringLiteral("rules+peer_framework"));
+        QCOMPARE(value(plan["recipe"].toObject(), "renderer"), QStringLiteral("gdi"));
+        QVERIFY(plan["evidence"].toArray().contains(QStringLiteral("fingerprint:peer_framework_skip_rea")));
+        QVERIFY(!plan["verified_cache_hit"].toBool());
+    }
 };
 
 QTEST_GUILESS_MAIN(BackendTest)
