@@ -385,6 +385,10 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
         args << "--ro-bind" << passwd << "/etc/passwd" << "--ro-bind" << group << "/etc/group";
     }
     if (!verbs.isEmpty()) {
+        const auto wt=winetricksPath();
+        if (!wt.isEmpty())
+            args << "--ro-bind" << wt << "/opt/harbor-tools/winetricks"
+                 << "--setenv" << "EXE_MANAGER_WINETRICKS" << "/opt/harbor-tools/winetricks";
         const auto packages=winetricksCache();
         if (!packages.isEmpty())
             args << "--ro-bind" << packages << "/opt/harbor-runtime-cache"

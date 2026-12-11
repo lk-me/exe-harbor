@@ -41,6 +41,16 @@ endif()
 add_custom_target(exeharbor_window_probes ALL DEPENDS ${window_probes})
 install(FILES ${window_probes} DESTINATION "${CMAKE_INSTALL_LIBEXECDIR}/exeharbor/probes")
 
+set(bundled_winetricks_src "${PROJECT_SOURCE_DIR}/third_party/winetricks/winetricks")
+set(bundled_winetricks_bin "${PROJECT_BINARY_DIR}/tools/winetricks")
+add_custom_command(OUTPUT "${bundled_winetricks_bin}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${PROJECT_BINARY_DIR}/tools"
+    COMMAND ${CMAKE_COMMAND} -E copy "${bundled_winetricks_src}" "${bundled_winetricks_bin}"
+    DEPENDS "${bundled_winetricks_src}"
+    VERBATIM)
+add_custom_target(exeharbor_bundled_winetricks ALL DEPENDS "${bundled_winetricks_bin}")
+install(PROGRAMS "${bundled_winetricks_src}" DESTINATION "${CMAKE_INSTALL_LIBEXECDIR}/exeharbor/tools")
+
 add_library(exeharbor_backend STATIC
     common.cpp
     common.h
@@ -74,7 +84,7 @@ add_library(exeharbor_backend STATIC
     browserreadiness.h
     ${backend_resources}
 )
-add_dependencies(exeharbor_backend exeharbor_window_probes)
+add_dependencies(exeharbor_backend exeharbor_window_probes exeharbor_bundled_winetricks)
 target_compile_features(exeharbor_backend PUBLIC cxx_std_17)
 target_include_directories(exeharbor_backend PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(exeharbor_backend PUBLIC EXEHARBOR_VERSION="${PROJECT_VERSION}")
@@ -86,6 +96,9 @@ if(EXEHARBOR_BUNDLED_ANALYSIS)
 endif()
 if(EXEHARBOR_BUBBLEWRAP)
     target_compile_definitions(exeharbor_backend PRIVATE EXEHARBOR_BUBBLEWRAP="${EXEHARBOR_BUBBLEWRAP}")
+endif()
+if(EXEHARBOR_BUNDLED_WINETRICKS)
+    target_compile_definitions(exeharbor_backend PRIVATE EXEHARBOR_BUNDLED_WINETRICKS="${EXEHARBOR_BUNDLED_WINETRICKS}")
 endif()
 target_link_libraries(exeharbor_backend PUBLIC Qt6::Core Qt6::Network Qt6::Sql PRIVATE ZLIB::ZLIB LibXml2::LibXml2)
 

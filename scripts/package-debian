@@ -30,6 +30,7 @@ DESTDIR="$root" cmake --install "$build" --prefix /usr
 test -s "$root/usr/share/applications/exe-manager.desktop"
 test -s "$root/usr/share/icons/hicolor/128x128/apps/exeharbor.png"
 test -s "$root/usr/share/icons/hicolor/scalable/apps/exeharbor.svg"
+test -x "$root/usr/libexec/exeharbor/tools/winetricks"
 install -m 755 "$bwrap" "$root$private/bwrap"
 install -m 644 "$bwrap_source" "$docs/"
 install -m 644 "$project/scripts/debian-package.md" "$docs/"
@@ -169,8 +170,8 @@ Section: utils
 Priority: optional
 Maintainer: ExeHarbor contributors <lk-me@users.noreply.github.com>
 Depends: libc6 (>= 2.28), libcap2, libqt5widgets5 (>= 5.11), ca-certificates, desktop-file-utils, hicolor-icon-theme, shared-mime-info, xdg-utils, file, icoutils, xvfb, x11-utils, util-linux, libstdc++6, procps, fontconfig, fonts-dejavu-core, fonts-wqy-zenhei | fonts-noto-cjk, libx11-6, libxext6, libxrender1, libxrandr2, libfreetype6, libgl1, libgnutls30 | libgnutls30t64
-Recommends: msitools, tesseract-ocr, tesseract-ocr-eng, 7zip | p7zip-full, unzip
-Suggests: wine, winetricks
+Recommends: msitools, tesseract-ocr, tesseract-ocr-eng, 7zip | p7zip-full, unzip, cabextract
+Suggests: wine
 Homepage: https://github.com/lk-me/exe-harbor
 Description: Install and verify Windows programs with Wine
  ExeHarbor is a Qt desktop application and native CLI for analyzing EXE/MSI

@@ -1,4 +1,5 @@
 #include "wineruntime.h"
+#include <QCoreApplication>
 #include "network.h"
 
 #include <QCryptographicHash>
@@ -145,6 +146,32 @@ QString wineTool(const QString &name, const QString &prefix)
 {
     const auto directory=wineRuntimeDirectory(prefix);
     return directory.isEmpty()?name:directory+"/bin/"+name;
+}
+
+QString winetricksPath()
+{
+    auto usable = [](const QString &candidate) -> QString {
+        const QFileInfo info(candidate);
+        if (candidate.isEmpty() || !info.isFile() || !info.isExecutable())
+            return {};
+        return info.canonicalFilePath().isEmpty() ? info.absoluteFilePath() : info.canonicalFilePath();
+    };
+    if (const auto overridePath = usable(qEnvironmentVariable("EXE_MANAGER_WINETRICKS")); !overridePath.isEmpty())
+        return overridePath;
+#ifdef EXEHARBOR_BUNDLED_WINETRICKS
+    if (const auto installed = usable(QStringLiteral(EXEHARBOR_BUNDLED_WINETRICKS)); !installed.isEmpty())
+        return installed;
+#endif
+    const auto appDir = QCoreApplication::applicationDirPath();
+    for (const auto &rel : {QStringLiteral("tools/winetricks"),
+                            QStringLiteral("../tools/winetricks"),
+                            QStringLiteral("../libexec/exeharbor/tools/winetricks"),
+                            QStringLiteral("../lib/exeharbor/tools/winetricks"),
+                            QStringLiteral("../../tools/winetricks")}) {
+        if (const auto found = usable(QDir(appDir).filePath(rel)); !found.isEmpty())
+            return found;
+    }
+    return usable(QStandardPaths::findExecutable(QStringLiteral("winetricks")));
 }
 
 QString winetricksCache()

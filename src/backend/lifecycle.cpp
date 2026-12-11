@@ -405,7 +405,10 @@ void installVerbGroup(const Paths &paths, const QString &prefix, const QString &
         if (!cache.isEmpty())
             environment.insert("W_CACHE",cache);
     }
-    const auto result = command("winetricks", QStringList{"-q"} + winetricksVerbs, timeout * 1000, environment);
+    const auto winetricks = winetricksPath();
+    if (winetricks.isEmpty())
+        throw Error(QStringLiteral("未找到内置或系统 winetricks。"));
+    const auto result = command(winetricks, QStringList{"-q"} + winetricksVerbs, timeout * 1000, environment);
     appendLog(paths, "container.log", QStringLiteral("winetricks exit=%1 timeout=%2\n")
         .arg(result.exitCode).arg(result.timedOut?1:0).toUtf8()+result.output.right(4000)+result.error.right(4000));
     if (result.timedOut)
@@ -4329,7 +4332,8 @@ QJsonObject Lifecycle::doctor() const
     const auto environment=reaCommandEnvironment(paths,rea);
     checks["rea_version"]=rea.isEmpty()?QString{}:QString::fromUtf8(command(rea,{"--version"},15000,environment).output).trimmed();
     const auto searchPaths=environment.value("PATH").split(QDir::listSeparator(),Qt::SkipEmptyParts);
-    for (const QString &tool : {QStringLiteral("winetricks"),QStringLiteral("node"),QStringLiteral("npm")})
+    checks.insert(QStringLiteral("winetricks"), winetricksPath());
+    for (const QString &tool : {QStringLiteral("node"),QStringLiteral("npm")})
         checks.insert(tool,QStandardPaths::findExecutable(tool,searchPaths));
     return checks;
 }

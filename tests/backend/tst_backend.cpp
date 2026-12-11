@@ -2850,6 +2850,24 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         QCOMPARE(value(fromWdb, "known_wine_bug"), QStringLiteral("ole32_idroptarget_release"));
         QCOMPARE(value(fromWdb, "failure_owner"), QStringLiteral("wine_code"));
     }
+
+    void bundledWinetricksResolution()
+    {
+        qunsetenv("EXE_MANAGER_WINETRICKS");
+        const auto resolved = winetricksPath();
+        QVERIFY(!resolved.isEmpty());
+        QVERIFY(QFileInfo(resolved).isExecutable());
+        QVERIFY(resolved.endsWith(QStringLiteral("/tools/winetricks")));
+
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const auto fakeWt = tempDir.filePath(QStringLiteral("custom-winetricks"));
+        writeFile(fakeWt, "#!/bin/sh\necho ok\n",
+                  QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        qputenv("EXE_MANAGER_WINETRICKS", fakeWt.toUtf8());
+        QCOMPARE(winetricksPath(), QFileInfo(fakeWt).canonicalFilePath());
+        qunsetenv("EXE_MANAGER_WINETRICKS");
+    }
 };
 
 QTEST_GUILESS_MAIN(BackendTest)
