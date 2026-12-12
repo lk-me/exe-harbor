@@ -54,7 +54,6 @@ public:
     QPushButton *sendDesktopButton() const { return sendDesktop; }
     QPushButton *autoStartServiceButton() const { return autoStartService; }
     QPushButton *folderButton() const { return folder; }
-    QPushButton *driveButton() const { return drive; }
     QPushButton *processesButton() const { return processes; }
     QPushButton *stopButton() const { return stop; }
     QPushButton *uninstallButton() const { return remove; }
@@ -90,7 +89,7 @@ private:
     void openPackageDebDialog();
     void updateActions();
     void setBusy(bool value, const QString &status = {});
-    void openFolder(bool appFolder);
+    void openFolder();
     void stopContainers(const QStringList &args);
     void uninstall();
     void operate(const QStringList &args, bool showRemoval = false);
@@ -117,7 +116,6 @@ private:
     QPushButton *sendDesktop = nullptr;
     QPushButton *autoStartService = nullptr;
     QPushButton *folder = nullptr;
-    QPushButton *drive = nullptr;
     QPushButton *processes = nullptr;
     QPushButton *stop = nullptr;
     QPushButton *packageDeb = nullptr;

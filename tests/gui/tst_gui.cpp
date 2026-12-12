@@ -3,6 +3,7 @@
 #include "installprogress.h"
 #include "mainwindow.h"
 #include "packagedialog.h"
+#include "theme.h"
 #include "uninstalldialog.h"
 
 #include <QAction>
@@ -997,11 +998,28 @@ void GuiTest::toolbarActionStatesAndSortedSelectionLinkage()
     window.refresh();
     QTRY_VERIFY(!window.isBusy());
 
-    // 1. 0 rows selected -> all row-specific buttons disabled, packageDeb enabled
+    // 1. 0 rows selected -> all row-specific buttons disabled, packageDeb enabled; no Drive C button exists
+    for (const auto *btn : window.findChildren<QPushButton *>()) {
+        QVERIFY(btn->text() != QStringLiteral("C 盘") && btn->text() != QStringLiteral("Drive C"));
+    }
+    auto *actionStrip = window.findChild<QFrame *>(QStringLiteral("actionStrip"));
+    QVERIFY(actionStrip != nullptr);
+    window.resize(960, 560);
+    window.show();
+    QApplication::processEvents();
+    QVERIFY2(actionStrip->sizeHint().width() <= actionStrip->width(),
+             qPrintable(QStringLiteral("actionStrip overflows 960px window: sizeHint=%1 actual=%2")
+                        .arg(actionStrip->sizeHint().width()).arg(actionStrip->width())));
+    for (const auto *btn : actionStrip->findChildren<QPushButton *>()) {
+        if (!btn->isHidden()) {
+            QVERIFY2(btn->width() >= btn->sizeHint().width(),
+                     qPrintable(QStringLiteral("zh_CN button '%1' clipped at 960px: width=%2 hint=%3")
+                                .arg(btn->text()).arg(btn->width()).arg(btn->sizeHint().width())));
+        }
+    }
     window.appTable()->clearSelection();
     QVERIFY(!window.launchButton()->isEnabled());
     QVERIFY(!window.folderButton()->isEnabled());
-    QVERIFY(!window.driveButton()->isEnabled());
     QVERIFY(!window.processesButton()->isEnabled());
     QVERIFY(!window.stopButton()->isEnabled());
     QVERIFY(!window.uninstallButton()->isEnabled());
@@ -1020,7 +1038,6 @@ void GuiTest::toolbarActionStatesAndSortedSelectionLinkage()
     // 3. 1 healthy row selected -> all action buttons enabled
     QVERIFY(window.launchButton()->isEnabled());
     QVERIFY(window.folderButton()->isEnabled());
-    QVERIFY(window.driveButton()->isEnabled());
     QVERIFY(window.processesButton()->isEnabled());
     QVERIFY(window.stopButton()->isEnabled());
     QVERIFY(window.uninstallButton()->isEnabled());
@@ -1034,11 +1051,10 @@ void GuiTest::toolbarActionStatesAndSortedSelectionLinkage()
     QVERIFY(window.uninstallButton()->isEnabled());
     QTRY_VERIFY_WITH_TIMEOUT(window.activeLaunchAppIds().isEmpty(), 4000);
 
-    // 5. 1 broken row selected -> launch/folder/drive/processes/stop disabled, uninstall STILL enabled!
+    // 5. 1 broken row selected -> launch/folder/processes/stop disabled, uninstall STILL enabled!
     window.appTable()->selectRow(findRow(window.appTable(), QStringLiteral("broken")));
     QVERIFY(!window.launchButton()->isEnabled());
     QVERIFY(!window.folderButton()->isEnabled());
-    QVERIFY(!window.driveButton()->isEnabled());
     QVERIFY(!window.processesButton()->isEnabled());
     QVERIFY(!window.stopButton()->isEnabled());
     QVERIFY(window.uninstallButton()->isEnabled());
@@ -1243,6 +1259,22 @@ void GuiTest::englishLocaleSwitchesAllGuiAndAiDialogsWithoutChineseResidue()
     QTRY_VERIFY(!window.isBusy());
     QCOMPARE(window.appTable()->rowCount(), 3);
     assertNoChineseInWidgetTree(&window, "MainWindow(populated, en_US)");
+    auto *enStrip = window.findChild<QFrame *>(QStringLiteral("actionStrip"));
+    QVERIFY(enStrip != nullptr);
+    window.resize(960, 560);
+    window.show();
+    window.appTable()->selectRow(0);
+    QApplication::processEvents();
+    QVERIFY2(enStrip->sizeHint().width() <= enStrip->width(),
+             qPrintable(QStringLiteral("en_US actionStrip overflows 960px window: sizeHint=%1 actual=%2")
+                        .arg(enStrip->sizeHint().width()).arg(enStrip->width())));
+    for (const auto *btn : enStrip->findChildren<QPushButton *>()) {
+        if (!btn->isHidden()) {
+            QVERIFY2(btn->width() >= btn->sizeHint().width(),
+                     qPrintable(QStringLiteral("en_US button '%1' clipped at 960px: width=%2 hint=%3")
+                                .arg(btn->text()).arg(btn->width()).arg(btn->sizeHint().width())));
+        }
+    }
 
     // 3. PackageDebDialog -> zero Chinese
     QSettings().remove(QStringLiteral("packager/release_dir_v2"));
@@ -1524,6 +1556,7 @@ void GuiTest::installDialogSameFileFastSkipAndPreviousFailureRetryBanner()
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
+    ExeHarborTheme::apply(app);
     GuiTest tc;
     return QTest::qExec(&tc, argc, argv);
 }

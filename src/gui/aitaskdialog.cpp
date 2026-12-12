@@ -152,7 +152,7 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
         queryWineRuntime();
     });
 
-    configCard = new QGroupBox(bi("安装与 AI 模型配置", "Installation & AI Model Settings"), this);
+    configCard = new QGroupBox(bi("安装与 AI 模型配置", "Installation && AI Model Settings"), this);
     configCard->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     auto *form = new QFormLayout(configCard);
     form->setVerticalSpacing(10);

@@ -147,6 +147,32 @@ QFrame#actionStrip {
     border-radius: 10px;
 }
 
+QFrame#actionStrip QPushButton {
+    padding: 5px 9px;
+    font-size: 12px;
+    border-radius: 7px;
+    min-height: 18px;
+}
+
+QFrame#actionStrip QPushButton:checked {
+    background-color: #EBF4FF;
+    color: #0062CC;
+    border: 1px solid #80BDFF;
+    font-weight: 600;
+}
+
+QFrame#actionStrip QPushButton:checked:hover {
+    background-color: #DCEBFF;
+    border-color: #5CA8FF;
+}
+
+QFrame[role="toolbarDivider"] {
+    background-color: #E5E5EA;
+    border: none;
+    max-width: 1px;
+    min-width: 1px;
+}
+
 /* Menu Bar & Menus */
 QMenuBar {
     background-color: #F5F5F7;

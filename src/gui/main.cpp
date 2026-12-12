@@ -262,7 +262,7 @@ public:
         closeButton = buttons->addButton(bi("关闭", "Close"), QDialogButtonBox::RejectRole);
         copy = buttons->addButton(bi("复制新 Key", "Copy New Key"), QDialogButtonBox::ActionRole);
         copy->hide();
-        rotate = buttons->addButton(bi("校验并更换", "Verify & Rotate"), QDialogButtonBox::ActionRole);
+        rotate = buttons->addButton(bi("校验并更换", "Verify && Rotate"), QDialogButtonBox::ActionRole);
         rotate->setDefault(true);
         layout->addWidget(buttons);
         connect(buttons, &QDialogButtonBox::rejected, this, &KeyRotationDialog::reject);
@@ -1703,8 +1703,8 @@ namespace ExeHarborGui {
 MainWindow::MainWindow()
 {
     setWindowTitle(QStringLiteral("ExeHarbor"));
-        setMinimumSize(860, 520);
-        resize(1040, 640);
+        setMinimumSize(920, 540);
+        resize(1100, 660);
         setAcceptDrops(true);
         auto *central = new QWidget(this);
         central->setObjectName(QStringLiteral("centralContainer"));
@@ -1715,7 +1715,7 @@ MainWindow::MainWindow()
         // ===== Left Apple / macOS Frosted Sidebar =====
         auto *sidebar = new QWidget(central);
         sidebar->setObjectName(QStringLiteral("macSidebar"));
-        sidebar->setFixedWidth(216);
+        sidebar->setFixedWidth(204);
         auto *sideLayout = new QVBoxLayout(sidebar);
         sideLayout->setContentsMargins(12, 16, 12, 14);
         sideLayout->setSpacing(4);
@@ -1755,7 +1755,7 @@ MainWindow::MainWindow()
         navAll = addNavBtn(bi("  全部应用", "  All Apps"));
         navRunning = addNavBtn(bi("  运行中", "  Running"));
         navGui = addNavBtn(bi("  桌面应用", "  Desktop Apps"));
-        navOther = addNavBtn(bi("  工具与服务", "  Tools & Services"));
+        navOther = addNavBtn(bi("  工具与服务", "  Tools && Services"));
         navAll->setChecked(true);
 
         sideLayout->addStretch();
@@ -1775,15 +1775,15 @@ MainWindow::MainWindow()
         sideWine = addSideTool(bi("  Wine 运行时…", "  Wine Runtime…"));
         sideAnalysis = addSideTool(bi("  分析后端设置…", "  Analysis Provider…"));
         sideDoctor = addSideTool(bi("  环境自检 (Doctor)…", "  Environment Doctor…"));
-        sideAudit = addSideTool(bi("  审计与日志…", "  Audit & Logs…"));
+        sideAudit = addSideTool(bi("  审计与日志…", "  Audit && Logs…"));
         rootLayout->addWidget(sidebar);
 
         // ===== Right Apple / macOS Content Workspace =====
         auto *content = new QWidget(central);
         content->setObjectName(QStringLiteral("contentArea"));
         auto *layout = new QVBoxLayout(content);
-        layout->setContentsMargins(22, 18, 22, 16);
-        layout->setSpacing(14);
+        layout->setContentsMargins(18, 16, 18, 14);
+        layout->setSpacing(12);
 
         // Top Header Bar
         auto *headerRow = new QHBoxLayout;
@@ -1816,13 +1816,21 @@ MainWindow::MainWindow()
         auto *actionStrip = new QFrame(content);
         actionStrip->setObjectName(QStringLiteral("actionStrip"));
         auto *buttons = new QHBoxLayout(actionStrip);
-        buttons->setContentsMargins(10, 8, 10, 8);
-        buttons->setSpacing(8);
+        buttons->setContentsMargins(8, 6, 8, 6);
+        buttons->setSpacing(5);
         auto addButton = [actionStrip, buttons](const QString &label) {
             auto *button = new QPushButton(label, actionStrip);
             button->setCursor(Qt::PointingHandCursor);
             buttons->addWidget(button);
             return button;
+        };
+        auto addDivider = [actionStrip, buttons]() {
+            auto *div = new QFrame(actionStrip);
+            div->setFixedSize(1, 18);
+            ExeHarborTheme::setRole(div, "toolbarDivider");
+            buttons->addSpacing(2);
+            buttons->addWidget(div);
+            buttons->addSpacing(2);
         };
         run = addButton(bi("启动", "Launch"));
         ExeHarborTheme::setRole(run, "primary");
@@ -1830,18 +1838,19 @@ MainWindow::MainWindow()
         stopApp->setObjectName(QStringLiteral("stopAppButton"));
         stopApp->setToolTip(bi("仅关闭当前选中的运行程序，不影响同一共享容器内其他正在运行的应用",
                                "Close only the selected running app without stopping other apps in the same shared container"));
-        sendDesktop = addButton(bi("发送到桌面", "Send to Desktop"));
+        addDivider();
+        sendDesktop = addButton(bi("发送到桌面", "Shortcut"));
         sendDesktop->setObjectName(QStringLiteral("sendDesktopButton"));
         sendDesktop->setToolTip(bi("在当前用户桌面创建或刷新该应用的快捷方式图标",
                                    "Create or update a desktop shortcut icon for this application"));
-        autoStartService = addButton(bi("容器自启动：已关闭", "Container Auto-start: OFF"));
+        autoStartService = addButton(bi("自启动：已关闭", "Auto-start: OFF"));
         autoStartService->setObjectName(QStringLiteral("autoStartServiceButton"));
         autoStartService->setCheckable(true);
         autoStartService->setToolTip(bi("切换该服务应用在所属 Wine 容器启动时是否自动启动",
                                         "Toggle whether this service automatically starts when its Wine container starts"));
         autoStartService->hide();
-        folder = addButton(bi("程序目录", "App Folder"));
-        drive = addButton(bi("C 盘", "Drive C"));
+        folder = addButton(bi("程序目录", "Folder"));
+        folder->setToolTip(bi("打开该应用在容器内的安装目录", "Open this application's installation folder"));
         processes = addButton(bi("进程", "Processes"));
         stop = addButton(bi("关闭容器", "Stop Container"));
         buttons->addStretch();
@@ -1954,8 +1963,7 @@ MainWindow::MainWindow()
         connect(autoStartService, &QPushButton::clicked, this, [this](bool checked) {
             toggleServiceAutostart(selectedApp(), checked);
         });
-        connect(folder, &QPushButton::clicked, this, [this] { openFolder(true); });
-        connect(drive, &QPushButton::clicked, this, [this] { openFolder(false); });
+        connect(folder, &QPushButton::clicked, this, [this] { openFolder(); });
         connect(processes, &QPushButton::clicked, this, [this] {
             ProcessDialog dialog(appId(), value(selectedApp(), "name"), this);
             dialog.exec();
@@ -2025,7 +2033,7 @@ MainWindow::MainWindow()
         });
         packageDebAction = tools->addAction(bi("打包应用为 DEB…", "Package as DEB…"));
         connect(packageDebAction, &QAction::triggered, this, [this] { openPackageDebDialog(); });
-        audit = tools->addAction(bi("审计与日志…", "Audit & Logs…"));
+        audit = tools->addAction(bi("审计与日志…", "Audit && Logs…"));
         connect(audit, &QAction::triggered, this, [this] {
             AuditDialog dialog(this);
             dialog.exec();
@@ -2755,9 +2763,6 @@ void MainWindow::showTableContextMenu(const QPoint &pos)
     auto *aFolder = menu.addAction(bi("打开程序目录", "Open App Folder"));
     aFolder->setEnabled(folder->isEnabled());
     connect(aFolder, &QAction::triggered, folder, &QPushButton::click);
-    auto *aDrive = menu.addAction(bi("打开 C 盘", "Open Drive C"));
-    aDrive->setEnabled(drive->isEnabled());
-    connect(aDrive, &QAction::triggered, drive, &QPushButton::click);
     auto *aProc = menu.addAction(bi("查看容器进程…", "Inspect Container Processes…"));
     aProc->setEnabled(processes->isEnabled());
     connect(aProc, &QAction::triggered, processes, &QPushButton::click);
@@ -2813,7 +2818,7 @@ void MainWindow::restoreWindowGeometry()
         resize(savedRect.size());
         move(savedRect.topLeft());
     } else {
-        resize(1040, 640);
+        resize(1100, 660);
         ExeHarborGui::centerOnScreen(this);
     }
     if (wasMaximized)
@@ -2921,12 +2926,12 @@ void MainWindow::updateSidebarCounts()
     navAll->setText(bi("  全部应用 (%1)", "  All Apps (%1)").arg(total));
     navRunning->setText(bi("  运行中 (%1)", "  Running (%1)").arg(runningCount));
     navGui->setText(bi("  桌面应用 (%1)", "  Desktop Apps (%1)").arg(guiCount));
-    navOther->setText(bi("  工具与服务 (%1)", "  Tools & Services (%1)").arg(otherCount));
+    navOther->setText(bi("  工具与服务 (%1)", "  Tools && Services (%1)").arg(otherCount));
     pageSubtitle->setText(total == 0
         ? bi("尚未安装应用 · 支持直接拖入 .exe / .msi 或点击右上角“+ 安装应用”",
-             "No installed apps yet · Drop an .exe / .msi here or click “+ Install App”")
+             "No apps installed · Drop .exe / .msi here or click “+ Install App”")
         : bi("共 %1 个已安装应用 · 运行中 %2 个 · 按住 Ctrl/Shift 可多选打包 DEB",
-             "%1 installed app(s) · %2 running · Hold Ctrl/Shift to multi-select for DEB packaging")
+             "%1 installed · %2 running · Ctrl/Shift multi-select for DEB")
               .arg(total).arg(runningCount));
 }
 
@@ -2977,11 +2982,10 @@ void MainWindow::updateActions()
         const bool enabled = app.value(QStringLiteral("autostart_with_container")).toBool();
         autoStartService->setChecked(enabled);
         autoStartService->setText(enabled
-            ? bi("容器自启动：已开启", "Container Auto-start: ON")
-            : bi("容器自启动：已关闭", "Container Auto-start: OFF"));
+            ? bi("自启动：已开启", "Auto-start: ON")
+            : bi("自启动：已关闭", "Auto-start: OFF"));
     }
     folder->setEnabled(hasContainer && !value(app, "install_dir").isEmpty());
-    drive->setEnabled(hasContainer);
     processes->setEnabled(hasContainer);
     stop->setEnabled(!stopping && hasContainer);
     packageDeb->setEnabled(canPackage);
@@ -3011,16 +3015,13 @@ void MainWindow::setBusy(bool value, const QString &status)
     updateActions();
 }
 
-void MainWindow::openFolder(bool appFolder)
+void MainWindow::openFolder()
 {
     const QString id = appId();
     if (id.isEmpty())
         return;
-    QStringList args{QStringLiteral("open"), id, QStringLiteral("--exact")};
-    if (appFolder)
-        args << QStringLiteral("--app");
-    statusBar()->showMessage(appFolder ? bi("正在打开程序目录…", "Opening application folder…")
-                                       : bi("正在打开 C 盘目录…", "Opening Drive C folder…"), 3000);
+    const QStringList args{QStringLiteral("open"), id, QStringLiteral("--exact"), QStringLiteral("--app")};
+    statusBar()->showMessage(bi("正在打开程序目录…", "Opening application folder…"), 3000);
     runBackend(args, this, [this](const ProcessResult &result) {
         if (!result.error.isEmpty()) {
             statusBar()->showMessage(bi("打开目录失败：%1", "Failed to open folder: %1").arg(result.error), 5000);
