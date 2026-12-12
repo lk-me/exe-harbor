@@ -73,7 +73,6 @@ QString installerObservation(const QJsonObject &evidence)
 }
 
 constexpr qsizetype FrameLimit = 32 * 1024;
-constexpr int RulesVersion = 100;
 using TaskModel = std::function<QJsonObject(const QJsonArray &conversation)>;
 
 QJsonObject frame(QIODevice &input)
@@ -148,44 +147,6 @@ QString requestedTitle(const QJsonValue &title)
 
 class Cancelled {};
 struct InteractiveRequired { QJsonObject context; };
-
-QString trialFailure(const QJsonObject &report,const QString &product)
-{
-    if (!report["risk_flags"].toArray().isEmpty())
-        return QStringLiteral("risk_review");
-    const auto reason=value(report,"reason");
-    if (reason=="login_required_main_window")
-        return reason;
-    if ((report["mode"]=="main" || report["mode"]=="login") && !stableWindowProof(report))
-        return QStringLiteral("window_stability_unverified");
-    const auto blocked=blockingWindowReason(report["window"].toObject(),value(report,"verified_entry"));
-    if (!blocked.isEmpty()) return blocked;
-    if (report["mode"]=="login" && !loginProof(report))
-        return QStringLiteral("login_controls_unverified");
-    if (bundledHelperEntry(value(report,"verified_entry"),product))
-        return QStringLiteral("bundled_helper_entry");
-    if (installerCachePath(value(report,"verified_entry")))
-        return QStringLiteral("installer_cache_entry");
-    if (report["installer_error_log"]==true)
-        return report["failure_stage"]=="installer" && !reason.isEmpty()?reason:QStringLiteral("installer_error_log");
-    if (report["mode"]=="main" && installerWindow(report["window"].toObject()))
-        return QStringLiteral("interactive_installer_window");
-    if (report["mode"]=="main" && informationWindow(report["window"].toObject()))
-        return QStringLiteral("information_window_only");
-    if (report["status"]=="ok" && componentProof(report))
-        return {};
-    if (report["status"]=="ok" && (report["window_observed"]==true || consoleProof(report) || backgroundProof(report))
-            && !value(report,"verified_entry").isEmpty() && isSha(value(report,"entry_sha256")))
-        return {};
-    return reason.isEmpty()?QStringLiteral("unverified"):reason;
-}
-
-QString trialFailureMessage(const QString &reason)
-{
-    // Messages live in failure-taxonomy.json together with category, owner and retry policy.
-    const auto message=failureInfo(reason).message;
-    return message.isEmpty()?QStringLiteral("试装未验证目标窗口，也没有足够的失败证据。"):message;
-}
 
 InteractiveRequired interactiveHandoff(const QJsonObject &plan,const QString &window,const QString &reason,
                                        const QStringList &repairs = {})
@@ -940,14 +901,7 @@ private:
             if (!appliedAppDb.isEmpty())
                 evidence["appdb_repair"]=appliedAppDb;
             publish("evidence","trial",{{"reused",false},{"attempt",attempt},{"arch",plan["arch"]},{"report",evidence}});
-            auto reason=trialFailure(evidence,value(plan,"name"));
-            if (reason.isEmpty() && !targetProof(window,evidence) && (window==DetectService || window==DetectComponent))
-                reason=QStringLiteral("expected_state_unverified");
-            if (reason.isEmpty() && window==DetectLogin && evidence["mode"]!="login")
-                reason=QStringLiteral("login_controls_unverified");
-            if (window==DetectLogin && installerRequiresStartupLogin(sha)
-                    && (reason=="login_required_main_window" || reason=="login_controls_unverified"))
-                reason=QStringLiteral("startup_account_login_required");
+            auto reason=classifyTrialFailure(evidence,value(plan,"name"),window,sha);
             if (reason.isEmpty()) {
                 if (detectsWindow(window)) {
                     try {
@@ -1432,6 +1386,59 @@ private:
     }
 };
 
+}
+
+QString trialFailure(const QJsonObject &report, const QString &product)
+{
+    if (!report["risk_flags"].toArray().isEmpty())
+        return QStringLiteral("risk_review");
+    const auto reason=value(report,"reason");
+    if (reason=="login_required_main_window")
+        return reason;
+    if ((report["mode"]=="main" || report["mode"]=="login") && !stableWindowProof(report))
+        return QStringLiteral("window_stability_unverified");
+    const auto blocked=blockingWindowReason(report["window"].toObject(),value(report,"verified_entry"));
+    if (!blocked.isEmpty()) return blocked;
+    if (report["mode"]=="login" && !loginProof(report))
+        return QStringLiteral("login_controls_unverified");
+    if (bundledHelperEntry(value(report,"verified_entry"),product))
+        return QStringLiteral("bundled_helper_entry");
+    if (installerCachePath(value(report,"verified_entry")))
+        return QStringLiteral("installer_cache_entry");
+    if (report["installer_error_log"]==true)
+        return report["failure_stage"]=="installer" && !reason.isEmpty()?reason:QStringLiteral("installer_error_log");
+    if (report["mode"]=="main" && installerWindow(report["window"].toObject()))
+        return QStringLiteral("interactive_installer_window");
+    if (report["mode"]=="main" && informationWindow(report["window"].toObject()))
+        return QStringLiteral("information_window_only");
+    if (report["status"]=="ok" && componentProof(report))
+        return {};
+    if (report["status"]=="ok" && (report["window_observed"]==true || consoleProof(report) || backgroundProof(report))
+            && !value(report,"verified_entry").isEmpty() && isSha(value(report,"entry_sha256")))
+        return {};
+    return reason.isEmpty()?QStringLiteral("unverified"):reason;
+}
+
+QString classifyTrialFailure(const QJsonObject &report, const QString &product,
+                             const QString &expectedWindow, const QString &sha256)
+{
+    auto reason=trialFailure(report,product);
+    if (reason.isEmpty() && !targetProof(expectedWindow,report)
+            && (expectedWindow==DetectService || expectedWindow==DetectComponent))
+        reason=QStringLiteral("expected_state_unverified");
+    if (reason.isEmpty() && expectedWindow==DetectLogin && report["mode"]!="login")
+        reason=QStringLiteral("login_controls_unverified");
+    if (expectedWindow==DetectLogin && !sha256.isEmpty() && installerRequiresStartupLogin(sha256)
+            && (reason=="login_required_main_window" || reason=="login_controls_unverified"))
+        reason=QStringLiteral("startup_account_login_required");
+    return reason;
+}
+
+QString trialFailureMessage(const QString &reason)
+{
+    // Messages live in failure-taxonomy.json together with category, owner and retry policy.
+    const auto message=failureInfo(reason).message;
+    return message.isEmpty()?QStringLiteral("试装未验证目标窗口，也没有足够的失败证据。"):message;
 }
 
 int runTaskStream(const Paths &paths, QIODevice &input, QIODevice &output)

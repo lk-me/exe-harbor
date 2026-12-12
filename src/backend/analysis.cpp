@@ -849,11 +849,36 @@ QStringList runtimeHints(const QStringList &imports)
     return names;
 }
 
-QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch,const QString &sha256,
-                                  const QString &wine)
+namespace {
+
+QStringList resolveOfflineStartupRepairs(const QJsonObject &failure,const QString &arch,const QString &sha256,
+                                         const QString &wine,const QSet<QString> *availableCache,bool assumeWow64)
 {
+    const bool pure=availableCache!=nullptr;
+    const bool wildcard=pure && availableCache->contains(QStringLiteral("*"));
+    const bool wow64=pure?assumeWow64:wineRuntimeWow64();
+    const auto hasOffline=[&](const QString &key) {
+        if (pure)
+            return wildcard || availableCache->contains(key);
+        return !cachedOfflineRuntime(key).isEmpty();
+    };
+    const auto hasVerb=[&](const QString &verb) {
+        if (pure)
+            return wildcard || availableCache->contains(verb);
+        if (verb=="d3dcompiler_47") return cachedShaderCompiler47();
+        if (verb=="consolas") return cachedConsolas();
+        if (verb=="dotnet48") return cachedDotnet48();
+        if (verb=="dotnet40") return cachedDotnet40();
+        if (verb=="wine-mono") return !cachedWineMono(wine).isEmpty();
+        const auto cache=winetricksCache();
+        if (cache.isEmpty()) return false;
+        const QFileInfo folder(cache+'/'+runtimeCacheSubdirectory(verb));
+        return !folder.isSymLink() && folder.isDir()
+            && !QDir(folder.filePath()).entryList(QDir::Files|QDir::Readable|QDir::NoSymLinks).isEmpty();
+    };
+
     const auto reason=value(failure,"reason");
-    if (reason=="shader_compiler_resource_array" && (arch=="x64" || arch=="x86") && cachedShaderCompiler47())
+    if (reason=="shader_compiler_resource_array" && (arch=="x64" || arch=="x86") && hasVerb("d3dcompiler_47"))
         return {"d3dcompiler_47"};
     if (reason=="installer_dotnet_download_failed") {
         const auto file=value(failure["installer_log_evidence"].toObject(),"inno_desktop_payload");
@@ -861,22 +886,21 @@ QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch
         for (auto it=catalog.begin();it!=catalog.end();++it) {
             const auto profile=it.value().toObject();
             if (file==profile["filename"].toString() && strings(profile["frameworks"].toArray()).contains("Microsoft.WindowsDesktop.App")
-                    && (profile["arch"]=="x86" || (profile["arch"]=="x64" && (arch=="x64" || wineRuntimeWow64())))
-                    && !cachedOfflineRuntime(it.key()).isEmpty())
+                    && (profile["arch"]=="x86" || (profile["arch"]=="x64" && (arch=="x64" || wow64)))
+                    && hasOffline(it.key()))
                 return {it.key()};
         }
         return {};
     }
-    if (reason=="windows_java_runtime_missing" && (arch=="x64" || wineRuntimeWow64())
-            && !cachedOfflineRuntime("temurin-jre17-win64").isEmpty())
+    if (reason=="windows_java_runtime_missing" && (arch=="x64" || wow64)
+            && hasOffline("temurin-jre17-win64"))
         return {"temurin-jre17-win64"};
     if (reason=="missing_font_family" && failure["font_evidence"]=="directwrite_no_font") {
-        if (value(failure,"font_family").compare("Consolas",Qt::CaseInsensitive)==0 && cachedConsolas())
+        if (value(failure,"font_family").compare("Consolas",Qt::CaseInsensitive)==0 && hasVerb("consolas"))
             return {"consolas"};
         return {};
     }
     if (reason=="missing_runtime" || reason=="missing_font_family") {
-        const auto cache=winetricksCache();
         const auto missing=strings(failure["missing_dlls"].toArray());
         QStringList found;
         if (reason=="missing_runtime") {
@@ -884,19 +908,19 @@ QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch
             for (auto it=catalog.begin();it!=catalog.end();++it) {
                 const auto profile=it.value().toObject();
                 const auto provides=strings(profile["provides_dlls"].toArray());
-                if (profile["kind"]=="msi" && (profile["arch"]==arch || (profile["arch"]=="x64" && arch=="x86" && wineRuntimeWow64()))
+                if (profile["kind"]=="msi" && (profile["arch"]==arch || (profile["arch"]=="x64" && arch=="x86" && wow64))
                         && std::any_of(provides.begin(),provides.end(),[&](const QString &dll) { return missing.contains(dll); })
-                        && !cachedOfflineRuntime(it.key()).isEmpty())
+                        && hasOffline(it.key()))
                     found.append(it.key());
             }
         }
         if (reason=="missing_font_family") {
             for (const auto &hint : strings(failure["font_runtime_hints"].toArray())) {
-                if (offlineRuntimeCatalog().value(hint).toObject()["kind"]=="font-file" && !cachedOfflineRuntime(hint).isEmpty())
+                if (offlineRuntimeCatalog().value(hint).toObject()["kind"]=="font-file" && hasOffline(hint))
                     found.append(hint);
             }
         }
-        if (cache.isEmpty() || (reason=="missing_font_family" && !found.isEmpty()))
+        if ((!pure && winetricksCache().isEmpty()) || (reason=="missing_font_family" && !found.isEmpty()))
             return found;
         auto hints=runtimeHints(missing);
         if (reason=="missing_font_family") {
@@ -908,13 +932,7 @@ QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch
         for (const auto &verb : hints) {
             if (!allowed.contains(verb) || offlineRuntimeCatalog().contains(verb))
                 continue;
-            if (verb=="consolas") {
-                if (cachedConsolas()) found.append(verb);
-                continue;
-            }
-            const QFileInfo folder(cache+'/'+runtimeCacheSubdirectory(verb));
-            if (!folder.isSymLink() && folder.isDir()
-                    && !QDir(folder.filePath()).entryList(QDir::Files|QDir::Readable|QDir::NoSymLinks).isEmpty())
+            if (hasVerb(verb))
                 found.append(verb);
         }
         return found;
@@ -925,60 +943,57 @@ QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch
             const auto item=it.value().toObject();
             if (item["kind"]=="portable-companion" && item["consumers"].toObject().contains(sha256)
                     && value(item,"executable").compare(value(failure,"required_executable"),Qt::CaseInsensitive)==0
-                    && !cachedOfflineRuntime(it.key()).isEmpty())
+                    && hasOffline(it.key()))
                 return {it.key()};
         }
     }
-    if (reason=="managed_pipe_enumeration_failed" && cachedDotnet48()) return {"dotnet48"};
+    if (reason=="managed_pipe_enumeration_failed" && hasVerb("dotnet48")) return {"dotnet48"};
     if (reason=="managed_field_missing" && failure["failure_stage"]=="startup"
-            && failure["entry_managed"]==true && failure["managed_runtime"]=="wine-mono" && cachedDotnet48())
+            && failure["entry_managed"]==true && failure["managed_runtime"]=="wine-mono" && hasVerb("dotnet48"))
         return {"dotnet48"};
     if (reason=="windows_developer_mode_required") return {DeveloperMode};
     if (reason=="local_packages_directory_missing") return {LocalPackagesFolder};
-    if ((reason=="webview2_runtime_candidate" || reason=="webview2_runtime_missing") && (arch=="x64" || arch=="unknown" || arch.isEmpty() || (arch=="x86" && wineRuntimeWow64()))
+    if ((reason=="webview2_runtime_candidate" || reason=="webview2_runtime_missing") && (arch=="x64" || arch=="unknown" || arch.isEmpty() || (arch=="x86" && wow64))
             && QVersionNumber::fromString(value(offlineRuntimeCatalog().value(WebView2Runtime).toObject(),"version")).majorVersion()
                 >=failure["installer_log_evidence"].toObject()["burn_min_webview2_major"].toInt()
-            && !cachedOfflineRuntime(WebView2Runtime).isEmpty())
+            && hasOffline(WebView2Runtime))
         return {WebView2Runtime};
     if (reason=="installer_msi_dependency_required") {
         QStringList repairs;
         const auto components=strings(failure["installer_log_evidence"].toObject()["msi_required_components"].toArray());
         if (components.contains(PowerShellRuntime))
             repairs.append(PowerShellRuntime);
-        const auto cache=winetricksCache();
-        const QFileInfo vc(cache+'/'+runtimeCacheSubdirectory("vcrun2022"));
-        if (components.contains("vcruntime") && !cache.isEmpty() && vc.isDir() && !vc.isSymLink()
-                && !QDir(vc.filePath()).entryList(QDir::Files|QDir::Readable|QDir::NoSymLinks).isEmpty())
+        if (components.contains("vcruntime") && hasVerb("vcrun2022"))
             repairs.append("vcrun2022");
         return repairs;
     }
     if (reason=="installer_framework_missing" || reason=="installer_msi_framework_required" || reason=="managed_entry_framework_required") {
         const auto log=failure["installer_log_evidence"].toObject();
         if (reason=="installer_framework_missing" && log["msi_mono_certificate_store_unimplemented"]==true)
-            return cachedDotnet48()?QStringList{"dotnet48"}:QStringList{};
+            return hasVerb("dotnet48")?QStringList{"dotnet48"}:QStringList{};
         const auto required=classicFrameworkVersion(log);
         const auto profile=installerProfiles().value(sha256).toObject();
         if (reason=="installer_framework_missing" && log["framework_installer_missing"]==true
                 && profile["verified_framework_runtime"]=="wine-mono" && profile["framework_prerequisite"]==required
                 && profile["architecture"]==arch && profile["verified_framework_wine"]==wine
-                && profile["framework_payload"]==log["framework_payload"] && !cachedWineMono(wine).isEmpty())
+                && profile["framework_payload"]==log["framework_payload"] && hasVerb("wine-mono"))
             return {"wine-mono"};
         if (required=="4.0" && profile["framework_prerequisite"]==required
-                && profile["verified_framework_runtime"]=="dotnet48" && cachedDotnet48())
+                && profile["verified_framework_runtime"]=="dotnet48" && hasVerb("dotnet48"))
             return {"dotnet48"};
-        if (required=="4.0" && cachedDotnet40())
+        if (required=="4.0" && hasVerb("dotnet40"))
             return {"dotnet40"};
         // The pinned Winetricks dotnet48 recipe also installs the full .NET 4.0 redistributable.
         const bool client40=required=="4.0" && (log["framework_client_profile"]==true
                 || value(log,"framework_payload").startsWith("NetFx40",Qt::CaseInsensitive));
-        return ((supportsDotnet48Repair(required) || client40) && cachedDotnet48())
+        return ((supportsDotnet48Repair(required) || client40) && hasVerb("dotnet48"))
             ?QStringList{"dotnet48"}:QStringList{};
     }
     if (reason!="dotnet_host_missing")
         return {};
     const auto host=failure["dotnet_host"].toObject();
     const auto hostArch=value(host,"arch");
-    if (hostArch=="x64" && arch=="x86" && !wineRuntimeWow64())
+    if (hostArch=="x64" && arch=="x86" && !wow64)
         return {};
     const auto frameworks=host["frameworks"].toArray();
     const auto &catalog=offlineRuntimeCatalog();
@@ -1002,12 +1017,26 @@ QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch
         }
         if (frameworks.isEmpty())
             matches=provides==QStringList{"Microsoft.NETCore.App"} && compatible(value(host,"version"));
-        if (matches && (selected.isEmpty() || provides.size()<selectedSize) && !cachedOfflineRuntime(item.key()).isEmpty()) {
+        if (matches && (selected.isEmpty() || provides.size()<selectedSize) && hasOffline(item.key())) {
             selected=item.key();
             selectedSize=provides.size();
         }
     }
     return selected.isEmpty()?QStringList{}:QStringList{selected};
+}
+
+} // namespace
+
+QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch,const QString &sha256,
+                                  const QString &wine)
+{
+    return resolveOfflineStartupRepairs(failure,arch,sha256,wine,nullptr,false);
+}
+
+QStringList offlineStartupRepairsForCache(const QJsonObject &failure,const QString &arch,const QString &sha256,
+                                          const QString &wine,const QSet<QString> &availableCache,bool wow64)
+{
+    return resolveOfflineStartupRepairs(failure,arch,sha256,wine,&availableCache,wow64);
 }
 
 QStringList declaredFontFileRepairs(const QString &path)

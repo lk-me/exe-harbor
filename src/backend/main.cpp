@@ -2,9 +2,11 @@
 #include "appdb.h"
 #include "appdbsync.h"
 #include "aiprofile.h"
+#include "attempts.h"
 #include "lifecycle.h"
 #include "packager.h"
 #include "remote.h"
+#include "replay.h"
 #include "taskstream.h"
 #include "wineruntime.h"
 
@@ -127,16 +129,17 @@ void setupParser(QCommandLineParser &parser)
     parser.addPositionalArgument("command", "analyze, prepare, inspect-dependencies, install, list, run, uninstall, processes, terminate, stop, "
         "open, key, mime, gui, audit, export-logs, setup-analysis, doctor, analysis-provider, serve-analysis, "
         "remote-artifact, publish-fingerprint, ai-profile, wine-runtime, task-stream, export-task, export-data, import-data, "
-        "import-appdb, export-appdb, appdb-match, appdb-bind, appdb-sync, appdb-classify, appdb-status, repair-shortcuts, package-deb");
+        "import-appdb, export-appdb, appdb-match, appdb-bind, appdb-sync, appdb-classify, appdb-status, repair-shortcuts, package-deb, "
+        "export-evidence, replay, replay-gate, report-attempts");
     parser.addPositionalArgument("arguments",QStringLiteral("命令的文件、应用 ID 或其他位置参数。"),"[arguments...]");
     const QStringList switches{"json","no-rea","offer-remote","no-deps","local-dependencies-stdin","retry-offline-stdin",
         "no-run-installer","interactive","force-installer","auto-wizard","accept-installer-license","require-login","preinstall","no-launch","status","exact","purge","all",
-        "overwrite","for-trial","app","verify-window","console","spec-stdin"};
+        "overwrite","for-trial","app","verify-window","console","spec-stdin","stdin"};
     for (const auto &name : switches)
         parser.addOption(QCommandLineOption(name,name));
     parser.addOption(QCommandLineOption(QStringList{"y","yes"},QStringLiteral("确认执行命令")));
     const QStringList values{"home","remote-url","expected-state","expected-sha","reviewed-plan","remote-trial-url","recovery-task",
-       "expected-url","ghidra-dir","ghidra-archive","gui"};
+       "expected-url","ghidra-dir","ghidra-archive","gui","db","stage","source","wine-version","rules-version","sha256","task","limit","cache"};
     for (const auto &name : values)
         parser.addOption(QCommandLineOption(name,name,QStringLiteral("值")));
     parser.addOption(QCommandLineOption("port",QStringLiteral("回环服务端口"),"port","8765"));
@@ -211,6 +214,93 @@ int dispatch(const QCommandLineParser &parser)
         const auto path=absolutePath(args[1]);
         exportAiTask(paths,target,path,parser.isSet("overwrite"));
         print(QJsonObject{{"path",path}},json,path);
+        return 0;
+    }
+
+    if (operation=="export-evidence") {
+        require(1);
+        const auto destination=absolutePath(target);
+        if (!destination.endsWith(QStringLiteral(".json"),Qt::CaseInsensitive))
+            throw Error(QStringLiteral("证据归档须使用 .json 扩展名。"),2);
+        if (QFileInfo::exists(destination) && !parser.isSet("overwrite"))
+            throw Error(QStringLiteral("目标文件已存在，请加 --overwrite 覆盖。"),1);
+        const auto dbPath=parser.isSet("db")?absolutePath(parser.value("db")):paths.database();
+        if (!QFileInfo::exists(dbPath))
+            throw Error(QStringLiteral("找不到数据库文件：%1").arg(dbPath));
+        Database db(dbPath,{},true);
+        EvidenceExportFilter filter;
+        filter.sha256=parser.value("sha256");
+        filter.taskId=parser.value("task");
+        filter.stage=parser.value("stage");
+        if (parser.isSet("rules-version"))
+            filter.rulesVersion=number(parser,"rules-version",0,100000);
+        if (parser.isSet("limit"))
+            filter.limit=number(parser,"limit",1,100000);
+        const auto archive=exportEvidenceArchive(db,filter);
+        writeFile(destination,QJsonDocument(archive).toJson(QJsonDocument::Compact),
+                  QFile::ReadOwner|QFile::WriteOwner|QFile::ReadGroup|QFile::ReadOther);
+        print(QJsonObject{{"path",destination},{"count",archive.value("count")}},json,destination);
+        return 0;
+    }
+
+    if (operation=="replay") {
+        QByteArray raw;
+        if (parser.isSet("stdin")) {
+            require(0);
+            raw=input(64*1024*1024,false);
+        } else {
+            require(1);
+            raw=readFile(absolutePath(target),64*1024*1024);
+        }
+        const auto parsed=parseJson(raw);
+        if (!parsed.isObject())
+            throw Error(QStringLiteral("证据归档必须为 JSON 对象。"),2);
+        QSet<QString> cache{QStringLiteral("*")};
+        if (parser.isSet("cache")) {
+            cache.clear();
+            const auto rawCache=parser.value("cache").trimmed();
+            if (!rawCache.isEmpty()) {
+                for (const auto &v : rawCache.split(QLatin1Char(','),QString::SkipEmptyParts))
+                    cache.insert(v.trimmed());
+            }
+        }
+        const auto report=replayEvidenceArchive(parsed.toObject(),cache);
+        const QString summary=QStringLiteral("离线回放完成：%1/%2 通过（总成功率 %3%，可解决 %4%，回退 %5，耗时 %6 ms）")
+            .arg(report.value("passed").toInt())
+            .arg(report.value("total").toInt())
+            .arg(report.value("overall_pass_rate").toDouble()*100.0,0,'f',1)
+            .arg(report.value("solvable_pass_rate").toDouble()*100.0,0,'f',1)
+            .arg(report.value("pass_to_fail_regressions").toInt())
+            .arg(report.value("duration_ms").toDouble(),0,'f',0);
+        print(report,json,summary);
+        return 0;
+    }
+
+    if (operation=="replay-gate") {
+        require(2);
+        const auto baseline=parseJson(readFile(absolutePath(args[0]),64*1024*1024));
+        const auto candidate=parseJson(readFile(absolutePath(args[1]),64*1024*1024));
+        if (!baseline.isObject() || !candidate.isObject())
+            throw Error(QStringLiteral("基线与候选回放报告均须为 JSON 对象。"),2);
+        const auto gate=evaluateReplayGate(baseline.toObject(),candidate.toObject());
+        print(gate,json,formatReplayGateSummary(gate));
+        return gate.value(QStringLiteral("gate_passed")).toBool()?0:1;
+    }
+
+    if (operation=="report-attempts") {
+        require(0);
+        const auto dbPath=parser.isSet("db")?absolutePath(parser.value("db")):paths.database();
+        if (!QFileInfo::exists(dbPath))
+            throw Error(QStringLiteral("找不到数据库文件：%1").arg(dbPath));
+        Database db(dbPath,{},true);
+        AttemptsReportFilter filter;
+        filter.stage=parser.value("stage");
+        filter.source=parser.value("source");
+        filter.wineVersion=parser.value("wine-version");
+        if (parser.isSet("rules-version"))
+            filter.rulesVersion=number(parser,"rules-version",0,100000);
+        const auto report=summarizeAttempts(db,filter);
+        print(report,json,formatAttemptsReportMarkdown(report));
         return 0;
     }
 

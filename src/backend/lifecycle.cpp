@@ -3404,6 +3404,7 @@ static AttemptRecord cliTrialAttempt(const QString &sha,const QJsonObject &plan,
     record.framework=value(plan,"framework");
     record.recipe=plan["recipe"].toObject();
     record.runtimeVerbs=verbs;
+    record.rulesVersion=RulesVersion;
     record.outcome=outcome;
     record.failureCode=failureCode;
     record.evidence=evidence;
@@ -3694,7 +3695,15 @@ QJsonObject Lifecycle::installStages(const QString &source, const InstallOptions
             int trialNumber=0;
             for (;;) {
                 const double trialStarted=now();
-                trial = performTrial(paths,path,plan,verbs,{qMin(runtimeTimeout,900),trialTimeout},&db,custom,strictTarget,options.acceptInstallerLicense);
+                try {
+                    trial = performTrial(paths,path,plan,verbs,{qMin(runtimeTimeout,900),trialTimeout},&db,custom,strictTarget,options.acceptInstallerLicense);
+                } catch (const TaskCancelled &) {
+                    auto cancelled=cliTrialAttempt(hash,plan,wine,version,arch,installer,verbs,cacheKey,++trialNumber,
+                                                   QStringLiteral("cancelled"),QStringLiteral("user_cancelled"),trialStarted,{});
+                    cancelled.taskId=formal.taskId;
+                    recordAttemptQuietly(&db,cancelled);
+                    throw;
+                }
                 if (!strictTarget.isEmpty() && trial["status"]=="ok" && !targetProof(strictTarget,trial))
                     trial["status"]="failed";
                 {

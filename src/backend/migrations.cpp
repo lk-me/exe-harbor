@@ -118,6 +118,8 @@ MigrationResult migrate(Database &db, const QVector<Migration> &migrations)
         // Another process may have migrated while this one waited for the write lock.
         int current = schemaVersion(db);
         result.from = current;
+        if (current > previous)
+            result.newerThanKnown = true;
         for (const auto &step : migrations) {
             if (step.version <= current)
                 continue;

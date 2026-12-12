@@ -118,7 +118,9 @@ def ensure_schema(con: sqlite3.Connection) -> None:
     con.execute("CREATE INDEX IF NOT EXISTS idx_binaries_md5 ON binaries(md5)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_verified_md5 ON verified_installations(md5)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_verified_arch_fw ON verified_installations(arch, framework, installer)")
-    con.execute("PRAGMA user_version = 3")
+    cur_ver = con.execute("PRAGMA user_version").fetchone()[0] or 0
+    if cur_ver < 3:
+        con.execute("PRAGMA user_version = 3")
 
 
 def classify_app_type(mode: str, detail: dict) -> tuple[str, int]:

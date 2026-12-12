@@ -50,4 +50,17 @@ qint64 recordAttempt(Database &db, const AttemptRecord &record);
 // the installation result. Returns -1 when the row could not be written.
 qint64 recordAttemptQuietly(Database *db, const AttemptRecord &record) noexcept;
 
+struct AttemptsReportFilter {
+    QString stage;
+    QString source;
+    QString wineVersion;
+    int rulesVersion = -1;
+    double since = 0;
+};
+
+// Step 2.4: Success-rate and failure-breakdown report directly from the attempts table,
+// separating overall pass rate from ExeHarbor-solvable pass rate and recipe effectiveness.
+QJsonObject summarizeAttempts(Database &db, const AttemptsReportFilter &filter = {});
+QString formatAttemptsReportMarkdown(const QJsonObject &report);
+
 }

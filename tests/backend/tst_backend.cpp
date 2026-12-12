@@ -4,6 +4,7 @@
 #include "failuretaxonomy.h"
 #include "migrations.h"
 #include "packager.h"
+#include "replay.h"
 #include "aiprofile.h"
 #include "appdb.h"
 #include "appdbsync.h"
@@ -3452,7 +3453,7 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         QVERIFY(value(svcAppRow, "desktop_file").isEmpty());
 
         // Formal installs outside the AI task stream are recorded as CLI attempts.
-        const auto formalRows = verifyDb.all("SELECT sha256, source, outcome, failure_code, win_version, task_id "
+        const auto formalRows = verifyDb.all("SELECT sha256, source, outcome, failure_code, win_version, task_id, rules_version "
                                              "FROM attempts WHERE stage='formal' ORDER BY id");
         QCOMPARE(formalRows.size(), 2);
         QCOMPARE(value(formalRows[0].toObject(), "sha256"), guiSha);
@@ -3462,6 +3463,7 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
             QCOMPARE(value(row, "source"), QStringLiteral("cli"));
             QCOMPARE(value(row, "outcome"), QStringLiteral("passed"));
             QVERIFY(value(row, "failure_code").isEmpty());
+            QCOMPARE(row["rules_version"].toInt(), RulesVersion);
             QCOMPARE(value(row, "task_id").size(), 32);
         }
         QVERIFY(value(formalRows[0].toObject(), "task_id") != value(formalRows[1].toObject(), "task_id"));
@@ -4059,6 +4061,284 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         const auto removed = lifecycle.manage("uninstall", QStringLiteral("v4-35667fe6"), false);
         QCOMPARE(value(removed, "appid"), QStringLiteral("v4-35667fe6"));
         QCOMPARE(lifecycle.list(true).size(), 1);
+    }
+
+    void evidenceBundleExportAndOfflineReplay()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const Paths paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        paths.ensure();
+        Database db(paths.database(), QStringLiteral(":/exeharbor/manager.sql"));
+
+        // 1. Seed 3 representative attempts: passing GUI, WebView2 blank_window, missing_runtime (vcrun2022)
+        const QString shaPass(64, '1');
+        const QString shaWv2(64, '2');
+        const QString shaDll(64, '3');
+
+        AttemptRecord rec;
+        rec.taskId = QStringLiteral("task-pass-001");
+        rec.source = QStringLiteral("task_stream");
+        rec.sha256 = shaPass;
+        rec.stage = QStringLiteral("trial");
+        rec.attempt = 1;
+        rec.wineVersion = QStringLiteral("wine-11.23");
+        rec.winVersion = QStringLiteral("win10");
+        rec.arch = QStringLiteral("x64");
+        rec.installer = QStringLiteral("nsis");
+        rec.framework = QStringLiteral("Win32/C++");
+        rec.rulesVersion = RulesVersion;
+        rec.outcome = QStringLiteral("passed");
+        rec.evidence = QJsonObject{
+            {"status", "ok"},
+            {"mode", "main"},
+            {"window_observed", true},
+            {"verified_entry", "AppMain.exe"},
+            {"entry_sha256", QString(64, 'a')},
+            {"installer_error_log", false},
+            {"risk_flags", QJsonArray{}},
+            {"window", QJsonObject{{"title", "AppMain"}, {"stable_samples", 3}, {"stable_ms", 3000}}}
+        };
+        QVERIFY(recordAttempt(db, rec) > 0);
+
+        rec.taskId = QStringLiteral("task-wv2-002");
+        rec.sha256 = shaWv2;
+        rec.framework = QStringLiteral("WebView2/Tauri");
+        rec.outcome = QStringLiteral("failed");
+        rec.failureCode = QStringLiteral("blank_window");
+        rec.evidence = QJsonObject{
+            {"status", "failed"},
+            {"reason", "blank_window"},
+            {"webview2_process_observed", true},
+            {"risk_flags", QJsonArray{}}
+        };
+        QVERIFY(recordAttempt(db, rec) > 0);
+
+        rec.taskId = QStringLiteral("task-dll-003");
+        rec.sha256 = shaDll;
+        rec.framework = QStringLiteral("Win32/C++");
+        rec.failureCode = QStringLiteral("missing_runtime");
+        rec.evidence = QJsonObject{
+            {"status", "failed"},
+            {"reason", "missing_runtime"},
+            {"missing_dlls", QJsonArray{QStringLiteral("vcruntime140.dll")}},
+            {"risk_flags", QJsonArray{}}
+        };
+        QVERIFY(recordAttempt(db, rec) > 0);
+
+        // Step 2.1: Export schema-v1 evidence archive from attempts table
+        const auto archive = exportEvidenceArchive(db);
+        QCOMPARE(archive["schema_version"].toInt(), EvidenceBundleSchemaVersion);
+        QCOMPARE(archive["count"].toInt(), 3);
+        QCOMPARE(archive["bundles"].toArray().size(), 3);
+
+        // Step 2.2: Pure offline replay (wildcard cache vs empty cache)
+        const auto replayedAll = replayEvidenceArchive(archive, {QStringLiteral("*")});
+        QCOMPARE(replayedAll["total"].toInt(), 3);
+        QCOMPARE(replayedAll["passed"].toInt(), 1);
+        QCOMPARE(replayedAll["failed"].toInt(), 2);
+        QCOMPARE(replayedAll["pass_to_fail_regressions"].toInt(), 0);
+        QCOMPARE(replayedAll["matched_expected"].toInt(), 3);
+
+        const auto results = replayedAll["results"].toArray();
+        QCOMPARE(value(results[0].toObject(), "replayed_outcome"), QStringLiteral("passed"));
+        QCOMPARE(value(results[1].toObject(), "replayed_failure_code"), QStringLiteral("blank_window"));
+        QVERIFY(results[1].toObject()["candidate_recipe_ids"].toArray().contains(QStringLiteral("webview2_software_nosandbox")));
+        QVERIFY(results[1].toObject()["actions"].toArray().contains(QStringLiteral("apply_recipe")));
+        QCOMPARE(value(results[2].toObject(), "replayed_failure_code"), QStringLiteral("missing_runtime"));
+        QVERIFY(results[2].toObject()["desired_repairs"].toArray().contains(QStringLiteral("vcrun2022")));
+
+        // With empty cache, pure replay deterministically reports zero cached repairs without touching host disk!
+        const auto replayedEmptyCache = replayEvidenceArchive(archive, QSet<QString>{});
+        QVERIFY(replayedEmptyCache["results"].toArray()[2].toObject()["desired_repairs"].toArray().isEmpty());
+
+        // Task export conversion (export-task JSON -> EvidenceBundle -> offline replay)
+        const QJsonObject taskArtifact{
+            {"schema_version", 1},
+            {"task_id", QStringLiteral("exported-task-9")},
+            {"rules_version", RulesVersion},
+            {"events", QJsonArray{
+                QJsonObject{{"type", "accepted"}, {"stage", "start"}, {"payload", QJsonObject{{"file", "Demo.exe"}}}},
+                QJsonObject{{"type", "evidence"}, {"stage", "fingerprint"}, {"payload", QJsonObject{
+                    {"sha256", shaWv2},
+                    {"wine_version", "wine-11.23"},
+                    {"plan", QJsonObject{{"name", "Demo"}, {"arch", "x64"}, {"win_version", "win10"}, {"installer", "nsis"}, {"framework", "Win32/C++"}}}
+                }}},
+                QJsonObject{{"type", "evidence"}, {"stage", "trial"}, {"payload", QJsonObject{
+                    {"report", QJsonObject{{"status", "failed"}, {"reason", "wine_unimplemented_api"}, {"failure_owner", "wine_code"}}}
+                }}},
+                QJsonObject{{"type", "diagnosis"}, {"stage", "diagnose_trial"}, {"payload", QJsonObject{
+                    {"reason", "wine_unimplemented_api"}, {"failure_owner", "wine_code"}
+                }}}
+            }}
+        };
+        const auto bundleFromTask = evidenceBundleFromTaskExport(taskArtifact);
+        QCOMPARE(value(bundleFromTask, "source"), QStringLiteral("task_export"));
+        const auto taskVerdict = replayEvidenceBundle(bundleFromTask);
+        QCOMPARE(value(taskVerdict, "replayed_failure_code"), QStringLiteral("wine_unimplemented_api"));
+        QCOMPARE(value(taskVerdict, "replayed_owner"), QStringLiteral("wine_code"));
+        QCOMPARE(taskVerdict["actions"].toArray(), QJsonArray{QStringLiteral("stop_trial")});
+
+        // Invalid schema_version rejected cleanly
+        QVERIFY_EXCEPTION_THROWN(replayEvidenceBundle(QJsonObject{{"schema_version", 99}}), Error);
+    }
+
+    void replayGateAnd545CorpusOfflineRegression()
+    {
+        // 1. Synthetic gate checks: improvement passes, pass->fail fails, missing passing bundle fails
+        const QJsonObject base{
+            {"rules_version", 100},
+            {"results", QJsonArray{
+                QJsonObject{{"bundle_id", "b1"}, {"sha256", QString(64, '1')}, {"sample", "AppA"}, {"replayed_outcome", "passed"}},
+                QJsonObject{{"bundle_id", "b2"}, {"sha256", QString(64, '2')}, {"sample", "AppB"}, {"replayed_outcome", "failed"},
+                            {"replayed_failure_code", "blank_window"}, {"replayed_owner", "unresolved"}}
+            }}
+        };
+        const QJsonObject improved{
+            {"rules_version", 101},
+            {"results", QJsonArray{
+                QJsonObject{{"bundle_id", "b1"}, {"sha256", QString(64, '1')}, {"sample", "AppA"}, {"replayed_outcome", "passed"}},
+                QJsonObject{{"bundle_id", "b2"}, {"sha256", QString(64, '2')}, {"sample", "AppB"}, {"replayed_outcome", "passed"}}
+            }}
+        };
+        const auto gateOk = evaluateReplayGate(base, improved);
+        QVERIFY(gateOk["gate_passed"].toBool());
+        QCOMPARE(gateOk["fail_to_pass_count"].toInt(), 1);
+        QCOMPARE(gateOk["net_passed_delta"].toInt(), 1);
+
+        const QJsonObject regressed{
+            {"rules_version", 101},
+            {"results", QJsonArray{
+                QJsonObject{{"bundle_id", "b1"}, {"sha256", QString(64, '1')}, {"sample", "AppA"}, {"replayed_outcome", "failed"},
+                            {"replayed_failure_code", "window_timeout"}, {"replayed_owner", "unresolved"}},
+                QJsonObject{{"bundle_id", "b2"}, {"sha256", QString(64, '2')}, {"sample", "AppB"}, {"replayed_outcome", "passed"}}
+            }}
+        };
+        const auto gateFail = evaluateReplayGate(base, regressed);
+        QVERIFY(!gateFail["gate_passed"].toBool());
+        QCOMPARE(gateFail["pass_to_fail_count"].toInt(), 1);
+        QVERIFY(formatReplayGateSummary(gateFail).contains(QStringLiteral("FAIL")));
+
+        const QJsonObject droppedPass{
+            {"rules_version", 101},
+            {"results", QJsonArray{
+                QJsonObject{{"bundle_id", "b2"}, {"sha256", QString(64, '2')}, {"sample", "AppB"}, {"replayed_outcome", "passed"}}
+            }}
+        };
+        const auto gateDrop = evaluateReplayGate(base, droppedPass);
+        QVERIFY(!gateDrop["gate_passed"].toBool());
+        QCOMPARE(gateDrop["missing_passed_count"].toInt(), 1);
+
+        // 2. Real 545-sample historical corpus offline replay & zero-regression gate (< 5s, zero Wine!)
+        const QString sourceDir = QStringLiteral(EXEHARBOR_SOURCE_DIR);
+        const QString archivePath = sourceDir + QStringLiteral("/tests/data/corpus-evidence-v1.json");
+        const QString baselinePath = sourceDir + QStringLiteral("/tests/data/corpus-replay-baseline.json");
+        QVERIFY2(QFileInfo(archivePath).isFile(), qPrintable(archivePath));
+        QVERIFY2(QFileInfo(baselinePath).isFile(), qPrintable(baselinePath));
+
+        const auto archive = parseJson(readFile(archivePath)).toObject();
+        const auto baseline = parseJson(readFile(baselinePath)).toObject();
+        const auto candidate = replayEvidenceArchive(archive);
+        QCOMPARE(candidate["total"].toInt(), 545);
+        QVERIFY(candidate["duration_ms"].toDouble() < 5000.0);
+
+        const auto corpusGate = evaluateReplayGate(baseline, candidate);
+        QVERIFY2(corpusGate["gate_passed"].toBool(), qPrintable(formatReplayGateSummary(corpusGate)));
+        QCOMPARE(corpusGate["pass_to_fail_count"].toInt(), 0);
+        QCOMPARE(corpusGate["missing_passed_count"].toInt(), 0);
+    }
+
+    void attemptsSuccessRateReportSeparatesTotalAndSolvable()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const Paths paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        paths.ensure();
+        Database db(paths.database(), QStringLiteral(":/exeharbor/manager.sql"));
+
+        auto insert = [&](const QString &sha, const QString &outcome, const QString &code,
+                          const QString &owner, const QJsonObject &recipe, const QString &installer,
+                          const QString &framework, int attemptNo = 1) {
+            AttemptRecord r;
+            r.taskId = QStringLiteral("t-") + sha.left(8);
+            r.source = QStringLiteral("task_stream");
+            r.sha256 = sha;
+            r.stage = QStringLiteral("trial");
+            r.attempt = attemptNo;
+            r.wineVersion = QStringLiteral("wine-11.23");
+            r.winVersion = QStringLiteral("win10");
+            r.arch = QStringLiteral("x64");
+            r.installer = installer;
+            r.framework = framework;
+            r.recipe = recipe;
+            r.rulesVersion = RulesVersion;
+            r.outcome = outcome;
+            r.failureCode = code;
+            r.failureOwner = owner;
+            QVERIFY(recordAttempt(db, r) > 0);
+        };
+
+        // Sample 1: fails on attempt 1 (default recipe), passes on attempt 2 (gdi recipe) -> deduplicated PASSED
+        const QString s1(64, '1');
+        insert(s1, QStringLiteral("failed"), QStringLiteral("blank_window"), {}, {}, QStringLiteral("nsis"), QStringLiteral("WebView2/Tauri"), 1);
+        insert(s1, QStringLiteral("passed"), {}, {}, QJsonObject{{"renderer", "gdi"}}, QStringLiteral("nsis"), QStringLiteral("WebView2/Tauri"), 2);
+
+        // Sample 2: passed directly
+        const QString s2(64, '2');
+        insert(s2, QStringLiteral("passed"), {}, {}, {}, QStringLiteral("inno"), QStringLiteral("Win32/C++"), 1);
+
+        // Sample 3: failed with exeharbor/unresolved (counts in solvable denominator!)
+        const QString s3(64, '3');
+        insert(s3, QStringLiteral("failed"), QStringLiteral("no_program_entry"), {}, {}, QStringLiteral("msi"), QStringLiteral("Win32/C++"), 1);
+
+        // Sample 4: blocked by wine_code (excluded from solvable denominator!)
+        const QString s4(64, '4');
+        insert(s4, QStringLiteral("failed"), QStringLiteral("wine_unimplemented_api"), QStringLiteral("wine_code"), {}, QStringLiteral("msi"), QStringLiteral(".NET Framework"), 1);
+
+        // Sample 5: blocked by external_host (excluded from solvable denominator!)
+        const QString s5(64, '5');
+        insert(s5, QStringLiteral("failed"), QStringLiteral("plugin_host_unavailable"), QStringLiteral("external_host"), {}, QStringLiteral("inno"), QStringLiteral("Win32/C++"), 1);
+
+        // Sample 6: cancelled (excluded from pass/fail rate denominators)
+        const QString s6(64, '6');
+        insert(s6, QStringLiteral("cancelled"), QStringLiteral("user_cancelled"), {}, {}, QStringLiteral("nsis"), QStringLiteral("Qt5"), 1);
+
+        const auto report = summarizeAttempts(db);
+        QCOMPARE(report["total_attempts"].toInt(), 7);
+        QCOMPARE(report["total_samples"].toInt(), 6);
+        QCOMPARE(report["passed_samples"].toInt(), 2);
+        QCOMPARE(report["failed_samples"].toInt(), 3);
+        QCOMPARE(report["cancelled_samples"].toInt(), 1);
+        QCOMPARE(report["external_blocked_samples"].toInt(), 2);
+        QCOMPARE(report["solvable_samples"].toInt(), 3); // 2 passed + 1 solvable failure (s3)
+        // Overall: 2/5 = 0.40; Solvable: 2/3 = 0.6667
+        QCOMPARE(report["overall_pass_rate"].toDouble(), 0.4);
+        QCOMPARE(report["solvable_pass_rate"].toDouble(), 0.6667);
+
+        // Recipe breakdown contains gdi recipe with 100% pass rate (1/1)
+        bool foundGdi = false;
+        for (const auto &v : report["by_recipe"].toArray()) {
+            const auto o = v.toObject();
+            if (value(o, "recipe_json").contains(QStringLiteral("gdi"))) {
+                foundGdi = true;
+                QCOMPARE(o["passed"].toInt(), 1);
+                QCOMPARE(o["pass_rate"].toDouble(), 1.0);
+            }
+        }
+        QVERIFY(foundGdi);
+
+        // Filter by rules_version works cleanly
+        AttemptsReportFilter flt;
+        flt.rulesVersion = RulesVersion;
+        QCOMPARE(summarizeAttempts(db, flt)["total_samples"].toInt(), 6);
+        flt.rulesVersion = 999;
+        QCOMPARE(summarizeAttempts(db, flt)["total_samples"].toInt(), 0);
+
+        const QString md = formatAttemptsReportMarkdown(report);
+        QVERIFY(md.contains(QStringLiteral("总成功率")));
+        QVERIFY(md.contains(QStringLiteral("可解决样本成功率")));
+        QVERIFY(md.contains(QStringLiteral("40.0%")));
+        QVERIFY(md.contains(QStringLiteral("66.7%")));
     }
 };
 

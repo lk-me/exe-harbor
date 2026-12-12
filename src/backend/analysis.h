@@ -29,6 +29,11 @@ QJsonObject modelSuggestions(const Paths &paths, const QString &model, const QJs
 QSet<QString> allowedRuntimes();
 QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch,const QString &sha256={},
                                   const QString &wine={});
+// Pure deterministic variant for offline evidence replay: checks runtime availability
+// against `availableCache` (or treats all catalog/allowed runtimes as available when it
+// contains "*") without touching the host filesystem or live Wine runtime.
+QStringList offlineStartupRepairsForCache(const QJsonObject &failure,const QString &arch,const QString &sha256,
+                                          const QString &wine,const QSet<QString> &availableCache,bool wow64=true);
 QStringList runtimeHints(const QStringList &imports);
 QStringList declaredFontFileRepairs(const QString &path);
 QStringList fontRuntimeHints(const QString &path);

@@ -1,44 +1,78 @@
 #include "failuretaxonomy.h"
 
+#include <QHash>
+#include <QSet>
+
 namespace ExeHarbor {
+
+namespace {
+
+struct TaxonomyCache {
+    QJsonObject root;
+    int revision = 0;
+    QStringList ownerList;
+    QSet<QString> ownerSet;
+    QHash<QString, FailureInfo> byCode;
+};
+
+const TaxonomyCache &taxonomyCache()
+{
+    static const TaxonomyCache cache = [] {
+        TaxonomyCache built;
+        built.root = parseJson(readFile(":/exeharbor/failure-taxonomy.json")).toObject();
+        built.revision = built.root.value(QStringLiteral("revision")).toInt();
+        const auto ownersObj = built.root.value(QStringLiteral("owners")).toObject();
+        built.ownerList = ownersObj.keys();
+        built.ownerSet = QSet<QString>::fromList(built.ownerList);
+        const auto codesObj = built.root.value(QStringLiteral("codes")).toObject();
+        for (auto it = codesObj.begin(); it != codesObj.end(); ++it) {
+            if (!it.value().isObject())
+                continue;
+            const auto obj = it.value().toObject();
+            FailureInfo info;
+            info.code = it.key();
+            info.known = true;
+            info.category = value(obj, "category").isEmpty() ? QStringLiteral("unclassified") : value(obj, "category");
+            const auto owner = value(obj, "owner");
+            info.owner = built.ownerSet.contains(owner) ? owner : QStringLiteral("unresolved");
+            info.message = value(obj, "message");
+            info.retryable = obj.value(QStringLiteral("retryable")).toBool();
+            built.byCode.insert(info.code, info);
+        }
+        return built;
+    }();
+    return cache;
+}
+
+} // namespace
 
 QJsonObject failureTaxonomy()
 {
-    static const auto taxonomy = parseJson(readFile(":/exeharbor/failure-taxonomy.json")).toObject();
-    return taxonomy;
+    return taxonomyCache().root;
 }
 
 int failureTaxonomyRevision()
 {
-    return failureTaxonomy()["revision"].toInt();
+    return taxonomyCache().revision;
 }
 
 QStringList failureOwners()
 {
-    return failureTaxonomy()["owners"].toObject().keys();
+    return taxonomyCache().ownerList;
 }
 
 FailureInfo failureInfo(const QString &code)
 {
+    if (!code.isEmpty()) {
+        const auto &byCode = taxonomyCache().byCode;
+        const auto found = byCode.constFind(code);
+        if (found != byCode.constEnd())
+            return found.value();
+    }
     FailureInfo info;
     info.code = code;
     info.category = QStringLiteral("unclassified");
     info.owner = QStringLiteral("unresolved");
-    if (code.isEmpty())
-        return info;
-    // Copy before indexing: operator[] on a temporary QJsonObject yields a dangling QJsonValueRef.
-    const auto codes = failureTaxonomy().value(QStringLiteral("codes")).toObject();
-    const auto entry = codes.value(code);
-    if (!entry.isObject())
-        return info;
-    const auto object = entry.toObject();
-    info.known = true;
-    if (!value(object, "category").isEmpty())
-        info.category = value(object, "category");
-    if (failureOwners().contains(value(object, "owner")))
-        info.owner = value(object, "owner");
-    info.message = value(object, "message");
-    info.retryable = object["retryable"].toBool();
     return info;
 }
 
