@@ -39,6 +39,9 @@ struct InstallOptions {
     QJsonObject verifiedWindow;
     QJsonObject recipe;
     bool trustPreinstalledVerification = false;
+    QString resumeTaskId;
+    bool resumeLatest = false;
+    QString stopAfterStage;
     std::function<void(const QString &)> reportStage;
     std::function<void(const QJsonObject &)> verifyFormal;
 };
@@ -60,9 +63,19 @@ public:
     QJsonObject doctor() const;
 
 private:
+    struct InstallContext;
+
     // Runs every install stage; sets formal.startedAt once the formal stage begins so that
     // install() can record the formal attempt for callers without their own attempt log.
     QJsonObject installStages(const QString &source, const InstallOptions &options, AttemptRecord &formal);
+    void stageResolve(InstallContext &ctx);
+    void stagePlan(InstallContext &ctx);
+    void stageApprove(InstallContext &ctx);
+    void stageTrial(InstallContext &ctx);
+    void stageProvision(InstallContext &ctx);
+    void stageFormal(InstallContext &ctx);
+    void stageVerify(InstallContext &ctx);
+    QJsonObject stageRegister(InstallContext &ctx);
 
     Paths paths;
     Database db;

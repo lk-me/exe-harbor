@@ -3,6 +3,7 @@
 #include "appdbsync.h"
 #include "aiprofile.h"
 #include "attempts.h"
+#include "installpipeline.h"
 #include "lifecycle.h"
 #include "packager.h"
 #include "remote.h"
@@ -130,16 +131,17 @@ void setupParser(QCommandLineParser &parser)
         "open, key, mime, gui, audit, export-logs, setup-analysis, doctor, analysis-provider, serve-analysis, "
         "remote-artifact, publish-fingerprint, ai-profile, wine-runtime, task-stream, export-task, export-data, import-data, "
         "import-appdb, export-appdb, appdb-match, appdb-bind, appdb-sync, appdb-classify, appdb-status, repair-shortcuts, package-deb, "
-        "export-evidence, replay, replay-gate, report-attempts");
+        "export-evidence, replay, replay-gate, report-attempts, install-tasks");
     parser.addPositionalArgument("arguments",QStringLiteral("命令的文件、应用 ID 或其他位置参数。"),"[arguments...]");
     const QStringList switches{"json","no-rea","offer-remote","no-deps","local-dependencies-stdin","retry-offline-stdin",
         "no-run-installer","interactive","force-installer","auto-wizard","accept-installer-license","require-login","preinstall","no-launch","status","exact","purge","all",
-        "overwrite","for-trial","app","verify-window","console","spec-stdin","stdin"};
+        "overwrite","for-trial","app","verify-window","console","spec-stdin","stdin","resume-latest"};
     for (const auto &name : switches)
         parser.addOption(QCommandLineOption(name,name));
     parser.addOption(QCommandLineOption(QStringList{"y","yes"},QStringLiteral("确认执行命令")));
     const QStringList values{"home","remote-url","expected-state","expected-sha","reviewed-plan","remote-trial-url","recovery-task",
-       "expected-url","ghidra-dir","ghidra-archive","gui","db","stage","source","wine-version","rules-version","sha256","task","limit","cache"};
+       "expected-url","ghidra-dir","ghidra-archive","gui","db","stage","source","wine-version","rules-version","sha256","task","limit","cache",
+       "resume","stop-after-stage","task-status"};
     for (const auto &name : values)
         parser.addOption(QCommandLineOption(name,name,QStringLiteral("值")));
     parser.addOption(QCommandLineOption("port",QStringLiteral("回环服务端口"),"port","8765"));
@@ -301,6 +303,29 @@ int dispatch(const QCommandLineParser &parser)
             filter.rulesVersion=number(parser,"rules-version",0,100000);
         const auto report=summarizeAttempts(db,filter);
         print(report,json,formatAttemptsReportMarkdown(report));
+        return 0;
+    }
+
+    if (operation=="install-tasks") {
+        require(0);
+        const auto dbPath=parser.isSet("db")?absolutePath(parser.value("db")):paths.database();
+        if (!QFileInfo::exists(dbPath)) {
+            print(QJsonArray{},json,QStringLiteral("暂无安装任务检查点。"));
+            return 0;
+        }
+        Database db(dbPath,{},true);
+        const int limit=parser.isSet("limit")?number(parser,"limit",1,1000):50;
+        const auto tasks=listInstallTasks(db,parser.value("task-status"),limit);
+        QStringList lines;
+        for (const auto &item : tasks) {
+            const auto t=item.toObject();
+            lines.append(QStringLiteral("%1  %2  last=%3  %4")
+                .arg(value(t,"task_id").left(12))
+                .arg(value(t,"status"), -11)
+                .arg(value(t,"last_completed_stage").isEmpty()?QStringLiteral("-"):value(t,"last_completed_stage"),
+                     value(t,"appid").isEmpty()?value(t,"sha256").left(12):value(t,"appid")));
+        }
+        print(tasks,json,lines.isEmpty()?QStringLiteral("暂无安装任务检查点。"):lines.join(QLatin1Char('\n')));
         return 0;
     }
 
@@ -524,6 +549,9 @@ int dispatch(const QCommandLineParser &parser)
             throw Error(QStringLiteral("确认安装许可须指定原包 SHA-256 并使用 --yes。"),2);
         options.requireLogin=parser.isSet("require-login");
         options.expectedState=parser.value("expected-state");
+        options.resumeTaskId=parser.value("resume");
+        options.resumeLatest=parser.isSet("resume-latest");
+        options.stopAfterStage=parser.value("stop-after-stage");
         options.launch=!parser.isSet("no-launch");
         options.runInstaller=!parser.isSet("no-run-installer");
         options.timeout=number(parser,"timeout",1,86400);

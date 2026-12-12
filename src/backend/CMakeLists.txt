@@ -83,6 +83,8 @@ add_library(exeharbor_backend STATIC
     failuretaxonomy.h
     attempts.cpp
     attempts.h
+    installpipeline.cpp
+    installpipeline.h
     replay.cpp
     replay.h
     appdb.cpp

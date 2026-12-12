@@ -2,6 +2,7 @@
 #include "analysis.h"
 #include "attempts.h"
 #include "failuretaxonomy.h"
+#include "installpipeline.h"
 #include "migrations.h"
 #include "packager.h"
 #include "replay.h"
@@ -4339,6 +4340,214 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         QVERIFY(md.contains(QStringLiteral("可解决样本成功率")));
         QVERIFY(md.contains(QStringLiteral("40.0%")));
         QVERIFY(md.contains(QStringLiteral("66.7%")));
+    }
+
+    void installPipelineCheckpointsAndPureResumeDecisions()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const Paths paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        paths.ensure();
+        Database db(paths.database(), QStringLiteral(":/exeharbor/manager.sql"));
+        QCOMPARE(schemaVersion(db), managerSchemaVersion());
+        QVERIFY(managerSchemaVersion() >= 5);
+
+        const QString sha(64, 'c');
+        InstallCheckpoint cp;
+        cp.taskId = QStringLiteral("0123456789abcdef0123456789abcdef");
+        cp.sha256 = sha;
+        cp.sourceExe = QStringLiteral("/tmp/demo.exe");
+        cp.appid = QStringLiteral("demo-01234567");
+        cp.status = QStringLiteral("interrupted");
+        cp.currentStage = InstallStage::Formal;
+        cp.lastCompletedStage = InstallStage::Formal;
+        cp.completedStages = QStringList{QStringLiteral("resolve"), QStringLiteral("plan"), QStringLiteral("approve"),
+                                         QStringLiteral("trial"), QStringLiteral("provision"), QStringLiteral("formal")};
+        cp.state = QJsonObject{{"prefix", "/tmp/pfx"}, {"entry", "/tmp/pfx/drive_c/app.exe"}, {"rolled_back", false}};
+        saveInstallCheckpoint(db, cp);
+
+        const auto loaded = loadInstallCheckpoint(db, cp.taskId);
+        QVERIFY(loaded.isValid());
+        QCOMPARE(loaded.lastCompletedStage, InstallStage::Formal);
+        QCOMPARE(loaded.completedStages.size(), 6);
+        QCOMPARE(findResumableCheckpoint(db, sha).taskId, cp.taskId);
+        QCOMPARE(listInstallTasks(db, QStringLiteral("interrupted")).size(), 1);
+        QCOMPARE(listInstallTasks(db, QStringLiteral("completed")).size(), 0);
+
+        // Pure resume decision matrix
+        // Formal + healthy prefix + matching entry -> Verify
+        auto dec = computeResumeStage(loaded, sha, true, true);
+        QVERIFY(dec.canResume);
+        QCOMPARE(dec.resumeStage, InstallStage::Verify);
+
+        // Formal + healthy prefix + missing entry -> Formal
+        dec = computeResumeStage(loaded, sha, true, false);
+        QVERIFY(dec.canResume);
+        QCOMPARE(dec.resumeStage, InstallStage::Formal);
+
+        // Formal + broken prefix -> downgrade to Provision
+        dec = computeResumeStage(loaded, sha, false, false);
+        QVERIFY(dec.canResume);
+        QCOMPARE(dec.resumeStage, InstallStage::Provision);
+
+        // Verify + healthy prefix + matching entry -> Register
+        InstallCheckpoint cpVerify = loaded;
+        cpVerify.lastCompletedStage = InstallStage::Verify;
+        dec = computeResumeStage(cpVerify, sha, true, true);
+        QVERIFY(dec.canResume);
+        QCOMPARE(dec.resumeStage, InstallStage::Register);
+
+        // Rolled back prefix after Provision -> must redo Provision (never skip to Formal)
+        InstallCheckpoint cpRolled = loaded;
+        cpRolled.lastCompletedStage = InstallStage::Provision;
+        cpRolled.state.insert(QStringLiteral("rolled_back"), true);
+        dec = computeResumeStage(cpRolled, sha, true, true);
+        QVERIFY(dec.canResume);
+        QCOMPARE(dec.resumeStage, InstallStage::Provision);
+
+        // Trial completed -> resume at Provision
+        InstallCheckpoint cpTrial = loaded;
+        cpTrial.lastCompletedStage = InstallStage::Trial;
+        dec = computeResumeStage(cpTrial, sha, false, false);
+        QVERIFY(dec.canResume);
+        QCOMPARE(dec.resumeStage, InstallStage::Provision);
+
+        // Tampered file SHA-256 -> refuse resume
+        dec = computeResumeStage(loaded, QString(64, 'd'), true, true);
+        QVERIFY(!dec.canResume);
+
+        // Completed task -> refuse resume
+        InstallCheckpoint cpDone = loaded;
+        cpDone.status = QStringLiteral("completed");
+        cpDone.lastCompletedStage = InstallStage::Register;
+        dec = computeResumeStage(cpDone, sha, true, true);
+        QVERIFY(!dec.canResume);
+    }
+
+    void installPipelineStageInterruptionAndEndToEndResume()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const Paths paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        paths.ensure();
+
+        // Fake Wine toolchain that creates a healthy minimal Wine prefix layout
+        const QString fakeWine = temp.filePath(QStringLiteral("fake-wine"));
+        makeDirectory(fakeWine + QStringLiteral("/bin"));
+        makeDirectory(fakeWine + QStringLiteral("/lib/wine/x86_64-unix"));
+        makeDirectory(fakeWine + QStringLiteral("/lib/wine/x86_64-windows"));
+        const auto execPerm = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
+        writeFile(fakeWine + QStringLiteral("/bin/wine"), QByteArray(
+            "#!/bin/sh\n"
+            "if [ \"$1\" = \"--version\" ]; then echo wine-11.23; exit 0; fi\n"
+            "if [ -n \"$WINEPREFIX\" ]; then\n"
+            "  mkdir -p \"$WINEPREFIX/drive_c/windows/system32\" \"$WINEPREFIX/drive_c/windows/Fonts\"\n"
+            "  [ -f \"$WINEPREFIX/system.reg\" ] || printf 'WINE REGISTRY Version 2\\n' > \"$WINEPREFIX/system.reg\"\n"
+            "  [ -f \"$WINEPREFIX/user.reg\" ] || printf 'WINE REGISTRY Version 2\\n' > \"$WINEPREFIX/user.reg\"\n"
+            "fi\n"
+            "exit 0\n"), execPerm);
+        writeFile(fakeWine + QStringLiteral("/bin/wineboot"), QByteArray(
+            "#!/bin/sh\n"
+            "if [ -n \"$WINEPREFIX\" ]; then\n"
+            "  mkdir -p \"$WINEPREFIX/drive_c/windows/system32\" \"$WINEPREFIX/drive_c/windows/Fonts\"\n"
+            "  printf 'WINE REGISTRY Version 2\\n' > \"$WINEPREFIX/system.reg\"\n"
+            "  printf 'WINE REGISTRY Version 2\\n' > \"$WINEPREFIX/user.reg\"\n"
+            "fi\n"
+            "exit 0\n"), execPerm);
+        writeFile(fakeWine + QStringLiteral("/bin/wineserver"), QByteArray("#!/bin/sh\nexit 0\n"), execPerm);
+
+        const auto restoreWine = makeScopeGuard([&] {
+            saveWineRuntime(paths, {});
+            loadWineRuntime(paths);
+        });
+        saveWineRuntime(paths, fakeWine);
+        loadWineRuntime(paths);
+
+        const QString app1Exe = temp.filePath(QStringLiteral("resume-demo-1.exe"));
+        writeFile(app1Exe, minimalPe(801));
+        const QString app1Sha = sha256(app1Exe);
+
+        Lifecycle lifecycle(paths);
+
+        // Run 1: Pause right after Trial stage
+        InstallOptions opts1;
+        opts1.dependencies = false;
+        opts1.launch = false;
+        opts1.reviewed.noRea = true;
+        opts1.stopAfterStage = QStringLiteral("trial");
+        const auto pause1 = lifecycle.install(app1Exe, opts1);
+        QCOMPARE(value(pause1, "status"), QStringLiteral("interrupted"));
+        QCOMPARE(value(pause1, "last_completed_stage"), QStringLiteral("trial"));
+        QCOMPARE(value(pause1, "next_stage"), QStringLiteral("provision"));
+        const QString taskId1 = value(pause1, "install_task_id");
+        QVERIFY(!taskId1.isEmpty());
+        QCOMPARE(lifecycle.list(false).size(), 0);
+
+        // Run 2: Resume from taskId1 and pause after Formal stage (runs Provision + Formal only)
+        QStringList stagesRun2;
+        InstallOptions opts2 = opts1;
+        opts2.resumeTaskId = taskId1;
+        opts2.stopAfterStage = QStringLiteral("formal");
+        opts2.reportStage = [&](const QString &s) { stagesRun2.append(s); };
+        const auto pause2 = lifecycle.install(app1Exe, opts2);
+        QCOMPARE(value(pause2, "status"), QStringLiteral("interrupted"));
+        QCOMPARE(value(pause2, "resumed_from"), QStringLiteral("provision"));
+        QCOMPARE(value(pause2, "last_completed_stage"), QStringLiteral("formal"));
+        QCOMPARE(value(pause2, "next_stage"), QStringLiteral("verify"));
+        QVERIFY(stagesRun2.contains(QStringLiteral("formal_prefix")));
+        QVERIFY(stagesRun2.contains(QStringLiteral("formal_installer")));
+
+        // Run 3: Tampered file with explicit taskId1 MUST be rejected cleanly
+        const QString tamperedExe = temp.filePath(QStringLiteral("tampered.exe"));
+        writeFile(tamperedExe, minimalPe(802));
+        InstallOptions optsTamper = opts1;
+        optsTamper.resumeTaskId = taskId1;
+        optsTamper.stopAfterStage.clear();
+        QVERIFY_EXCEPTION_THROWN(lifecycle.install(tamperedExe, optsTamper), Error);
+
+        // Run 4: Auto-resume via resumeLatest=true -> resumes directly at Verify, skipping Provision & Formal!
+        QStringList stagesRun4;
+        InstallOptions opts4 = opts1;
+        opts4.resumeLatest = true;
+        opts4.stopAfterStage.clear();
+        opts4.reportStage = [&](const QString &s) { stagesRun4.append(s); };
+        const auto done = lifecycle.install(app1Exe, opts4);
+        QCOMPARE(value(done, "status"), QStringLiteral("installed"));
+        QCOMPARE(value(done, "install_task_id"), taskId1);
+        QCOMPARE(value(done, "resumed_from"), QStringLiteral("verify"));
+        QVERIFY(!stagesRun4.contains(QStringLiteral("formal_prefix")));
+        QVERIFY(!stagesRun4.contains(QStringLiteral("formal_installer")));
+        QVERIFY(stagesRun4.contains(QStringLiteral("formal_shortcut")));
+        QCOMPARE(lifecycle.list(false).size(), 1);
+
+        {
+            Database verifyDb(paths.database(), {}, true);
+            const auto cp = loadInstallCheckpoint(verifyDb, taskId1);
+            QCOMPARE(cp.status, QStringLiteral("completed"));
+            QCOMPARE(cp.lastCompletedStage, InstallStage::Register);
+            QCOMPARE(cp.sha256, app1Sha);
+        }
+
+        // Run 5: On-disk prefix deleted after Formal checkpoint -> resume automatically downgrades to Provision & succeeds!
+        const QString app2Exe = temp.filePath(QStringLiteral("resume-demo-2.exe"));
+        writeFile(app2Exe, minimalPe(803));
+        InstallOptions opts5;
+        opts5.dependencies = false;
+        opts5.launch = false;
+        opts5.reviewed.noRea = true;
+        opts5.stopAfterStage = QStringLiteral("formal");
+        const auto pause5 = lifecycle.install(app2Exe, opts5);
+        const QString taskId2 = value(pause5, "install_task_id");
+        const QString prefix2 = value(pause5, "container_path");
+        QVERIFY(QFileInfo(prefix2).isDir());
+        QVERIFY(QDir(prefix2).removeRecursively());
+
+        opts5.resumeTaskId = taskId2;
+        opts5.stopAfterStage.clear();
+        const auto recovered = lifecycle.install(app2Exe, opts5);
+        QCOMPARE(value(recovered, "status"), QStringLiteral("installed"));
+        QCOMPARE(value(recovered, "resumed_from"), QStringLiteral("provision"));
+        QCOMPARE(lifecycle.list(false).size(), 2);
     }
 };
 

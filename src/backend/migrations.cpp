@@ -74,6 +74,27 @@ void createAttempts(Database &db)
     db.query("CREATE INDEX IF NOT EXISTS idx_attempts_task ON attempts(task_id)");
 }
 
+void createInstallTasks(Database &db)
+{
+    // Phase 3.1/3.2: persisted state machine checkpoints for installation stage tracking and resume.
+    db.query("CREATE TABLE IF NOT EXISTS install_tasks ("
+             "task_id TEXT PRIMARY KEY,"
+             "sha256 TEXT NOT NULL,"
+             "source_exe TEXT NOT NULL DEFAULT '',"
+             "appid TEXT NOT NULL DEFAULT '',"
+             "status TEXT NOT NULL,"
+             "current_stage TEXT NOT NULL DEFAULT '',"
+             "last_completed_stage TEXT NOT NULL DEFAULT '',"
+             "completed_stages_json TEXT NOT NULL DEFAULT '[]',"
+             "state_json TEXT NOT NULL DEFAULT '{}',"
+             "error_message TEXT NOT NULL DEFAULT '',"
+             "rules_version INTEGER NOT NULL DEFAULT 0,"
+             "created_at REAL NOT NULL,"
+             "updated_at REAL NOT NULL)");
+    db.query("CREATE INDEX IF NOT EXISTS idx_install_tasks_sha ON install_tasks(sha256, updated_at)");
+    db.query("CREATE INDEX IF NOT EXISTS idx_install_tasks_status ON install_tasks(status, updated_at)");
+}
+
 }
 
 const QVector<Migration> &managerMigrations()
@@ -82,6 +103,7 @@ const QVector<Migration> &managerMigrations()
     static const QVector<Migration> steps{
         {3, QStringLiteral("legacy_columns"), ensureLegacyColumns},
         {4, QStringLiteral("attempts"), createAttempts},
+        {5, QStringLiteral("install_tasks"), createInstallTasks},
     };
     return steps;
 }
