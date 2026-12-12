@@ -3672,6 +3672,8 @@ struct Lifecycle::InstallContext {
     InstallStage resumeFrom = InstallStage::Resolve;
     bool resumed = false;
     QString resumedFromStage;
+    QString origin;
+    QString optionsFingerprint;
     QJsonObject earlyResult;
     bool earlyDone = false;
 
@@ -3702,20 +3704,27 @@ struct Lifecycle::InstallContext {
     bool shared = false;
     QString owner;
     QString prefixArch;
+    QString prefixWinVersion;
     QString prefix;
     QJsonArray custom;
     QStringList verbs;
     bool portable = false;
+    QString initialPlanHash;
     QString hashPlan;
     int timeout = 1800;
     int runtimeTimeout = 1800;
 
     // Trial state
     QJsonObject trial;
+    bool trialPerformed = false;
+    QString trialEnvSig;
     QJsonArray notes;
 
     // Formal / Provision / Verify / Register state
     bool existed = false;
+    bool prefixCreatedByTask = false;
+    bool formalExecuted = false;
+    bool requiresVerifyBaseline = false;
     bool requiresWindow = false;
     bool skipFormalVerify = false;
     QString readinessMode;
@@ -3724,6 +3733,7 @@ struct Lifecycle::InstallContext {
     bool hasMainWindow = true;
     QString name;
     QString entry;
+    QString entrySha256;
     QString desktop;
     QString stage;
     QJsonArray customResult;
@@ -3766,43 +3776,61 @@ struct Lifecycle::InstallContext {
             saveInstallCheckpointQuietly(&database, checkpoint);
     }
 
-    void markStageCompleted(Database &database, InstallStage s)
+    void markStageCompleted(Database &database, const Paths &paths, const QString &wineVer, InstallStage s)
     {
-        const QString sName = installStageName(s);
-        if (!checkpoint.completedStages.contains(sName))
-            checkpoint.completedStages.append(sName);
-        if (installStageOrder(s) > installStageOrder(checkpoint.lastCompletedStage))
-            checkpoint.lastCompletedStage = s;
-        checkpoint.currentStage = s;
-        checkpoint.updatedAt = now();
+        try {
+            const QString sName = installStageName(s);
+            if (!checkpoint.completedStages.contains(sName))
+                checkpoint.completedStages.append(sName);
+            if (installStageOrder(s) > installStageOrder(checkpoint.lastCompletedStage))
+                checkpoint.lastCompletedStage = s;
+            checkpoint.currentStage = s;
+            checkpoint.updatedAt = now();
 
-        // Snapshot resumable state fields
-        QJsonObject snap = checkpoint.state;
-        if (!plan.isEmpty()) snap.insert(QStringLiteral("plan"), plan);
-        if (!version.isEmpty()) snap.insert(QStringLiteral("win_version"), version);
-        if (!arch.isEmpty()) snap.insert(QStringLiteral("arch"), arch);
-        if (!prefix.isEmpty()) snap.insert(QStringLiteral("prefix"), prefix);
-        if (!hashPlan.isEmpty()) snap.insert(QStringLiteral("hash_plan"), hashPlan);
-        snap.insert(QStringLiteral("verbs"), jsonArray(verbs));
-        if (!trial.isEmpty()) snap.insert(QStringLiteral("trial"), trial);
-        if (!notes.isEmpty()) snap.insert(QStringLiteral("notes"), notes);
-        if (containerId > 0) snap.insert(QStringLiteral("container_id"), double(containerId));
-        if (!dependencyResult.isEmpty()) snap.insert(QStringLiteral("dependency_result"), dependencyResult);
-        if (!installerState.isEmpty()) snap.insert(QStringLiteral("installer_state"), installerState);
-        if (!appType.isEmpty()) snap.insert(QStringLiteral("app_type"), appType);
-        snap.insert(QStringLiteral("has_main_window"), hasMainWindow);
-        if (!entry.isEmpty()) {
-            snap.insert(QStringLiteral("entry"), entry);
-            if (QFileInfo(entry).isFile())
-                snap.insert(QStringLiteral("entry_sha256"), sha256(entry));
+            // Snapshot resumable state fields
+            QJsonObject snap = checkpoint.state;
+            if (!origin.isEmpty()) snap.insert(QStringLiteral("origin"), origin);
+            if (!optionsFingerprint.isEmpty()) snap.insert(QStringLiteral("options_fingerprint"), optionsFingerprint);
+            if (!wineVer.isEmpty()) snap.insert(QStringLiteral("wine_version"), wineVer);
+            if (!plan.isEmpty()) snap.insert(QStringLiteral("plan"), plan);
+            if (!version.isEmpty()) snap.insert(QStringLiteral("win_version"), version);
+            if (!prefixWinVersion.isEmpty()) snap.insert(QStringLiteral("prefix_win_version"), prefixWinVersion);
+            if (!arch.isEmpty()) snap.insert(QStringLiteral("arch"), arch);
+            if (!prefix.isEmpty()) snap.insert(QStringLiteral("prefix"), prefix);
+            if (!initialPlanHash.isEmpty()) snap.insert(QStringLiteral("initial_plan_hash"), initialPlanHash);
+            if (!hashPlan.isEmpty()) snap.insert(QStringLiteral("hash_plan"), hashPlan);
+            snap.insert(QStringLiteral("verbs"), jsonArray(verbs));
+            snap.insert(QStringLiteral("trial_performed"), trialPerformed);
+            if (!trialEnvSig.isEmpty()) snap.insert(QStringLiteral("trial_env_sig"), trialEnvSig);
+            if (!trial.isEmpty()) snap.insert(QStringLiteral("trial"), trial);
+            if (!notes.isEmpty()) snap.insert(QStringLiteral("notes"), notes);
+            if (containerId > 0) snap.insert(QStringLiteral("container_id"), double(containerId));
+            if (!dependencyResult.isEmpty()) snap.insert(QStringLiteral("dependency_result"), dependencyResult);
+            if (!installerState.isEmpty()) snap.insert(QStringLiteral("installer_state"), installerState);
+            if (!appType.isEmpty()) snap.insert(QStringLiteral("app_type"), appType);
+            snap.insert(QStringLiteral("has_main_window"), hasMainWindow);
+            snap.insert(QStringLiteral("requires_verify_baseline"), requiresVerifyBaseline);
+            if (s == InstallStage::Provision) {
+                snap.insert(QStringLiteral("prefix_created_by_task"), prefixCreatedByTask);
+                snap.insert(QStringLiteral("rolled_back"), false);
+            }
+            if (!entry.isEmpty()) {
+                snap.insert(QStringLiteral("entry"), entry);
+                if ((entrySha256.isEmpty() || s == InstallStage::Formal) && QFileInfo(entry).isFile())
+                    entrySha256 = sha256(entry);
+                if (!entrySha256.isEmpty())
+                    snap.insert(QStringLiteral("entry_sha256"), entrySha256);
+            }
+            if (!desktop.isEmpty()) snap.insert(QStringLiteral("desktop"), desktop);
+            checkpoint.state = snap;
+
+            if (checkpoint.isValid())
+                saveInstallCheckpointQuietly(&database, checkpoint);
+        } catch (const std::exception &e) {
+            appendLog(paths, QStringLiteral("container.log"),
+                      QStringLiteral("checkpoint save skipped (%1): %2\n").arg(installStageName(s), QString::fromUtf8(e.what())).toUtf8());
+        } catch (...) {
         }
-        if (!desktop.isEmpty()) snap.insert(QStringLiteral("desktop"), desktop);
-        if (s == InstallStage::Provision)
-            snap.insert(QStringLiteral("rolled_back"), false);
-        checkpoint.state = snap;
-
-        if (checkpoint.isValid())
-            saveInstallCheckpointQuietly(&database, checkpoint);
     }
 
     bool shouldStopAfter(Database &database, InstallStage completed)
@@ -3889,8 +3917,12 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     try {
         auto result=installStages(source,options,formal);
         const auto status=value(result,"status");
-        if (status=="interrupted")
+        if (status=="interrupted") {
+            // R10: If formal stage actually executed before pausing, record an interrupted attempt.
+            if (formal.startedAt>0)
+                finish(QStringLiteral("interrupted"),{},result,{});
             return result;
+        }
         const bool passed=status=="installed" || (status=="installed-component" && result["component_verified"]==true);
         finish(passed?QStringLiteral("passed"):QStringLiteral("failed"),passed?QString{}:value(result,"reason"),result,{});
         return result;
@@ -3905,11 +3937,54 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     }
 }
 
+namespace {
+
+QString canonicalPlanHash(const QJsonObject &plan)
+{
+    QJsonObject clean = plan;
+    for (auto it = clean.begin(); it != clean.end();) {
+        if (it.key().startsWith(QLatin1Char('_')))
+            it = clean.erase(it);
+        else
+            ++it;
+    }
+    return digest(clean);
+}
+
+QString computeInstallOptionsFingerprint(const InstallOptions &options, const QString &origin, const QString &wineVer)
+{
+    return digest(QJsonObject{
+        {QStringLiteral("origin"), origin},
+        {QStringLiteral("wine_version"), wineVer},
+        {QStringLiteral("rules_version"), RulesVersion},
+        {QStringLiteral("dependencies"), options.dependencies},
+        {QStringLiteral("trial"), options.trial},
+        {QStringLiteral("interactive"), options.interactive},
+        {QStringLiteral("force_installer"), options.forceInstaller},
+        {QStringLiteral("auto_wizard"), options.autoWizard},
+        {QStringLiteral("accept_installer_license"), options.acceptInstallerLicense},
+        {QStringLiteral("require_login"), options.requireLogin},
+        {QStringLiteral("launch"), options.launch},
+        {QStringLiteral("run_installer"), options.runInstaller},
+        {QStringLiteral("expected_state"), options.expectedState},
+        {QStringLiteral("recovery_task"), options.recoveryTask},
+        {QStringLiteral("remote_trial_url"), options.remoteTrialUrl},
+        {QStringLiteral("trust_preinstalled_verification"), options.trustPreinstalledVerification},
+        {QStringLiteral("no_rea"), options.reviewed.noRea},
+        {QStringLiteral("custom"), options.custom},
+        {QStringLiteral("offline_retry"), options.offlineRetry},
+        {QStringLiteral("verified_window"), options.verifiedWindow},
+        {QStringLiteral("recipe"), options.recipe}
+    });
+}
+
+} // namespace
+
 QJsonObject Lifecycle::installStages(const QString &source, const InstallOptions &options, AttemptRecord &formal)
 {
     InstallContext ctx(source, options, formal);
     const auto markAborted = [&](const QString &status, const QString &message, bool rolledBack) {
-        if (!ctx.checkpoint.isValid())
+        if (!ctx.checkpoint.isValid() || ctx.checkpoint.currentStage == InstallStage::None)
             return;
         ctx.checkpoint.status = status;
         ctx.checkpoint.errorMessage = message.left(800);
@@ -3917,11 +3992,12 @@ QJsonObject Lifecycle::installStages(const QString &source, const InstallOptions
         if (rolledBack) {
             ctx.checkpoint.state.insert(QStringLiteral("rolled_back"), true);
             if (installStageOrder(ctx.checkpoint.lastCompletedStage) >= installStageOrder(InstallStage::Provision)) {
-                ctx.checkpoint.lastCompletedStage = ctx.checkpoint.completedStages.contains(QStringLiteral("trial"))
+                ctx.checkpoint.lastCompletedStage = ctx.checkpoint.state.value(QStringLiteral("trial_performed")).toBool()
                     ? InstallStage::Trial : InstallStage::Approve;
             }
         }
         saveInstallCheckpointQuietly(&db, ctx.checkpoint);
+        pruneInstallTasksQuietly(&db);
     };
 
     try {
@@ -3948,15 +4024,6 @@ QJsonObject Lifecycle::installStages(const QString &source, const InstallOptions
         throw;
     }
 
-    // Formal stage begins: install() writes the outcome of this record.
-    {
-        const auto task = ctx.formal.taskId;
-        ctx.formal = cliTrialAttempt(ctx.hash, ctx.plan, wine, ctx.version, ctx.arch, ctx.installer,
-                                     ctx.verbs, {}, 1, {}, {}, now(), {});
-        ctx.formal.stage = QStringLiteral("formal");
-        ctx.formal.taskId = task;
-    }
-
     ctx.existed = QFileInfo::exists(ctx.prefix);
     ctx.requiresWindow = !ctx.strictTarget.isEmpty() || ctx.options.requireLogin
         || !ctx.options.verifiedWindow.isEmpty() || (ctx.options.forceInstaller && ctx.options.launch);
@@ -3976,7 +4043,7 @@ QJsonObject Lifecycle::installStages(const QString &source, const InstallOptions
     ctx.protectExisting = ctx.shared || taskCancellationEnabled();
     ctx.previousContainer = ctx.protectExisting
         ? db.one("SELECT * FROM containers WHERE appid=? AND win_version=? AND arch=?",
-                 {ctx.owner, ctx.version, ctx.prefixArch})
+                 {ctx.owner, ctx.prefixWinVersion, ctx.prefixArch})
         : QJsonObject{};
 
     try {
@@ -4012,16 +4079,26 @@ QJsonObject Lifecycle::installStages(const QString &source, const InstallOptions
 void Lifecycle::stageResolve(InstallContext &ctx)
 {
     const auto &options = ctx.options;
+    if (!options.resumeTaskId.isEmpty() && options.resumeLatest)
+        throw Error(QStringLiteral("--resume 与 --resume-latest 不能同时指定。"), 2);
+    if (!options.stopAfterStage.isEmpty() && parseInstallStage(options.stopAfterStage) == InstallStage::None)
+        throw Error(QStringLiteral("无效的 --stop-after-stage 阶段：%1。").arg(options.stopAfterStage), 2);
     if (options.autoWizard && (!options.interactive || !options.forceInstaller || !options.runInstaller))
         throw Error(QStringLiteral("自动操作向导需要运行交互式安装器。"));
     if (options.requireLogin && !options.launch)
         throw Error(QStringLiteral("登录验收要求安装后启动程序。"));
+    ctx.origin = options.reviewed.modelOperated ? QStringLiteral("ai") : QStringLiteral("cli");
+    ctx.optionsFingerprint = computeInstallOptionsFingerprint(options, ctx.origin, wine);
     ctx.info = prepare(ctx.source, options.reviewed);
     ctx.hash = value(ctx.info, "sha256");
     ctx.appid = value(ctx.info, "appid");
     ctx.checkpoint.sha256 = ctx.hash;
     ctx.checkpoint.appid = ctx.appid;
     ctx.checkpoint.sourceExe = value(ctx.info["plan"].toObject(), "source_exe");
+    ctx.checkpoint.state.insert(QStringLiteral("origin"), ctx.origin);
+    ctx.checkpoint.state.insert(QStringLiteral("options_fingerprint"), ctx.optionsFingerprint);
+    if (!wine.isEmpty())
+        ctx.checkpoint.state.insert(QStringLiteral("wine_version"), wine);
 
     if (options.acceptInstallerLicense) {
         if (options.reviewed.expectedSha != ctx.hash) throw Error(QStringLiteral("安装许可授权与原包不匹配。"));
@@ -4029,43 +4106,7 @@ void Lifecycle::stageResolve(InstallContext &ctx)
     }
     ctx.fileLock.emplace(paths.root + "/locks/" + ctx.hash, false);
 
-    // Phase 3.2: Evaluate explicit --resume <task_id> or --resume-latest checkpoint.
-    if (!options.resumeTaskId.isEmpty() || options.resumeLatest) {
-        InstallCheckpoint cp = !options.resumeTaskId.isEmpty()
-            ? loadInstallCheckpoint(db, options.resumeTaskId)
-            : findResumableCheckpoint(db, ctx.hash);
-        if (!options.resumeTaskId.isEmpty() && !cp.isValid())
-            throw Error(QStringLiteral("找不到指定的安装任务检查点：%1").arg(options.resumeTaskId));
-        if (cp.isValid()) {
-            const QString savedPrefix = value(cp.state, "prefix");
-            const bool prefixOk = !savedPrefix.isEmpty() && healthy(savedPrefix);
-            const QString savedEntry = value(cp.state, "entry");
-            const QString savedEntrySha = value(cp.state, "entry_sha256");
-            const bool entryOk = !savedEntry.isEmpty() && QFileInfo(savedEntry).isFile()
-                && (savedEntrySha.isEmpty() || sha256(savedEntry) == savedEntrySha);
-            const auto decision = computeResumeStage(cp, ctx.hash, prefixOk, entryOk);
-            if (!options.resumeTaskId.isEmpty() && !decision.canResume)
-                throw Error(decision.reason);
-            if (decision.canResume) {
-                ctx.loadedCheckpoint = cp;
-                ctx.checkpoint = cp;
-                ctx.checkpoint.status = QStringLiteral("running");
-                ctx.checkpoint.errorMessage.clear();
-                ctx.formal.taskId = cp.taskId;
-                ctx.resumeFrom = decision.resumeStage;
-                ctx.resumed = true;
-                ctx.resumedFromStage = installStageName(decision.resumeStage);
-                db.audit("install.resume", ctx.appid, {
-                    {"task_id", cp.taskId},
-                    {"last_completed_stage", installStageName(cp.lastCompletedStage)},
-                    {"resume_stage", ctx.resumedFromStage},
-                    {"reason", decision.reason}
-                });
-            }
-        }
-    }
-
-    ctx.markStageRunning(db, InstallStage::Resolve);
+    // Resolve recovery / state expectations BEFORE already-installed check and checkpoint creation (R8).
     ctx.repairs = strings(options.verifiedWindow["runtime_repairs"].toArray());
     if (!options.recoveryTask.isEmpty()) {
         static const QRegularExpression taskId(QStringLiteral("\\A[0-9a-f]{32}\\z"));
@@ -4099,6 +4140,8 @@ void Lifecycle::stageResolve(InstallContext &ctx)
         : ctx.componentOnly ? QString::fromLatin1(DetectComponent) : QString{};
     if (!ctx.strictTarget.isEmpty() && (options.requireLogin || !options.launch || !options.runInstaller))
         throw Error(QStringLiteral("服务或组件验收需要执行安装并保留所选验收目标。"));
+
+    // R8: Handle already-installed hit BEFORE creating/touching any install_tasks row.
     const auto existing = db.one("SELECT * FROM apps WHERE exe_sha256=? ORDER BY id DESC LIMIT 1", {ctx.hash});
     if (value(ctx.info, "hit") == "installed" || (!existing.isEmpty() && QFileInfo(value(existing, "entry")).isFile())) {
         if (!options.custom.isEmpty())
@@ -4120,29 +4163,92 @@ void Lifecycle::stageResolve(InstallContext &ctx)
         ctx.earlyDone = true;
         return;
     }
-    ctx.markStageCompleted(db, InstallStage::Resolve);
+
+    // Phase 3.2 (R3/R4/R6/R7/R8): Evaluate --resume / --resume-latest BEFORE writing any 'running' row.
+    if (!options.resumeTaskId.isEmpty() || options.resumeLatest) {
+        InstallCheckpoint cp = !options.resumeTaskId.isEmpty()
+            ? loadInstallCheckpoint(db, options.resumeTaskId)
+            : findResumableCheckpoint(db, ctx.hash, ctx.origin);
+        if (!options.resumeTaskId.isEmpty() && !cp.isValid())
+            throw Error(QStringLiteral("找不到指定的安装任务检查点：%1").arg(options.resumeTaskId));
+        if (cp.isValid()) {
+            const QString savedPrefix = value(cp.state, "prefix");
+            // R7: Strictly verify persisted prefix and entry reside inside managed containers / drive_c.
+            const bool prefixInBounds = !savedPrefix.isEmpty()
+                && !QFileInfo(savedPrefix).isSymLink()
+                && !QFileInfo(QFileInfo(savedPrefix).absolutePath()).isSymLink()
+                && containedPath(savedPrefix, paths.containers());
+            const bool prefixOk = prefixInBounds && healthy(savedPrefix);
+            const QString savedEntry = value(cp.state, "entry");
+            const QString savedEntrySha = value(cp.state, "entry_sha256");
+            bool entryInBounds = savedEntry.isEmpty();
+            bool entryOk = false;
+            if (prefixOk && !savedEntry.isEmpty() && !QFileInfo(savedEntry).isSymLink()
+                    && containedPath(savedEntry, savedPrefix + QStringLiteral("/drive_c"))
+                    && QFileInfo(savedEntry).isFile()) {
+                entryInBounds = true;
+                try {
+                    entryOk = savedEntrySha.isEmpty() || sha256(savedEntry) == savedEntrySha;
+                } catch (...) {
+                    entryOk = false;
+                }
+            }
+            ResumeValidation rv;
+            rv.currentFileSha = ctx.hash;
+            rv.expectedOrigin = ctx.origin;
+            rv.expectedOptionsFingerprint = ctx.optionsFingerprint;
+            rv.currentWineVersion = wine;
+            rv.currentRulesVersion = RulesVersion;
+            rv.requiresTrial = options.trial && options.runInstaller;
+            rv.prefixInsideManagedRoot = savedPrefix.isEmpty() || prefixInBounds;
+            rv.prefixHealthy = prefixOk;
+            rv.entryInsidePrefix = entryInBounds;
+            rv.entryExistsWithMatchingSha = entryOk;
+            rv.explicitTaskResume = !options.resumeTaskId.isEmpty();
+            const auto decision = computeResumeStage(cp, rv);
+            if (!options.resumeTaskId.isEmpty() && (decision.rejected || !decision.canResume))
+                throw Error(decision.reason);
+            if (decision.canResume) {
+                ctx.loadedCheckpoint = cp;
+                ctx.checkpoint = cp;
+                ctx.checkpoint.status = QStringLiteral("running");
+                ctx.checkpoint.errorMessage.clear();
+                ctx.checkpoint.state.insert(QStringLiteral("origin"), ctx.origin);
+                ctx.checkpoint.state.insert(QStringLiteral("options_fingerprint"), ctx.optionsFingerprint);
+                if (!wine.isEmpty())
+                    ctx.checkpoint.state.insert(QStringLiteral("wine_version"), wine);
+                ctx.formal.taskId = cp.taskId;
+                ctx.resumeFrom = decision.resumeStage;
+                ctx.resumed = true;
+                ctx.resumedFromStage = installStageName(decision.resumeStage);
+                db.audit("install.resume", ctx.appid, {
+                    {"task_id", cp.taskId},
+                    {"last_completed_stage", installStageName(cp.lastCompletedStage)},
+                    {"resume_stage", ctx.resumedFromStage},
+                    {"reason", decision.reason}
+                });
+            }
+        }
+    }
+
+    if (!ctx.resumed || installStageOrder(ctx.resumeFrom) <= installStageOrder(InstallStage::Resolve)) {
+        ctx.markStageRunning(db, InstallStage::Resolve);
+        ctx.markStageCompleted(db, paths, wine, InstallStage::Resolve);
+    }
 }
 
 void Lifecycle::stagePlan(InstallContext &ctx)
 {
     const auto &options = ctx.options;
-    ctx.markStageRunning(db, InstallStage::Plan);
     ctx.applicationLock.emplace(applicationLockPath(paths, ctx.appid), false);
 
-    // If resuming past Plan, restore the exact checkpointed plan & resolved verbs.
-    if (ctx.resumed && installStageOrder(ctx.resumeFrom) > installStageOrder(InstallStage::Plan)
-            && ctx.loadedCheckpoint.state.value(QStringLiteral("plan")).isObject()) {
-        ctx.plan = ctx.loadedCheckpoint.state.value(QStringLiteral("plan")).toObject();
-    } else {
-        ctx.plan = ctx.info["plan"].toObject();
-    }
+    // R2: ALWAYS construct the freshly confirmed plan first and verify its hash against the checkpoint.
+    ctx.plan = ctx.info["plan"].toObject();
     ctx.path = value(ctx.plan, "source_exe");
-    if (ctx.path.isEmpty())
-        ctx.path = value(ctx.info["plan"].toObject(), "source_exe");
     if (ctx.plan["needs_extraction"].toBool())
         throw Error(QStringLiteral("请先解压压缩包，再打开其中的 Windows 安装程序。"));
 
-    if (!(ctx.resumed && installStageOrder(ctx.resumeFrom) > installStageOrder(InstallStage::Plan))) {
+    {
         const auto verifiedArch = value(ctx.handoff.isEmpty() ? options.verifiedWindow : ctx.handoff, "arch");
         if (!verifiedArch.isEmpty() && verifiedArch != "unknown" && verifiedArch != archFor(ctx.plan)) {
             if ((!options.reviewed.modelOperated && ctx.handoff.isEmpty())
@@ -4198,6 +4304,7 @@ void Lifecycle::stagePlan(InstallContext &ctx)
 
     ctx.arch = archFor(ctx.plan);
     ctx.version = value(ctx.plan, "win_version");
+    ctx.prefixWinVersion = ctx.version;
     ctx.installer = value(ctx.plan, "installer");
     if (ctx.plan["truncated_installer"].toBool()) {
         const double actualMb = ctx.plan["size"].toDouble() / (1024.0 * 1024.0);
@@ -4207,19 +4314,63 @@ void Lifecycle::stagePlan(InstallContext &ctx)
             1, {{"reason", "corrupted_or_truncated_installer"},
                 {"actual_size", ctx.plan["size"]}, {"expected_size", ctx.plan["expected_size"]}});
     }
+    ctx.custom = reviewDependencies(options.custom, ctx.arch);
+    if (!ctx.strictTarget.isEmpty()) ctx.plan["expected_state"] = ctx.requestedState;
+    if (!ctx.custom.isEmpty())
+        ctx.plan.insert("local_dependencies", ctx.custom);
+    ctx.initialPlanHash = canonicalPlanHash(ctx.plan);
+
+    // R2: Compare newly confirmed plan hash against checkpointed initial_plan_hash BEFORE mutating checkpoint!
+    if (ctx.resumed && installStageOrder(ctx.resumeFrom) > installStageOrder(InstallStage::Plan)) {
+        const QString savedPlanHash = !value(ctx.loadedCheckpoint.state, "initial_plan_hash").isEmpty()
+            ? value(ctx.loadedCheckpoint.state, "initial_plan_hash")
+            : value(ctx.loadedCheckpoint.state, "hash_plan");
+        if (!options.offlineRetry.isEmpty() || (!savedPlanHash.isEmpty() && savedPlanHash != ctx.initialPlanHash)) {
+            if (!options.resumeTaskId.isEmpty()) {
+                ctx.checkpoint = InstallCheckpoint{};
+                throw Error(QStringLiteral("当前确认的安装计划与检查点计划哈希不一致，请去掉 --resume 重新安装。"));
+            }
+            ctx.resumed = false;
+            ctx.resumeFrom = InstallStage::Plan;
+            ctx.resumedFromStage.clear();
+        } else if (ctx.loadedCheckpoint.state.value(QStringLiteral("plan")).isObject()) {
+            // Plan hash matched: restore any post-formal in-place win_version upgrade (R5) & verbs.
+            ctx.plan = ctx.loadedCheckpoint.state.value(QStringLiteral("plan")).toObject();
+            ctx.arch = archFor(ctx.plan);
+            ctx.version = value(ctx.plan, "win_version");
+            ctx.installer = value(ctx.plan, "installer");
+            if (!value(ctx.loadedCheckpoint.state, "prefix_win_version").isEmpty())
+                ctx.prefixWinVersion = value(ctx.loadedCheckpoint.state, "prefix_win_version");
+        }
+    }
+    if (!ctx.resumed || installStageOrder(ctx.resumeFrom) <= installStageOrder(InstallStage::Plan))
+        ctx.markStageRunning(db, InstallStage::Plan);
+
     ctx.args = options.forceInstaller ? QStringList{} : installerArguments(ctx.plan);
     ctx.applicationWindows = installerApplicationWindows(ctx.hash);
     ctx.shared = wineRuntimeWow64() && options.remoteTrialUrl.isEmpty();
     ctx.owner = ctx.shared ? QStringLiteral("shared-wow64") : ctx.appid;
     ctx.prefixArch = ctx.shared ? QStringLiteral("x64") : ctx.arch;
-    ctx.prefix = prefixPath(paths, ctx.owner, ctx.version, ctx.prefixArch);
+
+    // R5 & R7: On resume past Provision, bind directly to the validated checkpoint prefix (not recomputed from upgraded win10).
+    const QString savedPrefix = value(ctx.loadedCheckpoint.state, "prefix");
+    if (ctx.resumed && installStageOrder(ctx.resumeFrom) > installStageOrder(InstallStage::Provision)
+            && !savedPrefix.isEmpty()
+            && !QFileInfo(savedPrefix).isSymLink()
+            && !QFileInfo(QFileInfo(savedPrefix).absolutePath()).isSymLink()
+            && containedPath(savedPrefix, paths.containers())) {
+        ctx.prefix = savedPrefix;
+    } else {
+        ctx.prefix = prefixPath(paths, ctx.owner, ctx.prefixWinVersion, ctx.prefixArch);
+    }
+
     if (ctx.shared) {
         ctx.sharedLock.emplace(applicationLockPath(paths, ctx.owner), false);
         ctx.sharedLock->trackManagedPrefix(ctx.prefix);
     } else {
         ctx.applicationLock->trackManagedPrefix(ctx.prefix);
     }
-    ctx.custom = reviewDependencies(options.custom, ctx.arch);
+
     if (ctx.resumed && installStageOrder(ctx.resumeFrom) > installStageOrder(InstallStage::Plan)
             && ctx.loadedCheckpoint.state.contains(QStringLiteral("verbs"))) {
         ctx.verbs = strings(ctx.loadedCheckpoint.state.value(QStringLiteral("verbs")).toArray());
@@ -4238,34 +4389,59 @@ void Lifecycle::stagePlan(InstallContext &ctx)
     if (!ctx.custom.isEmpty() && !options.runInstaller)
         throw Error(QStringLiteral("本地依赖只能在应用安装时添加。"));
 
-    if (!ctx.strictTarget.isEmpty()) ctx.plan["expected_state"] = ctx.requestedState;
-    if (!ctx.custom.isEmpty())
-        ctx.plan.insert("local_dependencies", ctx.custom);
     ctx.hashPlan = digest(ctx.plan);
     ctx.timeout = options.timeout;
     ctx.runtimeTimeout = options.runtimeTimeout > 0 ? options.runtimeTimeout : ctx.timeout;
-    // Prefer bundled offline Wine Mono (provides .NET Framework 2.0-4.8.1, Release=0x82348)
-    // on initial install instead of slow winetricks dotnet48 (which downgrades to win7 and frequently times out);
-    // reserve native dotnet48 for explicit offlineRetry (e.g. msi_mono_certificate_store_unimplemented / managed_field_missing).
     if (ctx.verbs.contains(QStringLiteral("dotnet48")) && options.offlineRetry.isEmpty() && !cachedWineMono(wine).isEmpty()) {
         ctx.verbs.removeAll(QStringLiteral("dotnet48"));
         if (!ctx.verbs.contains(QStringLiteral("wine-mono")))
             ctx.verbs.append(QStringLiteral("wine-mono"));
         ctx.notes.append(QStringLiteral("初装已自动优先使用内置离线 Wine Mono（支持 .NET Framework 2.0–4.8.1）替代耗时较长的原生 dotnet48。"));
     }
-    ctx.markStageCompleted(db, InstallStage::Plan);
+
+    // R3: Compute exact trial environment signature and enforce Trial if requested without valid trial proof.
+    bool interactiveDependency = false;
+    for (const auto &item : ctx.custom)
+        interactiveDependency |= item.toObject()["interactive"].toBool();
+    const bool trialRequiredNow = options.trial && options.runInstaller && !ctx.portable
+        && !ctx.args.isEmpty() && !interactiveDependency;
+    if (trialRequiredNow) {
+        QJsonObject trialEnv{
+            {QStringLiteral("wine"), wine},
+            {QStringLiteral("win_version"), ctx.version},
+            {QStringLiteral("arch"), ctx.arch},
+            {QStringLiteral("verbs"), jsonArray(ctx.verbs)},
+            {QStringLiteral("installer"), ctx.installer},
+            {QStringLiteral("args"), jsonArray(ctx.args)},
+            {QStringLiteral("strict_target"), ctx.strictTarget},
+            {QStringLiteral("license"), options.acceptInstallerLicense}
+        };
+        ctx.trialEnvSig = digest(trialEnv);
+        if (ctx.resumed && installStageOrder(ctx.resumeFrom) > installStageOrder(InstallStage::Trial)) {
+            const bool hadTrial = ctx.loadedCheckpoint.state.value(QStringLiteral("trial_performed")).toBool();
+            const QString savedSig = value(ctx.loadedCheckpoint.state, "trial_env_sig");
+            if (!hadTrial || savedSig != ctx.trialEnvSig) {
+                ctx.resumeFrom = InstallStage::Trial;
+                ctx.resumedFromStage = installStageName(InstallStage::Trial);
+                ctx.notes.append(QStringLiteral("检查点缺少匹配的隔离试装记录，已安全回退至 trial 阶段重新试装。"));
+            }
+        }
+    }
+
+    if (!ctx.resumed || installStageOrder(ctx.resumeFrom) <= installStageOrder(InstallStage::Plan))
+        ctx.markStageCompleted(db, paths, wine, InstallStage::Plan);
 }
 
 void Lifecycle::stageApprove(InstallContext &ctx)
 {
     const auto &options = ctx.options;
-    if (ctx.resumed && installStageOrder(ctx.resumeFrom) > installStageOrder(InstallStage::Approve)) {
-        if (!ctx.custom.isEmpty())
-            cacheDependencies(db, paths, ctx.custom);
-        return;
-    }
-    ctx.markStageRunning(db, InstallStage::Approve);
-    if (!options.remoteTrialUrl.isEmpty()) {
+    // R2: NEVER skip local approval token issuance/verification, approve audit, or dependency caching on resume!
+    const bool skipRemoteTrialAuth = ctx.resumed
+        && installStageOrder(ctx.resumeFrom) > installStageOrder(InstallStage::Approve)
+        && ctx.loadedCheckpoint.state.value(QStringLiteral("trial_performed")).toBool();
+    if (!ctx.resumed || installStageOrder(ctx.resumeFrom) <= installStageOrder(InstallStage::Approve))
+        ctx.markStageRunning(db, InstallStage::Approve);
+    if (!options.remoteTrialUrl.isEmpty() && !skipRemoteTrialAuth) {
         const auto remote = provider(paths);
         if (value(remote, "provider") != "remote" || value(remote, "url") != options.remoteTrialUrl
                 || !strings(remote["capabilities"].toArray()).contains("trial:approved-installers")
@@ -4275,6 +4451,7 @@ void Lifecycle::stageApprove(InstallContext &ctx)
         try {
             ctx.trial = authorizeRemoteTrial(remote, {{"sha256", ctx.hash}, {"installer", ctx.installer}, {"args", jsonArray(ctx.args)},
                 {"environment", QJsonObject{{"arch", ctx.arch}, {"win_version", ctx.version}, {"wine", wine}}}}, ctx.hashPlan);
+            ctx.trialPerformed = true;
         } catch (const Error &error) {
             db.audit("preinstall.remote", ctx.appid, {{"error", QString::fromUtf8(error.what())}}, "failed");
             throw Error(QStringLiteral("远程试装未放行。%1").arg(QString::fromUtf8(error.what())));
@@ -4284,7 +4461,7 @@ void Lifecycle::stageApprove(InstallContext &ctx)
     }
     if (!verifyApproval(paths, issueApproval(paths, ctx.hashPlan), ctx.hashPlan))
         throw Error(QStringLiteral("本机放行令牌校验失败。"));
-    db.audit("approve", ctx.appid, {{"plan_hash", ctx.hashPlan}});
+    db.audit("approve", ctx.appid, {{"plan_hash", ctx.hashPlan}, {"resumed", ctx.resumed}});
     if (!ctx.custom.isEmpty()) {
         try { cacheDependencies(db, paths, ctx.custom); }
         catch (const Error &error) {
@@ -4293,7 +4470,8 @@ void Lifecycle::stageApprove(InstallContext &ctx)
         }
         db.audit("deps.custom.approve", ctx.appid, {{"win_version", ctx.version}, {"arch", ctx.arch}, {"items", ctx.custom}});
     }
-    ctx.markStageCompleted(db, InstallStage::Approve);
+    if (!ctx.resumed || installStageOrder(ctx.resumeFrom) <= installStageOrder(InstallStage::Approve))
+        ctx.markStageCompleted(db, paths, wine, InstallStage::Approve);
 }
 
 void Lifecycle::stageTrial(InstallContext &ctx)
@@ -4301,6 +4479,7 @@ void Lifecycle::stageTrial(InstallContext &ctx)
     const auto &options = ctx.options;
     if (ctx.resumed && installStageOrder(ctx.resumeFrom) > installStageOrder(InstallStage::Trial)) {
         ctx.trial = ctx.loadedCheckpoint.state.value(QStringLiteral("trial")).toObject();
+        ctx.trialPerformed = ctx.loadedCheckpoint.state.value(QStringLiteral("trial_performed")).toBool();
         for (const auto &verb : strings(ctx.trial["runtime_verbs"].toArray()))
             if (!ctx.verbs.contains(verb))
                 ctx.verbs.append(verb);
@@ -4340,6 +4519,7 @@ void Lifecycle::stageTrial(InstallContext &ctx)
             difference.remove("environment");
             ctx.trial = {{"status", "reused"}, {"exit_code", previous["exit_code"]}, {"diff", difference},
                          {"runtime_verbs", difference["runtime_verbs"]}};
+            ctx.trialPerformed = true;
             db.audit("preinstall.cache", ctx.appid);
             {
                 auto reused = cliTrialAttempt(ctx.hash, ctx.plan, wine, ctx.version, ctx.arch, ctx.installer, ctx.verbs, cacheKey, 0,
@@ -4430,6 +4610,7 @@ void Lifecycle::stageTrial(InstallContext &ctx)
                 throw Error(QStringLiteral("预安装失败（%1，退出码 %2）。\n%3").arg(value(ctx.trial, "status"))
                             .arg(ctx.trial["exit_code"].toInt()).arg(value(ctx.trial, "log_tail")));
             ctx.trial.remove("log_tail");
+            ctx.trialPerformed = true;
         }
     } else if (options.trial && interactiveDependency) {
         ctx.notes.append(QStringLiteral("本地运行库需要交互安装，此次直接进行正式安装。"));
@@ -4439,38 +4620,32 @@ void Lifecycle::stageTrial(InstallContext &ctx)
             ctx.verbs.append(verb);
     if (sha256(ctx.path) != ctx.hash)
         throw Error(QStringLiteral("安装文件在确认后已发生变化。"));
-    ctx.markStageCompleted(db, InstallStage::Trial);
+    ctx.markStageCompleted(db, paths, wine, InstallStage::Trial);
 }
 
 void Lifecycle::stageProvision(InstallContext &ctx)
 {
     const auto &options = ctx.options;
-    if (ctx.resumed && installStageOrder(ctx.resumeFrom) > installStageOrder(InstallStage::Provision)
-            && healthy(ctx.prefix)) {
-        ctx.existed = true;
-        ctx.containerId = identifier(db.one("SELECT id FROM containers WHERE appid=? AND win_version=? AND arch=?",
-                                            {ctx.owner, ctx.version, ctx.prefixArch}));
-        if (ctx.containerId == 0) {
-            db.query("INSERT INTO containers(appid,win_version,arch,path,wine_version,status,created_at,reason) "
-                     "VALUES(?,?,?,?,?,'ready',?,'install') ON CONFLICT(appid,win_version,arch) "
-                     "DO UPDATE SET path=excluded.path,wine_version=excluded.wine_version,status='ready'",
-                     {ctx.owner, ctx.version, ctx.prefixArch, ctx.prefix, wine, now()});
-            ctx.containerId = identifier(db.one("SELECT id FROM containers WHERE appid=? AND win_version=? AND arch=?",
-                                                {ctx.owner, ctx.version, ctx.prefixArch}));
-        }
-        ctx.dependencyResult = ctx.loadedCheckpoint.state.value(QStringLiteral("dependency_result")).toObject();
-        ctx.notes.append(QStringLiteral("已复用检查点容器与已装运行库，跳过 provision 阶段。"));
-        return;
-    }
-
-    ctx.markStageRunning(db, InstallStage::Provision);
-    ctx.reportStage("formal_prefix");
+    // R1: Run desktop, symlink, running-process, and rollback-backup safety checks BEFORE any resume skip!
     if (((ctx.requiresWindow && !ctx.skipFormalVerify && !ctx.console && !ctx.serviceOnly && !ctx.componentOnly) || options.autoWizard)
             && command("xwininfo", {"-root", "-stats"}, 2000).exitCode != 0)
         throw Error(QStringLiteral("无法读取正式桌面上的窗口。请在已登录的桌面会话里运行 ExeHarbor。"));
     if (QFileInfo(ctx.prefix).isSymLink() || QFileInfo(QFileInfo(ctx.prefix).absolutePath()).isSymLink())
         throw Error(QStringLiteral("容器路径包含符号链接。"));
-    if (ctx.protectExisting && ctx.existed) {
+
+    const bool skippingProvision = ctx.resumed
+        && installStageOrder(ctx.resumeFrom) > installStageOrder(InstallStage::Provision)
+        && healthy(ctx.prefix);
+    if (skippingProvision) {
+        // R1: Restore whether this task originally created the prefix so rollback cleans up or restores properly.
+        ctx.prefixCreatedByTask = ctx.loadedCheckpoint.state.value(QStringLiteral("prefix_created_by_task")).toBool();
+        ctx.existed = !ctx.prefixCreatedByTask;
+    } else {
+        ctx.existed = QFileInfo::exists(ctx.prefix);
+        ctx.prefixCreatedByTask = !ctx.existed;
+    }
+
+    if (ctx.protectExisting && ctx.existed && QFileInfo::exists(ctx.prefix)) {
         if (running(ctx.prefix, ctx.arch))
             throw Error(QStringLiteral("请先关闭此 Wine 容器内正在运行的程序，以便安全安装和回滚。"));
         ctx.rollback = std::make_unique<QTemporaryDir>(QFileInfo(ctx.prefix).absolutePath() + "/.install-XXXXXX");
@@ -4479,6 +4654,28 @@ void Lifecycle::stageProvision(InstallContext &ctx)
         checkedCommand("cp", {"-a", "--reflink=auto", "--", ctx.prefix, ctx.rollback->filePath("saved")}, 180000);
         ctx.backupReady = true;
     }
+
+    if (skippingProvision) {
+        // R5: Lookup container by prefixWinVersion (matching actual prefix path, even after win7->win10 upgrade).
+        auto containerRow = db.one("SELECT id,path FROM containers WHERE appid=? AND win_version=? AND arch=?",
+                                   {ctx.owner, ctx.prefixWinVersion, ctx.prefixArch});
+        if (!containerRow.isEmpty() && absolutePath(value(containerRow, "path")) == absolutePath(ctx.prefix)) {
+            ctx.containerId = identifier(containerRow);
+        } else {
+            db.query("INSERT INTO containers(appid,win_version,arch,path,wine_version,status,created_at,reason) "
+                     "VALUES(?,?,?,?,?,'ready',?,'install') ON CONFLICT(appid,win_version,arch) "
+                     "DO UPDATE SET path=excluded.path,wine_version=excluded.wine_version,status='ready'",
+                     {ctx.owner, ctx.prefixWinVersion, ctx.prefixArch, ctx.prefix, wine, now()});
+            ctx.containerId = identifier(db.one("SELECT id FROM containers WHERE appid=? AND win_version=? AND arch=?",
+                                                {ctx.owner, ctx.prefixWinVersion, ctx.prefixArch}));
+        }
+        ctx.dependencyResult = ctx.loadedCheckpoint.state.value(QStringLiteral("dependency_result")).toObject();
+        ctx.notes.append(QStringLiteral("已复用检查点容器与已装运行库（并已重建安全回滚备份），跳过 provision 阶段。"));
+        return;
+    }
+
+    ctx.markStageRunning(db, InstallStage::Provision);
+    ctx.reportStage("formal_prefix");
     if (!healthy(ctx.prefix)) {
         appendLog(paths, "container.log", ("Create prefix " + ctx.prefix + '\n').toUtf8());
         initialize(ctx.prefix, ctx.arch, ctx.version);
@@ -4488,9 +4685,9 @@ void Lifecycle::stageProvision(InstallContext &ctx)
     db.query("INSERT INTO containers(appid,win_version,arch,path,wine_version,status,created_at,reason) "
              "VALUES(?,?,?,?,?,'ready',?,'install') ON CONFLICT(appid,win_version,arch) "
              "DO UPDATE SET path=excluded.path,wine_version=excluded.wine_version,status='ready'",
-             {ctx.owner, ctx.version, ctx.prefixArch, ctx.prefix, wine, now()});
+             {ctx.owner, ctx.prefixWinVersion, ctx.prefixArch, ctx.prefix, wine, now()});
     ctx.containerId = identifier(db.one("SELECT id FROM containers WHERE appid=? AND win_version=? AND arch=?",
-                                        {ctx.owner, ctx.version, ctx.prefixArch}));
+                                        {ctx.owner, ctx.prefixWinVersion, ctx.prefixArch}));
     db.audit("container.ensure", ctx.appid, {{"container_id", double(ctx.containerId)}, {"path", ctx.prefix}, {"created", !ctx.existed}});
     ctx.reportStage("formal_dependencies");
     installVerbs(paths, ctx.prefix, ctx.arch, ctx.verbs, ctx.runtimeTimeout, ctx.version, ctx.hash);
@@ -4503,7 +4700,7 @@ void Lifecycle::stageProvision(InstallContext &ctx)
         }
     }
     ctx.customResult = applyDependencies(db, paths, ctx.prefix, ctx.plan, ctx.custom, "install", ctx.timeout, {}, ctx.containerId);
-    ctx.markStageCompleted(db, InstallStage::Provision);
+    ctx.markStageCompleted(db, paths, wine, InstallStage::Provision);
 }
 
 void Lifecycle::stageFormal(InstallContext &ctx)
@@ -4512,9 +4709,35 @@ void Lifecycle::stageFormal(InstallContext &ctx)
     if (ctx.resumed && installStageOrder(ctx.resumeFrom) > installStageOrder(InstallStage::Formal)) {
         const QString savedEntry = value(ctx.loadedCheckpoint.state, "entry");
         const QString savedEntrySha = value(ctx.loadedCheckpoint.state, "entry_sha256");
-        if (!savedEntry.isEmpty() && QFileInfo(savedEntry).isFile()
-                && (savedEntrySha.isEmpty() || sha256(savedEntry) == savedEntrySha)) {
+        bool entryValid = false;
+        if (!savedEntry.isEmpty() && !QFileInfo(savedEntry).isSymLink()
+                && containedPath(savedEntry, ctx.prefix + QStringLiteral("/drive_c"))
+                && QFileInfo(savedEntry).isFile()) {
+            try {
+                entryValid = savedEntrySha.isEmpty() || sha256(savedEntry) == savedEntrySha;
+            } catch (...) {
+                entryValid = false;
+            }
+        }
+        if (entryValid) {
+            // R12: Always re-verify shared-prefix entry conflicts before trusting skipped formal entry.
+            if (ctx.shared && !db.one("SELECT id FROM apps WHERE container_id=? AND lower(entry)=lower(?) AND appid<>?",
+                                      {ctx.containerId, savedEntry, ctx.appid}).isEmpty())
+                throw Error(QStringLiteral("此安装器会覆盖共用前缀内的其他已安装应用，已停止安装。"));
+            if (ctx.shared) {
+                const auto entryFile = QFileInfo(savedEntry).fileName();
+                const auto peers = db.all("SELECT entry,exe_sha256 FROM apps WHERE container_id=? AND appid<>?",
+                                          {ctx.containerId, ctx.appid});
+                for (const auto &item : peers) {
+                    const auto peer = item.toObject();
+                    if (QFileInfo(value(peer, "entry")).fileName().compare(entryFile, Qt::CaseInsensitive) == 0
+                            && (!ctx.applicationWindows.isEmpty() || !installerApplicationWindows(value(peer, "exe_sha256")).isEmpty()))
+                        throw Error(QStringLiteral("两个应用使用同名入口，共用前缀无法独立设置它们的 Windows 版本。"), 1,
+                                    {{"reason", "application_windows_version_conflict"}});
+                }
+            }
             ctx.entry = savedEntry;
+            ctx.entrySha256 = savedEntrySha;
             if (!value(ctx.loadedCheckpoint.state, "app_type").isEmpty())
                 ctx.appType = value(ctx.loadedCheckpoint.state, "app_type");
             if (ctx.loadedCheckpoint.state.contains(QStringLiteral("has_main_window")))
@@ -4526,6 +4749,17 @@ void Lifecycle::stageFormal(InstallContext &ctx)
         }
     }
 
+    // R10: Initialize formal attempt record ONLY when formal stage actually executes!
+    {
+        const auto task = ctx.formal.taskId;
+        ctx.formal = cliTrialAttempt(ctx.hash, ctx.plan, wine, ctx.version, ctx.arch, ctx.installer,
+                                     ctx.verbs, {}, 1, {}, {}, now(), {});
+        ctx.formal.stage = QStringLiteral("formal");
+        ctx.formal.taskId = task;
+        ctx.formalExecuted = true;
+    }
+    ctx.requiresVerifyBaseline = ctx.requiresWindow && !ctx.skipFormalVerify
+        && (options.forceInstaller || !ctx.readinessMode.isEmpty());
     ctx.markStageRunning(db, InstallStage::Formal);
     auto &prefix = ctx.prefix;
     auto &arch = ctx.arch;
@@ -4871,9 +5105,10 @@ void Lifecycle::stageFormal(InstallContext &ctx)
                      "evidence_json=excluded.evidence_json,created_at=excluded.created_at",
                      {containerId, componentKey, hash, compact(component), now()});
             db.audit("component.install", appid, component);
-            ctx.markStageCompleted(db, InstallStage::Register);
+            ctx.markStageCompleted(db, paths, wine, InstallStage::Register);
             ctx.checkpoint.status = QStringLiteral("completed");
             saveInstallCheckpointQuietly(&db, ctx.checkpoint);
+            pruneInstallTasksQuietly(&db);
             ctx.earlyResult = {{"status", "installed-component"}, {"appid", appid}, {"plan", plan}, {"container_path", prefix},
                                {"component_verified", true}, {"launch_verified", false},
                                {"formal_verification_skipped", true}, {"app_type", appType},
@@ -4941,9 +5176,10 @@ void Lifecycle::stageFormal(InstallContext &ctx)
                          "evidence_json=excluded.evidence_json,created_at=excluded.created_at",
                          {containerId, componentKey, hash, compact(component), now()});
                 db.audit("component.install", appid, component);
-                ctx.markStageCompleted(db, InstallStage::Register);
+                ctx.markStageCompleted(db, paths, wine, InstallStage::Register);
                 ctx.checkpoint.status = QStringLiteral("completed");
                 saveInstallCheckpointQuietly(&db, ctx.checkpoint);
+                pruneInstallTasksQuietly(&db);
                 ctx.earlyResult = {{"status", "installed-component"}, {"appid", appid}, {"plan", plan}, {"container_path", prefix},
                                    {"component_verified", true}, {"launch_verified", false}, {"readiness", component},
                                    {"install_task_id", ctx.checkpoint.taskId}};
@@ -5132,16 +5368,19 @@ void Lifecycle::stageFormal(InstallContext &ctx)
         customResult.append(item);
     if (!custom.isEmpty())
         dependencyResult.insert("custom", customResult);
-    ctx.markStageCompleted(db, InstallStage::Formal);
+    ctx.markStageCompleted(db, paths, wine, InstallStage::Formal);
 }
 
 void Lifecycle::stageVerify(InstallContext &ctx)
 {
     const auto &options = ctx.options;
     if (ctx.resumed && installStageOrder(ctx.resumeFrom) > installStageOrder(InstallStage::Verify)) {
-        ctx.desktop = value(ctx.loadedCheckpoint.state, "desktop");
-        if (ctx.desktop.isEmpty() && !ctx.entry.isEmpty()
-                && (ctx.hasMainWindow || ctx.console || ctx.appType == "console"))
+        // R7: Never trust an arbitrary desktop path from SQLite; accept only managed applications/desktop path or regenerate.
+        const QString savedDesktop = value(ctx.loadedCheckpoint.state, "desktop");
+        const QString expectedDesktop = paths.applications() + QStringLiteral("/exe-manager-") + ctx.appid + QStringLiteral(".desktop");
+        if (!savedDesktop.isEmpty() && savedDesktop == expectedDesktop && QFileInfo(savedDesktop).isFile())
+            ctx.desktop = savedDesktop;
+        else if (!ctx.entry.isEmpty() && (ctx.hasMainWindow || ctx.console || ctx.appType == "console"))
             ctx.desktop = appShortcut(paths, ctx.appid, ctx.name, ctx.entry, ctx.console || ctx.appType == "console");
         ctx.notes.append(QStringLiteral("已复用检查点验收结果，跳过 verify 阶段直接登记。"));
         return;
@@ -5256,7 +5495,7 @@ void Lifecycle::stageVerify(InstallContext &ctx)
     ctx.reportStage("formal_shortcut");
     if (!entry.isEmpty() && (ctx.hasMainWindow || console || ctx.appType == "console"))
         ctx.desktop = appShortcut(paths, appid, ctx.name, entry, console || ctx.appType == "console");
-    ctx.markStageCompleted(db, InstallStage::Verify);
+    ctx.markStageCompleted(db, paths, wine, InstallStage::Verify);
 }
 
 QJsonObject Lifecycle::stageRegister(InstallContext &ctx)
@@ -5345,9 +5584,10 @@ QJsonObject Lifecycle::stageRegister(InstallContext &ctx)
     if (!entry.isEmpty() && entry.startsWith(prefix + QLatin1Char('/')))
         relativeEntry = entry.mid(prefix.size() + 1);
 
-    ctx.markStageCompleted(db, InstallStage::Register);
+    ctx.markStageCompleted(db, paths, wine, InstallStage::Register);
     ctx.checkpoint.status = QStringLiteral("completed");
     saveInstallCheckpointQuietly(&db, ctx.checkpoint);
+    pruneInstallTasksQuietly(&db);
 
     auto result = outcome("installed", {{"appid", appid}, {"name", name}, {"entry", entry}, {"desktop_file", desktop},
                                         {"verified_entry", relativeEntry}, {"app_type", appType}, {"has_main_window", hasMainWindow}},

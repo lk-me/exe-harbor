@@ -4186,51 +4186,63 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
 
     void replayGateAnd545CorpusOfflineRegression()
     {
-        // 1. Synthetic gate checks: improvement passes, pass->fail fails, missing passing bundle fails
+        // 1. Synthetic gate checks: ratchet blocks unbaselined fail->pass, pass->fail fails, missing passing bundle fails
         const QJsonObject base{
             {"rules_version", 100},
+            {"archive_sha256", QString(64, 'a')},
             {"results", QJsonArray{
-                QJsonObject{{"bundle_id", "b1"}, {"sha256", QString(64, '1')}, {"sample", "AppA"}, {"replayed_outcome", "passed"}},
-                QJsonObject{{"bundle_id", "b2"}, {"sha256", QString(64, '2')}, {"sample", "AppB"}, {"replayed_outcome", "failed"},
-                            {"replayed_failure_code", "blank_window"}, {"replayed_owner", "unresolved"}}
+                QJsonObject{{"bundle_id", "b1"}, {"sha256", QString(64, '1')}, {"sample", "AppA"}, {"authentic", true}, {"replayed_outcome", "passed"}},
+                QJsonObject{{"bundle_id", "b2"}, {"sha256", QString(64, '2')}, {"sample", "AppB"}, {"authentic", true}, {"replayed_outcome", "failed"},
+                            {"replayed_failure_code", "blank_window"}, {"replayed_owner", "unresolved"},
+                            {"actions", QJsonArray{"apply_recipe", "stop_trial"}}, {"local_fallback_action", "apply_recipe"}}
             }}
         };
         const QJsonObject improved{
             {"rules_version", 101},
+            {"archive_sha256", QString(64, 'a')},
             {"results", QJsonArray{
-                QJsonObject{{"bundle_id", "b1"}, {"sha256", QString(64, '1')}, {"sample", "AppA"}, {"replayed_outcome", "passed"}},
-                QJsonObject{{"bundle_id", "b2"}, {"sha256", QString(64, '2')}, {"sample", "AppB"}, {"replayed_outcome", "passed"}}
+                QJsonObject{{"bundle_id", "b1"}, {"sha256", QString(64, '1')}, {"sample", "AppA"}, {"authentic", true}, {"replayed_outcome", "passed"}},
+                QJsonObject{{"bundle_id", "b2"}, {"sha256", QString(64, '2')}, {"sample", "AppB"}, {"authentic", true}, {"replayed_outcome", "passed"}}
             }}
         };
-        const auto gateOk = evaluateReplayGate(base, improved);
+        // G5: Default ratchet blocks fail->pass until rebaselined
+        const auto gateRatchet = evaluateReplayGate(base, improved);
+        QVERIFY(!gateRatchet["gate_passed"].toBool());
+        QVERIFY(gateRatchet["ratchet_rebaseline_required"].toBool());
+        QCOMPARE(gateRatchet["fail_to_pass_count"].toInt(), 1);
+        QCOMPARE(gateRatchet["net_passed_delta"].toInt(), 1);
+
+        ReplayGateOptions noRatchet;
+        noRatchet.enforceRatchet = false;
+        const auto gateOk = evaluateReplayGate(base, improved, noRatchet);
         QVERIFY(gateOk["gate_passed"].toBool());
-        QCOMPARE(gateOk["fail_to_pass_count"].toInt(), 1);
-        QCOMPARE(gateOk["net_passed_delta"].toInt(), 1);
 
         const QJsonObject regressed{
             {"rules_version", 101},
+            {"archive_sha256", QString(64, 'a')},
             {"results", QJsonArray{
-                QJsonObject{{"bundle_id", "b1"}, {"sha256", QString(64, '1')}, {"sample", "AppA"}, {"replayed_outcome", "failed"},
+                QJsonObject{{"bundle_id", "b1"}, {"sha256", QString(64, '1')}, {"sample", "AppA"}, {"authentic", true}, {"replayed_outcome", "failed"},
                             {"replayed_failure_code", "window_timeout"}, {"replayed_owner", "unresolved"}},
-                QJsonObject{{"bundle_id", "b2"}, {"sha256", QString(64, '2')}, {"sample", "AppB"}, {"replayed_outcome", "passed"}}
+                QJsonObject{{"bundle_id", "b2"}, {"sha256", QString(64, '2')}, {"sample", "AppB"}, {"authentic", true}, {"replayed_outcome", "passed"}}
             }}
         };
         const auto gateFail = evaluateReplayGate(base, regressed);
         QVERIFY(!gateFail["gate_passed"].toBool());
-        QCOMPARE(gateFail["pass_to_fail_count"].toInt(), 1);
+        QCOMPARE(gateFail["authentic_pass_to_fail_count"].toInt(), 1);
         QVERIFY(formatReplayGateSummary(gateFail).contains(QStringLiteral("FAIL")));
 
         const QJsonObject droppedPass{
             {"rules_version", 101},
+            {"archive_sha256", QString(64, 'a')},
             {"results", QJsonArray{
-                QJsonObject{{"bundle_id", "b2"}, {"sha256", QString(64, '2')}, {"sample", "AppB"}, {"replayed_outcome", "passed"}}
+                QJsonObject{{"bundle_id", "b2"}, {"sha256", QString(64, '2')}, {"sample", "AppB"}, {"authentic", true}, {"replayed_outcome", "passed"}}
             }}
         };
         const auto gateDrop = evaluateReplayGate(base, droppedPass);
         QVERIFY(!gateDrop["gate_passed"].toBool());
-        QCOMPARE(gateDrop["missing_passed_count"].toInt(), 1);
+        QCOMPARE(gateDrop["authentic_missing_passed_count"].toInt(), 1);
 
-        // 2. Real 545-sample historical corpus offline replay & zero-regression gate (< 5s, zero Wine!)
+        // 2. Real 545-sample historical corpus offline replay & zero-regression/action-parity gate (< 5s, zero Wine!)
         const QString sourceDir = QStringLiteral(EXEHARBOR_SOURCE_DIR);
         const QString archivePath = sourceDir + QStringLiteral("/tests/data/corpus-evidence-v1.json");
         const QString baselinePath = sourceDir + QStringLiteral("/tests/data/corpus-replay-baseline.json");
@@ -4239,7 +4251,7 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
 
         const auto archive = parseJson(readFile(archivePath)).toObject();
         const auto baseline = parseJson(readFile(baselinePath)).toObject();
-        const auto candidate = replayEvidenceArchive(archive);
+        const auto candidate = replayEvidenceArchive(archive, {QStringLiteral("*")}, sha256(archivePath));
         QCOMPARE(candidate["total"].toInt(), 545);
         QVERIFY(candidate["duration_ms"].toDouble() < 5000.0);
 
@@ -4247,6 +4259,9 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         QVERIFY2(corpusGate["gate_passed"].toBool(), qPrintable(formatReplayGateSummary(corpusGate)));
         QCOMPARE(corpusGate["pass_to_fail_count"].toInt(), 0);
         QCOMPARE(corpusGate["missing_passed_count"].toInt(), 0);
+        QCOMPARE(corpusGate["action_changed_count"].toInt(), 0);
+        QCOMPARE(corpusGate["fallback_action_changed_count"].toInt(), 0);
+        QVERIFY(!corpusGate["archive_hash_mismatch"].toBool());
     }
 
     void attemptsSuccessRateReportSeparatesTotalAndSolvable()
@@ -4795,6 +4810,568 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         // 3. Invalid paths rejected cleanly
         QVERIFY_EXCEPTION_THROWN(buildPackageDeb(paths, makeSpec(QStringLiteral("demo-bad-1"), QStringLiteral("/etc/evil"))), Error);
         QVERIFY_EXCEPTION_THROWN(buildPackageDeb(paths, makeSpec(QStringLiteral("demo-bad-2"), QStringLiteral("$HOME/bad;id"))), Error);
+    }
+
+    void phase2HardeningActionParityPrivacyRatchetAndReportSemantics()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const Paths paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        paths.ensure();
+        Database db(paths.database(), QStringLiteral(":/exeharbor/manager.sql"));
+
+        // G7 + G6: Exported evidence redacts user paths/secrets/wine_runtime, preserves expected_window & truncation/stage
+        const QString sha1(64, '1');
+        const QString sha2(64, '2');
+        const QString sha3(64, '3');
+        const QString sha4(64, '4');
+        {
+            AttemptRecord loginRow;
+            loginRow.taskId = QStringLiteral("task-g7-1");
+            loginRow.source = QStringLiteral("task_stream");
+            loginRow.sha256 = sha1;
+            loginRow.stage = QStringLiteral("trial");
+            loginRow.attempt = 1;
+            loginRow.environment = QStringLiteral("/home/alice/secret-env-sig");
+            loginRow.wineVersion = QStringLiteral("wine-11.23");
+            loginRow.wineRuntime = QStringLiteral("/home/alice/custom-wine");
+            loginRow.winVersion = QStringLiteral("win10");
+            loginRow.arch = QStringLiteral("x64");
+            loginRow.installer = QStringLiteral("nsis");
+            loginRow.framework = QStringLiteral("Win32/C++");
+            loginRow.rulesVersion = RulesVersion;
+            loginRow.outcome = QStringLiteral("failed");
+            loginRow.failureCode = QStringLiteral("login_controls_unverified");
+            loginRow.evidence = QJsonObject{
+                {"status", "ok"},
+                {"mode", "login"},
+                {"verified_entry", "C:\\users\\alice\\AppData\\Local\\App\\app.exe"},
+                {"log_path", "/home/alice/.local/share/exe-manager/logs/launch.log"},
+                {"api_key", "sk-super-secret-token"},
+                {"window_observed", true},
+                {"window", QJsonObject{{"title", "/home/alice/doc.txt"}, {"stable_samples", 4}, {"stable_ms", 3000},
+                                       {"accessible", false}, {"account", false}, {"password", false}}}
+            };
+            QVERIFY(recordAttempt(db, loginRow) > 0);
+
+            AttemptRecord formalRow = loginRow;
+            formalRow.taskId = QStringLiteral("task-g6-formal");
+            formalRow.sha256 = sha2;
+            formalRow.stage = QStringLiteral("formal");
+            formalRow.outcome = QStringLiteral("passed");
+            formalRow.failureCode.clear();
+            formalRow.evidence = QJsonObject{{"status", "installed"}};
+            QVERIFY(recordAttempt(db, formalRow) > 0);
+
+            AttemptRecord cancelledRow = loginRow;
+            cancelledRow.taskId = QStringLiteral("task-g6-cancel");
+            cancelledRow.sha256 = sha3;
+            cancelledRow.stage = QStringLiteral("trial");
+            cancelledRow.outcome = QStringLiteral("cancelled");
+            cancelledRow.failureCode = QStringLiteral("user_cancelled");
+            cancelledRow.evidence = QJsonObject{};
+            QVERIFY(recordAttempt(db, cancelledRow) > 0);
+
+            AttemptRecord truncRow = loginRow;
+            truncRow.taskId = QStringLiteral("task-g6-trunc");
+            truncRow.sha256 = sha4;
+            truncRow.stage = QStringLiteral("trial");
+            truncRow.outcome = QStringLiteral("failed");
+            truncRow.failureCode = QStringLiteral("blank_window");
+            truncRow.evidence = QJsonObject{{"status", "failed"}, {"reason", "blank_window"}, {"evidence_truncated", true}};
+            QVERIFY(recordAttempt(db, truncRow) > 0);
+        }
+
+        const auto archive = exportEvidenceArchive(db);
+        const QByteArray rawArchiveJson = compact(archive).toUtf8();
+        // G7: ZERO username, secret, or raw wine_runtime path leakage!
+        QVERIFY(!rawArchiveJson.contains("alice"));
+        QVERIFY(!rawArchiveJson.contains("sk-super-secret-token"));
+        QVERIFY(!rawArchiveJson.contains("wine_runtime"));
+        QVERIFY(!rawArchiveJson.contains("secret-env-sig"));
+        const auto firstBundle = archive["bundles"].toArray().at(0).toObject();
+        QCOMPARE(value(firstBundle["environment"].toObject(), "expected_window"), QStringLiteral("login"));
+        QVERIFY(value(firstBundle["environment"].toObject(), "environment_hash").startsWith(QStringLiteral("env:")));
+        QCOMPARE(firstBundle["synthesized"].toBool(), false);
+
+        // G6: Replaying skips formal, cancelled, and truncated rows cleanly!
+        const auto replayed = replayEvidenceArchive(archive);
+        QCOMPARE(replayed["total"].toInt(), 1);
+        QCOMPARE(replayed["skipped"].toInt(), 3);
+        QCOMPARE(replayed["authentic_total"].toInt(), 1);
+        QCOMPARE(replayed["reclassified_failures"].toInt(), 1);
+
+        // G2: Passthrough failure vs genuinely reclassified failure
+        const QJsonObject passthroughBundle{
+            {"schema_version", 1}, {"bundle_id", "pt-1"}, {"sha256", sha1}, {"sample", "PassthroughApp"},
+            {"source", "raw_task_diagnostics"}, {"stage", "trial"}, {"synthesized", false}, {"padded_fields", QJsonArray{}},
+            {"plan", QJsonObject{{"name", "PassthroughApp"}, {"arch", "x64"}, {"win_version", "win10"}, {"installer", "nsis"}}},
+            {"environment", QJsonObject{{"wine_version", "wine-11.23"}}},
+            {"trial_report", QJsonObject{{"status", "failed"}, {"reason", "installer_failed"}}},
+            {"expected", QJsonObject{{"outcome", "failed"}, {"failure_code", "installer_failed"}}}
+        };
+        const auto ptVerdict = replayEvidenceBundle(passthroughBundle);
+        QCOMPARE(ptVerdict["reason_passthrough"].toBool(), true);
+        QCOMPARE(ptVerdict["authentic"].toBool(), true);
+
+        // G3: Shared selectTrialActions() parity across branches that old replay.cpp previously missed!
+        {
+            // Branch 1: retry_cached_mono + omitted stop_trial when canSatisfyAssemblySupport
+            TrialActionInput inMono;
+            inMono.reason = QStringLiteral("installer_msi_framework_required");
+            inMono.plan = QJsonObject{{"arch", "x64"}, {"win_version", "win10"}, {"installer", "msi"}, {"kind", "installer"}};
+            inMono.evidence = QJsonObject{{"status", "failed"}, {"reason", "installer_msi_framework_required"},
+                                          {"installer_log_evidence", QJsonObject{{"msi_required_framework", "4.0"}}}};
+            inMono.cachedWineMonoAvailable = true;
+            const auto decMono = selectTrialActions(inMono);
+            QVERIFY(decMono.actions.contains(QStringLiteral("retry_cached_mono")));
+            QVERIFY(!decMono.actions.contains(QStringLiteral("stop_trial")));
+            QCOMPARE(decMono.localFallbackAction, QStringLiteral("retry_cached_mono"));
+
+            // Replay uses the EXACT same selectTrialActions()
+            const QJsonObject monoBundle{
+                {"schema_version", 1}, {"bundle_id", "mono-1"}, {"sha256", sha1}, {"sample", "MonoApp"},
+                {"source", "attempts"}, {"stage", "trial"}, {"synthesized", false}, {"padded_fields", QJsonArray{}},
+                {"plan", inMono.plan}, {"environment", QJsonObject{{"wine_version", "wine-11.23"}}},
+                {"trial_report", inMono.evidence}, {"expected", QJsonObject{{"outcome", "failed"}}}
+            };
+            const auto repMono = replayEvidenceBundle(monoBundle, {QStringLiteral("wine-mono")});
+            QCOMPARE(repMono["actions"].toArray(), decMono.actions);
+            QCOMPARE(value(repMono, "local_fallback_action"), decMono.localFallbackAction);
+
+            // Branch 2: retry_x64 when x86 + non-WoW64 + no_program_entry
+            TrialActionInput inX64;
+            inX64.reason = QStringLiteral("no_program_entry");
+            inX64.plan = QJsonObject{{"arch", "x86"}, {"win_version", "win10"}, {"installer", "nsis"}, {"kind", "installer"}};
+            inX64.canTryX64 = true;
+            inX64.wineWow64 = false;
+            QVERIFY(selectTrialActions(inX64).actions.contains(QStringLiteral("retry_x64")));
+
+            // Branch 3: installer_timeout after extensionUsed -> offers apply_recipe (auto_wizard) + open_interactive,
+            // and once auto_wizard is already tried, localFallbackAction falls back directly to open_interactive!
+            TrialActionInput inTimeout;
+            inTimeout.reason = QStringLiteral("installer_timeout");
+            inTimeout.plan = QJsonObject{{"arch", "x64"}, {"win_version", "win10"}, {"installer", "inno"}, {"kind", "installer"}};
+            inTimeout.extensionUsed = true;
+            const auto decTimeout1 = selectTrialActions(inTimeout);
+            QVERIFY(!decTimeout1.actions.contains(QStringLiteral("retry_timeout")));
+            QVERIFY(decTimeout1.actions.contains(QStringLiteral("apply_recipe")));
+            QVERIFY(decTimeout1.actions.contains(QStringLiteral("open_interactive")));
+            QVERIFY(!decTimeout1.candidateRecipes.isEmpty());
+            inTimeout.triedRecipes = QStringList{value(decTimeout1.candidateRecipes.first().toObject(), "fingerprint")};
+            const auto decTimeout2 = selectTrialActions(inTimeout);
+            QVERIFY(!decTimeout2.actions.contains(QStringLiteral("apply_recipe")));
+            QVERIFY(decTimeout2.actions.contains(QStringLiteral("open_interactive")));
+            QCOMPARE(decTimeout2.localFallbackAction, QStringLiteral("open_interactive"));
+
+            // Branch 4: G3 gate blocks action drift and G5 blocks archive_sha256 mismatch
+            const QJsonObject baseRep{
+                {"archive_sha256", QString(64, 'a')}, {"rules_version", 100},
+                {"results", QJsonArray{QJsonObject{
+                    {"bundle_id", "b1"}, {"sha256", sha1}, {"sample", "S"}, {"authentic", true},
+                    {"replayed_outcome", "failed"}, {"replayed_failure_code", "blank_window"}, {"replayed_owner", "unresolved"},
+                    {"actions", QJsonArray{"apply_recipe", "stop_trial"}}, {"local_fallback_action", "apply_recipe"}
+                }}}
+            };
+            QJsonObject driftedRep = baseRep;
+            auto resArr = driftedRep["results"].toArray();
+            auto r0 = resArr[0].toObject();
+            r0["actions"] = QJsonArray{"stop_trial"};
+            r0["local_fallback_action"] = QString();
+            resArr[0] = r0;
+            driftedRep["results"] = resArr;
+            const auto driftGate = evaluateReplayGate(baseRep, driftedRep);
+            QVERIFY(!driftGate["gate_passed"].toBool());
+            QVERIFY(driftGate["action_parity_failed"].toBool());
+            QCOMPARE(driftGate["action_changed_count"].toInt(), 1);
+            QCOMPARE(driftGate["fallback_action_changed_count"].toInt(), 1);
+
+            QJsonObject wrongArchive = baseRep;
+            wrongArchive["archive_sha256"] = QString(64, 'b');
+            const auto hashGate = evaluateReplayGate(baseRep, wrongArchive);
+            QVERIFY(!hashGate["gate_passed"].toBool());
+            QVERIFY(hashGate["archive_hash_mismatch"].toBool());
+        }
+
+        // G1: Authentic-only pass gate ignores synthesized pass regression while catching authentic regression
+        {
+            const QJsonObject baseSynth{
+                {"archive_sha256", QString(64, 'c')}, {"rules_version", 100},
+                {"results", QJsonArray{
+                    QJsonObject{{"bundle_id", "syn1"}, {"sha256", sha1}, {"sample", "SynthApp"}, {"authentic", false}, {"synthesized", true}, {"replayed_outcome", "passed"}},
+                    QJsonObject{{"bundle_id", "auth1"}, {"sha256", sha2}, {"sample", "AuthApp"}, {"authentic", true}, {"synthesized", false}, {"replayed_outcome", "passed"}}
+                }}
+            };
+            const QJsonObject synthDropped{
+                {"archive_sha256", QString(64, 'c')}, {"rules_version", 100},
+                {"results", QJsonArray{
+                    QJsonObject{{"bundle_id", "syn1"}, {"sha256", sha1}, {"sample", "SynthApp"}, {"authentic", false}, {"synthesized", true}, {"replayed_outcome", "failed"}, {"replayed_failure_code", "unverified"}},
+                    QJsonObject{{"bundle_id", "auth1"}, {"sha256", sha2}, {"sample", "AuthApp"}, {"authentic", true}, {"synthesized", false}, {"replayed_outcome", "passed"}}
+                }}
+            };
+            const auto gAuthOnly = evaluateReplayGate(baseSynth, synthDropped);
+            QVERIFY(gAuthOnly["gate_passed"].toBool());
+            QCOMPARE(gAuthOnly["pass_to_fail_count"].toInt(), 1);
+            QCOMPARE(gAuthOnly["authentic_pass_to_fail_count"].toInt(), 0);
+        }
+
+        // G8: Report deduplication preserves passed verdict after later cancellation & avoids trial+formal double count in by_recipe
+        {
+            QTemporaryDir rTmp;
+            QVERIFY(rTmp.isValid());
+            const Paths rPaths = Paths::under(rTmp.filePath(QStringLiteral("home")));
+            rPaths.ensure();
+            Database rDb(rPaths.database(), QStringLiteral(":/exeharbor/manager.sql"));
+            AttemptRecord tPass;
+            tPass.taskId = QStringLiteral("g8-1");
+            tPass.source = QStringLiteral("task_stream");
+            tPass.sha256 = sha1;
+            tPass.stage = QStringLiteral("trial");
+            tPass.attempt = 1;
+            tPass.recipe = QJsonObject{{"renderer", "gdi"}};
+            tPass.outcome = QStringLiteral("passed");
+            tPass.rulesVersion = RulesVersion;
+            QVERIFY(recordAttempt(rDb, tPass) > 0);
+
+            AttemptRecord fPass = tPass;
+            fPass.stage = QStringLiteral("formal");
+            QVERIFY(recordAttempt(rDb, fPass) > 0);
+
+            AttemptRecord laterCancel = tPass;
+            laterCancel.taskId = QStringLiteral("g8-2");
+            laterCancel.outcome = QStringLiteral("cancelled");
+            laterCancel.failureCode = QStringLiteral("user_cancelled");
+            QVERIFY(recordAttempt(rDb, laterCancel) > 0);
+
+            const auto rep = summarizeAttempts(rDb);
+            QCOMPARE(rep["passed_samples"].toInt(), 1);
+            QCOMPARE(rep["cancelled_samples"].toInt(), 0);
+            QCOMPARE(rep["by_recipe"].toArray().size(), 1);
+            QCOMPARE(rep["by_recipe"].toArray().at(0).toObject()["passed"].toInt(), 1);
+            QVERIFY(formatAttemptsReportMarkdown(rep).contains(QStringLiteral("去重口径")));
+        }
+    }
+
+    void installPipelineResumeSecurityHardeningR1ToR12()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const Paths paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        paths.ensure();
+
+        const QString fakeWine = temp.filePath(QStringLiteral("fake-wine"));
+        const QString runningFlag = temp.filePath(QStringLiteral("container-running.flag"));
+        makeDirectory(fakeWine + QStringLiteral("/bin"));
+        makeDirectory(fakeWine + QStringLiteral("/lib/wine/x86_64-unix"));
+        makeDirectory(fakeWine + QStringLiteral("/lib/wine/x86_64-windows"));
+        const auto execPerm = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
+        writeFile(fakeWine + QStringLiteral("/bin/wine"), QByteArray(
+            "#!/bin/sh\n"
+            "if [ \"$1\" = \"--version\" ]; then echo wine-11.23; exit 0; fi\n"
+            "exit 0\n"), execPerm);
+        writeFile(fakeWine + QStringLiteral("/bin/wineboot"), QByteArray(
+            "#!/bin/sh\n"
+            "mkdir -p \"$WINEPREFIX/drive_c/windows/system32\" \"$WINEPREFIX/dosdevices\"\n"
+            "printf 'WINE REGISTRY Version 2\\n' > \"$WINEPREFIX/system.reg\"\n"
+            "printf 'WINE REGISTRY Version 2\\n' > \"$WINEPREFIX/user.reg\"\n"
+            "exit 0\n"), execPerm);
+        writeFile(fakeWine + QStringLiteral("/bin/wineserver"), QStringLiteral(
+            "#!/bin/sh\n"
+            "if [ \"$1\" = \"-w\" ] && [ -f '%1' ]; then sleep 0.6; fi\n"
+            "exit 0\n").arg(runningFlag).toUtf8(), execPerm);
+
+        const auto restoreWine = makeScopeGuard([&] {
+            saveWineRuntime(paths, {});
+            loadWineRuntime(paths);
+        });
+        saveWineRuntime(paths, fakeWine);
+        loadWineRuntime(paths);
+
+        // 1. Pure computeResumeStage checks for R2, R3, R4, R6, R7, R12
+        {
+            const QString sha(64, 'e');
+            InstallCheckpoint cp;
+            cp.taskId = QStringLiteral("11111111111111111111111111111111");
+            cp.sha256 = sha;
+            cp.status = QStringLiteral("interrupted");
+            cp.lastCompletedStage = InstallStage::Formal;
+            cp.rulesVersion = RulesVersion;
+            cp.state = QJsonObject{
+                {"origin", "ai"},
+                {"options_fingerprint", "fp-1"},
+                {"wine_version", "wine-11.23"},
+                {"initial_plan_hash", "plan-1"},
+                {"trial_performed", false},
+                {"prefix", "/tmp/pfx"},
+                {"entry", "/tmp/pfx/drive_c/app.exe"},
+                {"rolled_back", false}
+            };
+
+            // R6: Cross-origin (CLI resuming AI checkpoint) MUST be rejected!
+            ResumeValidation rv;
+            rv.currentFileSha = sha;
+            rv.expectedOrigin = QStringLiteral("cli");
+            rv.expectedOptionsFingerprint = QStringLiteral("fp-1");
+            rv.currentWineVersion = QStringLiteral("wine-11.23");
+            rv.prefixHealthy = true;
+            rv.entryExistsWithMatchingSha = true;
+            auto d = computeResumeStage(cp, rv);
+            QVERIFY(!d.canResume && d.rejected);
+
+            // Switch checkpoint to cli origin for subsequent checks
+            cp.state["origin"] = QStringLiteral("cli");
+
+            // R3: Non-preinstall checkpoint resumed with requiresTrial=true MUST downgrade to Trial!
+            rv.requiresTrial = true;
+            d = computeResumeStage(cp, rv);
+            QVERIFY(d.canResume);
+            QCOMPARE(d.resumeStage, InstallStage::Trial);
+
+            // R4: Changed options_fingerprint (e.g. requireLogin added) MUST downgrade to Plan!
+            rv.requiresTrial = false;
+            rv.expectedOptionsFingerprint = QStringLiteral("fp-changed-login");
+            d = computeResumeStage(cp, rv);
+            QVERIFY(d.canResume);
+            QCOMPARE(d.resumeStage, InstallStage::Plan);
+
+            // R2: Explicit --resume with mismatched plan hash MUST be rejected!
+            rv.expectedOptionsFingerprint = QStringLiteral("fp-1");
+            rv.expectedPlanHash = QStringLiteral("plan-different");
+            rv.explicitTaskResume = true;
+            d = computeResumeStage(cp, rv);
+            QVERIFY(!d.canResume && d.rejected);
+
+            // R7: Prefix outside managed containers root MUST downgrade to Plan!
+            rv.expectedPlanHash = QStringLiteral("plan-1");
+            rv.explicitTaskResume = false;
+            rv.prefixInsideManagedRoot = false;
+            d = computeResumeStage(cp, rv);
+            QVERIFY(d.canResume);
+            QCOMPARE(d.resumeStage, InstallStage::Plan);
+
+            // R12: Checkpoint with requires_verify_baseline=true at Formal MUST downgrade to Formal!
+            rv.prefixInsideManagedRoot = true;
+            cp.state["requires_verify_baseline"] = true;
+            d = computeResumeStage(cp, rv);
+            QVERIFY(d.canResume);
+            QCOMPARE(d.resumeStage, InstallStage::Formal);
+        }
+
+        Lifecycle lifecycle(paths);
+        const QString app1 = temp.filePath(QStringLiteral("r-hardening-1.exe"));
+        writeFile(app1, minimalPe(971));
+
+        // 2. R1 (task-created prefix cleaned up on resume failure) + R10 (attempts accounting)
+        InstallOptions opts;
+        opts.dependencies = false;
+        opts.launch = false;
+        opts.reviewed.noRea = true;
+        opts.stopAfterStage = QStringLiteral("provision");
+        const auto pausedProv = lifecycle.install(app1, opts);
+        const QString task1 = value(pausedProv, "install_task_id");
+        const QString createdPrefix = value(pausedProv, "container_path");
+        QVERIFY(QFileInfo(createdPrefix).isDir());
+        {
+            Database checkDb(paths.database(), {}, true);
+            const auto cp1 = loadInstallCheckpoint(checkDb, task1);
+            QCOMPARE(cp1.state["prefix_created_by_task"].toBool(), true);
+            QCOMPARE(value(cp1.state, "origin"), QStringLiteral("cli"));
+            // R10: Stopping at provision MUST NOT write a formal attempt row!
+            QCOMPARE(checkDb.all("SELECT * FROM attempts WHERE stage='formal'").size(), 0);
+        }
+
+        // Now pause at formal on a clean run -> MUST record 1 'interrupted' formal attempt!
+        InstallOptions optsFormal = opts;
+        optsFormal.stopAfterStage = QStringLiteral("formal");
+        optsFormal.resumeTaskId = task1;
+        const auto pausedFormal = lifecycle.install(app1, optsFormal);
+        QCOMPARE(value(pausedFormal, "last_completed_stage"), QStringLiteral("formal"));
+        {
+            Database checkDb(paths.database(), {}, true);
+            const auto formalRows = checkDb.all("SELECT outcome FROM attempts WHERE stage='formal'");
+            QCOMPARE(formalRows.size(), 1);
+            QCOMPARE(value(formalRows.at(0).toObject(), "outcome"), QStringLiteral("interrupted"));
+        }
+
+        // R1: Resume from formal checkpoint and fail during stageVerify (via a running container flag blocking backup?
+        // First test: prefix_created_by_task=true + failure in verify -> MUST delete task-created prefix!
+        // Make app1 entry unwritable/missing? Better: trigger failure after provision by making apps dir read-only,
+        // or test resume from provision where entry copy fails due to read-only drive_c!
+        // Even cleaner: remove source read permission? No, resolve hashes source first. Use verifyFormal throwing Error?
+        // Actually we can test R1 on a pre-existing shared container with runningFlag -> MUST refuse resume when container is running!
+        {
+            Database editDb(paths.database());
+            auto cp = loadInstallCheckpoint(editDb, task1);
+            cp.state["prefix_created_by_task"] = false; // Simulate shared/existing container
+            saveInstallCheckpoint(editDb, cp);
+        }
+        writeFile(runningFlag, QByteArray("1"));
+        InstallOptions optsWhileRunning = opts;
+        optsWhileRunning.stopAfterStage.clear();
+        optsWhileRunning.resumeTaskId = task1;
+        QVERIFY_EXCEPTION_THROWN(lifecycle.install(app1, optsWhileRunning), Error);
+        QFile::remove(runningFlag);
+
+        // R2: Tamper initial_plan_hash -> explicit --resume MUST reject!
+        QString origPlanHash;
+        {
+            Database editDb(paths.database());
+            auto cp = loadInstallCheckpoint(editDb, task1);
+            origPlanHash = value(cp.state, "initial_plan_hash");
+            cp.state["initial_plan_hash"] = QString(64, '0');
+            saveInstallCheckpoint(editDb, cp);
+        }
+        QVERIFY_EXCEPTION_THROWN(lifecycle.install(app1, optsWhileRunning), Error);
+        {
+            Database editDb(paths.database());
+            auto cp = loadInstallCheckpoint(editDb, task1);
+            cp.state["initial_plan_hash"] = origPlanHash;
+            saveInstallCheckpoint(editDb, cp);
+        }
+
+        // R5: Simulate in-place win7 -> win10 upgrade in stageFormal (plan.win_version="win10", prefix still win7-x64!)
+        // Resume to completion -> registered app MUST still point to win7-x64 container & R10 writes NO duplicate formal passed row!
+        {
+            Database editDb(paths.database());
+            auto cp = loadInstallCheckpoint(editDb, task1);
+            auto planObj = cp.state["plan"].toObject();
+            planObj["win_version"] = QStringLiteral("win10");
+            cp.state["plan"] = planObj;
+            cp.state["win_version"] = QStringLiteral("win10");
+            cp.state["prefix_win_version"] = QStringLiteral("win7");
+            saveInstallCheckpoint(editDb, cp);
+        }
+        const auto completedR5 = lifecycle.install(app1, optsWhileRunning);
+        QCOMPARE(value(completedR5, "status"), QStringLiteral("installed"));
+        QCOMPARE(value(completedR5, "container_path"), createdPrefix);
+        QVERIFY(value(completedR5, "entry").startsWith(createdPrefix + QStringLiteral("/drive_c/")));
+        {
+            Database checkDb(paths.database(), {}, true);
+            // R10: Skipping formal on resume MUST NOT add a duplicate formal 'passed' row!
+            const auto formalRows = checkDb.all("SELECT outcome FROM attempts WHERE stage='formal'");
+            QCOMPARE(formalRows.size(), 1);
+            QCOMPARE(value(formalRows.at(0).toObject(), "outcome"), QStringLiteral("interrupted"));
+            // R2: Resumed run STILL recorded approve audit!
+            QVERIFY(checkDb.all("SELECT * FROM audit WHERE action='approve'").size() >= 2);
+        }
+
+        // R8: Re-installing already-installed app writes ZERO new rows to install_tasks!
+        int taskCountBefore = 0;
+        {
+            Database checkDb(paths.database(), {}, true);
+            taskCountBefore = listInstallTasks(checkDb, {}, 100).size();
+        }
+        const auto alreadyRes = lifecycle.install(app1, opts);
+        QCOMPARE(value(alreadyRes, "status"), QStringLiteral("already-installed"));
+        {
+            Database checkDb(paths.database(), {}, true);
+            QCOMPARE(listInstallTasks(checkDb, {}, 100).size(), taskCountBefore);
+        }
+
+        // R6: AI-origin checkpoint is ignored by CLI --resume-latest and rejected by explicit CLI --resume!
+        const QString app2 = temp.filePath(QStringLiteral("r-hardening-2.exe"));
+        writeFile(app2, minimalPe(972));
+        const QString app2Sha = sha256(app2);
+        const QString aiTaskId = QStringLiteral("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        {
+            Database editDb(paths.database());
+            InstallCheckpoint aiCp;
+            aiCp.taskId = aiTaskId;
+            aiCp.sha256 = app2Sha;
+            aiCp.sourceExe = app2;
+            aiCp.status = QStringLiteral("interrupted");
+            aiCp.lastCompletedStage = InstallStage::Formal;
+            aiCp.state = QJsonObject{{"origin", "ai"}, {"prefix", createdPrefix}};
+            saveInstallCheckpoint(editDb, aiCp);
+            QVERIFY(!findResumableCheckpoint(editDb, app2Sha, QStringLiteral("cli")).isValid());
+            QCOMPARE(findResumableCheckpoint(editDb, app2Sha, QStringLiteral("ai")).taskId, aiTaskId);
+        }
+        InstallOptions cliResumeAi = opts;
+        cliResumeAi.stopAfterStage.clear();
+        cliResumeAi.resumeTaskId = aiTaskId;
+        QVERIFY_EXCEPTION_THROWN(lifecycle.install(app2, cliResumeAi), Error);
+
+        // R8: pruneInstallTasks keeps at most keepCompletedPerSha completed rows per sha256
+        {
+            Database editDb(paths.database());
+            for (int i = 0; i < 7; ++i) {
+                InstallCheckpoint oldCp;
+                oldCp.taskId = QStringLiteral("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb0%1").arg(i);
+                oldCp.sha256 = app2Sha;
+                oldCp.status = QStringLiteral("completed");
+                oldCp.lastCompletedStage = InstallStage::Register;
+                oldCp.createdAt = 100.0 + i;
+                oldCp.updatedAt = 100.0 + i;
+                saveInstallCheckpoint(editDb, oldCp);
+            }
+            const int pruned = pruneInstallTasks(editDb, 200, 3);
+            QVERIFY(pruned >= 4);
+            const auto left = editDb.all("SELECT task_id FROM install_tasks WHERE sha256=? AND status='completed'", {app2Sha});
+            QCOMPARE(left.size(), 3);
+        }
+
+        // R1 (Case 1A): Task-created prefix MUST be removed by performRollback when a resumed run fails after provision!
+        {
+            QTemporaryDir r1Tmp;
+            QVERIFY(r1Tmp.isValid());
+            const Paths r1Paths = Paths::under(r1Tmp.filePath(QStringLiteral("home")));
+            r1Paths.ensure();
+            const auto restoreR1Wine = makeScopeGuard([&] {
+                saveWineRuntime(paths, fakeWine);
+                loadWineRuntime(paths);
+            });
+            saveWineRuntime(r1Paths, fakeWine);
+            loadWineRuntime(r1Paths);
+
+            Lifecycle r1Life(r1Paths);
+            const QString app3 = r1Tmp.filePath(QStringLiteral("r1-rollback.exe"));
+            writeFile(app3, minimalPe(973));
+            InstallOptions r1Opts;
+            r1Opts.dependencies = false;
+            r1Opts.launch = false;
+            r1Opts.reviewed.noRea = true;
+            r1Opts.stopAfterStage = QStringLiteral("provision");
+            const auto r1Paused = r1Life.install(app3, r1Opts);
+            const QString r1Task = value(r1Paused, "install_task_id");
+            const QString r1Prefix = value(r1Paused, "container_path");
+            QVERIFY(QFileInfo(r1Prefix).isDir());
+
+            // Plant a regular file at drive_c/Program Files so portable copy fails deterministically during resume
+            const QString pfPath = r1Prefix + QStringLiteral("/drive_c/Program Files");
+            QDir(pfPath).removeRecursively();
+            writeFile(pfPath, QByteArray("blocker"));
+
+            InstallOptions r1Resume = r1Opts;
+            r1Resume.stopAfterStage.clear();
+            r1Resume.resumeTaskId = r1Task;
+            QVERIFY_EXCEPTION_THROWN(r1Life.install(app3, r1Resume), Error);
+            // Because prefix_created_by_task=true was restored, rollback MUST delete the prefix & container row!
+            QVERIFY(!QFileInfo(r1Prefix).exists());
+            Database r1Db(r1Paths.database(), {}, true);
+            QCOMPARE(r1Db.all("SELECT * FROM containers").size(), 0);
+            const auto cpAfter = loadInstallCheckpoint(r1Db, r1Task);
+            QCOMPARE(cpAfter.state["rolled_back"].toBool(), true);
+        }
+
+        // R11: Invalid --stop-after-stage and conflicting --resume + --resume-latest throw with exit code 2!
+        InstallOptions badStage = opts;
+        badStage.stopAfterStage = QStringLiteral("not_a_real_stage");
+        try {
+            lifecycle.install(app2, badStage);
+            QFAIL("Expected Error for invalid stopAfterStage");
+        } catch (const Error &e) {
+            QCOMPARE(e.status, 2);
+        }
+        InstallOptions badBoth = opts;
+        badBoth.stopAfterStage.clear();
+        badBoth.resumeTaskId = aiTaskId;
+        badBoth.resumeLatest = true;
+        try {
+            lifecycle.install(app2, badBoth);
+            QFAIL("Expected Error for simultaneous --resume and --resume-latest");
+        } catch (const Error &e) {
+            QCOMPARE(e.status, 2);
+        }
     }
 };
 

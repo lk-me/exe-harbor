@@ -106,5 +106,6 @@ void exportLogs(const Paths &paths, const QString &destination, bool overwrite);
 void exportAiTask(const Paths &paths, const QString &task, const QString &destination, bool overwrite);
 QJsonObject exportLocalData(const Paths &paths,const QString &destination,bool overwrite);
 QJsonObject importLocalData(const Paths &paths,const QString &source);
+QJsonValue redactLocalData(const QJsonValue &input);
 
 }

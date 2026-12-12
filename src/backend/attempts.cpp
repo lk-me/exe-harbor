@@ -84,7 +84,8 @@ QStringList attemptStages()
 
 QStringList attemptOutcomes()
 {
-    return {QStringLiteral("passed"), QStringLiteral("failed"), QStringLiteral("reused"), QStringLiteral("cancelled")};
+    return {QStringLiteral("passed"), QStringLiteral("failed"), QStringLiteral("reused"),
+            QStringLiteral("cancelled"), QStringLiteral("interrupted")};
 }
 
 QJsonObject boundedEvidence(const QJsonObject &evidence, int maximumBytes)
@@ -203,14 +204,21 @@ QJsonObject summarizeAttempts(Database &db, const AttemptsReportFilter &filter)
         rows = db.all(sql, args);
     }
 
-    int rawPassed = 0, rawFailed = 0, rawReused = 0, rawCancelled = 0;
-    QHash<QString, QJsonObject> latestBySha;
+    int rawPassed = 0, rawFailed = 0, rawReused = 0, rawCancelled = 0, rawInterrupted = 0;
+    // G8: Deduplicate per sha256 using the latest completed non-cancelled/non-interrupted attempt,
+    // preferring trial stage when filter.stage is unset; never let a later cancellation erase a completed verdict.
+    QHash<QString, QJsonObject> completedTrialBySha;
+    QHash<QString, QJsonObject> completedFormalBySha;
+    QHash<QString, QJsonObject> fallbackNonTerminalBySha;
+    QSet<QString> seenShas;
     QHash<QString, int> ownerAttempts, categoryAttempts, codeAttempts;
     QHash<QString, PassFailCount> byRecipe;
+    const QString recipeStageScope = filter.stage.isEmpty() ? QStringLiteral("trial") : filter.stage;
 
     for (const auto &item : rows) {
         const auto row = item.toObject();
         const auto sha = value(row, "sha256");
+        const auto stage = value(row, "stage");
         const auto outcome = value(row, "outcome");
         if (outcome == QStringLiteral("passed"))
             ++rawPassed;
@@ -220,17 +228,34 @@ QJsonObject summarizeAttempts(Database &db, const AttemptsReportFilter &filter)
             ++rawFailed;
         else if (outcome == QStringLiteral("cancelled"))
             ++rawCancelled;
+        else if (outcome == QStringLiteral("interrupted"))
+            ++rawInterrupted;
 
-        if (!sha.isEmpty())
-            latestBySha.insert(sha, row);
+        const bool isCompleted = (outcome == QStringLiteral("passed")
+                                  || outcome == QStringLiteral("reused")
+                                  || outcome == QStringLiteral("failed"));
+        if (!sha.isEmpty()) {
+            seenShas.insert(sha);
+            if (isCompleted) {
+                if (stage == QStringLiteral("trial"))
+                    completedTrialBySha.insert(sha, row);
+                else
+                    completedFormalBySha.insert(sha, row);
+            } else {
+                fallbackNonTerminalBySha.insert(sha, row);
+            }
+        }
 
-        const auto recipeKey = value(row, "recipe_json").isEmpty() ? QStringLiteral("{}") : value(row, "recipe_json");
-        if (outcome == QStringLiteral("passed") || outcome == QStringLiteral("reused"))
-            byRecipe[recipeKey].passed += 1;
-        else if (outcome == QStringLiteral("failed"))
-            byRecipe[recipeKey].failed += 1;
-        else if (outcome == QStringLiteral("cancelled"))
-            byRecipe[recipeKey].cancelled += 1;
+        // G8: Avoid double-counting trial + formal in by_recipe when filter.stage is empty.
+        if (stage == recipeStageScope) {
+            const auto recipeKey = value(row, "recipe_json").isEmpty() ? QStringLiteral("{}") : value(row, "recipe_json");
+            if (outcome == QStringLiteral("passed") || outcome == QStringLiteral("reused"))
+                byRecipe[recipeKey].passed += 1;
+            else if (outcome == QStringLiteral("failed"))
+                byRecipe[recipeKey].failed += 1;
+            else if (outcome == QStringLiteral("cancelled") || outcome == QStringLiteral("interrupted"))
+                byRecipe[recipeKey].cancelled += 1;
+        }
 
         if (outcome == QStringLiteral("failed")) {
             const auto owner = value(row, "failure_owner").isEmpty() ? QStringLiteral("unresolved") : value(row, "failure_owner");
@@ -240,6 +265,16 @@ QJsonObject summarizeAttempts(Database &db, const AttemptsReportFilter &filter)
             categoryAttempts[cat] += 1;
             codeAttempts[code] += 1;
         }
+    }
+
+    QHash<QString, QJsonObject> latestBySha;
+    for (const auto &sha : seenShas) {
+        if (completedTrialBySha.contains(sha))
+            latestBySha.insert(sha, completedTrialBySha.value(sha));
+        else if (completedFormalBySha.contains(sha))
+            latestBySha.insert(sha, completedFormalBySha.value(sha));
+        else if (fallbackNonTerminalBySha.contains(sha))
+            latestBySha.insert(sha, fallbackNonTerminalBySha.value(sha));
     }
 
     int samplePassed = 0, sampleFailed = 0, sampleCancelled = 0, externalBlockedSamples = 0;
@@ -363,7 +398,15 @@ QJsonObject summarizeAttempts(Database &db, const AttemptsReportFilter &filter)
             {QStringLiteral("passed"), rawPassed},
             {QStringLiteral("reused"), rawReused},
             {QStringLiteral("failed"), rawFailed},
-            {QStringLiteral("cancelled"), rawCancelled}
+            {QStringLiteral("cancelled"), rawCancelled},
+            {QStringLiteral("interrupted"), rawInterrupted}
+        }},
+        {QStringLiteral("methodology"), QJsonObject{
+            {QStringLiteral("deduplication"), QStringLiteral("latest_completed_non_cancelled_prefer_trial")},
+            {QStringLiteral("recipe_stage_scope"), recipeStageScope},
+            {QStringLiteral("stage_filter"), filter.stage},
+            {QStringLiteral("wine_version_filter"), filter.wineVersion},
+            {QStringLiteral("rules_version_filter"), filter.rulesVersion}
         }},
         {QStringLiteral("total_samples"), totalSamples},
         {QStringLiteral("passed_samples"), samplePassed},
@@ -389,6 +432,9 @@ QString formatAttemptsReportMarkdown(const QJsonObject &report)
     const auto pct = [](double r) { return QString::number(r * 100.0, 'f', 1) + QLatin1Char('%'); };
     QStringList lines;
     lines << QStringLiteral("# ExeHarbor 安装成功率与故障分布报表")
+          << QString()
+          << QStringLiteral("> 去重口径：按 `sha256` 取最近一次已结束且非取消/中断的结果（未指定 `--stage` 时优先取 `trial` 阶段，避免最近取消吞掉历史结果，`by_recipe` 仅统计 `%1` 阶段防止试装与正式安装重复计次）。")
+                .arg(report.value(QStringLiteral("methodology")).toObject().value(QStringLiteral("recipe_stage_scope")).toString(QStringLiteral("trial")))
           << QString()
           << QStringLiteral("| 指标 | 数值 |")
           << QStringLiteral("| --- | --- |")

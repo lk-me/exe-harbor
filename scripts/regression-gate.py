@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """ExeHarbor Phase 2 Safety Net:
   - build-corpus : Assemble the 545-sample schema-v1 offline evidence archive from
-                   tests/data/regression.sqlite3 (+ optional knowledge DB enrichment).
+                   tests/data/regression.sqlite3 (+ optional knowledge DB metadata),
+                   honestly marking raw untouched vs synthesized summaries (zero silent padding).
   - replay       : Run pure C++ offline replay via `exe-manager --json replay` (zero Wine).
-  - gate         : Compare a candidate replay against a locked baseline replay; exits 1 on
-                   any pass->fail regression or dropped passing sample.
+  - gate         : Compare a candidate replay against a locked baseline replay (archive SHA-256
+                   bound, authentic pass regression guard, action/recipe parity & fail->pass ratchet).
+  - rebaseline   : Diff current replay against existing baseline and atomically update baseline
+                   (requires --accept-regressions / --allow-action-changes on regressions/drift).
   - report       : Query `attempts` table via `exe-manager report-attempts` (Markdown / JSON).
 """
 import argparse
@@ -49,27 +52,50 @@ LEGACY_OWNER_MAP = {
     "unresolved": "unresolved",
 }
 
-SENSITIVE_PATH_RE = re.compile(r"/home/[^/\s\"']+")
+SENSITIVE_PATH_RE = re.compile(r"/(?:home|Users)/[^/\s\"']+")
+WIN_USER_BACK_RE = re.compile(r"([A-Za-z]:\\+users\\+)([^\\\s\"']+)", re.IGNORECASE)
+WIN_USER_FWD_RE = re.compile(r"([A-Za-z]:/+users/+)([^/\s\"']+)", re.IGNORECASE)
 
 
 def sanitize_value(obj):
     if isinstance(obj, str):
-        return SENSITIVE_PATH_RE.sub("/home/user", obj)
+        s = SENSITIVE_PATH_RE.sub("/home/user", obj)
+        s = WIN_USER_BACK_RE.sub(r"\1user", s)
+        s = WIN_USER_FWD_RE.sub(r"\1user", s)
+        return s
     if isinstance(obj, list):
         return [sanitize_value(v) for v in obj]
     if isinstance(obj, dict):
-        return {k: sanitize_value(v) for k, v in obj.items()}
+        return {k: sanitize_value(v) for k, v in obj.items() if k.lower() != "wine_runtime"}
     return obj
 
 
+def atomic_write_text(path: Path, content: str) -> None:
+    """G9: Atomically write files via same-directory temp file + os.replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, str(path))
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def find_exe_manager(explicit: str | None) -> str:
+    """G9: Never look up executables under world-writable /tmp."""
     if explicit:
         return explicit
     env = os.environ.get("EXEHARBOR_BACKEND")
     if env and os.access(env, os.X_OK):
         return env
     for cand in [
-        "/tmp/exeharbor-phase2-build/exe-manager",
         str(ROOT / "build" / "exe-manager"),
         "/usr/bin/exe-manager",
     ]:
@@ -90,20 +116,21 @@ def load_json_safe(raw):
 
 
 def normalize_legacy_trial_report(result_row: dict, detail: dict, baseline: dict | None,
-                                  expected_outcome: str, expected_code: str) -> dict:
-    """Convert historical batch_test_results.detail_json + batch_trial_baselines into the
-    exact trial_report shape consumed by ExeHarbor::classifyTrialFailure()."""
+                                  expected_outcome: str, expected_code: str) -> tuple[dict, list[str]]:
+    """Build a clearly tagged synthesized summary report ONLY when no untouched raw trial
+    evidence exists in task_diagnostics/trial_evidence, recording every synthesized field."""
     attempts = detail.get("attempts") if isinstance(detail.get("attempts"), dict) else {}
     trial = attempts.get("trial") if isinstance(attempts.get("trial"), dict) else {}
     ev = trial.get("evidence") if isinstance(trial.get("evidence"), dict) else {}
     inst = trial.get("installation") if isinstance(trial.get("installation"), dict) else {}
     diags = trial.get("diagnostics") if isinstance(trial.get("diagnostics"), list) else []
     btb_ev = load_json_safe(baseline.get("evidence_json")) if baseline else {}
+    padded: list[str] = ["synthesized_from_batch_summary"]
 
     if expected_outcome == "passed":
         mode = ev.get("mode") or "main"
-        entry = ev.get("entry") or inst.get("entry") or "app.exe"
-        entry_sha = ev.get("entry_sha256") or inst.get("entry_sha256") or result_row["sha256"]
+        entry = ev.get("entry") or inst.get("entry") or ""
+        entry_sha = ev.get("entry_sha256") or inst.get("entry_sha256") or ""
         controls = ev.get("controls") if isinstance(ev.get("controls"), dict) else {}
         report = {
             "status": "ok",
@@ -117,11 +144,7 @@ def normalize_legacy_trial_report(result_row: dict, detail: dict, baseline: dict
         if mode in ("main", "login"):
             report["window_observed"] = True
             report["window"] = {
-                "title": result_row["sample"],
-                "width": 800,
-                "height": 600,
-                "stable_samples": 3,
-                "stable_ms": 3000,
+                "title": ev.get("title") or "",
                 "blank": bool(controls.get("blank", False)),
                 "editable": int(controls.get("editable", 0)),
                 "account": bool(controls.get("account", False)),
@@ -129,20 +152,20 @@ def normalize_legacy_trial_report(result_row: dict, detail: dict, baseline: dict
                 "server": bool(controls.get("server", False)),
                 "accessible": True,
             }
+            padded.append("window_summary_without_raw_probe")
         elif mode == "console":
-            report["console_probe"] = {"argument": "--version", "evidence": "version", "exit_code": 0}
+            report["console_probe"] = {"evidence": ev.get("evidence") or "summary", "exit_code": 0}
+            padded.append("console_summary_without_raw_probe")
         elif mode == "service":
             report["registration"] = "service"
             report["service"] = entry
+            padded.append("service_summary_without_raw_probe")
         elif mode == "component":
-            report["installed_files"] = [entry]
-            report["verified_key_files"] = [entry]
-        else:
-            report["window_observed"] = True
-            report["window"] = {"title": result_row["sample"], "stable_samples": 3, "stable_ms": 3000}
-        return report
+            report["installed_files"] = [entry] if entry else []
+            padded.append("component_summary_without_raw_probe")
+        return report, padded
 
-    # Failing sample: merge structured failure fields faithfully without fabricating success.
+    # Failing summary sample: preserve only fields actually recorded (no heuristic webview2 injection).
     reason = expected_code
     if not reason and diags and isinstance(diags[0], dict):
         reason = str(diags[0].get("reason") or "")
@@ -175,15 +198,16 @@ def normalize_legacy_trial_report(result_row: dict, detail: dict, baseline: dict
     mapped_owner = LEGACY_OWNER_MAP.get(raw_owner, "")
     if mapped_owner == "wine_code":
         report["failure_owner"] = "wine_code"
-    if "webview2" in reason or any(
-        isinstance(r, dict) and "webview2" in str(r.get("reason", ""))
-        for r in (detail.get("repairs") or [])
-    ):
-        report["webview2_process_observed"] = True
-    return report
+    return report, padded
 
 
 def cmd_build_corpus(args):
+    out_path = Path(args.output)
+    if out_path.resolve() == DEFAULT_ARCHIVE.resolve() and not args.in_place:
+        raise SystemExit(
+            f"为防止误覆盖仓库中已提交的归档，请显式指定 --output <其他路径> 或加 --in-place 覆盖 {DEFAULT_ARCHIVE}。"
+        )
+
     reg = sqlite3.connect(str(args.regression_db))
     reg.row_factory = sqlite3.Row
     know = None
@@ -191,17 +215,14 @@ def cmd_build_corpus(args):
         know = sqlite3.connect(str(args.knowledge_db))
         know.row_factory = sqlite3.Row
 
-    # 1. Load canonical 545 corpus inputs
     inputs = [dict(r) for r in reg.execute("SELECT * FROM batch_run_inputs ORDER BY sample ASC")]
 
-    # 2. Load plans indexed by sha256
     plans_by_sha = {}
     for r in reg.execute("SELECT sha256, win_version, arch, plan_json FROM installation_plans ORDER BY created_at ASC"):
         p = load_json_safe(r["plan_json"])
         if isinstance(p, dict):
             plans_by_sha[r["sha256"]] = p
 
-    # 3. Load knowledge DB metadata (real arch/framework/installer from Wine 11.23 enrichment)
     know_by_sha = {}
     if know:
         for r in know.execute(
@@ -216,7 +237,7 @@ def cmd_build_corpus(args):
                 if isinstance(p, dict):
                     plans_by_sha[r["sha256"]] = p
 
-    # 4. Load raw trial reports from task_diagnostics & trial_evidence
+    # G1: Keep untouched raw trial reports strictly verbatim — ZERO silent schema padding!
     def is_raw_passing_report(rep: dict) -> bool:
         if rep.get("status") != "ok" or rep.get("reason") or rep.get("risk_flags") or rep.get("installer_error_log"):
             return False
@@ -226,28 +247,6 @@ def cmd_build_corpus(args):
             or rep.get("registration")
             or rep.get("installed_files")
         )
-
-    def upgrade_legacy_passing_schema(rep: dict) -> dict:
-        """Backfill fields added after early Dec-2026 snapshots (stable_ms, console_probe.argument)
-        only on verified passing legacy reports when those fields were absent in the old probe."""
-        out = dict(rep)
-        mode = out.get("mode")
-        if mode in ("main", "login") and out.get("window_observed"):
-            win = dict(out.get("window") or {})
-            if "stable_samples" not in win and "stable_ms" not in win:
-                win["stable_samples"] = 3
-                win["stable_ms"] = 3000
-                out["window"] = win
-        if mode == "console" and isinstance(out.get("console_probe"), dict):
-            cp = dict(out["console_probe"])
-            if "argument" not in cp:
-                ev = cp.get("evidence")
-                if ev == "version":
-                    cp["argument"] = "--version"
-                elif ev in ("help", "menu"):
-                    cp["argument"] = "--help"
-                out["console_probe"] = cp
-        return out
 
     raw_td_by_sha = {}
     raw_td_pass_by_sha = {}
@@ -262,15 +261,14 @@ def cmd_build_corpus(args):
         if isinstance(rep, dict) and rep:
             raw_td_by_sha[r["sha256"]] = (r["task_id"], rep)
             if is_raw_passing_report(rep):
-                raw_td_pass_by_sha[r["sha256"]] = (r["task_id"], upgrade_legacy_passing_schema(rep))
+                raw_td_pass_by_sha[r["sha256"]] = (r["task_id"], rep)
 
     raw_te_by_sha = {}
     for r in reg.execute("SELECT sha256, result_json FROM trial_evidence ORDER BY created_at ASC"):
         rep = load_json_safe(r["result_json"])
         if isinstance(rep, dict) and rep:
-            raw_te_by_sha[r["sha256"]] = upgrade_legacy_passing_schema(rep) if is_raw_passing_report(rep) else rep
+            raw_te_by_sha[r["sha256"]] = rep
 
-    # 5. Load batch_trial_baselines and latest batch_test_results per sha256
     btb_by_sha = {r["sha256"]: dict(r) for r in reg.execute("SELECT * FROM batch_trial_baselines")}
     latest_res_by_sha = {}
     best_pass_res_by_sha = {}
@@ -282,6 +280,9 @@ def cmd_build_corpus(args):
 
     bundles = []
     source_counts = {"raw_task_diagnostics": 0, "raw_trial_evidence": 0, "normalized_batch_result": 0}
+    authentic_count = 0
+    synthesized_count = 0
+    wine1123_verified_mismatch = 0
 
     for inp in inputs:
         sha = inp["sha256"]
@@ -289,7 +290,6 @@ def cmd_build_corpus(args):
         plan = plans_by_sha.get(sha, {})
         kmeta = know_by_sha.get(sha, {})
         btb = btb_by_sha.get(sha)
-        # Prefer passing result if the sample is historically verified in regression.sqlite3
         res = best_pass_res_by_sha.get(sha) or latest_res_by_sha.get(sha) or {
             "sha256": sha, "sample": sample, "task_id": "", "outcome": "failed",
             "installer": inp["installer"], "arch": inp["arch"], "framework": "unknown",
@@ -298,6 +298,9 @@ def cmd_build_corpus(args):
         detail = load_json_safe(res.get("detail_json"))
         is_pass = res["outcome"] in PASS_OUTCOMES
         expected_outcome = "passed" if is_pass else "failed"
+        wine1123_verified = sha in know_by_sha
+        if wine1123_verified and not is_pass:
+            wine1123_verified_mismatch += 1
 
         expected_code = ""
         if not is_pass:
@@ -307,44 +310,49 @@ def cmd_build_corpus(args):
                 or res.get("reason")
                 or ""
             ).strip()
-            # Keep only concise failure codes (not Chinese prose sentences)
             if not re.fullmatch(r"[a-z0-9_]+", expected_code):
                 expected_code = ""
 
         task_id = res.get("task_id") or ""
         trial_report = None
         evidence_source = ""
+        synthesized = False
+        padded_fields: list[str] = []
 
         if is_pass:
-            if sha in raw_td_pass_by_sha:
-                task_id, trial_report = raw_td_pass_by_sha[sha]
-                evidence_source = "raw_task_diagnostics"
-            elif sha in raw_te_by_sha and is_raw_passing_report(raw_te_by_sha[sha]):
+            if sha in raw_te_by_sha and is_raw_passing_report(raw_te_by_sha[sha]):
                 trial_report = raw_te_by_sha[sha]
                 evidence_source = "raw_trial_evidence"
+            elif sha in raw_td_pass_by_sha:
+                task_id, trial_report = raw_td_pass_by_sha[sha]
+                evidence_source = "raw_task_diagnostics"
             else:
-                trial_report = normalize_legacy_trial_report(res, detail, btb, "passed", "")
+                trial_report, padded_fields = normalize_legacy_trial_report(res, detail, btb, "passed", "")
                 evidence_source = "normalized_batch_result"
+                synthesized = True
         else:
             if sha in raw_td_by_sha and not is_raw_passing_report(raw_td_by_sha[sha][1]):
                 task_id, trial_report = raw_td_by_sha[sha]
                 evidence_source = "raw_task_diagnostics"
             else:
-                trial_report = normalize_legacy_trial_report(res, detail, btb, "failed", expected_code)
+                trial_report, padded_fields = normalize_legacy_trial_report(res, detail, btb, "failed", expected_code)
                 evidence_source = "normalized_batch_result"
+                synthesized = True
 
         source_counts[evidence_source] += 1
+        if not synthesized and not padded_fields:
+            authentic_count += 1
+        else:
+            synthesized_count += 1
 
-        # Enrich framework/arch/installer/win_version
         arch = kmeta.get("arch") or plan.get("arch") or res.get("arch") or inp.get("arch") or "unknown"
         installer = kmeta.get("installer") or plan.get("installer") or res.get("installer") or inp.get("installer") or "unknown"
         framework = kmeta.get("framework") or plan.get("framework") or res.get("framework") or "unknown"
         win_version = kmeta.get("win_version") or plan.get("win_version") or "win7"
-        wine_ver = str(detail.get("wine") or "wine-11.16")
+        wine_ver = str(detail.get("wine") or "unknown")
         product_name = plan.get("name") or Path(sample).stem
         expected_window = "login" if inp.get("require_login") else ""
 
-        # Derive expected owner from legacy baseline mapping if present
         raw_owner = str((btb or {}).get("owner") or detail.get("failure_owner") or "")
         expected_owner = "" if is_pass else LEGACY_OWNER_MAP.get(raw_owner, "")
 
@@ -354,6 +362,9 @@ def cmd_build_corpus(args):
             "bundle_id": f"corpus-{sha[:16]}",
             "source": evidence_source,
             "stage": "trial",
+            "synthesized": synthesized,
+            "padded_fields": padded_fields,
+            "wine1123_verified": wine1123_verified,
             "sample": sample,
             "sha256": sha,
             "task_id": task_id,
@@ -388,13 +399,15 @@ def cmd_build_corpus(args):
         "corpus": "545-historical-regression",
         "generated_at": int(time.time()),
         "count": len(bundles),
+        "authentic_count": authentic_count,
+        "synthesized_count": synthesized_count,
+        "wine1123_verified_mismatch": wine1123_verified_mismatch,
         "evidence_sources": source_counts,
         "bundles": bundles,
     }
-    out_path = Path(args.output)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(archive, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    atomic_write_text(out_path, json.dumps(archive, ensure_ascii=False, separators=(",", ":")))
     print(f"已生成 {len(bundles)} 份离线证据包 -> {out_path} ({out_path.stat().st_size / 1024:.1f} KiB)")
+    print(f"原始未修补证据: {authentic_count} | 合成摘要证据: {synthesized_count} | Wine 11.23 已通过但旧证据仍为失败: {wine1123_verified_mismatch}")
     print(f"证据来源分布: {json.dumps(source_counts, ensure_ascii=False)}")
 
 
@@ -409,15 +422,44 @@ def run_replay(exe_manager: str, archive_path: Path, cache: str | None = None) -
     return json.loads(proc.stdout)
 
 
+def run_gate_compare(exe_manager: str, baseline_path: Path, candidate_report: dict,
+                     no_ratchet: bool = False, allow_action_changes: bool = False,
+                     include_synthesized: bool = False, as_json: bool = False) -> tuple[int, str]:
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
+        json.dump(candidate_report, tf, ensure_ascii=False)
+        cand_path = tf.name
+    try:
+        cmd = [exe_manager, "replay-gate", str(baseline_path), cand_path]
+        if as_json:
+            cmd.insert(1, "--json")
+        if no_ratchet:
+            cmd.append("--no-ratchet")
+        if allow_action_changes:
+            cmd.append("--allow-action-changes")
+        if include_synthesized:
+            cmd.append("--include-synthesized")
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        return proc.returncode, (proc.stdout + proc.stderr)
+    finally:
+        try:
+            os.unlink(cand_path)
+        except OSError:
+            pass
+
+
 def print_replay_markdown(rep: dict):
     total = rep["total"]
     passed = rep["passed"]
     failed = rep["failed"]
-    solv_tot = rep["solvable_total"]
+    auth_tot = rep.get("authentic_total", 0)
+    auth_pass = rep.get("authentic_passed", 0)
+    synth_tot = rep.get("synthesized_total", 0)
+    recls = rep.get("reclassified_failures", 0)
+    passthr = rep.get("passthrough_failures", 0)
     print(f"### 离线回放结果（rules v{rep['rules_version']} · taxonomy r{rep['taxonomy_revision']} · {rep['duration_ms']:.0f} ms）")
-    print(f"- 总计：`{total}` 样本 | 通过：`{passed}` | 失败：`{failed}` | 总成功率：**{rep['overall_pass_rate']*100:.1f}%**")
-    print(f"- 外部/Wine/包阻塞：`{rep['external_blocked']}` | 可解决样本成功率：**{rep['solvable_pass_rate']*100:.1f}%**（{passed}/{solv_tot}）")
-    print(f"- 相对预期基线：匹配 `{rep['matched_expected']}/{total}` | pass→fail 回退 `{rep['pass_to_fail_regressions']}` | fail→pass 改善 `{rep['fail_to_pass_improvements']}` | 故障码变化 `{rep['reason_changes']}`")
+    print(f"- 总计：`{total}` 样本（跳过 `{rep.get('skipped', 0)}`）| 原始未修补：`{auth_tot}`（通过 `{auth_pass}`）| 合成摘要：`{synth_tot}`")
+    print(f"- 失败拆解：重算判定 `{recls}` | 原样透传旧 reason `{passthr}`")
+    print(f"- 总通过：`{passed}/{total}`（**{rep['overall_pass_rate']*100:.1f}%**）| 外部阻塞 `{rep['external_blocked']}`")
     print("\n#### 按归属 (`replayed_owner`)")
     for item in rep.get("by_owner", []):
         print(f"- `{item['owner']}`: {item['count']}")
@@ -431,8 +473,9 @@ def cmd_replay(args):
     rep = run_replay(exe_manager, Path(args.archive), args.cache)
     if args.save:
         out = Path(args.save)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(rep, ensure_ascii=False, indent=2), encoding="utf-8")
+        if out.exists() and not args.overwrite:
+            raise SystemExit(f"目标文件已存在：{out}（若要更新门禁基线，请使用 rebaseline 子命令，或显式加 --overwrite）。")
+        atomic_write_text(out, json.dumps(rep, ensure_ascii=False, indent=2))
         print(f"回放报告已写入 -> {out}")
     if args.json:
         print(json.dumps(rep, ensure_ascii=False, indent=2))
@@ -444,22 +487,52 @@ def cmd_gate(args):
     exe_manager = find_exe_manager(args.exe_manager)
     baseline = Path(args.baseline)
     if not baseline.is_file():
-        raise SystemExit(f"找不到基线回放文件：{baseline}（可先运行 replay --save {baseline} 生成）")
+        raise SystemExit(f"找不到基线回放文件：{baseline}（可先运行 rebaseline 生成）。")
     rep = run_replay(exe_manager, Path(args.archive), args.cache)
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
-        json.dump(rep, tf, ensure_ascii=False)
-        cand_path = tf.name
-    try:
-        cmd = [exe_manager, "replay-gate", str(baseline), cand_path]
-        if args.json:
-            cmd.insert(1, "--json")
-        proc = subprocess.run(cmd, text=True, check=False)
-        sys.exit(proc.returncode)
-    finally:
-        try:
-            os.unlink(cand_path)
-        except OSError:
-            pass
+    rc, output = run_gate_compare(
+        exe_manager, baseline, rep,
+        no_ratchet=args.no_ratchet,
+        allow_action_changes=args.allow_action_changes,
+        include_synthesized=args.include_synthesized,
+        as_json=args.json,
+    )
+    sys.stdout.write(output)
+    sys.exit(rc)
+
+
+def cmd_rebaseline(args):
+    """G5: Explicit, diff-audited baseline update with regression protection & atomic write."""
+    exe_manager = find_exe_manager(args.exe_manager)
+    archive = Path(args.archive)
+    baseline = Path(args.baseline)
+    rep = run_replay(exe_manager, archive, args.cache)
+
+    if baseline.is_file():
+        _, diff_json = run_gate_compare(
+            exe_manager, baseline, rep,
+            no_ratchet=True, allow_action_changes=False, include_synthesized=False, as_json=True
+        )
+        gate = json.loads(diff_json)
+        print(f"=== 基线差异预览（{baseline}） ===")
+        print(f"archive_sha256: {gate.get('baseline_archive_sha256', '')[:16]} -> {gate.get('candidate_archive_sha256', '')[:16]}")
+        print(f"原始未修补通过: {gate.get('baseline_authentic_passed', 0)} -> {gate.get('candidate_authentic_passed', 0)}")
+        print(f"总通过: {gate.get('baseline_passed', 0)} -> {gate.get('candidate_passed', 0)}")
+        print(f"pass->fail(原始/总): {gate.get('authentic_pass_to_fail_count', 0)}/{gate.get('pass_to_fail_count', 0)} | fail->pass: {gate.get('fail_to_pass_count', 0)}")
+        print(f"动作变化: {gate.get('action_changed_count', 0)} | 回退动作变化: {gate.get('fallback_action_changed_count', 0)} | 配方变化: {gate.get('recipe_changed_count', 0)} | 修复变化: {gate.get('repair_changed_count', 0)}")
+
+        has_pass_reg = (gate.get("authentic_pass_to_fail_count", 0) > 0
+                        or gate.get("authentic_missing_passed_count", 0) > 0)
+        has_action_drift = (gate.get("action_changed_count", 0) > 0
+                            or gate.get("fallback_action_changed_count", 0) > 0
+                            or gate.get("recipe_changed_count", 0) > 0
+                            or gate.get("repair_changed_count", 0) > 0)
+        if has_pass_reg and not args.accept_regressions:
+            raise SystemExit("拒绝更新基线：检测到原始已通过样本回退（如确认接受请显式加 --accept-regressions）。")
+        if has_action_drift and not (args.accept_regressions or args.allow_action_changes):
+            raise SystemExit("拒绝更新基线：检测到动作/配方/修复选择漂移（如确认预期变更请加 --allow-action-changes 或 --accept-regressions）。")
+
+    atomic_write_text(baseline, json.dumps(rep, ensure_ascii=False, indent=2))
+    print(f"已原子更新基线 -> {baseline}（archive_sha256={rep.get('archive_sha256', '')[:16]}）")
 
 
 def cmd_report(args):
@@ -486,25 +559,38 @@ def main():
     p.add_argument("--exe-manager", help="指定 exe-manager 可执行文件路径")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    p_build = sub.add_parser("build-corpus", help="从 regression.sqlite3 构建 545 样本离线证据归档")
+    p_build = sub.add_parser("build-corpus", help="从 regression.sqlite3 构建 545 样本离线证据归档（诚实标注原始/合成）")
     p_build.add_argument("--regression-db", default=str(DEFAULT_REGRESSION_DB))
     p_build.add_argument("--knowledge-db", default=str(DEFAULT_KNOWLEDGE_DB))
     p_build.add_argument("--output", default=str(DEFAULT_ARCHIVE))
+    p_build.add_argument("--in-place", action="store_true", help="显式允许覆盖仓库默认归档文件")
     p_build.set_defaults(func=cmd_build_corpus)
 
     p_rep = sub.add_parser("replay", help="离线回放证据归档（不启动 Wine）")
     p_rep.add_argument("--archive", default=str(DEFAULT_ARCHIVE))
     p_rep.add_argument("--cache", default=None, help="模拟离线缓存清单，逗号分隔，默认 *")
-    p_rep.add_argument("--save", default=None, help="将完整回放结果保存为 JSON（可作为门禁基线）")
+    p_rep.add_argument("--save", default=None, help="将回放结果保存到新文件（已有文件须加 --overwrite）")
+    p_rep.add_argument("--overwrite", action="store_true")
     p_rep.add_argument("--json", action="store_true")
     p_rep.set_defaults(func=cmd_replay)
 
-    p_gate = sub.add_parser("gate", help="执行全量回归门禁（已通过样本零回退）")
+    p_gate = sub.add_parser("gate", help="执行全量回归门禁（原始已通过零回退 + 动作/配方一致 + 棘轮）")
     p_gate.add_argument("--archive", default=str(DEFAULT_ARCHIVE))
     p_gate.add_argument("--baseline", default=str(DEFAULT_BASELINE))
     p_gate.add_argument("--cache", default=None)
+    p_gate.add_argument("--no-ratchet", action="store_true")
+    p_gate.add_argument("--allow-action-changes", action="store_true")
+    p_gate.add_argument("--include-synthesized", action="store_true")
     p_gate.add_argument("--json", action="store_true")
     p_gate.set_defaults(func=cmd_gate)
+
+    p_re = sub.add_parser("rebaseline", help="审查差异后原子更新门禁基线")
+    p_re.add_argument("--archive", default=str(DEFAULT_ARCHIVE))
+    p_re.add_argument("--baseline", default=str(DEFAULT_BASELINE))
+    p_re.add_argument("--cache", default=None)
+    p_re.add_argument("--accept-regressions", action="store_true", help="显式接受已通过样本回退")
+    p_re.add_argument("--allow-action-changes", action="store_true", help="显式接受动作/配方/修复变更")
+    p_re.set_defaults(func=cmd_rebaseline)
 
     p_rpt = sub.add_parser("report", help="从 manager.db attempts 表生成成功率与故障报表")
     p_rpt.add_argument("--db", default=None)

@@ -119,6 +119,8 @@ void publishExport(QTemporaryFile &staging, const QString &destination, bool ove
 constexpr auto LocalDataFormat="exeharbor-local-data";
 constexpr qint64 LocalDataLimit=64*1024*1024;
 
+}
+
 QJsonValue redactLocalData(const QJsonValue &input)
 {
     if (input.isArray()) {
@@ -140,6 +142,8 @@ QJsonValue redactLocalData(const QJsonValue &input)
     }
     return object;
 }
+
+namespace {
 
 QJsonObject transferablePlan(const QJsonObject &plan)
 {

@@ -1,12 +1,14 @@
 #include "replay.h"
 #include "analysis.h"
 #include "failuretaxonomy.h"
+#include "lifecycle.h"
 #include "recipe.h"
 #include "taskstream.h"
 
 #include <QElapsedTimer>
 #include <QHash>
 #include <QMap>
+#include <QRegularExpression>
 #include <QVector>
 #include <algorithm>
 
@@ -86,58 +88,77 @@ double ratio(int num, int den)
     return qRound64((static_cast<double>(num) / static_cast<double>(den)) * 10000.0) / 10000.0;
 }
 
-QJsonArray recommendedOfflineActions(const QString &reason, const QString &owner,
-                                     const QJsonObject &plan, const QJsonObject &report,
-                                     const QStringList &repairs, const QJsonArray &candidateRecipes)
+// G7: Privacy redaction for exported evidence bundles (reuses diagnostics redactLocalData + scrubs user paths).
+QString scrubSensitivePaths(QString text)
 {
-    if (reason.isEmpty())
+    static const QRegularExpression unixHomeRe(QStringLiteral(R"(/(?:home|Users)/[^/\s"'`<>|;]+)"));
+    static const QRegularExpression winUsersBackRe(
+        QStringLiteral(R"(([A-Za-z]:\\+users\\+)([^\\\s"'`<>|;]+))"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression winUsersFwdRe(
+        QStringLiteral(R"(([A-Za-z]:/+users/+)([^/\s"'`<>|;]+))"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression driveCUsersRe(
+        QStringLiteral(R"((drive_c/users/)([^/\s"'`<>|;]+))"),
+        QRegularExpression::CaseInsensitiveOption);
+    text.replace(unixHomeRe, QStringLiteral("/home/user"));
+    text.replace(winUsersBackRe, QStringLiteral("\\1user"));
+    text.replace(winUsersFwdRe, QStringLiteral("\\1user"));
+    text.replace(driveCUsersRe, QStringLiteral("\\1user"));
+    return text;
+}
+
+QJsonValue redactEvidenceJson(const QJsonValue &input)
+{
+    const QJsonValue secretFree = redactLocalData(input);
+    if (secretFree.isString())
+        return scrubSensitivePaths(secretFree.toString());
+    if (secretFree.isArray()) {
+        QJsonArray out;
+        for (const auto &item : secretFree.toArray())
+            out.append(redactEvidenceJson(item));
+        return out;
+    }
+    if (!secretFree.isObject())
+        return secretFree;
+    QJsonObject out;
+    const auto obj = secretFree.toObject();
+    for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+        const auto lower = it.key().toLower();
+        if (lower == QStringLiteral("wine_runtime") || lower == QStringLiteral("source_exe"))
+            continue;
+        out.insert(it.key(), redactEvidenceJson(it.value()));
+    }
+    return out;
+}
+
+QString deriveExpectedWindow(const QJsonObject &evidence, const QJsonObject &plan)
+{
+    const QString direct = value(evidence, "expected_window");
+    if (!direct.isEmpty())
+        return direct;
+    const QString expState = value(plan, "expected_state");
+    if (expState == QStringLiteral("service") || expState == QStringLiteral("component"))
+        return expState;
+    const QString mode = value(evidence, "mode");
+    if (mode == QStringLiteral("login"))
+        return QStringLiteral("login");
+    if (mode == QStringLiteral("background") || value(evidence, "registration") == QStringLiteral("service"))
+        return QStringLiteral("service");
+    if (mode == QStringLiteral("component_registry") || mode == QStringLiteral("vulkan_runtime")
+            || mode == QStringLiteral("vfw_codec") || mode == QStringLiteral("winmerge_plugin")
+            || mode == QStringLiteral("shell_extension") || mode == QStringLiteral("native_messaging_host"))
+        return QStringLiteral("component");
+    return {};
+}
+
+QString hashedEnvSignature(const QString &rawEnv)
+{
+    if (rawEnv.isEmpty())
         return {};
-    if (reason == QStringLiteral("wine_unimplemented_api") || owner == QStringLiteral("wine_code"))
-        return QJsonArray{QStringLiteral("stop_trial")};
-    if (reason == QStringLiteral("first_run_input_required")
-            || reason == QStringLiteral("startup_account_login_required"))
-        return QJsonArray{QStringLiteral("await_user_configuration")};
-
-    QJsonArray actions;
-    if (!repairs.isEmpty())
-        actions.append(QStringLiteral("retry_cached_runtime"));
-    if (!candidateRecipes.isEmpty())
-        actions.append(QStringLiteral("apply_recipe"));
-
-    const auto instName = value(plan, "installer");
-    const auto winVer = value(plan, "win_version");
-    const int exitCode = report.value(QStringLiteral("exit_code")).toInt(-1);
-    const bool abortedNsis = reason == QStringLiteral("installer_failed")
-        && instName == QStringLiteral("nsis") && (exitCode == 2 || exitCode == 118);
-    const bool abortedModern = reason == QStringLiteral("installer_failed") && (
-        abortedNsis
-        || ((instName == QStringLiteral("inno") || instName == QStringLiteral("inno-vscode")) && exitCode == 1)
-        || (instName == QStringLiteral("wix") && exitCode == 1)
-        || (instName == QStringLiteral("msi") && (exitCode == 1603 || exitCode == 67)));
-    const bool timedOut = reason == QStringLiteral("window_timeout")
-        || reason == QStringLiteral("installer_timeout");
-    if (timedOut)
-        actions.append(QStringLiteral("retry_timeout"));
-    if (winVer == QStringLiteral("win7") && (abortedModern
-            || QStringList{QStringLiteral("installer_failed"), QStringLiteral("installer_timeout"),
-                           QStringLiteral("installer_msi_windows_required"),
-                           QStringLiteral("installer_windows_version_rejected"),
-                           QStringLiteral("no_program_entry"), QStringLiteral("window_timeout"),
-                           QStringLiteral("application_error_window"), QStringLiteral("application_exited"),
-                           QStringLiteral("launch_error_log"), QStringLiteral("blank_window"),
-                           QStringLiteral("startup_access_violation")}.contains(reason))) {
-        actions.append(QStringLiteral("retry_win10"));
-    }
-    if (reason == QStringLiteral("interactive_installer_window")
-            || reason == QStringLiteral("installer_license_required")
-            || reason == QStringLiteral("installer_prerequisite_unidentified")
-            || reason == QStringLiteral("installer_user_input_required")
-            || abortedNsis) {
-        actions.append(QStringLiteral("open_interactive"));
-    }
-    if (actions.isEmpty())
-        actions.append(QStringLiteral("stop_trial"));
-    return actions;
+    if (rawEnv.startsWith(QStringLiteral("env:")))
+        return rawEnv;
+    return QStringLiteral("env:") + digest(QJsonObject{{QStringLiteral("raw"), rawEnv}}).left(16);
 }
 
 } // namespace
@@ -147,15 +168,19 @@ QJsonObject evidenceBundleFromAttemptRow(const QJsonObject &row, const QJsonObje
     const auto sha = value(row, "sha256");
     const auto taskId = value(row, "task_id");
     const auto attemptId = jsonInt(row.value(QStringLiteral("id")), 0);
-    const auto evidence = parseObjectField(row.value(QStringLiteral("evidence_json")));
-    const auto recipe = parseObjectField(row.value(QStringLiteral("recipe_json")));
+    const auto rawEvidence = parseObjectField(row.value(QStringLiteral("evidence_json")));
+    const auto recipe = redactEvidenceJson(parseObjectField(row.value(QStringLiteral("recipe_json")))).toObject();
     const auto verbs = parseArrayField(row.value(QStringLiteral("runtime_verbs_json")));
+    const bool evidenceTruncated = rawEvidence.value(QStringLiteral("evidence_truncated")).toBool();
+    const QString expectedWindow = deriveExpectedWindow(rawEvidence, plan);
+    const auto evidence = redactEvidenceJson(rawEvidence).toObject();
 
     QString productName = value(plan, "name");
     if (productName.isEmpty())
         productName = value(evidence, "name");
     if (productName.isEmpty())
         productName = value(row, "sample");
+    productName = scrubSensitivePaths(productName);
 
     QJsonObject planObj{
         {QStringLiteral("name"), productName},
@@ -169,10 +194,9 @@ QJsonObject evidenceBundleFromAttemptRow(const QJsonObject &row, const QJsonObje
     };
     QJsonObject envObj{
         {QStringLiteral("wine_version"), value(row, "wine_version")},
-        {QStringLiteral("wine_runtime"), value(row, "wine_runtime")},
-        {QStringLiteral("environment"), value(row, "environment")},
+        {QStringLiteral("environment_hash"), hashedEnvSignature(value(row, "environment"))},
         {QStringLiteral("rules_version"), row.value(QStringLiteral("rules_version")).toInt()},
-        {QStringLiteral("expected_window"), QString()}
+        {QStringLiteral("expected_window"), expectedWindow}
     };
     QJsonObject expectedObj{
         {QStringLiteral("outcome"), value(row, "outcome")},
@@ -191,6 +215,9 @@ QJsonObject evidenceBundleFromAttemptRow(const QJsonObject &row, const QJsonObje
         {QStringLiteral("bundle_id"), bundleId},
         {QStringLiteral("source"), QStringLiteral("attempts")},
         {QStringLiteral("stage"), value(row, "stage")},
+        {QStringLiteral("synthesized"), false},
+        {QStringLiteral("padded_fields"), QJsonArray{}},
+        {QStringLiteral("evidence_truncated"), evidenceTruncated},
         {QStringLiteral("sample"), productName},
         {QStringLiteral("sha256"), sha},
         {QStringLiteral("task_id"), taskId},
@@ -262,31 +289,39 @@ QJsonObject evidenceBundleFromTaskExport(const QJsonObject &taskArtifact)
     if (finalOwner.isEmpty() && !finalReason.isEmpty())
         finalOwner = info.owner;
 
+    const bool truncated = trialReport.value(QStringLiteral("evidence_truncated")).toBool();
+    const QString cleanSample = scrubSensitivePaths(sample.isEmpty() ? value(planObj, "name") : sample);
+    const QJsonObject cleanReport = redactEvidenceJson(trialReport).toObject();
+    const QJsonObject cleanRecipe = redactEvidenceJson(planObj.value(QStringLiteral("recipe")).toObject()).toObject();
+
     return QJsonObject{
         {QStringLiteral("schema_version"), EvidenceBundleSchemaVersion},
         {QStringLiteral("format"), QStringLiteral("exeharbor.evidence_bundle.v1")},
         {QStringLiteral("bundle_id"), taskId.isEmpty() ? sha : taskId},
         {QStringLiteral("source"), QStringLiteral("task_export")},
         {QStringLiteral("stage"), QStringLiteral("trial")},
-        {QStringLiteral("sample"), sample.isEmpty() ? value(planObj, "name") : sample},
+        {QStringLiteral("synthesized"), false},
+        {QStringLiteral("padded_fields"), QJsonArray{}},
+        {QStringLiteral("evidence_truncated"), truncated},
+        {QStringLiteral("sample"), cleanSample},
         {QStringLiteral("sha256"), sha},
         {QStringLiteral("task_id"), taskId},
         {QStringLiteral("plan"), QJsonObject{
-            {QStringLiteral("name"), value(planObj, "name").isEmpty() ? sample : value(planObj, "name")},
+            {QStringLiteral("name"), scrubSensitivePaths(value(planObj, "name").isEmpty() ? sample : value(planObj, "name"))},
             {QStringLiteral("arch"), value(planObj, "arch")},
             {QStringLiteral("win_version"), value(planObj, "win_version")},
             {QStringLiteral("installer"), value(planObj, "installer")},
             {QStringLiteral("framework"), value(planObj, "framework")},
             {QStringLiteral("kind"), value(planObj, "kind").isEmpty() ? QStringLiteral("installer") : value(planObj, "kind")},
             {QStringLiteral("runtime_verbs"), jsonArray(runtimeVerbs(planObj))},
-            {QStringLiteral("recipe"), planObj.value(QStringLiteral("recipe")).toObject()}
+            {QStringLiteral("recipe"), cleanRecipe}
         }},
         {QStringLiteral("environment"), QJsonObject{
             {QStringLiteral("wine_version"), wineVersion},
             {QStringLiteral("rules_version"), rulesVer},
             {QStringLiteral("expected_window"), expectedWindow}
         }},
-        {QStringLiteral("trial_report"), trialReport},
+        {QStringLiteral("trial_report"), cleanReport},
         {QStringLiteral("expected"), QJsonObject{
             {QStringLiteral("outcome"), finalOutcome},
             {QStringLiteral("failure_code"), finalOutcome == QStringLiteral("passed") ? QString() : finalReason},
@@ -379,6 +414,8 @@ QJsonObject replayEvidenceBundle(const QJsonObject &bundle, const QSet<QString> 
     const auto bundleId = value(bundle, "bundle_id").isEmpty() ? value(bundle, "sha256") : value(bundle, "bundle_id");
     const auto sha = value(bundle, "sha256");
     const auto sample = value(bundle, "sample");
+    const auto stage = value(bundle, "stage");
+    const auto source = value(bundle, "source");
     const auto plan = bundle.value(QStringLiteral("plan")).toObject();
     const auto env = bundle.value(QStringLiteral("environment")).toObject();
     const auto expected = bundle.value(QStringLiteral("expected")).toObject();
@@ -386,13 +423,66 @@ QJsonObject replayEvidenceBundle(const QJsonObject &bundle, const QSet<QString> 
         ? bundle.value(QStringLiteral("trial_report")).toObject()
         : bundle.value(QStringLiteral("evidence")).toObject();
 
+    const bool synthesized = bundle.contains(QStringLiteral("synthesized"))
+        ? bundle.value(QStringLiteral("synthesized")).toBool()
+        : (source == QStringLiteral("normalized_batch_result"));
+    const QJsonArray paddedFields = bundle.value(QStringLiteral("padded_fields")).toArray();
+    const bool authentic = !synthesized && paddedFields.isEmpty();
+
+    const QString expOutcome = normalizedExpectedOutcome(value(expected, "outcome"));
+    const QString expCode = value(expected, "failure_code");
+    const QString expOwner = value(expected, "failure_owner");
+
+    // G6: Skip non-trial, non-terminal, or truncated evidence instead of misclassifying as trial verdicts.
+    QString skipReason;
+    if (stage == QStringLiteral("formal"))
+        skipReason = QStringLiteral("formal_stage");
+    else if (expOutcome == QStringLiteral("cancelled") || expOutcome == QStringLiteral("interrupted"))
+        skipReason = QStringLiteral("non_terminal_outcome");
+    else if (bundle.value(QStringLiteral("evidence_truncated")).toBool()
+             || report.value(QStringLiteral("evidence_truncated")).toBool())
+        skipReason = QStringLiteral("evidence_truncated");
+
+    if (!skipReason.isEmpty()) {
+        return QJsonObject{
+            {QStringLiteral("bundle_id"), bundleId},
+            {QStringLiteral("sha256"), sha},
+            {QStringLiteral("sample"), sample},
+            {QStringLiteral("source"), source},
+            {QStringLiteral("stage"), stage},
+            {QStringLiteral("authentic"), false},
+            {QStringLiteral("synthesized"), synthesized},
+            {QStringLiteral("padded_fields"), paddedFields},
+            {QStringLiteral("replay_skipped"), true},
+            {QStringLiteral("skip_reason"), skipReason},
+            {QStringLiteral("expected_outcome"), expOutcome},
+            {QStringLiteral("expected_failure_code"), expCode},
+            {QStringLiteral("replayed_outcome"), QStringLiteral("skipped")},
+            {QStringLiteral("replayed_failure_code"), QString()},
+            {QStringLiteral("replayed_category"), QString()},
+            {QStringLiteral("replayed_owner"), QString()},
+            {QStringLiteral("retryable"), false},
+            {QStringLiteral("case_key"), QString()},
+            {QStringLiteral("message"), QString()},
+            {QStringLiteral("reason_passthrough"), false},
+            {QStringLiteral("desired_repairs"), QJsonArray{}},
+            {QStringLiteral("candidate_recipe_ids"), QJsonArray{}},
+            {QStringLiteral("candidate_recipes"), QJsonArray{}},
+            {QStringLiteral("actions"), QJsonArray{}},
+            {QStringLiteral("local_fallback_action"), QString()},
+            {QStringLiteral("local_fallback_recipe_id"), QString()},
+            {QStringLiteral("matches_expected"), true},
+            {QStringLiteral("regression_kind"), QStringLiteral("none")}
+        };
+    }
+
     const QString productName = value(plan, "name").isEmpty() ? sample : value(plan, "name");
     const QString expectedWindow = value(env, "expected_window");
     const QString wineVersion = value(env, "wine_version");
     const QString arch = value(plan, "arch");
     const QString winVersion = value(plan, "win_version").isEmpty() ? QStringLiteral("win7") : value(plan, "win_version");
-    const QString framework = value(plan, "framework");
     const QStringList triedRecipes = strings(bundle.value(QStringLiteral("tried_recipes")).toArray());
+    const QStringList currentVerbs = strings(plan.value(QStringLiteral("runtime_verbs")).toArray());
 
     // Pure classification using the exact live decision path.
     const QString replayedCode = classifyTrialFailure(report, productName, expectedWindow, sha);
@@ -401,12 +491,24 @@ QJsonObject replayEvidenceBundle(const QJsonObject &bundle, const QSet<QString> 
 
     QString replayedCategory, replayedOwner, caseKey, message;
     bool retryable = false;
+    bool reasonPassthrough = false;
     QStringList desiredRepairs;
     QJsonArray candidateRecipes;
     QJsonArray candidateRecipeIds;
     QJsonArray actions;
+    QString localFallbackAction;
+    QString localFallbackRecipeId;
 
     if (!passed) {
+        // G2: Detect whether trialFailure genuinely re-derived replayedCode or merely echoed report["reason"].
+        if (value(report, "status") != QStringLiteral("ok") && !value(report, "reason").isEmpty()
+                && value(report, "reason") == replayedCode) {
+            QJsonObject stripped = report;
+            stripped.remove(QStringLiteral("reason"));
+            const QString withoutHint = classifyTrialFailure(stripped, productName, expectedWindow, sha);
+            reasonPassthrough = (withoutHint != replayedCode);
+        }
+
         const auto info = failureInfo(replayedCode);
         replayedCategory = info.category;
         const auto reportOwner = value(report, "failure_owner");
@@ -421,20 +523,44 @@ QJsonObject replayEvidenceBundle(const QJsonObject &bundle, const QSet<QString> 
         QJsonObject repairInput = report;
         if (value(repairInput, "reason").isEmpty())
             repairInput.insert(QStringLiteral("reason"), replayedCode);
-        desiredRepairs = offlineStartupRepairsForCache(repairInput, arch, sha, wineVersion, availableCache, true);
-        candidateRecipes = suggestFrameworkRecipes(framework, replayedCode, report, winVersion, triedRecipes);
+        const auto rawRepairs = offlineStartupRepairsForCache(repairInput, arch, sha, wineVersion, availableCache, true);
+        for (const auto &v : rawRepairs)
+            if (!currentVerbs.contains(v))
+                desiredRepairs.append(v);
+
+        // G3: Invoke the EXACT shared action selector used by live taskstream.cpp!
+        QJsonObject normPlan = plan;
+        normPlan.insert(QStringLiteral("win_version"), winVersion);
+        TrialActionInput actionInput;
+        actionInput.reason = replayedCode;
+        actionInput.plan = normPlan;
+        actionInput.evidence = report;
+        actionInput.currentVerbs = currentVerbs;
+        actionInput.offlineRepairs = desiredRepairs;
+        actionInput.triedRecipes = triedRecipes;
+        actionInput.titles = report.value(QStringLiteral("observed_window_titles")).toArray();
+        actionInput.canReinstall = true;
+        actionInput.canAttemptMore = true;
+        actionInput.extensionUsed = false;
+        actionInput.cachedWineMonoAvailable = availableCache.contains(QStringLiteral("*"))
+            || availableCache.contains(QStringLiteral("wine-mono"));
+        actionInput.canTryX64 = (arch == QStringLiteral("x86"));
+        actionInput.wineWow64 = true;
+        actionInput.snapshotReady = true;
+        const auto actionDecision = selectTrialActions(actionInput);
+
+        candidateRecipes = actionDecision.candidateRecipes;
         for (const auto &entry : candidateRecipes)
             candidateRecipeIds.append(value(entry.toObject(), "id"));
-        actions = recommendedOfflineActions(replayedCode, replayedOwner, plan, report, desiredRepairs, candidateRecipes);
+        actions = actionDecision.actions;
+        localFallbackAction = actionDecision.localFallbackAction;
+        localFallbackRecipeId = actionDecision.localFallbackRecipeId;
     }
-
-    const QString expOutcome = normalizedExpectedOutcome(value(expected, "outcome"));
-    const QString expCode = value(expected, "failure_code");
-    const QString expOwner = value(expected, "failure_owner");
 
     QString regressionKind = QStringLiteral("none");
     bool matchesExpected = true;
-    if (!expOutcome.isEmpty() && expOutcome != QStringLiteral("cancelled")) {
+    if (!expOutcome.isEmpty() && expOutcome != QStringLiteral("cancelled")
+            && expOutcome != QStringLiteral("interrupted")) {
         if (expOutcome == QStringLiteral("passed") && replayedOutcome == QStringLiteral("failed")) {
             regressionKind = QStringLiteral("pass_to_fail");
             matchesExpected = false;
@@ -456,6 +582,13 @@ QJsonObject replayEvidenceBundle(const QJsonObject &bundle, const QSet<QString> 
         {QStringLiteral("bundle_id"), bundleId},
         {QStringLiteral("sha256"), sha},
         {QStringLiteral("sample"), sample},
+        {QStringLiteral("source"), source},
+        {QStringLiteral("stage"), stage},
+        {QStringLiteral("authentic"), authentic},
+        {QStringLiteral("synthesized"), synthesized},
+        {QStringLiteral("padded_fields"), paddedFields},
+        {QStringLiteral("replay_skipped"), false},
+        {QStringLiteral("skip_reason"), QString()},
         {QStringLiteral("expected_outcome"), expOutcome},
         {QStringLiteral("expected_failure_code"), expCode},
         {QStringLiteral("replayed_outcome"), replayedOutcome},
@@ -465,16 +598,20 @@ QJsonObject replayEvidenceBundle(const QJsonObject &bundle, const QSet<QString> 
         {QStringLiteral("retryable"), retryable},
         {QStringLiteral("case_key"), caseKey},
         {QStringLiteral("message"), message},
+        {QStringLiteral("reason_passthrough"), reasonPassthrough},
         {QStringLiteral("desired_repairs"), jsonArray(desiredRepairs)},
         {QStringLiteral("candidate_recipe_ids"), candidateRecipeIds},
         {QStringLiteral("candidate_recipes"), candidateRecipes},
         {QStringLiteral("actions"), actions},
+        {QStringLiteral("local_fallback_action"), localFallbackAction},
+        {QStringLiteral("local_fallback_recipe_id"), localFallbackRecipeId},
         {QStringLiteral("matches_expected"), matchesExpected},
         {QStringLiteral("regression_kind"), regressionKind}
     };
 }
 
-QJsonObject replayEvidenceArchive(const QJsonObject &archive, const QSet<QString> &availableCache)
+QJsonObject replayEvidenceArchive(const QJsonObject &archive, const QSet<QString> &availableCache,
+                                  const QString &archiveSha256)
 {
     QElapsedTimer timer;
     timer.start();
@@ -490,12 +627,21 @@ QJsonObject replayEvidenceArchive(const QJsonObject &archive, const QSet<QString
         throw Error(QStringLiteral("证据归档缺少 bundles 数组或 trial_report 字段。"));
     }
 
+    const QString boundArchiveSha = archiveSha256.isEmpty() ? digest(archive) : archiveSha256;
+
     QJsonArray results;
     QJsonArray regressions;
     QJsonArray improvements;
-    QHash<QString, int> byOwner, byCategory, byCode;
+    QHash<QString, int> byOwner, byCategory, byCode, skippedByReason;
     int passed = 0;
     int failed = 0;
+    int skipped = 0;
+    int authenticTotal = 0;
+    int authenticPassed = 0;
+    int authenticFailed = 0;
+    int synthesizedTotal = 0;
+    int reclassifiedFailures = 0;
+    int passthroughFailures = 0;
     int matched = 0;
     int passToFail = 0;
     int failToPass = 0;
@@ -509,11 +655,29 @@ QJsonObject replayEvidenceArchive(const QJsonObject &archive, const QSet<QString
         const auto verdict = replayEvidenceBundle(item.toObject(), availableCache);
         results.append(verdict);
 
+        if (verdict.value(QStringLiteral("replay_skipped")).toBool()) {
+            ++skipped;
+            skippedByReason[value(verdict, "skip_reason")] += 1;
+            continue;
+        }
+
+        const bool isAuth = verdict.value(QStringLiteral("authentic")).toBool();
+        if (isAuth)
+            ++authenticTotal;
+        else
+            ++synthesizedTotal;
+
         const auto outcome = value(verdict, "replayed_outcome");
         if (outcome == QStringLiteral("passed")) {
             ++passed;
+            if (isAuth) ++authenticPassed;
         } else {
             ++failed;
+            if (isAuth) ++authenticFailed;
+            if (verdict.value(QStringLiteral("reason_passthrough")).toBool())
+                ++passthroughFailures;
+            else
+                ++reclassifiedFailures;
             const auto owner = value(verdict, "replayed_owner");
             const auto cat = value(verdict, "replayed_category");
             const auto code = value(verdict, "replayed_failure_code");
@@ -541,18 +705,27 @@ QJsonObject replayEvidenceArchive(const QJsonObject &archive, const QSet<QString
         }
     }
 
-    const int total = results.size();
-    const int solvableTotal = qMax(0, total - externalBlocked);
+    const int evaluated = passed + failed;
+    const int solvableTotal = qMax(0, evaluated - externalBlocked);
 
     return QJsonObject{
         {QStringLiteral("schema_version"), EvidenceBundleSchemaVersion},
+        {QStringLiteral("archive_sha256"), boundArchiveSha},
         {QStringLiteral("rules_version"), RulesVersion},
         {QStringLiteral("taxonomy_revision"), failureTaxonomyRevision()},
         {QStringLiteral("duration_ms"), static_cast<double>(timer.elapsed())},
-        {QStringLiteral("total"), total},
+        {QStringLiteral("total"), evaluated},
+        {QStringLiteral("skipped"), skipped},
+        {QStringLiteral("skipped_by_reason"), sortedCountArray(skippedByReason, QStringLiteral("reason"))},
         {QStringLiteral("passed"), passed},
         {QStringLiteral("failed"), failed},
-        {QStringLiteral("overall_pass_rate"), ratio(passed, total)},
+        {QStringLiteral("authentic_total"), authenticTotal},
+        {QStringLiteral("authentic_passed"), authenticPassed},
+        {QStringLiteral("authentic_failed"), authenticFailed},
+        {QStringLiteral("synthesized_total"), synthesizedTotal},
+        {QStringLiteral("reclassified_failures"), reclassifiedFailures},
+        {QStringLiteral("passthrough_failures"), passthroughFailures},
+        {QStringLiteral("overall_pass_rate"), ratio(passed, evaluated)},
         {QStringLiteral("external_blocked"), externalBlocked},
         {QStringLiteral("solvable_total"), solvableTotal},
         {QStringLiteral("solvable_pass_rate"), ratio(passed, solvableTotal)},
@@ -570,16 +743,29 @@ QJsonObject replayEvidenceArchive(const QJsonObject &archive, const QSet<QString
     };
 }
 
-QJsonObject evaluateReplayGate(const QJsonObject &baselineReplay, const QJsonObject &candidateReplay)
+QJsonObject evaluateReplayGate(const QJsonObject &baselineReplay,
+                               const QJsonObject &candidateReplay,
+                               const ReplayGateOptions &options)
 {
     const auto baseResults = baselineReplay.value(QStringLiteral("results")).toArray();
     const auto candResults = candidateReplay.value(QStringLiteral("results")).toArray();
     if (baseResults.isEmpty() || candResults.isEmpty())
         throw Error(QStringLiteral("回归门禁需要包含非空 results 的基线与候选回放报告。"));
 
+    const QString baseArchiveSha = value(baselineReplay, "archive_sha256");
+    const QString candArchiveSha = value(candidateReplay, "archive_sha256");
+    const bool archiveHashMismatch = options.enforceArchiveHash
+        && !baseArchiveSha.isEmpty() && !candArchiveSha.isEmpty()
+        && baseArchiveSha != candArchiveSha;
+
     const auto keyOf = [](const QJsonObject &entry) {
         const auto id = value(entry, "bundle_id");
         return id.isEmpty() ? value(entry, "sha256") : id;
+    };
+    const auto isAuthenticEntry = [](const QJsonObject &entry) {
+        return entry.contains(QStringLiteral("authentic"))
+            ? entry.value(QStringLiteral("authentic")).toBool()
+            : !entry.value(QStringLiteral("synthesized")).toBool();
     };
 
     QHash<QString, QJsonObject> candByKey;
@@ -590,29 +776,46 @@ QJsonObject evaluateReplayGate(const QJsonObject &baselineReplay, const QJsonObj
             candByKey.insert(key, obj);
     }
 
-    QJsonArray passToFail, failToPass, missingPassed, reasonChanged, ownerChanged, recipeChanged, repairChanged;
+    QJsonArray passToFail, authenticPassToFail, failToPass, missingPassed, authenticMissingPassed;
+    QJsonArray reasonChanged, ownerChanged, recipeChanged, repairChanged, actionChanged, fallbackActionChanged;
     int baselinePassed = 0;
+    int baselineAuthenticPassed = 0;
     int candidatePassed = 0;
+    int candidateAuthenticPassed = 0;
     for (const auto &item : candResults) {
-        if (value(item.toObject(), "replayed_outcome") == QStringLiteral("passed"))
+        const auto obj = item.toObject();
+        if (value(obj, "replayed_outcome") == QStringLiteral("passed")) {
             ++candidatePassed;
+            if (isAuthenticEntry(obj))
+                ++candidateAuthenticPassed;
+        }
     }
 
     for (const auto &item : baseResults) {
         const auto base = item.toObject();
         const auto key = keyOf(base);
         const auto baseOutcome = value(base, "replayed_outcome");
-        if (baseOutcome == QStringLiteral("passed"))
+        if (baseOutcome == QStringLiteral("skipped"))
+            continue;
+        const bool auth = isAuthenticEntry(base);
+        if (baseOutcome == QStringLiteral("passed")) {
             ++baselinePassed;
+            if (auth)
+                ++baselineAuthenticPassed;
+        }
 
         const auto found = candByKey.constFind(key);
         if (found == candByKey.constEnd()) {
             if (baseOutcome == QStringLiteral("passed")) {
-                missingPassed.append(QJsonObject{
+                const QJsonObject entry{
                     {QStringLiteral("bundle_id"), key},
                     {QStringLiteral("sha256"), value(base, "sha256")},
-                    {QStringLiteral("sample"), value(base, "sample")}
-                });
+                    {QStringLiteral("sample"), value(base, "sample")},
+                    {QStringLiteral("authentic"), auth}
+                };
+                missingPassed.append(entry);
+                if (auth)
+                    authenticMissingPassed.append(entry);
             }
             continue;
         }
@@ -620,18 +823,23 @@ QJsonObject evaluateReplayGate(const QJsonObject &baselineReplay, const QJsonObj
         const auto candOutcome = value(cand, "replayed_outcome");
 
         if (baseOutcome == QStringLiteral("passed") && candOutcome != QStringLiteral("passed")) {
-            passToFail.append(QJsonObject{
+            const QJsonObject entry{
                 {QStringLiteral("bundle_id"), key},
                 {QStringLiteral("sha256"), value(base, "sha256")},
                 {QStringLiteral("sample"), value(base, "sample")},
+                {QStringLiteral("authentic"), auth},
                 {QStringLiteral("candidate_failure_code"), value(cand, "replayed_failure_code")},
                 {QStringLiteral("candidate_owner"), value(cand, "replayed_owner")}
-            });
+            };
+            passToFail.append(entry);
+            if (auth)
+                authenticPassToFail.append(entry);
         } else if (baseOutcome != QStringLiteral("passed") && candOutcome == QStringLiteral("passed")) {
             failToPass.append(QJsonObject{
                 {QStringLiteral("bundle_id"), key},
                 {QStringLiteral("sha256"), value(base, "sha256")},
                 {QStringLiteral("sample"), value(base, "sample")},
+                {QStringLiteral("authentic"), auth},
                 {QStringLiteral("baseline_failure_code"), value(base, "replayed_failure_code")}
             });
         } else if (baseOutcome == QStringLiteral("failed") && candOutcome == QStringLiteral("failed")) {
@@ -669,68 +877,142 @@ QJsonObject evaluateReplayGate(const QJsonObject &baselineReplay, const QJsonObj
                     {QStringLiteral("to"), cand.value(QStringLiteral("desired_repairs")).toArray()}
                 });
             }
+            // G3: Compare candidate action list & deterministic fallback action!
+            if (base.value(QStringLiteral("actions")).toArray()
+                    != cand.value(QStringLiteral("actions")).toArray()) {
+                actionChanged.append(QJsonObject{
+                    {QStringLiteral("bundle_id"), key},
+                    {QStringLiteral("sample"), value(base, "sample")},
+                    {QStringLiteral("from"), base.value(QStringLiteral("actions")).toArray()},
+                    {QStringLiteral("to"), cand.value(QStringLiteral("actions")).toArray()}
+                });
+            }
+            if (value(base, "local_fallback_action") != value(cand, "local_fallback_action")) {
+                fallbackActionChanged.append(QJsonObject{
+                    {QStringLiteral("bundle_id"), key},
+                    {QStringLiteral("sample"), value(base, "sample")},
+                    {QStringLiteral("from"), value(base, "local_fallback_action")},
+                    {QStringLiteral("to"), value(cand, "local_fallback_action")}
+                });
+            }
         }
     }
 
-    const bool gatePassed = passToFail.isEmpty() && missingPassed.isEmpty();
+    const bool passRegressed = options.authenticOnlyForPassGate
+        ? (!authenticPassToFail.isEmpty() || !authenticMissingPassed.isEmpty())
+        : (!passToFail.isEmpty() || !missingPassed.isEmpty());
+    const bool actionDrifted = options.enforceActionParity
+        && (!actionChanged.isEmpty() || !fallbackActionChanged.isEmpty()
+            || !recipeChanged.isEmpty() || !repairChanged.isEmpty());
+    const bool ratchetRequired = options.enforceRatchet && !failToPass.isEmpty();
+    const bool gatePassed = !archiveHashMismatch && !passRegressed && !actionDrifted && !ratchetRequired;
+
+    QStringList failReasons;
+    if (archiveHashMismatch) failReasons.append(QStringLiteral("archive_sha256_mismatch"));
+    if (passRegressed) failReasons.append(QStringLiteral("pass_regression"));
+    if (actionDrifted) failReasons.append(QStringLiteral("action_or_recipe_drift"));
+    if (ratchetRequired) failReasons.append(QStringLiteral("ratchet_rebaseline_required"));
 
     return QJsonObject{
         {QStringLiteral("schema_version"), EvidenceBundleSchemaVersion},
         {QStringLiteral("gate_passed"), gatePassed},
+        {QStringLiteral("gate_fail_reasons"), jsonArray(failReasons)},
+        {QStringLiteral("archive_hash_mismatch"), archiveHashMismatch},
+        {QStringLiteral("baseline_archive_sha256"), baseArchiveSha},
+        {QStringLiteral("candidate_archive_sha256"), candArchiveSha},
+        {QStringLiteral("ratchet_rebaseline_required"), ratchetRequired},
+        {QStringLiteral("action_parity_failed"), actionDrifted},
+        {QStringLiteral("authentic_only_pass_gate"), options.authenticOnlyForPassGate},
         {QStringLiteral("baseline_rules_version"), baselineReplay.value(QStringLiteral("rules_version")).toInt()},
         {QStringLiteral("candidate_rules_version"), candidateReplay.value(QStringLiteral("rules_version")).toInt()},
         {QStringLiteral("baseline_total"), baseResults.size()},
         {QStringLiteral("candidate_total"), candResults.size()},
         {QStringLiteral("baseline_passed"), baselinePassed},
+        {QStringLiteral("baseline_authentic_passed"), baselineAuthenticPassed},
         {QStringLiteral("candidate_passed"), candidatePassed},
+        {QStringLiteral("candidate_authentic_passed"), candidateAuthenticPassed},
         {QStringLiteral("net_passed_delta"), candidatePassed - baselinePassed},
         {QStringLiteral("pass_to_fail_count"), passToFail.size()},
+        {QStringLiteral("authentic_pass_to_fail_count"), authenticPassToFail.size()},
         {QStringLiteral("missing_passed_count"), missingPassed.size()},
+        {QStringLiteral("authentic_missing_passed_count"), authenticMissingPassed.size()},
         {QStringLiteral("fail_to_pass_count"), failToPass.size()},
         {QStringLiteral("reason_changed_count"), reasonChanged.size()},
         {QStringLiteral("owner_changed_count"), ownerChanged.size()},
         {QStringLiteral("recipe_changed_count"), recipeChanged.size()},
         {QStringLiteral("repair_changed_count"), repairChanged.size()},
+        {QStringLiteral("action_changed_count"), actionChanged.size()},
+        {QStringLiteral("fallback_action_changed_count"), fallbackActionChanged.size()},
         {QStringLiteral("pass_to_fail"), passToFail},
+        {QStringLiteral("authentic_pass_to_fail"), authenticPassToFail},
         {QStringLiteral("missing_passed"), missingPassed},
+        {QStringLiteral("authentic_missing_passed"), authenticMissingPassed},
         {QStringLiteral("fail_to_pass"), failToPass},
         {QStringLiteral("reason_changed"), reasonChanged},
         {QStringLiteral("owner_changed"), ownerChanged},
         {QStringLiteral("recipe_changed"), recipeChanged},
-        {QStringLiteral("repair_changed"), repairChanged}
+        {QStringLiteral("repair_changed"), repairChanged},
+        {QStringLiteral("action_changed"), actionChanged},
+        {QStringLiteral("fallback_action_changed"), fallbackActionChanged}
     };
 }
 
 QString formatReplayGateSummary(const QJsonObject &gate)
 {
     const bool ok = gate.value(QStringLiteral("gate_passed")).toBool();
+    const QStringList reasons = strings(gate.value(QStringLiteral("gate_fail_reasons")).toArray());
     QStringList lines{
-        QStringLiteral("回归门禁结果：%1").arg(ok ? QStringLiteral("PASS（已通过样本零回退）") : QStringLiteral("FAIL（检测到已通过样本回退！）")),
-        QStringLiteral("基线通过：%1 / %2（rules v%3）")
+        QStringLiteral("回归门禁结果：%1").arg(ok
+            ? QStringLiteral("PASS（原始已通过样本零回退，动作与配方选择一致）")
+            : QStringLiteral("FAIL（阻断项：%1）").arg(reasons.join(QStringLiteral(", ")))),
+        QStringLiteral("基线通过：%1 / %2（其中原始未修补通过 %3，rules v%4）")
             .arg(gate.value(QStringLiteral("baseline_passed")).toInt())
             .arg(gate.value(QStringLiteral("baseline_total")).toInt())
+            .arg(gate.value(QStringLiteral("baseline_authentic_passed")).toInt())
             .arg(gate.value(QStringLiteral("baseline_rules_version")).toInt()),
-        QStringLiteral("候选通过：%1 / %2（rules v%3，净变化 %4）")
+        QStringLiteral("候选通过：%1 / %2（其中原始未修补通过 %3，rules v%4，净变化 %5）")
             .arg(gate.value(QStringLiteral("candidate_passed")).toInt())
             .arg(gate.value(QStringLiteral("candidate_total")).toInt())
+            .arg(gate.value(QStringLiteral("candidate_authentic_passed")).toInt())
             .arg(gate.value(QStringLiteral("candidate_rules_version")).toInt())
             .arg(gate.value(QStringLiteral("net_passed_delta")).toInt()),
-        QStringLiteral("回退（pass→fail）：%1 | 缺失已通过样本：%2 | 新增通过（fail→pass）：%3")
+        QStringLiteral("回退（pass→fail）：总 %1 / 原始 %2 | 缺失已通过：总 %3 / 原始 %4 | 新增通过（fail→pass）：%5")
             .arg(gate.value(QStringLiteral("pass_to_fail_count")).toInt())
+            .arg(gate.value(QStringLiteral("authentic_pass_to_fail_count")).toInt())
             .arg(gate.value(QStringLiteral("missing_passed_count")).toInt())
+            .arg(gate.value(QStringLiteral("authentic_missing_passed_count")).toInt())
             .arg(gate.value(QStringLiteral("fail_to_pass_count")).toInt()),
-        QStringLiteral("故障码变化：%1 | 归属变化：%2 | 候选配方变化：%3 | 运行库修复变化：%4")
+        QStringLiteral("故障码变化：%1 | 归属变化：%2 | 动作变化：%3 | 回退动作变化：%4 | 配方变化：%5 | 修复变化：%6")
             .arg(gate.value(QStringLiteral("reason_changed_count")).toInt())
             .arg(gate.value(QStringLiteral("owner_changed_count")).toInt())
+            .arg(gate.value(QStringLiteral("action_changed_count")).toInt())
+            .arg(gate.value(QStringLiteral("fallback_action_changed_count")).toInt())
             .arg(gate.value(QStringLiteral("recipe_changed_count")).toInt())
             .arg(gate.value(QStringLiteral("repair_changed_count")).toInt())
     };
+    if (gate.value(QStringLiteral("archive_hash_mismatch")).toBool()) {
+        lines.append(QStringLiteral("  [ARCHIVE_MISMATCH] baseline=%1 candidate=%2")
+            .arg(value(gate, "baseline_archive_sha256").left(16), value(gate, "candidate_archive_sha256").left(16)));
+    }
+    if (gate.value(QStringLiteral("ratchet_rebaseline_required")).toBool()) {
+        lines.append(QStringLiteral("  [RATCHET] 检测到 %1 个 fail→pass 改善，请执行 rebaseline 锁定新基线（避免后续再次退回失败）。")
+            .arg(gate.value(QStringLiteral("fail_to_pass_count")).toInt()));
+    }
     const auto p2f = gate.value(QStringLiteral("pass_to_fail")).toArray();
     for (int i = 0; i < p2f.size() && i < 20; ++i) {
         const auto item = p2f.at(i).toObject();
-        lines.append(QStringLiteral("  [REGRESSION] %1 (%2) -> %3 [%4]")
-            .arg(value(item, "sample"), value(item, "bundle_id"),
+        lines.append(QStringLiteral("  [REGRESSION%1] %2 (%3) -> %4 [%5]")
+            .arg(item.value(QStringLiteral("authentic")).toBool() ? QStringLiteral(":AUTH") : QStringLiteral(":SYNTH"),
+                 value(item, "sample"), value(item, "bundle_id"),
                  value(item, "candidate_failure_code"), value(item, "candidate_owner")));
+    }
+    const auto actChg = gate.value(QStringLiteral("action_changed")).toArray();
+    for (int i = 0; i < actChg.size() && i < 10; ++i) {
+        const auto item = actChg.at(i).toObject();
+        lines.append(QStringLiteral("  [ACTION_DRIFT] %1 (%2) %3 -> %4")
+            .arg(value(item, "sample"), value(item, "bundle_id"),
+                 compact(item.value(QStringLiteral("from")).toArray()),
+                 compact(item.value(QStringLiteral("to")).toArray())));
     }
     return lines.join(QLatin1Char('\n'));
 }

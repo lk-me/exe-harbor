@@ -975,76 +975,28 @@ private:
             const auto installerLog=evidence["installer_log_evidence"].toObject();
             const auto dotnetHost=evidence["dotnet_host"].toObject();
             const bool modernDotnet=hasOfflineDotnet(offlineRepairs);
-            const auto framework=classicFrameworkVersion(installerLog);
-            const bool offlineNativeFramework=offlineRepairs.contains("dotnet48") || offlineRepairs.contains("dotnet40");
-            QJsonArray actions;
-            if (!offlineRepairs.isEmpty())
-                actions.append("retry_cached_runtime");
-            const bool failedFramework=reason=="runtime_setup" && current.contains("dotnet48")
-                && detail.contains("dotnet",Qt::CaseInsensitive);
-            const bool managedStartup=(reason=="missing_runtime" && missing.contains("mscoree.dll"))
-                || ((reason=="application_exited" || reason=="launch_error_log") && evidence["entry_managed"]==true);
             const bool monoStore=installerLog["msi_mono_certificate_store_unimplemented"]==true;
-            const bool offlineMono=canReinstall && !monoStore && !offlineNativeFramework
-                && !current.contains("wine-mono")
-                && (failedFramework || managedStartup || reason=="installer_framework_missing"
-                    || reason=="installer_msi_framework_required")
-                && !cachedWineMono(wine).isEmpty();
-            if (offlineMono)
-                actions.append("retry_cached_mono");
-            const auto candidateRecipes=suggestFrameworkRecipes(value(plan,"framework"),reason,evidence,
-                                                                value(plan,"win_version"),triedRecipes);
-            if (!candidateRecipes.isEmpty() && attempt<MaxTotalAttempts)
-                actions.append("apply_recipe");
-            const bool canSatisfyAssemblySupport=offlineMono && reason=="installer_msi_framework_required"
-                && (framework=="2.0" || framework=="4.0");
-            const auto owner=reason=="first_run_vault_creation"?QStringLiteral("user_configuration"):
-                (reason=="windows_developer_mode_required" || (reason=="installer_windows_version_rejected"
-                    && installerLog["installer_required_windows"]=="win10"))?QStringLiteral("container_configuration"):
-                reason=="installer_msi_summary_invalid"?QStringLiteral("vendor_package"):
-                (reason=="missing_runtime" || reason=="windows_java_runtime_missing" || reason=="missing_font_family" || reason=="installer_msi_framework_required"
-                    || reason=="installer_msi_dependency_required" || reason=="local_packages_directory_missing"
-                    || reason=="first_run_executable_required" || reason=="plugin_host_unavailable" || reason=="plugin_registration_unverified"
-                    || (reason=="installer_host_application_required" && evidence["host_requirement"].isObject())
-                    || reason=="webview2_runtime_candidate" || reason=="webview2_runtime_missing" || reason=="installer_framework_missing" || reason=="dotnet_host_missing" || reason=="installer_dotnet_download_failed"
-                    || reason=="shader_compiler_resource_array" || reason=="installer_payload_unavailable")
-                    ?QStringLiteral("container_dependency"):QStringLiteral("unknown");
-            const bool timedOut=reason=="window_timeout" || reason=="installer_timeout";
-            const bool canExtend=timedOut && extension==TrialExtension::None && canReinstall;
-            if (canExtend)
-                actions.append("retry_timeout");
-            // Modern Inno (exit 1), NSIS (exit 2/118), WiX (exit 1), or MSI LaunchConditions (1603)
-            // frequently abort on win7 because the installer requires Windows 10+.
-            const auto instName = value(plan, "installer");
-            const int exitCode = evidence["exit_code"].toInt(-1);
-            const bool abortedNsis = reason=="installer_failed" && instName=="nsis" && (exitCode==2 || exitCode==118);
-            const bool abortedModernInstaller = reason=="installer_failed" && (
-                abortedNsis
-                || ((instName=="inno" || instName=="inno-vscode") && exitCode==1)
-                || (instName=="wix" && exitCode==1)
-                || (instName=="msi" && (exitCode==1603 || exitCode==67)));
-            const bool nsisWin10First = abortedModernInstaller && plan["win_version"]=="win7" && canReinstall;
-            if (nsisWin10First)
-                actions.append("retry_win10");
-            const bool offerWizard=reason=="interactive_installer_window" || reason=="installer_license_required"
-                || reason=="installer_prerequisite_unidentified"
-                || reason=="installer_user_input_required" || abortedNsis
-                || (reason=="installer_timeout" && plan["kind"]=="installer" && !canExtend);
-            if (offerWizard)
-                actions.append("open_interactive");
-            if (canReinstall) {
-                if (reason=="no_program_entry" && canTryX64 && plan["arch"]=="x86" && !wineRuntimeWow64())
-                    actions.append("retry_x64");
-                if (reason=="window_title_mismatch" && acceptanceTarget=="named_window" && !titles.isEmpty())
-                    actions.append("confirm_window_title");
-                const bool previousFrameworkRepair=reason=="installer_msi_framework_required" && current.contains("wine-mono");
-                if (!nsisWin10First && plan["win_version"]=="win7" && (previousFrameworkRepair
-                        || QStringList{"installer_failed","installer_timeout","installer_msi_windows_required","installer_windows_version_rejected","no_program_entry","window_timeout","application_error_window",
-                                       "application_exited","launch_error_log","blank_window","startup_access_violation"}.contains(reason)))
-                    actions.append("retry_win10");
-            }
-            if (!canSatisfyAssemblySupport && offlineRepairs.isEmpty())
-                actions.append("stop_trial");
+            TrialActionInput actionInput;
+            actionInput.reason=reason;
+            actionInput.plan=plan;
+            actionInput.evidence=evidence;
+            actionInput.currentVerbs=current;
+            actionInput.offlineRepairs=offlineRepairs;
+            actionInput.triedRecipes=triedRecipes;
+            actionInput.acceptanceTarget=acceptanceTarget;
+            actionInput.titles=titles;
+            actionInput.canReinstall=canReinstall;
+            actionInput.canAttemptMore=attempt<MaxTotalAttempts;
+            actionInput.extensionUsed=extension!=TrialExtension::None;
+            actionInput.cachedWineMonoAvailable=!cachedWineMono(wine).isEmpty();
+            actionInput.canTryX64=canTryX64;
+            actionInput.wineWow64=wineRuntimeWow64();
+            actionInput.snapshotReady=snapshotReady;
+            const auto actionDecision=selectTrialActions(actionInput);
+            const auto &actions=actionDecision.actions;
+            const bool offlineMono=actionDecision.offlineMono;
+            const auto &candidateRecipes=actionDecision.candidateRecipes;
+            const auto &owner=actionDecision.failureOwner;
             auto message=trialFailureMessage(reason);
             const auto pluginHost=evidence["host_requirement"].toObject();
             if (!pluginHost.isEmpty())
@@ -1142,23 +1094,16 @@ private:
                 if (decision["recipe"].isObject())
                     chosenRecipe=decision["recipe"].toObject();
             } catch (const Error &) {
-                // Continue only with the recovery already justified by local evidence.
-                const auto safe=actions.first().toString();
-                const bool confirmedWin10=safe=="retry_win10" && ((reason=="installer_windows_version_rejected"
-                    && installerLog["installer_required_windows"]=="win10") || nsisWin10First);
-                const bool safeSnapshotRecipe=safe=="apply_recipe" && snapshotReady && !candidateRecipes.isEmpty()
-                    && !recipeRequiresReinstall(plan["recipe"].toObject(),candidateRecipes.first().toObject()["recipe"].toObject());
-                const bool safeWin10Recipe=safe=="apply_recipe" && canReinstall && !candidateRecipes.isEmpty()
-                    && value(candidateRecipes.first().toObject(),"id")=="switch_win10";
-                if (!confirmedWin10 && !safeSnapshotRecipe && !safeWin10Recipe && !QStringList{"retry_cached_runtime","retry_cached_mono","retry_timeout","open_interactive"}.contains(safe)) {
+                // Continue only with the recovery already justified by local evidence (shared decision).
+                if (actionDecision.localFallbackAction.isEmpty()) {
                     publish("diagnosis","diagnose_trial",{{"reason",reason},{"message",message},{"action","model_unavailable"},
                         {"failure_stage",evidence["failure_stage"]},{"installer_log_evidence",installerLog},
                         {"launch_exit_code",evidence["launch_exit_code"]},{"startup_exception_codes",evidence["startup_exception_codes"]}});
                     throw Error(message+QStringLiteral(" AI 未能给出有效的处理决定。"),1,{{"reason",reason}});
                 }
-                action=safe;
-                if (safeSnapshotRecipe || safeWin10Recipe)
-                    chosenRecipe=candidateRecipes.first().toObject()["recipe"].toObject();
+                action=actionDecision.localFallbackAction;
+                if (!actionDecision.localFallbackRecipe.isEmpty())
+                    chosenRecipe=actionDecision.localFallbackRecipe;
                 decisionSource="local_evidence";
                 dialogue("diagnose_trial","user",compact(QJsonObject{{"decision_source",decisionSource},
                     {"action",action},{"attempt",attempt},{"reason",reason}}));
@@ -1439,6 +1384,171 @@ QString trialFailureMessage(const QString &reason)
     // Messages live in failure-taxonomy.json together with category, owner and retry policy.
     const auto message=failureInfo(reason).message;
     return message.isEmpty()?QStringLiteral("试装未验证目标窗口，也没有足够的失败证据。"):message;
+}
+
+TrialActionDecision selectTrialActions(const TrialActionInput &input)
+{
+    TrialActionDecision out;
+    const auto &reason = input.reason;
+    if (reason.isEmpty())
+        return out;
+
+    const auto &evidence = input.evidence;
+    const auto &plan = input.plan;
+
+    if (reason == QStringLiteral("wine_unimplemented_api")
+            || value(evidence, "failure_owner") == QStringLiteral("wine_code")) {
+        out.earlyStop = true;
+        out.earlyAction = QStringLiteral("stop_trial");
+        out.failureOwner = QStringLiteral("wine_code");
+        out.actions = QJsonArray{QStringLiteral("stop_trial")};
+        out.localFallbackAction = QStringLiteral("stop_trial");
+        return out;
+    }
+    if (reason == QStringLiteral("first_run_input_required")
+            || reason == QStringLiteral("startup_account_login_required")) {
+        out.earlyStop = true;
+        out.earlyAction = QStringLiteral("await_user_configuration");
+        out.failureOwner = QStringLiteral("user_configuration");
+        out.actions = QJsonArray{QStringLiteral("await_user_configuration")};
+        out.localFallbackAction = QStringLiteral("await_user_configuration");
+        return out;
+    }
+
+    const auto missing = evidence.value(QStringLiteral("missing_dlls")).toArray();
+    const auto detail = value(evidence, "detail");
+    const auto installerLog = evidence.value(QStringLiteral("installer_log_evidence")).toObject();
+    const auto framework = classicFrameworkVersion(installerLog);
+    const bool offlineNativeFramework = input.offlineRepairs.contains(QStringLiteral("dotnet48"))
+        || input.offlineRepairs.contains(QStringLiteral("dotnet40"));
+
+    if (!input.offlineRepairs.isEmpty())
+        out.actions.append(QStringLiteral("retry_cached_runtime"));
+
+    const bool failedFramework = reason == QStringLiteral("runtime_setup")
+        && input.currentVerbs.contains(QStringLiteral("dotnet48"))
+        && detail.contains(QStringLiteral("dotnet"), Qt::CaseInsensitive);
+    const bool managedStartup = (reason == QStringLiteral("missing_runtime")
+            && missing.contains(QStringLiteral("mscoree.dll")))
+        || ((reason == QStringLiteral("application_exited")
+             || reason == QStringLiteral("launch_error_log"))
+            && evidence.value(QStringLiteral("entry_managed")) == true);
+    const bool monoStore = installerLog.value(QStringLiteral("msi_mono_certificate_store_unimplemented")) == true;
+    out.offlineMono = input.canReinstall && !monoStore && !offlineNativeFramework
+        && !input.currentVerbs.contains(QStringLiteral("wine-mono"))
+        && (failedFramework || managedStartup
+            || reason == QStringLiteral("installer_framework_missing")
+            || reason == QStringLiteral("installer_msi_framework_required"))
+        && input.cachedWineMonoAvailable;
+    if (out.offlineMono)
+        out.actions.append(QStringLiteral("retry_cached_mono"));
+
+    out.candidateRecipes = suggestFrameworkRecipes(value(plan, "framework"), reason, evidence,
+                                                   value(plan, "win_version"), input.triedRecipes);
+    if (!out.candidateRecipes.isEmpty() && input.canAttemptMore)
+        out.actions.append(QStringLiteral("apply_recipe"));
+
+    out.canSatisfyAssemblySupport = out.offlineMono
+        && reason == QStringLiteral("installer_msi_framework_required")
+        && (framework == QStringLiteral("2.0") || framework == QStringLiteral("4.0"));
+
+    out.failureOwner = reason == QStringLiteral("first_run_vault_creation") ? QStringLiteral("user_configuration")
+        : (reason == QStringLiteral("windows_developer_mode_required")
+           || (reason == QStringLiteral("installer_windows_version_rejected")
+               && value(installerLog, "installer_required_windows") == QStringLiteral("win10")))
+            ? QStringLiteral("container_configuration")
+        : reason == QStringLiteral("installer_msi_summary_invalid") ? QStringLiteral("vendor_package")
+        : (reason == QStringLiteral("missing_runtime") || reason == QStringLiteral("windows_java_runtime_missing")
+           || reason == QStringLiteral("missing_font_family") || reason == QStringLiteral("installer_msi_framework_required")
+           || reason == QStringLiteral("installer_msi_dependency_required") || reason == QStringLiteral("local_packages_directory_missing")
+           || reason == QStringLiteral("first_run_executable_required") || reason == QStringLiteral("plugin_host_unavailable")
+           || reason == QStringLiteral("plugin_registration_unverified")
+           || (reason == QStringLiteral("installer_host_application_required") && evidence.value(QStringLiteral("host_requirement")).isObject())
+           || reason == QStringLiteral("webview2_runtime_candidate") || reason == QStringLiteral("webview2_runtime_missing")
+           || reason == QStringLiteral("installer_framework_missing") || reason == QStringLiteral("dotnet_host_missing")
+           || reason == QStringLiteral("installer_dotnet_download_failed") || reason == QStringLiteral("shader_compiler_resource_array")
+           || reason == QStringLiteral("installer_payload_unavailable"))
+            ? QStringLiteral("container_dependency") : QStringLiteral("unknown");
+
+    const bool timedOut = reason == QStringLiteral("window_timeout")
+        || reason == QStringLiteral("installer_timeout");
+    out.canExtend = timedOut && !input.extensionUsed && input.canReinstall;
+    if (out.canExtend)
+        out.actions.append(QStringLiteral("retry_timeout"));
+
+    const auto instName = value(plan, "installer");
+    const int exitCode = evidence.value(QStringLiteral("exit_code")).toInt(-1);
+    const bool abortedNsis = reason == QStringLiteral("installer_failed")
+        && instName == QStringLiteral("nsis") && (exitCode == 2 || exitCode == 118);
+    const bool abortedModernInstaller = reason == QStringLiteral("installer_failed") && (
+        abortedNsis
+        || ((instName == QStringLiteral("inno") || instName == QStringLiteral("inno-vscode")) && exitCode == 1)
+        || (instName == QStringLiteral("wix") && exitCode == 1)
+        || (instName == QStringLiteral("msi") && (exitCode == 1603 || exitCode == 67)));
+    out.nsisWin10First = abortedModernInstaller
+        && value(plan, "win_version") == QStringLiteral("win7") && input.canReinstall;
+    if (out.nsisWin10First)
+        out.actions.append(QStringLiteral("retry_win10"));
+
+    out.offerWizard = reason == QStringLiteral("interactive_installer_window")
+        || reason == QStringLiteral("installer_license_required")
+        || reason == QStringLiteral("installer_prerequisite_unidentified")
+        || reason == QStringLiteral("installer_user_input_required")
+        || abortedNsis
+        || (reason == QStringLiteral("installer_timeout")
+            && value(plan, "kind") == QStringLiteral("installer") && !out.canExtend);
+    if (out.offerWizard)
+        out.actions.append(QStringLiteral("open_interactive"));
+
+    if (input.canReinstall) {
+        if (reason == QStringLiteral("no_program_entry") && input.canTryX64
+                && value(plan, "arch") == QStringLiteral("x86") && !input.wineWow64)
+            out.actions.append(QStringLiteral("retry_x64"));
+        if (reason == QStringLiteral("window_title_mismatch")
+                && input.acceptanceTarget == QStringLiteral("named_window") && !input.titles.isEmpty())
+            out.actions.append(QStringLiteral("confirm_window_title"));
+        const bool previousFrameworkRepair = reason == QStringLiteral("installer_msi_framework_required")
+            && input.currentVerbs.contains(QStringLiteral("wine-mono"));
+        if (!out.nsisWin10First && value(plan, "win_version") == QStringLiteral("win7")
+                && (previousFrameworkRepair
+                    || QStringList{QStringLiteral("installer_failed"), QStringLiteral("installer_timeout"),
+                                   QStringLiteral("installer_msi_windows_required"),
+                                   QStringLiteral("installer_windows_version_rejected"),
+                                   QStringLiteral("no_program_entry"), QStringLiteral("window_timeout"),
+                                   QStringLiteral("application_error_window"), QStringLiteral("application_exited"),
+                                   QStringLiteral("launch_error_log"), QStringLiteral("blank_window"),
+                                   QStringLiteral("startup_access_violation")}.contains(reason))) {
+            out.actions.append(QStringLiteral("retry_win10"));
+        }
+    }
+
+    if (!out.canSatisfyAssemblySupport && input.offlineRepairs.isEmpty())
+        out.actions.append(QStringLiteral("stop_trial"));
+
+    if (!out.actions.isEmpty()) {
+        const auto safe = out.actions.first().toString();
+        const bool confirmedWin10 = safe == QStringLiteral("retry_win10")
+            && ((reason == QStringLiteral("installer_windows_version_rejected")
+                 && value(installerLog, "installer_required_windows") == QStringLiteral("win10"))
+                || out.nsisWin10First);
+        const bool safeSnapshotRecipe = safe == QStringLiteral("apply_recipe") && input.snapshotReady
+            && !out.candidateRecipes.isEmpty()
+            && !recipeRequiresReinstall(plan.value(QStringLiteral("recipe")).toObject(),
+                                        out.candidateRecipes.first().toObject().value(QStringLiteral("recipe")).toObject());
+        const bool safeWin10Recipe = safe == QStringLiteral("apply_recipe") && input.canReinstall
+            && !out.candidateRecipes.isEmpty()
+            && value(out.candidateRecipes.first().toObject(), "id") == QStringLiteral("switch_win10");
+        if (confirmedWin10 || safeSnapshotRecipe || safeWin10Recipe
+                || QStringList{QStringLiteral("retry_cached_runtime"), QStringLiteral("retry_cached_mono"),
+                               QStringLiteral("retry_timeout"), QStringLiteral("open_interactive")}.contains(safe)) {
+            out.localFallbackAction = safe;
+            if (safeSnapshotRecipe || safeWin10Recipe) {
+                out.localFallbackRecipeId = value(out.candidateRecipes.first().toObject(), "id");
+                out.localFallbackRecipe = out.candidateRecipes.first().toObject().value(QStringLiteral("recipe")).toObject();
+            }
+        }
+    }
+    return out;
 }
 
 int runTaskStream(const Paths &paths, QIODevice &input, QIODevice &output)

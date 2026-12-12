@@ -13,6 +13,7 @@
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
 #include <QProcess>
@@ -135,7 +136,8 @@ void setupParser(QCommandLineParser &parser)
     parser.addPositionalArgument("arguments",QStringLiteral("命令的文件、应用 ID 或其他位置参数。"),"[arguments...]");
     const QStringList switches{"json","no-rea","offer-remote","no-deps","local-dependencies-stdin","retry-offline-stdin",
         "no-run-installer","interactive","force-installer","auto-wizard","accept-installer-license","require-login","preinstall","no-launch","status","exact","purge","all",
-        "overwrite","for-trial","app","verify-window","console","spec-stdin","stdin","resume-latest"};
+        "overwrite","for-trial","app","verify-window","console","spec-stdin","stdin","resume-latest",
+        "no-ratchet","allow-action-changes","include-synthesized"};
     for (const auto &name : switches)
         parser.addOption(QCommandLineOption(name,name));
     parser.addOption(QCommandLineOption(QStringList{"y","yes"},QStringLiteral("确认执行命令")));
@@ -246,13 +248,25 @@ int dispatch(const QCommandLineParser &parser)
     }
 
     if (operation=="replay") {
+        constexpr qint64 MaxReplayBytes = 64 * 1024 * 1024;
         QByteArray raw;
+        QString fileSha;
         if (parser.isSet("stdin")) {
             require(0);
-            raw=input(64*1024*1024,false);
+            raw=input(MaxReplayBytes + 1,false);
+            if (raw.size() > MaxReplayBytes)
+                throw Error(QStringLiteral("证据归档超过 64 MiB 上限，已拒绝截断读取。"),2);
+            fileSha = QString::fromLatin1(QCryptographicHash::hash(raw, QCryptographicHash::Sha256).toHex());
         } else {
             require(1);
-            raw=readFile(absolutePath(target),64*1024*1024);
+            const auto path = absolutePath(target);
+            const QFileInfo fi(path);
+            if (!fi.isFile())
+                throw Error(QStringLiteral("找不到证据归档文件：%1").arg(path));
+            if (fi.size() > MaxReplayBytes)
+                throw Error(QStringLiteral("证据归档超过 64 MiB 上限，已拒绝截断读取：%1").arg(path),2);
+            raw=readFile(path,MaxReplayBytes);
+            fileSha = sha256(path);
         }
         const auto parsed=parseJson(raw);
         if (!parsed.isObject())
@@ -266,13 +280,14 @@ int dispatch(const QCommandLineParser &parser)
                     cache.insert(v.trimmed());
             }
         }
-        const auto report=replayEvidenceArchive(parsed.toObject(),cache);
-        const QString summary=QStringLiteral("离线回放完成：%1/%2 通过（总成功率 %3%，可解决 %4%，回退 %5，耗时 %6 ms）")
+        const auto report=replayEvidenceArchive(parsed.toObject(),cache,fileSha);
+        const QString summary=QStringLiteral("离线回放完成：%1/%2 通过（其中原始证据 %3/%4，跳过 %5，总成功率 %6%，耗时 %7 ms）")
             .arg(report.value("passed").toInt())
             .arg(report.value("total").toInt())
+            .arg(report.value("authentic_passed").toInt())
+            .arg(report.value("authentic_total").toInt())
+            .arg(report.value("skipped").toInt())
             .arg(report.value("overall_pass_rate").toDouble()*100.0,0,'f',1)
-            .arg(report.value("solvable_pass_rate").toDouble()*100.0,0,'f',1)
-            .arg(report.value("pass_to_fail_regressions").toInt())
             .arg(report.value("duration_ms").toDouble(),0,'f',0);
         print(report,json,summary);
         return 0;
@@ -280,11 +295,25 @@ int dispatch(const QCommandLineParser &parser)
 
     if (operation=="replay-gate") {
         require(2);
-        const auto baseline=parseJson(readFile(absolutePath(args[0]),64*1024*1024));
-        const auto candidate=parseJson(readFile(absolutePath(args[1]),64*1024*1024));
+        constexpr qint64 MaxReplayBytes = 64 * 1024 * 1024;
+        const auto loadStrictJson = [&](const QString &p) {
+            const auto abs = absolutePath(p);
+            const QFileInfo fi(abs);
+            if (!fi.isFile())
+                throw Error(QStringLiteral("找不到回放报告文件：%1").arg(abs));
+            if (fi.size() > MaxReplayBytes)
+                throw Error(QStringLiteral("回放报告超过 64 MiB 上限，已拒绝截断读取：%1").arg(abs),2);
+            return parseJson(readFile(abs, MaxReplayBytes));
+        };
+        const auto baseline=loadStrictJson(args[0]);
+        const auto candidate=loadStrictJson(args[1]);
         if (!baseline.isObject() || !candidate.isObject())
             throw Error(QStringLiteral("基线与候选回放报告均须为 JSON 对象。"),2);
-        const auto gate=evaluateReplayGate(baseline.toObject(),candidate.toObject());
+        ReplayGateOptions gateOpts;
+        gateOpts.enforceRatchet = !parser.isSet("no-ratchet");
+        gateOpts.enforceActionParity = !parser.isSet("allow-action-changes");
+        gateOpts.authenticOnlyForPassGate = !parser.isSet("include-synthesized");
+        const auto gate=evaluateReplayGate(baseline.toObject(),candidate.toObject(),gateOpts);
         print(gate,json,formatReplayGateSummary(gate));
         return gate.value(QStringLiteral("gate_passed")).toBool()?0:1;
     }
@@ -307,8 +336,21 @@ int dispatch(const QCommandLineParser &parser)
     }
 
     if (operation=="install-tasks") {
-        require(0);
         const auto dbPath=parser.isSet("db")?absolutePath(parser.value("db")):paths.database();
+        if (target=="prune") {
+            require(1);
+            if (!QFileInfo::exists(dbPath)) {
+                print(QJsonObject{{"pruned",0}},json,QStringLiteral("已清理 0 条检查点。"));
+                return 0;
+            }
+            Database db(dbPath);
+            const int keepTotal=parser.isSet("limit")?number(parser,"limit",0,10000):200;
+            const int pruned=pruneInstallTasks(db,keepTotal,3);
+            print(QJsonObject{{"pruned",pruned},{"keep_total",keepTotal}},json,
+                  QStringLiteral("已清理 %1 条历史安装检查点。").arg(pruned));
+            return 0;
+        }
+        require(0);
         if (!QFileInfo::exists(dbPath)) {
             print(QJsonArray{},json,QStringLiteral("暂无安装任务检查点。"));
             return 0;
@@ -552,6 +594,11 @@ int dispatch(const QCommandLineParser &parser)
         options.resumeTaskId=parser.value("resume");
         options.resumeLatest=parser.isSet("resume-latest");
         options.stopAfterStage=parser.value("stop-after-stage");
+        if (!options.resumeTaskId.isEmpty() && options.resumeLatest)
+            throw Error(QStringLiteral("--resume 与 --resume-latest 不能同时指定。"),2);
+        if (!options.stopAfterStage.isEmpty() && parseInstallStage(options.stopAfterStage)==InstallStage::None)
+            throw Error(QStringLiteral("无效的 --stop-after-stage 阶段：%1（可选：%2）。")
+                .arg(options.stopAfterStage,allInstallStageNames().join(QStringLiteral(", "))),2);
         options.launch=!parser.isSet("no-launch");
         options.runInstaller=!parser.isSet("no-run-installer");
         options.timeout=number(parser,"timeout",1,86400);
