@@ -4,6 +4,7 @@
 #include "uninstalldialog.h"
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDir>
 #include <QFile>
 #include <QJsonArray>
@@ -53,21 +54,51 @@ QString writeMockBackend(const QTemporaryDir &dir, const QString &stateFile, con
         QStringLiteral("    if run_delay > 0: time.sleep(run_delay)"),
         QStringLiteral("    target = args[1] if len(args) > 1 else ''"),
         QStringLiteral("    apps = load_apps()"),
+        QStringLiteral("    target_app = next((a for a in apps if a.get('appid') == target), None)"),
+        QStringLiteral("    if target_app and target_app.get('fail_launch'):"),
+        QStringLiteral("        sys.stderr.write(target_app['fail_launch'] + '\\n')"),
+        QStringLiteral("        sys.exit(1)"),
+        QStringLiteral("    target_prefix = target_app.get('container_path', '') if target_app else ''"),
         QStringLiteral("    for app in apps:"),
-        QStringLiteral("        if app.get('appid') == target: app['container_running'] = True"),
+        QStringLiteral("        if app.get('appid') == target:"),
+        QStringLiteral("            app['app_running'] = True"),
+        QStringLiteral("            app['container_running'] = True"),
+        QStringLiteral("        elif target_prefix and app.get('container_path') == target_prefix:"),
+        QStringLiteral("            app['container_running'] = True"),
+        QStringLiteral("            app.setdefault('app_running', False)"),
         QStringLiteral("    save_apps(apps)"),
         QStringLiteral("    print(json.dumps({'launched': target}, ensure_ascii=False))"),
         QStringLiteral("    sys.exit(0)"),
         QStringLiteral("if cmd == 'uninstall':"),
         QStringLiteral("    target = args[1] if len(args) > 1 else ''"),
         QStringLiteral("    purge = '--purge' in args"),
-        QStringLiteral("    apps = [a for a in load_apps() if a.get('appid') != target]"),
-        QStringLiteral("    save_apps(apps)"),
+        QStringLiteral("    apps = load_apps()"),
+        QStringLiteral("    target_app = next((a for a in apps if a.get('appid') == target), None)"),
+        QStringLiteral("    if target_app and target_app.get('fail_uninstall'):"),
+        QStringLiteral("        # Simulate shared container wineserver staying active when uninstall fails!"),
+        QStringLiteral("        prefix = target_app.get('container_path', '')"),
+        QStringLiteral("        for a in apps:"),
+        QStringLiteral("            if prefix and a.get('container_path') == prefix:"),
+        QStringLiteral("                a['container_running'] = True"),
+        QStringLiteral("                a.setdefault('app_running', False)"),
+        QStringLiteral("        save_apps(apps)"),
+        QStringLiteral("        sys.stderr.write(target_app['fail_uninstall'] + '\\n')"),
+        QStringLiteral("        sys.exit(1)"),
+        QStringLiteral("    remaining = [a for a in apps if a.get('appid') != target]"),
+        QStringLiteral("    # Recompute shared-container siblings and can_purge dynamically"),
+        QStringLiteral("    for a in remaining:"),
+        QStringLiteral("        prefix = a.get('container_path', '')"),
+        QStringLiteral("        if prefix:"),
+        QStringLiteral("            peers = [p['name'] for p in remaining if p.get('container_path') == prefix and p.get('appid') != a.get('appid')]"),
+        QStringLiteral("            a['container_siblings'] = peers"),
+        QStringLiteral("            a['container_app_count'] = len(peers) + 1"),
+        QStringLiteral("            a['can_purge'] = (len(peers) == 0 and not a.get('container_has_components', False))"),
+        QStringLiteral("    save_apps(remaining)"),
         QStringLiteral("    print(json.dumps({'removed': ['app:' + target], 'missing': [], 'retained': [], 'purged': purge}, ensure_ascii=False))"),
         QStringLiteral("    sys.exit(0)"),
         QStringLiteral("if cmd == 'package-deb' and len(args) > 1 and args[1] == 'inspect':"),
         QStringLiteral("    selected = [a for a in args[2:] if not a.startswith('--')]"),
-        QStringLiteral("    print(json.dumps({'package_name': 'exeharbor-' + (selected[0] if selected else 'bundle'), 'version': '136.0.1', 'publisher': 'Mozilla Corporation', 'maintainer_email': 'packaging@example.com', 'architecture': 'amd64', 'section': 'utils', 'homepage': 'https://www.mozilla.org', 'summary': 'Mozilla Firefox (Wine)', 'description': 'Mozilla Firefox packaged with Wine runtime.', 'metadata_source': 'PE + Registry', 'wine_size_bytes': 125829120, 'apps_size_bytes': 83886080}, ensure_ascii=False))"),
+        QStringLiteral("    print(json.dumps({'package': 'exeharbor-' + (selected[0] if selected else 'bundle'), 'version': '136.0.1', 'publisher': 'Mozilla Corporation', 'maintainer_email': 'packaging@example.com', 'architecture': 'amd64', 'section': 'utils', 'homepage': 'https://www.mozilla.org', 'summary': 'Mozilla Firefox (Wine)', 'description': 'Mozilla Firefox packaged with Wine runtime.', 'container_release_dir': '$HOME/.local/share/exeharbor-packaged', 'metadata_sources': ['PE 版本信息', 'Wine 注册表']}, ensure_ascii=False))"),
         QStringLiteral("    sys.exit(0)"),
         QStringLiteral("if cmd == 'open':"),
         QStringLiteral("    print(json.dumps({'opened': args[1] if len(args) > 1 else ''}, ensure_ascii=False))"),
@@ -126,6 +157,10 @@ private slots:
     void uninstallDialogExplainsWineContainerAndPurgeStates();
     void multiSelectPackageDebDialogReadsMetadata();
     void installProgressWidgetStagesAndSmoothTransitions();
+    void sharedContainerUninstallFailureNeverFlipsSiblingToRunning();
+    void sharedContainerLaunchFailAndSuccessLinkageIsolation();
+    void toolbarActionStatesAndSortedSelectionLinkage();
+    void packageDebDialogContainerReleasePathSelectionAndValidation();
 };
 
 void GuiTest::allBinariesLinkQt5Only()
@@ -560,6 +595,364 @@ void GuiTest::installProgressWidgetStagesAndSmoothTransitions()
 
     widget.finishError(QStringLiteral("安装失败"));
     widget.finishCancelled(QStringLiteral("已取消"));
+}
+
+void GuiTest::sharedContainerUninstallFailureNeverFlipsSiblingToRunning()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString stateFile = tmp.filePath(QStringLiteral("apps.json"));
+    const QString logFile = tmp.filePath(QStringLiteral("calls.log"));
+    const QString backend = writeMockBackend(tmp, stateFile, logFile, 0);
+    QVERIFY(!backend.isEmpty());
+    qputenv("EXEHARBOR_BACKEND", backend.toUtf8());
+
+    // Two apps in the exact same shared container, both initially stopped.
+    // Uninstalling firefox fails AND leaves container_running=true on both apps (wineserver alive),
+    // while app_running remains false on the unlaunched sibling 7-Zip!
+    const QJsonArray initialApps{
+        QJsonObject{
+            {QStringLiteral("appid"), QStringLiteral("firefox")},
+            {QStringLiteral("name"), QStringLiteral("Mozilla Firefox")},
+            {QStringLiteral("win_version"), QStringLiteral("win10")},
+            {QStringLiteral("arch"), QStringLiteral("x64")},
+            {QStringLiteral("container_path"), QStringLiteral("/tmp/fake/shared-win10-x64")},
+            {QStringLiteral("entry"), QStringLiteral("/tmp/fake/shared-win10-x64/drive_c/Firefox/firefox.exe")},
+            {QStringLiteral("install_dir"), QStringLiteral("/tmp/fake/shared-win10-x64/drive_c/Firefox")},
+            {QStringLiteral("entry_exists"), true},
+            {QStringLiteral("container_running"), false},
+            {QStringLiteral("app_running"), false},
+            {QStringLiteral("app_type"), QStringLiteral("gui")},
+            {QStringLiteral("can_purge"), false},
+            {QStringLiteral("fail_uninstall"), QStringLiteral("请先结束所选应用的进程。")}
+        },
+        QJsonObject{
+            {QStringLiteral("appid"), QStringLiteral("7zip")},
+            {QStringLiteral("name"), QStringLiteral("7-Zip File Manager")},
+            {QStringLiteral("win_version"), QStringLiteral("win10")},
+            {QStringLiteral("arch"), QStringLiteral("x64")},
+            {QStringLiteral("container_path"), QStringLiteral("/tmp/fake/shared-win10-x64")},
+            {QStringLiteral("entry"), QStringLiteral("/tmp/fake/shared-win10-x64/drive_c/7-Zip/7zFM.exe")},
+            {QStringLiteral("install_dir"), QStringLiteral("/tmp/fake/shared-win10-x64/drive_c/7-Zip")},
+            {QStringLiteral("entry_exists"), true},
+            {QStringLiteral("container_running"), false},
+            {QStringLiteral("app_running"), false},
+            {QStringLiteral("app_type"), QStringLiteral("gui")},
+            {QStringLiteral("can_purge"), false}
+        }
+    };
+    writeAppsState(stateFile, initialApps);
+
+    ExeHarborGui::MainWindow window;
+    window.setSuppressDialogs(true);
+    window.refresh();
+    QTRY_VERIFY(!window.isBusy());
+    QCOMPARE(window.appTable()->rowCount(), 2);
+
+    const int ffRow0 = findRow(window.appTable(), QStringLiteral("firefox"));
+    const int zRow0 = findRow(window.appTable(), QStringLiteral("7zip"));
+    QVERIFY(window.appTable()->item(ffRow0, 2)->text().contains(QStringLiteral("已关闭")));
+    QVERIFY(window.appTable()->item(zRow0, 2)->text().contains(QStringLiteral("已关闭")));
+    QVERIFY(window.navRunningButton()->text().contains(QStringLiteral("(0)")));
+
+    // Case A: Uninstall fails while container wineserver is lingering -> unlaunched 7-Zip MUST stay "已关闭"!
+    const int refreshesBefore = window.refreshCount();
+    window.uninstallApp(QStringLiteral("firefox"), false);
+    QTRY_VERIFY(window.refreshCount() > refreshesBefore && !window.isBusy());
+
+    const int zRowA = findRow(window.appTable(), QStringLiteral("7zip"));
+    const int ffRowA = findRow(window.appTable(), QStringLiteral("firefox"));
+    QVERIFY(zRowA >= 0 && ffRowA >= 0);
+    QVERIFY2(window.appTable()->item(zRowA, 2)->text().contains(QStringLiteral("已关闭")),
+             qPrintable(QStringLiteral("Unlaunched sibling flipped to: %1").arg(window.appTable()->item(zRowA, 2)->text())));
+    QVERIFY(window.navRunningButton()->text().contains(QStringLiteral("(0)")));
+    window.setSidebarFilter(1);
+    QCOMPARE(visibleRowCount(window.appTable()), 0);
+    window.setSidebarFilter(0);
+
+    // Case B: Firefox actually IS running (app_running=true), 7-Zip NOT running (app_running=false, container_running=true).
+    // Uninstall Firefox fails -> ONLY Firefox shows "运行中", 7-Zip MUST stay "已关闭"!
+    QJsonArray runningFirefox = initialApps;
+    QJsonObject ffObj = runningFirefox[0].toObject();
+    ffObj[QStringLiteral("app_running")] = true;
+    ffObj[QStringLiteral("container_running")] = true;
+    runningFirefox[0] = ffObj;
+    QJsonObject zObj = runningFirefox[1].toObject();
+    zObj[QStringLiteral("app_running")] = false;
+    zObj[QStringLiteral("container_running")] = true;
+    runningFirefox[1] = zObj;
+    writeAppsState(stateFile, runningFirefox);
+
+    const int refreshesBeforeB = window.refreshCount();
+    window.uninstallApp(QStringLiteral("firefox"), false);
+    QTRY_VERIFY(window.refreshCount() > refreshesBeforeB && !window.isBusy());
+
+    const int ffRowB = findRow(window.appTable(), QStringLiteral("firefox"));
+    const int zRowB = findRow(window.appTable(), QStringLiteral("7zip"));
+    QVERIFY(window.appTable()->item(ffRowB, 2)->text().contains(QStringLiteral("运行中")));
+    QVERIFY(window.appTable()->item(zRowB, 2)->text().contains(QStringLiteral("已关闭")));
+    QVERIFY(window.navRunningButton()->text().contains(QStringLiteral("(1)")));
+    window.setSidebarFilter(1);
+    QCOMPARE(visibleRowCount(window.appTable()), 1);
+    QVERIFY(!window.appTable()->isRowHidden(ffRowB));
+    QVERIFY(window.appTable()->isRowHidden(zRowB));
+
+    qunsetenv("EXEHARBOR_BACKEND");
+}
+
+void GuiTest::sharedContainerLaunchFailAndSuccessLinkageIsolation()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString stateFile = tmp.filePath(QStringLiteral("apps.json"));
+    const QString logFile = tmp.filePath(QStringLiteral("calls.log"));
+    const QString backend = writeMockBackend(tmp, stateFile, logFile, 0);
+    QVERIFY(!backend.isEmpty());
+    qputenv("EXEHARBOR_BACKEND", backend.toUtf8());
+
+    // Firefox is running (container_running=true, app_running=true);
+    // 7-Zip is in the SAME container (container_running=true, app_running=false) and fails to launch!
+    const QJsonArray apps{
+        QJsonObject{
+            {QStringLiteral("appid"), QStringLiteral("firefox")},
+            {QStringLiteral("name"), QStringLiteral("Mozilla Firefox")},
+            {QStringLiteral("win_version"), QStringLiteral("win10")},
+            {QStringLiteral("arch"), QStringLiteral("x64")},
+            {QStringLiteral("container_path"), QStringLiteral("/tmp/fake/shared-win10-x64")},
+            {QStringLiteral("entry"), QStringLiteral("/tmp/fake/shared-win10-x64/drive_c/Firefox/firefox.exe")},
+            {QStringLiteral("install_dir"), QStringLiteral("/tmp/fake/shared-win10-x64/drive_c/Firefox")},
+            {QStringLiteral("entry_exists"), true},
+            {QStringLiteral("container_running"), true},
+            {QStringLiteral("app_running"), true},
+            {QStringLiteral("app_type"), QStringLiteral("gui")},
+            {QStringLiteral("can_purge"), false},
+            {QStringLiteral("container_siblings"), QJsonArray{QStringLiteral("7-Zip File Manager")}}
+        },
+        QJsonObject{
+            {QStringLiteral("appid"), QStringLiteral("7zip")},
+            {QStringLiteral("name"), QStringLiteral("7-Zip File Manager")},
+            {QStringLiteral("win_version"), QStringLiteral("win10")},
+            {QStringLiteral("arch"), QStringLiteral("x64")},
+            {QStringLiteral("container_path"), QStringLiteral("/tmp/fake/shared-win10-x64")},
+            {QStringLiteral("entry"), QStringLiteral("/tmp/fake/shared-win10-x64/drive_c/7-Zip/7zFM.exe")},
+            {QStringLiteral("install_dir"), QStringLiteral("/tmp/fake/shared-win10-x64/drive_c/7-Zip")},
+            {QStringLiteral("entry_exists"), true},
+            {QStringLiteral("container_running"), true},
+            {QStringLiteral("app_running"), false},
+            {QStringLiteral("app_type"), QStringLiteral("gui")},
+            {QStringLiteral("can_purge"), false},
+            {QStringLiteral("container_siblings"), QJsonArray{QStringLiteral("Mozilla Firefox")}},
+            {QStringLiteral("fail_launch"), QStringLiteral("模拟启动失败")}
+        }
+    };
+    writeAppsState(stateFile, apps);
+
+    ExeHarborGui::MainWindow window;
+    window.setSuppressDialogs(true);
+    window.refresh();
+    QTRY_VERIFY(!window.isBusy());
+
+    const int zRow = findRow(window.appTable(), QStringLiteral("7zip"));
+    const int ffRow = findRow(window.appTable(), QStringLiteral("firefox"));
+    QVERIFY(window.appTable()->item(ffRow, 2)->text().contains(QStringLiteral("运行中")));
+    QVERIFY(window.appTable()->item(zRow, 2)->text().contains(QStringLiteral("已关闭")));
+
+    // 1. Launch failure on 7-Zip MUST revert 7-Zip to "已关闭" (NOT "运行中" despite container_running=true!)
+    window.launchAppAtRow(zRow);
+    QTRY_VERIFY_WITH_TIMEOUT(window.activeLaunchAppIds().isEmpty(), 4000);
+    QVERIFY(window.appTable()->item(zRow, 2)->text().contains(QStringLiteral("已关闭")));
+    QVERIFY(window.appTable()->item(ffRow, 2)->text().contains(QStringLiteral("运行中")));
+    QVERIFY(window.navRunningButton()->text().contains(QStringLiteral("(1)")));
+
+    // 2. Uninstalling stopped 7-Zip succeeds -> Firefox stays running AND becomes sole container owner (can_purge=true)!
+    const int refreshesBefore = window.refreshCount();
+    window.uninstallApp(QStringLiteral("7zip"), false);
+    QTRY_VERIFY(window.refreshCount() > refreshesBefore && !window.isBusy());
+    QCOMPARE(window.appTable()->rowCount(), 1);
+    QCOMPARE(findRow(window.appTable(), QStringLiteral("7zip")), -1);
+    const int ffRowAfter = findRow(window.appTable(), QStringLiteral("firefox"));
+    QVERIFY(ffRowAfter >= 0);
+    QVERIFY(window.appTable()->item(ffRowAfter, 2)->text().contains(QStringLiteral("运行中")));
+    const QJsonObject updatedFirefox = window.appTable()->item(ffRowAfter, 0)->data(Qt::UserRole).toJsonObject();
+    QCOMPARE(updatedFirefox.value(QStringLiteral("can_purge")).toBool(), true);
+    UninstallDialog dlg(updatedFirefox);
+    QVERIFY(dlg.purgeCheckBox()->isEnabled());
+
+    qunsetenv("EXEHARBOR_BACKEND");
+}
+
+void GuiTest::toolbarActionStatesAndSortedSelectionLinkage()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString stateFile = tmp.filePath(QStringLiteral("apps.json"));
+    const QString logFile = tmp.filePath(QStringLiteral("calls.log"));
+    const QString backend = writeMockBackend(tmp, stateFile, logFile, 250);
+    QVERIFY(!backend.isEmpty());
+    qputenv("EXEHARBOR_BACKEND", backend.toUtf8());
+
+    const QJsonArray apps{
+        QJsonObject{
+            {QStringLiteral("appid"), QStringLiteral("alpha")},
+            {QStringLiteral("name"), QStringLiteral("Alpha Tool")},
+            {QStringLiteral("win_version"), QStringLiteral("win10")},
+            {QStringLiteral("arch"), QStringLiteral("x64")},
+            {QStringLiteral("container_path"), QStringLiteral("/tmp/fake/win10-x64")},
+            {QStringLiteral("entry"), QStringLiteral("/tmp/fake/win10-x64/drive_c/Alpha/alpha.exe")},
+            {QStringLiteral("install_dir"), QStringLiteral("/tmp/fake/win10-x64/drive_c/Alpha")},
+            {QStringLiteral("entry_exists"), true},
+            {QStringLiteral("container_running"), false},
+            {QStringLiteral("app_running"), false},
+            {QStringLiteral("app_type"), QStringLiteral("gui")}
+        },
+        QJsonObject{
+            {QStringLiteral("appid"), QStringLiteral("zulu")},
+            {QStringLiteral("name"), QStringLiteral("Zulu App")},
+            {QStringLiteral("win_version"), QStringLiteral("win10")},
+            {QStringLiteral("arch"), QStringLiteral("x64")},
+            {QStringLiteral("container_path"), QStringLiteral("/tmp/fake/win10-x64")},
+            {QStringLiteral("entry"), QStringLiteral("/tmp/fake/win10-x64/drive_c/Zulu/zulu.exe")},
+            {QStringLiteral("install_dir"), QStringLiteral("/tmp/fake/win10-x64/drive_c/Zulu")},
+            {QStringLiteral("entry_exists"), true},
+            {QStringLiteral("container_running"), false},
+            {QStringLiteral("app_running"), false},
+            {QStringLiteral("app_type"), QStringLiteral("gui")}
+        },
+        QJsonObject{
+            {QStringLiteral("appid"), QStringLiteral("broken")},
+            {QStringLiteral("name"), QStringLiteral("Broken Entry")},
+            {QStringLiteral("win_version"), QStringLiteral("win7")},
+            {QStringLiteral("arch"), QStringLiteral("x64")},
+            {QStringLiteral("container_path"), QString()},
+            {QStringLiteral("entry"), QStringLiteral("/missing/broken.exe")},
+            {QStringLiteral("install_dir"), QString()},
+            {QStringLiteral("entry_exists"), false},
+            {QStringLiteral("container_running"), QJsonValue()},
+            {QStringLiteral("app_running"), QJsonValue()},
+            {QStringLiteral("app_type"), QStringLiteral("gui")}
+        }
+    };
+    writeAppsState(stateFile, apps);
+
+    ExeHarborGui::MainWindow window;
+    window.setSuppressDialogs(true);
+    window.refresh();
+    QTRY_VERIFY(!window.isBusy());
+
+    // 1. 0 rows selected -> all row-specific buttons disabled, packageDeb enabled
+    window.appTable()->clearSelection();
+    QVERIFY(!window.launchButton()->isEnabled());
+    QVERIFY(!window.folderButton()->isEnabled());
+    QVERIFY(!window.driveButton()->isEnabled());
+    QVERIFY(!window.processesButton()->isEnabled());
+    QVERIFY(!window.stopButton()->isEnabled());
+    QVERIFY(!window.uninstallButton()->isEnabled());
+    QVERIFY(window.packageButton()->isEnabled());
+
+    // 2. Descending sort + selection preservation across refresh()!
+    window.appTable()->sortItems(0, Qt::DescendingOrder);
+    const int alphaRow = findRow(window.appTable(), QStringLiteral("alpha"));
+    QVERIFY(alphaRow >= 0);
+    window.appTable()->selectRow(alphaRow);
+    QCOMPARE(window.selectedAppIds(), QStringList{QStringLiteral("alpha")});
+    window.refresh();
+    QTRY_VERIFY(!window.isBusy());
+    QCOMPARE(window.selectedAppIds(), QStringList{QStringLiteral("alpha")});
+
+    // 3. 1 healthy row selected -> all action buttons enabled
+    QVERIFY(window.launchButton()->isEnabled());
+    QVERIFY(window.folderButton()->isEnabled());
+    QVERIFY(window.driveButton()->isEnabled());
+    QVERIFY(window.processesButton()->isEnabled());
+    QVERIFY(window.stopButton()->isEnabled());
+    QVERIFY(window.uninstallButton()->isEnabled());
+
+    // 4. While Alpha is launching, Alpha's launch & uninstall are disabled, but switching to Zulu keeps Zulu enabled!
+    window.launchAppAtRow(findRow(window.appTable(), QStringLiteral("alpha")));
+    QVERIFY(!window.launchButton()->isEnabled());
+    QVERIFY(!window.uninstallButton()->isEnabled());
+    window.appTable()->selectRow(findRow(window.appTable(), QStringLiteral("zulu")));
+    QVERIFY(window.launchButton()->isEnabled());
+    QVERIFY(window.uninstallButton()->isEnabled());
+    QTRY_VERIFY_WITH_TIMEOUT(window.activeLaunchAppIds().isEmpty(), 4000);
+
+    // 5. 1 broken row selected -> launch/folder/drive/processes/stop disabled, uninstall STILL enabled!
+    window.appTable()->selectRow(findRow(window.appTable(), QStringLiteral("broken")));
+    QVERIFY(!window.launchButton()->isEnabled());
+    QVERIFY(!window.folderButton()->isEnabled());
+    QVERIFY(!window.driveButton()->isEnabled());
+    QVERIFY(!window.processesButton()->isEnabled());
+    QVERIFY(!window.stopButton()->isEnabled());
+    QVERIFY(window.uninstallButton()->isEnabled());
+
+    // 6. Multi-select (2+ rows) -> single-row buttons disabled, packageDeb enabled with count!
+    window.appTable()->selectAll();
+    QCOMPARE(window.selectedAppIds().size(), 3);
+    QVERIFY(!window.launchButton()->isEnabled());
+    QVERIFY(!window.folderButton()->isEnabled());
+    QVERIFY(!window.uninstallButton()->isEnabled());
+    QVERIFY(window.packageButton()->isEnabled());
+    QCOMPARE(window.packageButton()->text(), QStringLiteral("打包 DEB (3)…"));
+
+    qunsetenv("EXEHARBOR_BACKEND");
+}
+
+void GuiTest::packageDebDialogContainerReleasePathSelectionAndValidation()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString stateFile = tmp.filePath(QStringLiteral("apps.json"));
+    const QString logFile = tmp.filePath(QStringLiteral("calls.log"));
+    const QString backend = writeMockBackend(tmp, stateFile, logFile, 0);
+    QVERIFY(!backend.isEmpty());
+    qputenv("EXEHARBOR_BACKEND", backend.toUtf8());
+
+    const QJsonArray apps{
+        QJsonObject{
+            {QStringLiteral("appid"), QStringLiteral("firefox")},
+            {QStringLiteral("name"), QStringLiteral("Mozilla Firefox")},
+            {QStringLiteral("win_version"), QStringLiteral("win10")},
+            {QStringLiteral("arch"), QStringLiteral("x64")},
+            {QStringLiteral("container_path"), QStringLiteral("/tmp/win10-x64")},
+            {QStringLiteral("entry"), QStringLiteral("/tmp/win10-x64/drive_c/firefox.exe")},
+            {QStringLiteral("entry_exists"), true}
+        }
+    };
+    writeAppsState(stateFile, apps);
+
+    PackageDebDialog dlg(apps, {QStringLiteral("firefox")}, backend);
+    QVERIFY(dlg.releaseDirInput() != nullptr);
+    QVERIFY(dlg.releaseDirInput()->count() >= 3);
+    dlg.outputDirInput()->setText(tmp.path());
+
+    // Wait for mock inspect metadata to populate package & version
+    QTRY_VERIFY_WITH_TIMEOUT(dlg.buildSpec().value(QStringLiteral("package")).toString() == QStringLiteral("exeharbor-firefox"), 4000);
+    QCOMPARE(dlg.buildSpec().value(QStringLiteral("version")).toString(), QStringLiteral("136.0.1"));
+    QVERIFY(dlg.buildButton()->isEnabled());
+
+    // Invalid paths must disable build button & display warning
+    for (const QString &badPath : {QStringLiteral("/etc/evil"),
+                                   QStringLiteral("$HOME/bad;id"),
+                                   QStringLiteral("relative/path"),
+                                   QStringLiteral("/opt/exeharbor-apps/test")}) {
+        dlg.releaseDirInput()->setCurrentText(badPath);
+        QVERIFY2(!dlg.buildButton()->isEnabled(),
+                 qPrintable(QStringLiteral("Expected invalid release path to disable build: %1").arg(badPath)));
+        QVERIFY(!dlg.statusInfoLabel()->text().isEmpty());
+    }
+
+    // Valid custom home-relative path
+    dlg.releaseDirInput()->setCurrentText(QStringLiteral("$HOME/MyWineApps"));
+    QVERIFY(dlg.buildButton()->isEnabled());
+    QCOMPARE(dlg.containerReleaseDir(), QStringLiteral("$HOME/MyWineApps"));
+    QCOMPARE(dlg.buildSpec().value(QStringLiteral("container_release_dir")).toString(), QStringLiteral("$HOME/MyWineApps"));
+
+    // Valid custom absolute path
+    dlg.releaseDirInput()->setCurrentText(QStringLiteral("/data/wine-containers"));
+    QVERIFY(dlg.buildButton()->isEnabled());
+    QCOMPARE(dlg.buildSpec().value(QStringLiteral("container_release_dir")).toString(), QStringLiteral("/data/wine-containers"));
+
+    qunsetenv("EXEHARBOR_BACKEND");
 }
 
 int main(int argc, char **argv)

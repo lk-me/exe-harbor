@@ -30,6 +30,14 @@ public:
 
     void reject() override;
 
+    // Public read-only accessors for automated GUI tests
+    QComboBox *releaseDirInput() const { return releaseDirCombo; }
+    QLineEdit *outputDirInput() const { return outputDirEdit; }
+    QPushButton *buildButton() const { return buildBtn; }
+    QLabel *statusInfoLabel() const { return statusLabel; }
+    QString containerReleaseDir() const;
+    QJsonObject buildSpec() const;
+
 private:
     QStringList selectedAppIds() const;
     void inspectSelection();
@@ -54,6 +62,8 @@ private:
     QLineEdit *summaryEdit = nullptr;
     QPlainTextEdit *descriptionEdit = nullptr;
     QCheckBox *includeWineCheck = nullptr;
+    QComboBox *releaseDirCombo = nullptr;
+    QPushButton *browseReleaseBtn = nullptr;
     QLineEdit *outputDirEdit = nullptr;
     QPushButton *browseOutputBtn = nullptr;
     QPushButton *selectAllBtn = nullptr;

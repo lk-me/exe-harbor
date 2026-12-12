@@ -46,8 +46,14 @@ public:
     QTableWidget *appTable() const { return table; }
     QLineEdit *searchInput() const { return searchBox; }
     QPushButton *launchButton() const { return run; }
+    QPushButton *folderButton() const { return folder; }
+    QPushButton *driveButton() const { return drive; }
+    QPushButton *processesButton() const { return processes; }
+    QPushButton *stopButton() const { return stop; }
     QPushButton *uninstallButton() const { return remove; }
     QPushButton *packageButton() const { return packageDeb; }
+    QPushButton *navRunningButton() const { return navRunning; }
+    QLabel *pageSubtitleLabel() const { return pageSubtitle; }
     QStackedWidget *viewStack() const { return contentStack; }
     QStringList selectedAppIds() const;
     QStringList activeLaunchAppIds() const { return launchingApps.keys(); }

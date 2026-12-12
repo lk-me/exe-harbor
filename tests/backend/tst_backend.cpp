@@ -4549,6 +4549,253 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         QCOMPARE(value(recovered, "resumed_from"), QStringLiteral("provision"));
         QCOMPARE(lifecycle.list(false).size(), 2);
     }
+
+    void perAppRunningIsolationAndSharedContainerUninstall()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const Paths paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        paths.ensure();
+
+        // Setup a fake Wine runtime whose wineserver reports running IFF activeFlag exists,
+        // and whose wine binary logs every invocation so we verify uninstall avoids spawning tasklist.exe.
+        const QString fakeWine = temp.filePath(QStringLiteral("fake-wine"));
+        const QString activeFlag = temp.filePath(QStringLiteral("wineserver-active.flag"));
+        const QString wineLog = temp.filePath(QStringLiteral("wine-calls.log"));
+        makeDirectory(fakeWine + QStringLiteral("/bin"));
+        makeDirectory(fakeWine + QStringLiteral("/lib/wine/x86_64-unix"));
+        makeDirectory(fakeWine + QStringLiteral("/lib/wine/x86_64-windows"));
+        const auto execPerm = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
+        const QByteArray wineScript = QStringLiteral(
+            "#!/bin/sh\n"
+            "if [ \"$1\" = \"--version\" ]; then echo wine-11.23; exit 0; fi\n"
+            "echo \"$*\" >> '%1'\n"
+            "exit 0\n").arg(wineLog).toUtf8();
+        const QByteArray serverScript = QStringLiteral(
+            "#!/bin/sh\n"
+            "if [ \"$1\" = \"-w\" ] && [ -f '%1' ]; then sleep 0.6; fi\n"
+            "exit 0\n").arg(activeFlag).toUtf8();
+        writeFile(fakeWine + QStringLiteral("/bin/wine"), wineScript, execPerm);
+        writeFile(fakeWine + QStringLiteral("/bin/wineboot"), QByteArray("#!/bin/sh\nexit 0\n"), execPerm);
+        writeFile(fakeWine + QStringLiteral("/bin/wineserver"), serverScript, execPerm);
+
+        const auto restoreWine = makeScopeGuard([&] {
+            saveWineRuntime(paths, {});
+            loadWineRuntime(paths);
+        });
+        saveWineRuntime(paths, fakeWine);
+        loadWineRuntime(paths);
+
+        // Create a healthy shared container with 3 apps:
+        // alpha-1: Program Files/Alpha/alpha.exe
+        // beta-2:  Program Files/Beta/beta.exe
+        // gamma-3: Program Files/Gamma/alpha.exe (same basename as alpha-1, different directory!)
+        const QString prefix = paths.root + QStringLiteral("/containers/shared-wow64/win10-x64");
+        const QString alphaDir = prefix + QStringLiteral("/drive_c/Program Files/Alpha");
+        const QString betaDir = prefix + QStringLiteral("/drive_c/Program Files/Beta");
+        const QString gammaDir = prefix + QStringLiteral("/drive_c/Program Files/Gamma");
+        makeDirectory(alphaDir);
+        makeDirectory(betaDir);
+        makeDirectory(gammaDir);
+        makeDirectory(prefix + QStringLiteral("/drive_c/windows"));
+        writeFile(prefix + QStringLiteral("/system.reg"), QByteArray("WINE REGISTRY Version 2\n"));
+        writeFile(prefix + QStringLiteral("/user.reg"), QByteArray("WINE REGISTRY Version 2\n"));
+        const QString alphaExe = alphaDir + QStringLiteral("/alpha.exe");
+        const QString betaExe = betaDir + QStringLiteral("/beta.exe");
+        const QString gammaExe = gammaDir + QStringLiteral("/alpha.exe");
+        writeFile(alphaExe, minimalPe(901));
+        writeFile(betaExe, minimalPe(902));
+        writeFile(gammaExe, minimalPe(903));
+
+        {
+            Database db(paths.database(), QStringLiteral(":/exeharbor/manager.sql"));
+            db.query("INSERT INTO containers(appid,win_version,arch,path,wine_version,status,created_at,reason) "
+                     "VALUES('shared-wow64','win10','x64',?,'wine-11.23','ready',1.0,'test')", {prefix});
+            const qint64 cid = jsonInt(db.one("SELECT id FROM containers LIMIT 1").value(QStringLiteral("id")));
+            db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,source_exe,app_type,has_main_window) "
+                     "VALUES('alpha-1','Alpha App',?,?,?,?,'',1.0,'alpha.exe','gui',1)",
+                     {sha256(alphaExe), cid, alphaDir, alphaExe});
+            db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,source_exe,app_type,has_main_window) "
+                     "VALUES('beta-2','Beta App',?,?,?,?,'',1.0,'beta.exe','gui',1)",
+                     {sha256(betaExe), cid, betaDir, betaExe});
+            db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,source_exe,app_type,has_main_window) "
+                     "VALUES('gamma-3','Gamma App',?,?,?,?,'',1.0,'gamma.exe','gui',1)",
+                     {sha256(gammaExe), cid, gammaDir, gammaExe});
+        }
+
+        Lifecycle lifecycle(paths);
+        auto findAppRow = [&](const QString &id) -> QJsonObject {
+            for (const auto &v : lifecycle.list(true)) {
+                const auto obj = v.toObject();
+                if (value(obj, "appid") == id)
+                    return obj;
+            }
+            return {};
+        };
+
+        // 1. All stopped -> both container_running and app_running are false
+        QCOMPARE(findAppRow(QStringLiteral("alpha-1"))["container_running"].toBool(), false);
+        QCOMPARE(findAppRow(QStringLiteral("alpha-1"))["app_running"].toBool(), false);
+        QCOMPARE(findAppRow(QStringLiteral("beta-2"))["app_running"].toBool(), false);
+        QCOMPARE(findAppRow(QStringLiteral("gamma-3"))["app_running"].toBool(), false);
+
+        // 2. Lingering wineserver (no user app process) -> container_running=true, app_running=false for ALL apps!
+        writeFile(activeFlag, QByteArray("1"));
+        QCOMPARE(findAppRow(QStringLiteral("alpha-1"))["container_running"].toBool(), true);
+        QCOMPARE(findAppRow(QStringLiteral("alpha-1"))["app_running"].toBool(), false);
+        QCOMPARE(findAppRow(QStringLiteral("beta-2"))["container_running"].toBool(), true);
+        QCOMPARE(findAppRow(QStringLiteral("beta-2"))["app_running"].toBool(), false);
+        QCOMPARE(findAppRow(QStringLiteral("gamma-3"))["app_running"].toBool(), false);
+
+        // 3. Spawn a simulated Wine process ONLY for alpha-1 (with WINEPREFIX=prefix and Windows cmdline)
+        QProcess fakeAlphaProc;
+        QProcessEnvironment procEnv = QProcessEnvironment::systemEnvironment();
+        procEnv.insert(QStringLiteral("WINEPREFIX"), prefix);
+        fakeAlphaProc.setProcessEnvironment(procEnv);
+        fakeAlphaProc.start(QStringLiteral("bash"), {
+            QStringLiteral("-c"),
+            QStringLiteral("exec -a 'C:\\Program Files\\Alpha\\alpha.exe' sleep 30")
+        });
+        QVERIFY(fakeAlphaProc.waitForStarted(3000));
+        const auto killFakeAlpha = makeScopeGuard([&] {
+            if (fakeAlphaProc.state() != QProcess::NotRunning) {
+                fakeAlphaProc.kill();
+                fakeAlphaProc.waitForFinished(3000);
+            }
+        });
+
+        // Wait briefly for exec -a to replace bash with sleep under the Windows argv[0]
+        QTRY_VERIFY_WITH_TIMEOUT(findAppRow(QStringLiteral("alpha-1"))["app_running"].toBool(), 3000);
+        // Sibling Beta AND same-basename Gamma MUST remain app_running=false!
+        QCOMPARE(findAppRow(QStringLiteral("beta-2"))["app_running"].toBool(), false);
+        QCOMPARE(findAppRow(QStringLiteral("gamma-3"))["app_running"].toBool(), false);
+
+        // 4. Attempting to uninstall running alpha-1 MUST fail without spawning tasklist.exe
+        // and without flipping Beta or Gamma to app_running=true!
+        QFile::remove(wineLog);
+        QVERIFY_EXCEPTION_THROWN(lifecycle.manage(QStringLiteral("uninstall"), QStringLiteral("alpha-1"), false), Error);
+        const QByteArray wineCalls = QFileInfo(wineLog).isFile() ? readFile(wineLog) : QByteArray();
+        QVERIFY(!wineCalls.contains("tasklist.exe"));
+        QCOMPARE(findAppRow(QStringLiteral("alpha-1"))["app_running"].toBool(), true);
+        QCOMPARE(findAppRow(QStringLiteral("beta-2"))["app_running"].toBool(), false);
+        QCOMPARE(findAppRow(QStringLiteral("gamma-3"))["app_running"].toBool(), false);
+
+        // 5. Uninstalling stopped beta-2 while alpha-1 is running MUST succeed cleanly!
+        const auto betaRemoved = lifecycle.manage(QStringLiteral("uninstall"), QStringLiteral("beta-2"), false);
+        QCOMPARE(value(betaRemoved, "appid"), QStringLiteral("beta-2"));
+        QVERIFY(!QFileInfo(betaDir).exists());
+        QVERIFY(QFileInfo(alphaExe).isFile());
+        QVERIFY(findAppRow(QStringLiteral("beta-2")).isEmpty());
+        QCOMPARE(findAppRow(QStringLiteral("alpha-1"))["app_running"].toBool(), true);
+        QCOMPARE(findAppRow(QStringLiteral("gamma-3"))["app_running"].toBool(), false);
+
+        // 6. Stop alpha-1 process -> app_running flips back to false and uninstall succeeds!
+        fakeAlphaProc.kill();
+        QVERIFY(fakeAlphaProc.waitForFinished(3000));
+        QFile::remove(activeFlag);
+        QCOMPARE(findAppRow(QStringLiteral("alpha-1"))["app_running"].toBool(), false);
+        QCOMPARE(findAppRow(QStringLiteral("gamma-3"))["app_running"].toBool(), false);
+        const auto alphaRemoved = lifecycle.manage(QStringLiteral("uninstall"), QStringLiteral("alpha-1"), false);
+        QCOMPARE(value(alphaRemoved, "appid"), QStringLiteral("alpha-1"));
+        QCOMPARE(findAppRow(QStringLiteral("gamma-3"))["can_purge"].toBool(), true);
+    }
+
+    void packageDebContainerReleasePathAndValidation()
+    {
+        QString err;
+        // Valid release paths
+        QVERIFY(isValidContainerReleaseDir(QString(), &err));
+        QVERIFY(isValidContainerReleaseDir(QString::fromLatin1(DefaultContainerReleaseDir), &err));
+        QVERIFY(isValidContainerReleaseDir(QStringLiteral("$HOME/My Wine Apps"), &err));
+        QVERIFY(isValidContainerReleaseDir(QStringLiteral("~/WineContainers"), &err));
+        QVERIFY(isValidContainerReleaseDir(QStringLiteral("/data/wine-apps"), &err));
+        QVERIFY(isValidContainerReleaseDir(QStringLiteral("/opt/custom-containers"), &err));
+
+        // Invalid / unsafe release paths
+        QVERIFY(!isValidContainerReleaseDir(QStringLiteral("relative/dir"), &err) && !err.isEmpty());
+        QVERIFY(!isValidContainerReleaseDir(QStringLiteral("/"), &err) && !err.isEmpty());
+        QVERIFY(!isValidContainerReleaseDir(QStringLiteral("/etc"), &err) && !err.isEmpty());
+        QVERIFY(!isValidContainerReleaseDir(QStringLiteral("/etc/wine"), &err) && !err.isEmpty());
+        QVERIFY(!isValidContainerReleaseDir(QStringLiteral("/usr/local/wine"), &err) && !err.isEmpty());
+        QVERIFY(!isValidContainerReleaseDir(QStringLiteral("/proc/self"), &err) && !err.isEmpty());
+        QVERIFY(!isValidContainerReleaseDir(QStringLiteral("/opt/exeharbor-apps/foo"), &err) && !err.isEmpty());
+        QVERIFY(!isValidContainerReleaseDir(QStringLiteral("$HOME/../escape"), &err) && !err.isEmpty());
+        QVERIFY(!isValidContainerReleaseDir(QStringLiteral("$HOME/apps;id"), &err) && !err.isEmpty());
+        QVERIFY(!isValidContainerReleaseDir(QStringLiteral("$HOME/$(whoami)"), &err) && !err.isEmpty());
+        QVERIFY(!isValidContainerReleaseDir(QStringLiteral("/data/`id`"), &err) && !err.isEmpty());
+        QVERIFY(!isValidContainerReleaseDir(QStringLiteral("$HOME/-bad"), &err) && !err.isEmpty());
+
+        // End-to-end build verification for custom home-relative & absolute container release paths
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const Paths paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        paths.ensure();
+        const QString prefix = paths.root + QStringLiteral("/containers/shared-wow64/win10-x64");
+        const QString appDir = prefix + QStringLiteral("/drive_c/Program Files/Demo");
+        makeDirectory(appDir);
+        makeDirectory(prefix + QStringLiteral("/dosdevices"));
+        const QString appExe = appDir + QStringLiteral("/demo.exe");
+        writeFile(appExe, minimalPe(950));
+        writeFile(prefix + QStringLiteral("/system.reg"), QByteArray("WINE REGISTRY Version 2\n"));
+
+        {
+            Database db(paths.database(), QStringLiteral(":/exeharbor/manager.sql"));
+            db.query("INSERT INTO containers(appid,win_version,arch,path,wine_version,status,created_at,reason) "
+                     "VALUES('shared-wow64','win10','x64',?,'wine-11.23','ready',1.0,'test')", {prefix});
+            const qint64 cid = jsonInt(db.one("SELECT id FROM containers LIMIT 1").value(QStringLiteral("id")));
+            db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,source_exe,app_type,has_main_window) "
+                     "VALUES('demo-1','Demo App',?,?,?,?,'',1.0,'demo.exe','gui',1)",
+                     {sha256(appExe), cid, appDir, appExe});
+        }
+
+        const auto inspected = inspectPackageDeb(paths, {QStringLiteral("demo-1")});
+        QCOMPARE(value(inspected, "container_release_dir"), QString::fromLatin1(DefaultContainerReleaseDir));
+
+        const QString outDir = temp.filePath(QStringLiteral("out"));
+        auto makeSpec = [&](const QString &pkg, const QString &releaseDir) {
+            return QJsonObject{
+                {"app_ids", QJsonArray{QStringLiteral("demo-1")}},
+                {"package", pkg},
+                {"version", QStringLiteral("1.0.0")},
+                {"publisher", QStringLiteral("Demo Vendor")},
+                {"architecture", QStringLiteral("amd64")},
+                {"section", QStringLiteral("utils")},
+                {"summary", QStringLiteral("Demo app")},
+                {"description", QStringLiteral("Demo app description")},
+                {"include_wine", false},
+                {"container_release_dir", releaseDir},
+                {"output_dir", outDir},
+            };
+        };
+
+        // 1. Custom $HOME path with spaces
+        const auto builtHome = buildPackageDeb(paths, makeSpec(QStringLiteral("demo-home-rel"), QStringLiteral("$HOME/My Wine Apps")));
+        QCOMPARE(value(builtHome, "container_release_dir"), QStringLiteral("$HOME/My Wine Apps"));
+        const QString extractHome = temp.filePath(QStringLiteral("extract-home"));
+        QCOMPARE(command(QStringLiteral("dpkg-deb"), {QStringLiteral("-x"), value(builtHome, "deb_path"), extractHome}, 10000).exitCode, 0);
+        const QString launcherHome = extractHome + QStringLiteral("/opt/exeharbor-apps/demo-home-rel/bin/demo-home-rel");
+        const QByteArray scriptHome = readFile(launcherHome);
+        QVERIFY(scriptHome.contains("USER_DATA=\"$HOME\"/'My Wine Apps'/\"$PKG/$CKEY\""));
+        QCOMPARE(command(QStringLiteral("bash"), {QStringLiteral("-n"), launcherHome}, 5000).exitCode, 0);
+        const QByteArray manifestHome = readFile(extractHome + QStringLiteral("/opt/exeharbor-apps/demo-home-rel/install-manifest.txt"));
+        QVERIFY(manifestHome.contains("Container-Release-Dir: $HOME/My Wine Apps"));
+
+        // 2. Custom absolute path
+        const auto builtAbs = buildPackageDeb(paths, makeSpec(QStringLiteral("demo-abs-rel"), QStringLiteral("/data/company-wine")));
+        QCOMPARE(value(builtAbs, "container_release_dir"), QStringLiteral("/data/company-wine"));
+        const QString extractAbs = temp.filePath(QStringLiteral("extract-abs"));
+        QCOMPARE(command(QStringLiteral("dpkg-deb"), {QStringLiteral("-x"), value(builtAbs, "deb_path"), extractAbs}, 10000).exitCode, 0);
+        const QString launcherAbs = extractAbs + QStringLiteral("/opt/exeharbor-apps/demo-abs-rel/bin/demo-abs-rel");
+        const QByteArray scriptAbs = readFile(launcherAbs);
+        QVERIFY(scriptAbs.contains("USER_DATA='/data/company-wine'/\"$PKG/$CKEY\""));
+        QCOMPARE(command(QStringLiteral("bash"), {QStringLiteral("-n"), launcherAbs}, 5000).exitCode, 0);
+        const QByteArray manifestAbs = readFile(extractAbs + QStringLiteral("/opt/exeharbor-apps/demo-abs-rel/install-manifest.txt"));
+        QVERIFY(manifestAbs.contains("Container-Release-Dir: /data/company-wine"));
+
+        // 3. Invalid paths rejected cleanly
+        QVERIFY_EXCEPTION_THROWN(buildPackageDeb(paths, makeSpec(QStringLiteral("demo-bad-1"), QStringLiteral("/etc/evil"))), Error);
+        QVERIFY_EXCEPTION_THROWN(buildPackageDeb(paths, makeSpec(QStringLiteral("demo-bad-2"), QStringLiteral("$HOME/bad;id"))), Error);
+    }
 };
 
 QTEST_GUILESS_MAIN(BackendTest)

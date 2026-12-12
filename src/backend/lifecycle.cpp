@@ -14,6 +14,7 @@
 #include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QHash>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QXmlStreamWriter>
@@ -227,6 +228,254 @@ void initialize(const QString &prefix, const QString &arch, const QString &versi
 bool running(const QString &prefix, const QString &arch)
 {
     return healthy(prefix) && command(wineTool("wineserver",prefix), {"-w"}, 250, wineEnv(prefix, arch)).timedOut;
+}
+
+struct PrefixProcess {
+    QString exeNameLower;
+    QString driveCRelLower;
+};
+
+bool isWineInfrastructureExe(const QString &lowerName)
+{
+    static const QSet<QString> infra{
+        QStringLiteral("wineserver"), QStringLiteral("wine"), QStringLiteral("wine64"),
+        QStringLiteral("wine-preloader"), QStringLiteral("wine64-preloader"),
+        QStringLiteral("wineboot.exe"), QStringLiteral("services.exe"),
+        QStringLiteral("winedevice.exe"), QStringLiteral("plugplay.exe"),
+        QStringLiteral("svchost.exe"), QStringLiteral("rpcss.exe"),
+        QStringLiteral("explorer.exe"), QStringLiteral("conhost.exe"),
+        QStringLiteral("tabtip.exe"), QStringLiteral("winemenubuilder.exe"),
+        QStringLiteral("tasklist.exe"), QStringLiteral("taskkill.exe"),
+        QStringLiteral("rundll32.exe"), QStringLiteral("msiexec.exe"),
+        QStringLiteral("cmd.exe"), QStringLiteral("start.exe"),
+        QStringLiteral("reg.exe"), QStringLiteral("regedit.exe"),
+        QStringLiteral("winebrowser.exe"), QStringLiteral("winecfg.exe"),
+        QStringLiteral("rpcss"), QStringLiteral("conhost")
+    };
+    return lowerName.isEmpty() || infra.contains(lowerName);
+}
+
+QString normalizePrefixPath(const QString &path)
+{
+    if (path.isEmpty())
+        return {};
+    const QString canon = QFileInfo(path).canonicalFilePath();
+    return canon.isEmpty() ? QDir::cleanPath(QFileInfo(path).absoluteFilePath()) : canon;
+}
+
+QString extractExecutableToken(QString cmd)
+{
+    cmd = cmd.trimmed();
+    if (cmd.isEmpty())
+        return {};
+    if (cmd.startsWith(QLatin1Char('"'))) {
+        const int close = cmd.indexOf(QLatin1Char('"'), 1);
+        if (close > 1)
+            return cmd.mid(1, close - 1).trimmed();
+        cmd = cmd.mid(1).trimmed();
+    } else if (cmd.startsWith(QLatin1Char('\''))) {
+        const int close = cmd.indexOf(QLatin1Char('\''), 1);
+        if (close > 1)
+            return cmd.mid(1, close - 1).trimmed();
+        cmd = cmd.mid(1).trimmed();
+    }
+    static const QRegularExpression winExeRe(
+        QStringLiteral(R"(^(.*?\.(?:exe|bat|cmd|com))(?=$|[\s"']))"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto match = winExeRe.match(cmd);
+    if (match.hasMatch())
+        return match.captured(1).trimmed();
+    return cmd;
+}
+
+QString extractExeBaseLower(const QString &rawArg)
+{
+    QString arg = extractExecutableToken(rawArg);
+    if (arg.startsWith(QStringLiteral("\\\\?\\")))
+        arg = arg.mid(4);
+    const int sep = std::max(arg.lastIndexOf(QLatin1Char('\\')), arg.lastIndexOf(QLatin1Char('/')));
+    return (sep >= 0 ? arg.mid(sep + 1) : arg).trimmed().toLower();
+}
+
+QString extractDriveCRelLower(const QString &rawArg, const QString &canonicalPrefix)
+{
+    QString arg = extractExecutableToken(rawArg);
+    if (arg.startsWith(QStringLiteral("\\\\?\\")))
+        arg = arg.mid(4);
+    if (arg.size() >= 3 && (arg[0] == QLatin1Char('c') || arg[0] == QLatin1Char('C'))
+            && arg[1] == QLatin1Char(':')
+            && (arg[2] == QLatin1Char('\\') || arg[2] == QLatin1Char('/'))) {
+        QString rel = QDir::cleanPath(arg.mid(3).replace(QLatin1Char('\\'), QLatin1Char('/'))).toLower();
+        while (rel.startsWith(QLatin1Char('/')))
+            rel.remove(0, 1);
+        return (rel.isEmpty() || rel == QStringLiteral(".") || rel.startsWith(QStringLiteral("..")))
+            ? QString{} : rel;
+    }
+    if (arg.size() >= 3 && (arg[0] == QLatin1Char('z') || arg[0] == QLatin1Char('Z'))
+            && arg[1] == QLatin1Char(':')
+            && (arg[2] == QLatin1Char('\\') || arg[2] == QLatin1Char('/'))) {
+        arg = QLatin1Char('/') + arg.mid(3).replace(QLatin1Char('\\'), QLatin1Char('/'));
+    }
+    if (arg.startsWith(QLatin1Char('/')) && !canonicalPrefix.isEmpty()) {
+        const QString driveC = canonicalPrefix + QStringLiteral("/drive_c");
+        const QString cleanArg = QDir::cleanPath(arg);
+        if (cleanArg.startsWith(driveC + QLatin1Char('/'))) {
+            const QString rel = cleanArg.mid(driveC.size() + 1).toLower();
+            return (rel.isEmpty() || rel == QStringLiteral(".") || rel.startsWith(QStringLiteral("..")))
+                ? QString{} : rel;
+        }
+    }
+    return {};
+}
+
+QList<PrefixProcess> runningProcessesInPrefix(const QString &prefix)
+{
+    QList<PrefixProcess> result;
+    const QString targetPrefix = normalizePrefixPath(prefix);
+    if (targetPrefix.isEmpty())
+        return result;
+
+    const qint64 selfPid = static_cast<qint64>(::getpid());
+    const QDir procDir(QStringLiteral("/proc"));
+    const QStringList entries = procDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    auto isWineLauncherBin = [](const QString &b) {
+        return b == QStringLiteral("wine") || b == QStringLiteral("wine64")
+            || b == QStringLiteral("wine-preloader") || b == QStringLiteral("wine64-preloader");
+    };
+
+    for (const QString &pidStr : entries) {
+        bool ok = false;
+        const qint64 pid = pidStr.toLongLong(&ok);
+        if (!ok || pid <= 0 || pid == selfPid)
+            continue;
+
+        QFile envFile(QStringLiteral("/proc/%1/environ").arg(pidStr));
+        if (!envFile.open(QIODevice::ReadOnly))
+            continue;
+        const QByteArray envBytes = envFile.read(256 * 1024);
+        QString procPrefix;
+        for (const QByteArray &kv : envBytes.split('\0')) {
+            if (kv.startsWith("WINEPREFIX=")) {
+                procPrefix = QString::fromUtf8(kv.mid(11));
+                break;
+            }
+        }
+        if (procPrefix.isEmpty() || normalizePrefixPath(procPrefix) != targetPrefix)
+            continue;
+
+        QFile statFile(QStringLiteral("/proc/%1/stat").arg(pidStr));
+        if (statFile.open(QIODevice::ReadOnly)) {
+            const QByteArray statBytes = statFile.read(512);
+            const int rparen = statBytes.lastIndexOf(')');
+            if (rparen >= 0 && rparen + 2 < statBytes.size()) {
+                const char state = statBytes.at(rparen + 2);
+                if (state == 'Z' || state == 'X' || state == 'x')
+                    continue;
+            }
+        }
+
+        QFile cmdFile(QStringLiteral("/proc/%1/cmdline").arg(pidStr));
+        QList<QByteArray> rawArgs;
+        if (cmdFile.open(QIODevice::ReadOnly)) {
+            const QByteArray cmdBytes = cmdFile.read(64 * 1024);
+            for (const QByteArray &part : cmdBytes.split('\0')) {
+                if (!part.isEmpty())
+                    rawArgs.append(part);
+            }
+        }
+        if (rawArgs.isEmpty())
+            continue;
+
+        QString candidate = QString::fromUtf8(rawArgs.first());
+        QString baseLower = extractExeBaseLower(candidate);
+        if (baseLower == QStringLiteral("wineserver"))
+            continue;
+
+        if (isWineLauncherBin(baseLower)) {
+            QString foundArg;
+            for (int i = 1; i < rawArgs.size(); ++i) {
+                const QString arg = QString::fromUtf8(rawArgs.at(i));
+                const QString argBase = extractExeBaseLower(arg);
+                if (isWineLauncherBin(argBase) || arg.startsWith(QLatin1Char('-')))
+                    continue;
+                foundArg = arg;
+                break;
+            }
+            if (foundArg.isEmpty())
+                continue;
+            candidate = foundArg;
+            baseLower = extractExeBaseLower(candidate);
+        }
+
+        if (isWineInfrastructureExe(baseLower))
+            continue;
+
+        PrefixProcess proc;
+        proc.exeNameLower = baseLower;
+        proc.driveCRelLower = extractDriveCRelLower(candidate, targetPrefix);
+        result.append(proc);
+    }
+    return result;
+}
+
+QString driveCRelativeLower(const QString &prefix, const QString &path)
+{
+    if (prefix.isEmpty() || path.isEmpty())
+        return {};
+    const QString norm = normalizePrefixPath(path);
+    const QString canonDriveC = normalizePrefixPath(prefix) + QStringLiteral("/drive_c/");
+    if (norm.startsWith(canonDriveC))
+        return norm.mid(canonDriveC.size()).toLower();
+    const QString absDriveC = QDir::cleanPath(QFileInfo(prefix).absoluteFilePath()) + QStringLiteral("/drive_c/");
+    const QString absPath = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+    if (absPath.startsWith(absDriveC))
+        return absPath.mid(absDriveC.size()).toLower();
+    return {};
+}
+
+bool isAppRunningInPrefix(const QList<PrefixProcess> &procs, const QString &prefix,
+                          const QString &entry, const QString &installDir,
+                          const QSet<QString> &peerEntryRels = {})
+{
+    if (procs.isEmpty() || entry.isEmpty())
+        return false;
+    const QString entryBase = QFileInfo(entry).fileName().toLower();
+    if (entryBase.isEmpty() || isWineInfrastructureExe(entryBase))
+        return false;
+
+    const QString entryRel = driveCRelativeLower(prefix, entry);
+    QString dirRel = driveCRelativeLower(prefix, installDir);
+    if (dirRel.isEmpty() || dirRel == QStringLiteral(".")
+            || dirRel == QStringLiteral("program files")
+            || dirRel == QStringLiteral("program files (x86)")
+            || dirRel == QStringLiteral("users")
+            || dirRel == QStringLiteral("programdata")
+            || dirRel == QStringLiteral("windows")
+            || dirRel == QStringLiteral("windows/system32")) {
+        dirRel.clear();
+    } else if (dirRel.startsWith(QStringLiteral("users/"))) {
+        const QStringList segs = dirRel.split(QLatin1Char('/'), QString::SkipEmptyParts);
+        if (segs.size() <= 4 || segs.last() == QStringLiteral("programs")
+                || segs.last() == QStringLiteral("desktop")
+                || segs.last() == QStringLiteral("local")
+                || segs.last() == QStringLiteral("roaming")) {
+            dirRel.clear();
+        }
+    }
+
+    for (const auto &p : procs) {
+        if (!p.driveCRelLower.isEmpty() && !entryRel.isEmpty()) {
+            if (p.driveCRelLower == entryRel)
+                return true;
+            if (!dirRel.isEmpty() && !peerEntryRels.contains(p.driveCRelLower)
+                    && p.driveCRelLower.startsWith(dirRel + QLatin1Char('/')))
+                return true;
+            continue;
+        }
+        if (p.exeNameLower == entryBase)
+            return true;
+    }
+    return false;
 }
 
 void stop(const QString &prefix, const QString &arch)
@@ -5323,6 +5572,9 @@ QJsonArray Lifecycle::list(bool status)
     const auto apps = db.all("SELECT * FROM apps ORDER BY name COLLATE NOCASE,appid");
     if (!status)
         return apps;
+    QHash<QString, bool> prefixHealthyCache;
+    QHash<QString, bool> prefixRunningCache;
+    QHash<QString, QList<PrefixProcess>> prefixProcsCache;
     QJsonArray result;
     for (const auto &item : apps) {
         auto app = item.toObject();
@@ -5331,6 +5583,7 @@ QJsonArray Lifecycle::list(bool status)
         const auto icon=paths.root+"/apps/"+value(app,"appid")+"/icon.png";
         if (safeComponent(value(app,"appid")) && QFileInfo(icon).isFile()) app["icon"]=icon;
         app["container_running"] = QJsonValue::Null;
+        app["app_running"] = QJsonValue::Null;
         app["can_purge"] = false;
         app["entry_exists"] = false;
         app["container_app_count"] = 0;
@@ -5362,14 +5615,31 @@ QJsonArray Lifecycle::list(bool status)
             app["win_version"] = container["win_version"];
             app["arch"] = container["arch"];
             app["entry_exists"] = !healedEntry.isEmpty() && QFileInfo(healedEntry).isFile();
-            if (healthy(prefix))
-                app["container_running"] = running(prefix,value(container,"arch"));
-            const auto containerApps = db.all("SELECT appid, name FROM apps WHERE container_id=?",{field(container,"id")});
+
+            const auto containerApps = db.all("SELECT appid, name, entry FROM apps WHERE container_id=?",{field(container,"id")});
             QJsonArray siblings;
+            QSet<QString> peerEntryRels;
             for (const auto &ca : containerApps) {
                 const auto obj = ca.toObject();
-                if (value(obj, "appid") != value(app, "appid"))
+                if (value(obj, "appid") != value(app, "appid")) {
                     siblings.append(value(obj, "name"));
+                    const QString peerEntry = relocateDriveSubpath(prefix, value(obj, "entry"));
+                    const QString peerRel = driveCRelativeLower(prefix, peerEntry);
+                    if (!peerRel.isEmpty())
+                        peerEntryRels.insert(peerRel);
+                }
+            }
+
+            if (!prefixHealthyCache.contains(prefix))
+                prefixHealthyCache.insert(prefix, healthy(prefix));
+            if (prefixHealthyCache.value(prefix)) {
+                if (!prefixRunningCache.contains(prefix))
+                    prefixRunningCache.insert(prefix, running(prefix, value(container, "arch")));
+                if (!prefixProcsCache.contains(prefix))
+                    prefixProcsCache.insert(prefix, runningProcessesInPrefix(prefix));
+                app["container_running"] = prefixRunningCache.value(prefix);
+                app["app_running"] = isAppRunningInPrefix(prefixProcsCache.value(prefix), prefix,
+                                                          healedEntry, healedDir, peerEntryRels);
             }
             const bool hasComponents = !db.one(
                 "SELECT 1 FROM local_components WHERE container_id=? LIMIT 1",{field(container,"id")}).isEmpty();
@@ -5554,9 +5824,22 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
             if (peers.isEmpty() && !hasComponents)
                 stopRecord(container);
             else {
-                for (const auto &row : processes(prefix,arch))
-                    if (value(row.toObject(),"name").compare(QFileInfo(entry).fileName(),Qt::CaseInsensitive)==0)
-                        throw Error(QStringLiteral("请先结束所选应用的进程。"));
+                const QList<PrefixProcess> activeProcs = runningProcessesInPrefix(prefix);
+                QSet<QString> peerEntryRels;
+                for (const auto &peerItem : peers) {
+                    const QString peerEntry = relocateDriveSubpath(prefix, value(peerItem.toObject(), "entry"));
+                    const QString peerRel = driveCRelativeLower(prefix, peerEntry);
+                    if (!peerRel.isEmpty())
+                        peerEntryRels.insert(peerRel);
+                }
+                if (isAppRunningInPrefix(activeProcs, prefix, entry, installDir, peerEntryRels))
+                    throw Error(QStringLiteral("请先结束所选应用的进程。"));
+                // Only fall back to Wine tasklist when wineserver is already active and /proc saw no user processes.
+                if (activeProcs.isEmpty() && running(prefix, arch)) {
+                    for (const auto &row : processes(prefix, arch))
+                        if (value(row.toObject(), "name").compare(QFileInfo(entry).fileName(), Qt::CaseInsensitive) == 0)
+                            throw Error(QStringLiteral("请先结束所选应用的进程。"));
+                }
             }
             if (option) {
                 remove(prefix,true);

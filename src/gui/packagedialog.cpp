@@ -51,6 +51,113 @@ bool validDebVer(const QString &ver)
     return re.match(ver).hasMatch();
 }
 
+constexpr const char *kDefaultReleaseDir = "$HOME/.local/share/exeharbor-packaged";
+
+bool validContainerReleaseDir(const QString &raw, QString *errorOut = nullptr)
+{
+    if (errorOut)
+        errorOut->clear();
+    auto fail = [&](const QString &msg) {
+        if (errorOut)
+            *errorOut = msg;
+        return false;
+    };
+    const QString trimmed = raw.trimmed();
+    if (trimmed.isEmpty()
+            || trimmed == QString::fromLatin1(kDefaultReleaseDir)
+            || trimmed == QStringLiteral("${HOME}/.local/share/exeharbor-packaged")
+            || trimmed == QStringLiteral("~/.local/share/exeharbor-packaged")
+            || trimmed == QStringLiteral("${XDG_DATA_HOME:-$HOME/.local/share}/exeharbor-packaged")) {
+        return true;
+    }
+    if (trimmed.size() > 240)
+        return fail(QStringLiteral("容器释放路径过长（最多 240 个字符）。"));
+
+    bool homeBased = false;
+    QString body;
+    if (trimmed == QStringLiteral("~")
+            || trimmed == QStringLiteral("$HOME")
+            || trimmed == QStringLiteral("${HOME}")) {
+        homeBased = true;
+    } else if (trimmed.startsWith(QStringLiteral("~/"))) {
+        homeBased = true;
+        body = trimmed.mid(2);
+    } else if (trimmed.startsWith(QStringLiteral("$HOME/"))) {
+        homeBased = true;
+        body = trimmed.mid(6);
+    } else if (trimmed.startsWith(QStringLiteral("${HOME}/"))) {
+        homeBased = true;
+        body = trimmed.mid(8);
+    } else if (trimmed.startsWith(QLatin1Char('/'))) {
+        homeBased = false;
+        body = trimmed;
+    } else {
+        return fail(QStringLiteral("容器释放路径必须是绝对路径（如 /data/wine-apps），或以 $HOME/、~/ 开头。"));
+    }
+
+    static const QString forbiddenChars = QStringLiteral("`$;|&<>\"'\\*?[]{}()!~#");
+    for (const QChar ch : body) {
+        if (ch.unicode() < 0x20 || ch.unicode() == 0x7f || forbiddenChars.contains(ch))
+            return fail(QStringLiteral("容器释放路径包含不允许的特殊字符或控制字符。"));
+    }
+
+    const QStringList segments = body.split(QLatin1Char('/'), QString::SkipEmptyParts);
+    for (const QString &seg : segments) {
+        if (seg == QStringLiteral(".") || seg == QStringLiteral(".."))
+            return fail(QStringLiteral("容器释放路径不能包含 . 或 .. 相对跳转段。"));
+        if (seg.startsWith(QLatin1Char('-')))
+            return fail(QStringLiteral("容器释放路径中的目录名不能以 '-' 开头。"));
+    }
+
+    if (homeBased)
+        return true;
+
+    if (segments.isEmpty())
+        return fail(QStringLiteral("容器释放路径不能直接设置为根目录 /。"));
+
+    static const QSet<QString> forbiddenTop{
+        QStringLiteral("bin"), QStringLiteral("sbin"), QStringLiteral("usr"),
+        QStringLiteral("lib"), QStringLiteral("lib32"), QStringLiteral("lib64"), QStringLiteral("libx32"),
+        QStringLiteral("etc"), QStringLiteral("proc"), QStringLiteral("sys"), QStringLiteral("dev"),
+        QStringLiteral("boot"), QStringLiteral("run"), QStringLiteral("root")
+    };
+    if (forbiddenTop.contains(segments.first().toLower()))
+        return fail(QStringLiteral("容器释放路径不能位于系统关键目录（/%1）下。").arg(segments.first()));
+
+    const QString cleanAbs = QLatin1Char('/') + segments.join(QLatin1Char('/'));
+    if (cleanAbs == QStringLiteral("/opt/exeharbor-apps")
+            || cleanAbs.startsWith(QStringLiteral("/opt/exeharbor-apps/")))
+        return fail(QStringLiteral("容器释放路径不能与安装包系统目录 /opt/exeharbor-apps 重叠。"));
+
+    return true;
+}
+
+QString expandBrowseStartDir(const QString &configured)
+{
+    const QString home = QDir::homePath();
+    QString s = configured.trimmed();
+    if (s.isEmpty() || s == QStringLiteral("$HOME") || s == QStringLiteral("${HOME}") || s == QStringLiteral("~"))
+        return home;
+    if (s.startsWith(QStringLiteral("$HOME/")))
+        s = home + s.mid(5);
+    else if (s.startsWith(QStringLiteral("${HOME}/")))
+        s = home + s.mid(7);
+    else if (s.startsWith(QStringLiteral("~/")))
+        s = home + s.mid(1);
+    return QFileInfo(s).isDir() ? s : home;
+}
+
+QString portableReleasePath(const QString &pickedDir)
+{
+    const QString clean = QDir::cleanPath(pickedDir);
+    const QString home = QDir::cleanPath(QDir::homePath());
+    if (clean == home)
+        return QStringLiteral("$HOME");
+    if (clean.startsWith(home + QLatin1Char('/')))
+        return QStringLiteral("$HOME/") + clean.mid(home.size() + 1);
+    return clean;
+}
+
 } // namespace
 
 PackageDebDialog::PackageDebDialog(const QJsonArray &installedApps,
@@ -60,8 +167,8 @@ PackageDebDialog::PackageDebDialog(const QJsonArray &installedApps,
     : QDialog(parent), backend(std::move(backendExecutable))
 {
     setWindowTitle(QStringLiteral("打包应用为独立 DEB 安装包"));
-    setMinimumSize(820, 600);
-    resize(920, 660);
+    setMinimumSize(820, 640);
+    resize(940, 700);
     ExeHarborGui::centerOnScreen(this, parent);
 
     auto *root = new QVBoxLayout(this);
@@ -177,6 +284,32 @@ PackageDebDialog::PackageDebDialog(const QJsonArray &installedApps,
     includeWineCheck->setChecked(true);
     form->addRow(QString(), includeWineCheck);
 
+    auto *releaseRow = new QHBoxLayout;
+    releaseDirCombo = new QComboBox(rightBox);
+    releaseDirCombo->setEditable(true);
+    releaseDirCombo->setInsertPolicy(QComboBox::NoInsert);
+    releaseDirCombo->addItems({
+        QString::fromLatin1(kDefaultReleaseDir),
+        QStringLiteral("$HOME/.wine-apps"),
+        QStringLiteral("$HOME/ExeHarborApps"),
+        QStringLiteral("/opt/exeharbor-containers"),
+    });
+    if (auto *edit = releaseDirCombo->lineEdit()) {
+        edit->setPlaceholderText(QStringLiteral("目标机首次运行释放容器的位置，如 $HOME/.local/share/exeharbor-packaged"));
+        edit->setAccessibleName(QStringLiteral("容器释放路径"));
+    }
+    const QString savedRelease = QSettings().value(
+        QStringLiteral("packager/last_release_dir"),
+        QString::fromLatin1(kDefaultReleaseDir)).toString().trimmed();
+    releaseDirCombo->setCurrentText(savedRelease.isEmpty() ? QString::fromLatin1(kDefaultReleaseDir) : savedRelease);
+    releaseDirCombo->setToolTip(QStringLiteral(
+        "独立 DEB 安装后，目标机首次启动程序时会将 Wine 容器释放到：<此路径>/<包名>/<容器标识>。\n"
+        "推荐使用 $HOME/...（自动适配不同用户名），也可选择自定义绝对路径（如 /data/wine-apps）。"));
+    browseReleaseBtn = new QPushButton(QStringLiteral("浏览…"), rightBox);
+    releaseRow->addWidget(releaseDirCombo, 1);
+    releaseRow->addWidget(browseReleaseBtn);
+    form->addRow(QStringLiteral("容器释放路径"), releaseRow);
+
     auto *outRow = new QHBoxLayout;
     outputDirEdit = new QLineEdit(rightBox);
     const QString defaultOut = QSettings().value(
@@ -236,6 +369,11 @@ PackageDebDialog::PackageDebDialog(const QJsonArray &installedApps,
             userEditedFields.insert(QStringLiteral("description"));
     });
     connect(outputDirEdit, &QLineEdit::textChanged, this, [this] { updateBuildButton(); });
+    connect(releaseDirCombo, &QComboBox::currentTextChanged, this, [this] {
+        if (!applyingProgrammatically)
+            userEditedFields.insert(QStringLiteral("container_release_dir"));
+        updateBuildButton();
+    });
 
     connect(appList, &QListWidget::itemChanged, this, [this](QListWidgetItem *) {
         updateSelectionSummary();
@@ -260,6 +398,13 @@ PackageDebDialog::PackageDebDialog(const QJsonArray &installedApps,
     connect(reloadMetaBtn, &QPushButton::clicked, this, [this] {
         userEditedFields.clear();
         inspectSelection();
+    });
+    connect(browseReleaseBtn, &QPushButton::clicked, this, [this] {
+        const QString dir = QFileDialog::getExistingDirectory(
+            this, QStringLiteral("选择程序容器释放路径"),
+            expandBrowseStartDir(releaseDirCombo->currentText()));
+        if (!dir.isEmpty())
+            releaseDirCombo->setCurrentText(portableReleasePath(dir));
     });
     connect(browseOutputBtn, &QPushButton::clicked, this, [this] {
         const QString dir = QFileDialog::getExistingDirectory(this, QStringLiteral("选择 DEB 输出目录"), outputDirEdit->text());
@@ -312,6 +457,34 @@ QStringList PackageDebDialog::selectedAppIds() const
     return ids;
 }
 
+QString PackageDebDialog::containerReleaseDir() const
+{
+    const QString text = releaseDirCombo ? releaseDirCombo->currentText().trimmed() : QString();
+    return text.isEmpty() ? QString::fromLatin1(kDefaultReleaseDir) : text;
+}
+
+QJsonObject PackageDebDialog::buildSpec() const
+{
+    QJsonArray idArray;
+    for (const QString &id : selectedAppIds())
+        idArray.append(id);
+    return QJsonObject{
+        {QStringLiteral("app_ids"), idArray},
+        {QStringLiteral("package"), packageEdit->text().trimmed()},
+        {QStringLiteral("version"), versionEdit->text().trimmed()},
+        {QStringLiteral("publisher"), publisherEdit->text().trimmed()},
+        {QStringLiteral("maintainer_email"), emailEdit->text().trimmed()},
+        {QStringLiteral("architecture"), archCombo->currentText().trimmed()},
+        {QStringLiteral("section"), sectionCombo->currentText().trimmed()},
+        {QStringLiteral("homepage"), homepageEdit->text().trimmed()},
+        {QStringLiteral("summary"), summaryEdit->text().trimmed()},
+        {QStringLiteral("description"), descriptionEdit->toPlainText()},
+        {QStringLiteral("include_wine"), includeWineCheck->isChecked()},
+        {QStringLiteral("container_release_dir"), containerReleaseDir()},
+        {QStringLiteral("output_dir"), outputDirEdit->text().trimmed()},
+    };
+}
+
 void PackageDebDialog::updateSelectionSummary()
 {
     const int n = selectedAppIds().size();
@@ -324,7 +497,10 @@ void PackageDebDialog::updateBuildButton()
     const QString pkg = packageEdit->text().trimmed();
     const QString ver = versionEdit->text().trimmed();
     const QString out = outputDirEdit->text().trimmed();
+    const QString releaseDir = releaseDirCombo ? releaseDirCombo->currentText().trimmed() : QString();
     const bool hasApps = !selectedAppIds().isEmpty();
+    QString releaseWarn;
+    const bool releaseOk = validContainerReleaseDir(releaseDir, &releaseWarn);
 
     QString warn;
     if (!hasApps)
@@ -333,12 +509,14 @@ void PackageDebDialog::updateBuildButton()
         warn = QStringLiteral("包名须以小写字母或数字开头，仅含小写字母、数字和 + . -（至少 2 字符）。");
     else if (!ver.isEmpty() && !validDebVer(ver))
         warn = QStringLiteral("版本号须以数字开头，仅含字母、数字和 . + ~ : -。");
+    else if (!releaseOk)
+        warn = releaseWarn;
     else if (out.isEmpty())
         warn = QStringLiteral("请选择输出目录。");
 
     if (!busy)
         statusLabel->setText(warn);
-    buildBtn->setEnabled(!busy && hasApps && validDebPkg(pkg) && validDebVer(ver) && !out.isEmpty());
+    buildBtn->setEnabled(!busy && hasApps && validDebPkg(pkg) && validDebVer(ver) && releaseOk && !out.isEmpty());
 }
 
 void PackageDebDialog::inspectSelection()
@@ -402,6 +580,12 @@ void PackageDebDialog::applyInspectedDefaults(const QJsonObject &info, bool forc
             archCombo->setCurrentIndex(idx);
     }
 
+    if (forceReset) {
+        const QString defaultRelease = jstr(info, "container_release_dir");
+        if (!defaultRelease.isEmpty())
+            releaseDirCombo->setCurrentText(defaultRelease);
+    }
+
     const QString wineVer = jstr(info, "wine_version");
     const QString wineDir = jstr(info, "wine_directory");
     if (!wineDir.isEmpty()) {
@@ -448,6 +632,8 @@ void PackageDebDialog::setBusy(bool running, const QString &message)
     summaryEdit->setEnabled(!running);
     descriptionEdit->setEnabled(!running);
     includeWineCheck->setEnabled(!running);
+    releaseDirCombo->setEnabled(!running);
+    browseReleaseBtn->setEnabled(!running);
     outputDirEdit->setEnabled(!running);
     browseOutputBtn->setEnabled(!running);
     buildBtn->setEnabled(!running);
@@ -489,25 +675,11 @@ void PackageDebDialog::startBuild()
         return;
 
     const QString outDir = outputDirEdit->text().trimmed();
+    const QString releaseDir = containerReleaseDir();
     QSettings().setValue(QStringLiteral("packager/last_output_dir"), outDir);
+    QSettings().setValue(QStringLiteral("packager/last_release_dir"), releaseDir);
 
-    QJsonArray idArray;
-    for (const QString &id : ids)
-        idArray.append(id);
-    const QJsonObject spec{
-        {QStringLiteral("app_ids"), idArray},
-        {QStringLiteral("package"), packageEdit->text().trimmed()},
-        {QStringLiteral("version"), versionEdit->text().trimmed()},
-        {QStringLiteral("publisher"), publisherEdit->text().trimmed()},
-        {QStringLiteral("maintainer_email"), emailEdit->text().trimmed()},
-        {QStringLiteral("architecture"), archCombo->currentText().trimmed()},
-        {QStringLiteral("section"), sectionCombo->currentText().trimmed()},
-        {QStringLiteral("homepage"), homepageEdit->text().trimmed()},
-        {QStringLiteral("summary"), summaryEdit->text().trimmed()},
-        {QStringLiteral("description"), descriptionEdit->toPlainText()},
-        {QStringLiteral("include_wine"), includeWineCheck->isChecked()},
-        {QStringLiteral("output_dir"), outDir},
-    };
+    const QJsonObject spec = buildSpec();
     const QByteArray payload = QJsonDocument(spec).toJson(QJsonDocument::Compact);
 
     cancelling = false;
@@ -531,7 +703,7 @@ void PackageDebDialog::startBuild()
         proc->closeWriteChannel();
     });
     connect(proc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
-            this, [this, proc, outDir](int code, QProcess::ExitStatus st) {
+            this, [this, proc, outDir, releaseDir](int code, QProcess::ExitStatus st) {
         if (buildProc == proc)
             buildProc = nullptr;
         const QByteArray out = proc->readAllStandardOutput();
@@ -554,11 +726,14 @@ void PackageDebDialog::startBuild()
         const QString debPath = jstr(res, "deb_path");
         const double mb = res.value(QStringLiteral("size_bytes")).toDouble() / (1024.0 * 1024.0);
         const int prunedCount = res.value(QStringLiteral("pruned_dirs")).toArray().size();
+        const QString relShown = jstr(res, "container_release_dir").isEmpty()
+            ? releaseDir : jstr(res, "container_release_dir");
         QMessageBox done(QMessageBox::Information, QStringLiteral("DEB 打包完成"),
-                         QStringLiteral("已生成独立安装包：\n%1\n\n体积：%2 MB\nSHA-256：%3\n已从容器快照裁剪无关应用目录：%4 个")
+                         QStringLiteral("已生成独立安装包：\n%1\n\n体积：%2 MB\nSHA-256：%3\n容器释放路径：%4\n已从容器快照裁剪无关应用目录：%5 个")
                              .arg(debPath)
                              .arg(mb, 0, 'f', 1)
                              .arg(jstr(res, "sha256"))
+                             .arg(relShown)
                              .arg(prunedCount),
                          QMessageBox::Ok, this);
         auto *openDirBtn = done.addButton(QStringLiteral("打开输出目录"), QMessageBox::ActionRole);

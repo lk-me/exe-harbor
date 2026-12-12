@@ -558,6 +558,118 @@ bool isValidDebianVersion(const QString &version)
     return re.match(version).hasMatch();
 }
 
+namespace {
+
+bool normalizeContainerReleaseDir(const QString &raw,
+                                  QString &canonicalDisplay,
+                                  QString &bashUserDataExpr,
+                                  QString *errorMessage = nullptr)
+{
+    canonicalDisplay.clear();
+    bashUserDataExpr.clear();
+    if (errorMessage)
+        errorMessage->clear();
+
+    auto fail = [&](const QString &msg) {
+        if (errorMessage)
+            *errorMessage = msg;
+        return false;
+    };
+
+    const QString trimmed = raw.trimmed();
+    if (trimmed.isEmpty()
+            || trimmed == QString::fromLatin1(DefaultContainerReleaseDir)
+            || trimmed == QStringLiteral("${HOME}/.local/share/exeharbor-packaged")
+            || trimmed == QStringLiteral("~/.local/share/exeharbor-packaged")
+            || trimmed == QStringLiteral("${XDG_DATA_HOME:-$HOME/.local/share}/exeharbor-packaged")) {
+        canonicalDisplay = QString::fromLatin1(DefaultContainerReleaseDir);
+        bashUserDataExpr = QStringLiteral("\"${XDG_DATA_HOME:-$HOME/.local/share}/exeharbor-packaged/$PKG/$CKEY\"");
+        return true;
+    }
+
+    if (trimmed.size() > 240)
+        return fail(QStringLiteral("容器释放路径过长（最多 240 个字符）。"));
+
+    bool homeBased = false;
+    QString body;
+    if (trimmed == QStringLiteral("~")
+            || trimmed == QStringLiteral("$HOME")
+            || trimmed == QStringLiteral("${HOME}")) {
+        homeBased = true;
+    } else if (trimmed.startsWith(QStringLiteral("~/"))) {
+        homeBased = true;
+        body = trimmed.mid(2);
+    } else if (trimmed.startsWith(QStringLiteral("$HOME/"))) {
+        homeBased = true;
+        body = trimmed.mid(6);
+    } else if (trimmed.startsWith(QStringLiteral("${HOME}/"))) {
+        homeBased = true;
+        body = trimmed.mid(8);
+    } else if (trimmed.startsWith(QLatin1Char('/'))) {
+        homeBased = false;
+        body = trimmed;
+    } else {
+        return fail(QStringLiteral("容器释放路径必须是绝对路径（如 /data/wine-apps），或以 $HOME/、~/ 开头（如 $HOME/ExeHarborApps）。"));
+    }
+
+    static const QString forbiddenChars = QStringLiteral("`$;|&<>\"'\\*?[]{}()!~#");
+    for (const QChar ch : body) {
+        if (ch.unicode() < 0x20 || ch.unicode() == 0x7f || forbiddenChars.contains(ch))
+            return fail(QStringLiteral("容器释放路径包含不允许的特殊字符或控制字符。"));
+    }
+
+    const QStringList segments = body.split(QLatin1Char('/'), QString::SkipEmptyParts);
+    for (const QString &seg : segments) {
+        if (seg == QStringLiteral(".") || seg == QStringLiteral(".."))
+            return fail(QStringLiteral("容器释放路径不能包含 . 或 .. 相对跳转段。"));
+        if (seg.startsWith(QLatin1Char('-')))
+            return fail(QStringLiteral("容器释放路径中的目录名不能以 '-' 开头。"));
+    }
+
+    if (homeBased) {
+        if (segments.isEmpty()) {
+            canonicalDisplay = QStringLiteral("$HOME");
+            bashUserDataExpr = QStringLiteral("\"$HOME/$PKG/$CKEY\"");
+        } else {
+            const QString joined = segments.join(QLatin1Char('/'));
+            canonicalDisplay = QStringLiteral("$HOME/") + joined;
+            bashUserDataExpr = QStringLiteral("\"$HOME\"/") + shellSingleQuote(joined) + QStringLiteral("/\"$PKG/$CKEY\"");
+        }
+        return true;
+    }
+
+    if (segments.isEmpty())
+        return fail(QStringLiteral("容器释放路径不能直接设置为根目录 /。"));
+
+    static const QSet<QString> forbiddenTop{
+        QStringLiteral("bin"), QStringLiteral("sbin"), QStringLiteral("usr"),
+        QStringLiteral("lib"), QStringLiteral("lib32"), QStringLiteral("lib64"), QStringLiteral("libx32"),
+        QStringLiteral("etc"), QStringLiteral("proc"), QStringLiteral("sys"), QStringLiteral("dev"),
+        QStringLiteral("boot"), QStringLiteral("run"), QStringLiteral("root")
+    };
+    const QString top = segments.first().toLower();
+    if (forbiddenTop.contains(top))
+        return fail(QStringLiteral("容器释放路径不能位于系统关键目录（/%1）下，请选择 $HOME/... 或 /opt/...、/data/... 等目录。").arg(segments.first()));
+
+    const QString cleanAbs = QLatin1Char('/') + segments.join(QLatin1Char('/'));
+    if (cleanAbs == QStringLiteral("/opt/exeharbor-apps")
+            || cleanAbs.startsWith(QStringLiteral("/opt/exeharbor-apps/")))
+        return fail(QStringLiteral("容器释放路径不能与安装包系统目录 /opt/exeharbor-apps 重叠。"));
+
+    canonicalDisplay = cleanAbs;
+    bashUserDataExpr = shellSingleQuote(cleanAbs) + QStringLiteral("/\"$PKG/$CKEY\"");
+    return true;
+}
+
+} // namespace
+
+bool isValidContainerReleaseDir(const QString &raw, QString *errorMessage)
+{
+    QString display;
+    QString bashExpr;
+    return normalizeContainerReleaseDir(raw, display, bashExpr, errorMessage);
+}
+
 QJsonObject inspectPackageDeb(const Paths &paths, const QStringList &appIds)
 {
     if (appIds.isEmpty())
@@ -690,6 +802,7 @@ QJsonObject inspectPackageDeb(const Paths &paths, const QStringList &appIds)
         {"include_wine", !wineDir.isEmpty() && QFileInfo(wineDir).isDir()},
         {"wine_directory", wineDir},
         {"wine_version", wineVer},
+        {"container_release_dir", QString::fromLatin1(DefaultContainerReleaseDir)},
         {"container_count", int(containerKeys.size())},
         {"metadata_sources", jsonArray(sourcesUsed)},
         {"apps", appsOut},
@@ -720,6 +833,12 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
     const QString description = value(spec, "description").trimmed();
     const bool includeWine = !spec.contains(QStringLiteral("include_wine")) || spec["include_wine"].toBool(true);
     const QString outDir = absolutePath(value(spec, "output_dir").trimmed());
+    const QString rawReleaseDir = value(spec, "container_release_dir").trimmed();
+    QString releaseDirDisplay;
+    QString releaseDirBashExpr;
+    QString releaseDirError;
+    if (!normalizeContainerReleaseDir(rawReleaseDir, releaseDirDisplay, releaseDirBashExpr, &releaseDirError))
+        throw Error(releaseDirError);
 
     if (!isValidDebianPackageName(pkg))
         throw Error(QStringLiteral("DEB 包名格式不合法（仅允许小写字母、数字和 + . -，且以字母或数字开头）：%1").arg(pkg));
@@ -926,7 +1045,8 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
     manifestLines << QStringLiteral("Package: %1").arg(pkg)
                   << QStringLiteral("Version: %1").arg(ver)
                   << QStringLiteral("Maintainer: %1").arg(maintainer)
-                  << QStringLiteral("Bundled-Wine: %1").arg(includeWine ? wineVer : QStringLiteral("system"));
+                  << QStringLiteral("Bundled-Wine: %1").arg(includeWine ? wineVer : QStringLiteral("system"))
+                  << QStringLiteral("Container-Release-Dir: %1").arg(releaseDirDisplay);
 
     for (const auto &app : selected) {
         const QString binName = (selected.size() == 1) ? pkg : (pkg + QLatin1Char('-') + app.slug);
@@ -959,7 +1079,7 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
             "TEMPLATE=%3\n"
             "WORK_REL=%4\n"
             "ORIG_USER=%5\n"
-            "USER_DATA=\"${XDG_DATA_HOME:-$HOME/.local/share}/exeharbor-packaged/$PKG/$CKEY\"\n"
+            "USER_DATA=%6\n"
             "if [[ ! -f \"$USER_DATA/.exeharbor-seeded\" ]]; then\n"
             "    mkdir -p \"$(dirname \"$USER_DATA\")\"\n"
             "    rm -rf \"$USER_DATA.tmp\"\n"
@@ -977,14 +1097,15 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
             "fi\n"
             "export WINEPREFIX=\"$USER_DATA\"\n"
             "export WINEDEBUG=\"${WINEDEBUG:--all}\"\n"
-            "%6"
+            "%7"
             "cd \"$USER_DATA/drive_c/$WORK_REL\"\n"
-            "exec %7 %8 \"$@\"\n")
+            "exec %8 %9 \"$@\"\n")
             .arg(shellSingleQuote(pkg),
                  shellSingleQuote(app.containerKey),
                  shellSingleQuote(installedPrefixTemplate),
                  shellSingleQuote(workRel),
                  shellSingleQuote(origUser),
+                 releaseDirBashExpr,
                  winePathPrefix,
                  shellSingleQuote(wineBinExpr),
                  shellSingleQuote(winEntry));
@@ -1110,6 +1231,7 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
         {"maintainer", maintainer},
         {"include_wine", includeWine},
         {"wine_version", wineVer},
+        {"container_release_dir", releaseDirDisplay},
         {"apps", packagedEntries},
         {"pruned_dirs", prunedDirs},
     };

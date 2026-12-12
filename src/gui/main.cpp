@@ -130,6 +130,20 @@ QString value(const QJsonObject &object, const char *key)
     return object.value(QLatin1String(key)).toString();
 }
 
+bool appHasRunningState(const QJsonObject &app)
+{
+    if (app.contains(QStringLiteral("app_running")))
+        return app.value(QStringLiteral("app_running")).isBool();
+    return app.value(QStringLiteral("container_running")).isBool();
+}
+
+bool isAppRunning(const QJsonObject &app)
+{
+    if (app.contains(QStringLiteral("app_running")))
+        return app.value(QStringLiteral("app_running")).toBool();
+    return app.value(QStringLiteral("container_running")).toBool();
+}
+
 QStringList registerArguments()
 {
     return {QStringLiteral("mime"), QStringLiteral("install"), QStringLiteral("--gui"),
@@ -1749,7 +1763,7 @@ MainWindow::MainWindow()
 
         table = new QTableWidget(0, 4, contentStack);
         table->setHorizontalHeaderLabels({QStringLiteral("应用名称"), QStringLiteral("容器配置"),
-                                          QStringLiteral("容器状态"),
+                                          QStringLiteral("运行状态"),
                                           QStringLiteral("程序入口")});
         table->verticalHeader()->setVisible(false);
         table->verticalHeader()->setDefaultSectionSize(46);
@@ -2059,7 +2073,6 @@ void MainWindow::refresh()
         table->setSortingEnabled(false);
         table->clearContents();
         table->setRowCount(apps.size());
-        QList<int> rowsToSelect;
         for (int row = 0; row < apps.size(); ++row) {
             const QJsonObject app = apps.at(row).toObject();
             const QString id = value(app, "appid");
@@ -2077,8 +2090,9 @@ void MainWindow::refresh()
             const bool hasContainer = !value(app, "container_path").isEmpty();
             const bool entryExists = !app.contains(QStringLiteral("entry_exists"))
                 || app.value(QStringLiteral("entry_exists")).toBool();
-            const QJsonValue state = app.value(QStringLiteral("container_running"));
-            const bool isRunning = state.isBool() && state.toBool();
+            const bool hasState = appHasRunningState(app);
+            const bool isRunning = isAppRunning(app);
+            const bool containerActive = app.value(QStringLiteral("container_running")).toBool();
             const bool isLaunching = launchingApps.contains(id);
 
             table->setItem(row, 1, new QTableWidgetItem(
@@ -2092,7 +2106,7 @@ void MainWindow::refresh()
                 stateItem = new QTableWidgetItem(QStringLiteral("⚠ 文件缺失"));
                 stateItem->setForeground(QColor(QStringLiteral("#B86500")));
                 stateItem->setToolTip(QStringLiteral("程序文件或 Wine 容器路径已失效，无法启动，可点击“卸载”清理记录。"));
-            } else if (!state.isBool()) {
+            } else if (!hasState) {
                 stateItem = new QTableWidgetItem(QStringLiteral("● 不可用"));
                 stateItem->setForeground(QColor(QStringLiteral("#8E8E93")));
             } else if (isRunning) {
@@ -2101,23 +2115,29 @@ void MainWindow::refresh()
             } else {
                 stateItem = new QTableWidgetItem(QStringLiteral("○ 已关闭"));
                 stateItem->setForeground(QColor(QStringLiteral("#8E8E93")));
+                if (containerActive)
+                    stateItem->setToolTip(QStringLiteral("当前应用未运行（其所属共享 Wine 容器中有其他进程正在运行）"));
             }
             table->setItem(row, 2, stateItem);
 
             auto *entryItem = new QTableWidgetItem(value(app, "entry"));
             entryItem->setForeground(QColor(QStringLiteral("#6E6E73")));
             table->setItem(row, 3, entryItem);
-            if (previouslySelected.contains(id))
-                rowsToSelect.append(row);
         }
         table->setSortingEnabled(true);
         table->clearSelection();
-        if (!rowsToSelect.isEmpty()) {
-            for (int row : rowsToSelect) {
+        int firstSelectedRow = -1;
+        for (const QString &selId : previouslySelected) {
+            const int row = findRowByAppId(selId);
+            if (row >= 0) {
                 const QModelIndex idx = table->model()->index(row, 0);
                 table->selectionModel()->select(idx, QItemSelectionModel::Select | QItemSelectionModel::Rows);
+                if (firstSelectedRow < 0)
+                    firstSelectedRow = row;
             }
-            table->setCurrentCell(rowsToSelect.first(), 0);
+        }
+        if (firstSelectedRow >= 0) {
+            table->setCurrentCell(firstSelectedRow, 0);
         } else {
             table->setCurrentItem(nullptr);
         }
@@ -2178,29 +2198,33 @@ void MainWindow::launchApp(const QJsonObject &app)
             if (row >= 0) {
                 if (auto *nameItem = table->item(row, 0)) {
                     QJsonObject updated = nameItem->data(Qt::UserRole).toJsonObject();
+                    updated.insert(QStringLiteral("app_running"), true);
                     updated.insert(QStringLiteral("container_running"), true);
                     nameItem->setData(Qt::UserRole, updated);
                 }
                 if (auto *stateItem = table->item(row, 2)) {
                     stateItem->setText(QStringLiteral("● 运行中"));
                     stateItem->setForeground(QColor(QStringLiteral("#1F8A3D")));
+                    stateItem->setToolTip(QString());
                 }
             }
             for (int i = 0; i < installedApps.size(); ++i) {
                 QJsonObject entry = installedApps.at(i).toObject();
                 if (value(entry, "appid") == id) {
+                    entry.insert(QStringLiteral("app_running"), true);
                     entry.insert(QStringLiteral("container_running"), true);
                     installedApps[i] = entry;
                     break;
                 }
             }
             updateSidebarCounts();
+            applyFilter(searchBox->text());
             statusBar()->showMessage(QStringLiteral("已启动 %1").arg(name), 4000);
         } else {
             if (row >= 0) {
                 const QJsonObject cur = table->item(row, 0)
                     ? table->item(row, 0)->data(Qt::UserRole).toJsonObject() : QJsonObject();
-                const bool wasRunning = cur.value(QStringLiteral("container_running")).toBool();
+                const bool wasRunning = isAppRunning(cur);
                 if (auto *stateItem = table->item(row, 2)) {
                     stateItem->setText(wasRunning ? QStringLiteral("● 运行中") : QStringLiteral("○ 已关闭"));
                     stateItem->setForeground(wasRunning ? QColor(QStringLiteral("#1F8A3D")) : QColor(QStringLiteral("#8E8E93")));
@@ -2219,7 +2243,7 @@ void MainWindow::launchApp(const QJsonObject &app)
 
 void MainWindow::uninstallApp(const QString &appid, bool purge)
 {
-    if (appid.isEmpty() || forceQuit)
+    if (appid.isEmpty() || forceQuit || launchingApps.contains(appid))
         return;
     QStringList args{QStringLiteral("--json"), QStringLiteral("uninstall"), appid, QStringLiteral("--yes")};
     if (purge)
@@ -2314,7 +2338,7 @@ void MainWindow::setSidebarFilter(int mode)
     navGui->setChecked(mode == 2);
     navOther->setChecked(mode == 3);
     const QStringList titles{
-        QStringLiteral("全部应用"), QStringLiteral("运行中容器"),
+        QStringLiteral("全部应用"), QStringLiteral("运行中应用"),
         QStringLiteral("桌面应用"), QStringLiteral("工具与服务")
     };
     if (mode >= 0 && mode < titles.size())
@@ -2330,7 +2354,7 @@ void MainWindow::applyFilter(const QString &query)
         const QJsonObject app = first ? first->data(Qt::UserRole).toJsonObject() : QJsonObject();
         bool categoryMatch = true;
         if (sidebarFilterMode == 1) {
-            categoryMatch = app.value(QStringLiteral("container_running")).toBool();
+            categoryMatch = isAppRunning(app) || launchingApps.contains(value(app, "appid"));
         } else if (sidebarFilterMode == 2) {
             const QString t = value(app, "app_type");
             categoryMatch = (t != QStringLiteral("service") && t != QStringLiteral("console") && t != QStringLiteral("component"));
@@ -2520,7 +2544,7 @@ void MainWindow::updateSidebarCounts()
             continue;
         ++total;
         const QJsonObject app = item->data(Qt::UserRole).toJsonObject();
-        const bool isRunning = app.value(QStringLiteral("container_running")).toBool();
+        const bool isRunning = isAppRunning(app);
         const QString t = value(app, "app_type");
         const bool isGui = (t != QStringLiteral("service") && t != QStringLiteral("console")
                             && t != QStringLiteral("component"));
@@ -2583,7 +2607,7 @@ void MainWindow::updateActions()
     if (sideAudit) sideAudit->setEnabled(!busy);
     if (packageDebAction)
         packageDebAction->setEnabled(canPackage);
-    remove->setEnabled(selected);
+    remove->setEnabled(selected && !appLaunching);
     closeAll->setEnabled(!stopping);
     reload->setEnabled(!busy);
     audit->setEnabled(!busy);
