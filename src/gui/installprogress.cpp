@@ -1,4 +1,5 @@
 #include "installprogress.h"
+#include "i18n.h"
 #include "theme.h"
 
 #include <QHBoxLayout>
@@ -11,6 +12,8 @@
 
 #include <algorithm>
 #include <cmath>
+
+using ExeHarborGui::bi;
 
 InstallProgressWidget::InstallProgressWidget(const QString &fileName, QWidget *parent)
     : QFrame(parent)
@@ -42,13 +45,14 @@ InstallProgressWidget::InstallProgressWidget(const QString &fileName, QWidget *p
     titleLabel = new QLabel(fileName, this);
     titleLabel->setStyleSheet(QStringLiteral("font-size: 15px; font-weight: 700; color: #1D1D1F;"));
     titleRow->addWidget(titleLabel);
-    badgeLabel = new QLabel(QStringLiteral("准备就绪"), this);
+    badgeLabel = new QLabel(bi("准备就绪", "Ready"), this);
     ExeHarborTheme::setRole(badgeLabel, "badge-info");
     titleRow->addWidget(badgeLabel);
     titleRow->addStretch();
     titleCol->addLayout(titleRow);
 
-    headlineLabel = new QLabel(QStringLiteral("即将开始分析安装程序并配置运行环境…"), this);
+    headlineLabel = new QLabel(bi("即将开始分析安装程序并配置运行环境…",
+                                  "Preparing to analyze the installer and configure the runtime…"), this);
     headlineLabel->setStyleSheet(QStringLiteral("font-size: 13px; font-weight: 500; color: #3A3A3C;"));
     headlineLabel->setWordWrap(true);
     titleCol->addWidget(headlineLabel);
@@ -78,7 +82,9 @@ InstallProgressWidget::InstallProgressWidget(const QString &fileName, QWidget *p
     root->addWidget(bar);
 
     // Secondary rotating Windows-setup-style detail hint
-    hintLabel = new QLabel(QStringLiteral("提示：ExeHarbor 会先检测本地指纹库，并在需要时于独立沙箱中安全试装。"), this);
+    hintLabel = new QLabel(bi(
+        "提示：ExeHarbor 会先检测本地指纹库，并在需要时于独立沙箱中安全试装。",
+        "Tip: ExeHarbor checks the local fingerprint database first and runs an isolated sandbox trial when needed."), this);
     hintLabel->setStyleSheet(QStringLiteral("font-size: 12px; color: #6E6E73;"));
     hintLabel->setWordWrap(true);
     root->addWidget(hintLabel);
@@ -87,11 +93,11 @@ InstallProgressWidget::InstallProgressWidget(const QString &fileName, QWidget *p
     auto *stepperRow = new QHBoxLayout;
     stepperRow->setSpacing(6);
     const QStringList stepTitles{
-        QStringLiteral("分析文件"),
-        QStringLiteral("准备环境"),
-        QStringLiteral("隔离试装"),
-        QStringLiteral("正式安装"),
-        QStringLiteral("完成就绪")
+        bi("分析文件", "Analyze"),
+        bi("准备环境", "Prepare"),
+        bi("隔离试装", "Sandbox Trial"),
+        bi("正式安装", "Install"),
+        bi("完成就绪", "Finish")
     };
     for (int i = 0; i < stepTitles.size(); ++i) {
         StepNode node;
@@ -150,33 +156,50 @@ void InstallProgressWidget::loadTipsForStage(Stage stage)
     tipTickCounter = 0;
     switch (stage) {
     case Analyzing:
-        stageTips << QStringLiteral("正在计算 SHA-256 / MD5 摘要并检索本地已验证知识库…")
-                  << QStringLiteral("正在解析 PE 文件头、导入库与内层载荷框架（NSIS / Inno / MSI / .NET）…")
-                  << QStringLiteral("正在识别程序所需字体与兼容 Windows 版本基线…");
+        stageTips << bi("正在计算 SHA-256 / MD5 摘要并检索本地已验证知识库…",
+                        "Computing SHA-256 / MD5 digests and querying the local verified database…")
+                  << bi("正在解析 PE 文件头、导入库与内层载荷框架（NSIS / Inno / MSI / .NET）…",
+                        "Inspecting PE headers, imports, and inner payload frameworks (NSIS / Inno / MSI / .NET)…")
+                  << bi("正在识别程序所需字体与兼容 Windows 版本基线…",
+                        "Detecting required fonts and compatible Windows version baseline…");
         break;
     case PreparingEnv:
-        stageTips << QStringLiteral("正在初始化 Wine 11.23 WoW64 独立容器环境…")
-                  << QStringLiteral("正在注入中文字体与打印度量字体，防止界面出现方框乱码…")
-                  << QStringLiteral("正在校验并配置所需的离线运行库（Wine Mono / Winetricks）…");
+        stageTips << bi("正在初始化 Wine WoW64 独立容器环境…",
+                        "Initializing isolated Wine WoW64 container environment…")
+                  << bi("正在注入中文字体与打印度量字体，防止界面出现方框乱码…",
+                        "Seeding CJK and print-metric fonts to prevent missing-glyph boxes…")
+                  << bi("正在校验并配置所需的离线运行库（Wine Mono / Winetricks）…",
+                        "Verifying and configuring required offline runtimes (Wine Mono / Winetricks)…");
         break;
     case Preinstalling:
-        stageTips << QStringLiteral("正在隔离沙箱中执行静默预安装，不会污染正式容器…")
-                  << QStringLiteral("正在监控安装程序释放的可执行文件与注册表写入记录…")
-                  << QStringLiteral("正在试启动主程序并验证图形窗口、渲染与启动入口…")
-                  << QStringLiteral("正在分析安装日志以确保所有组件就绪，请稍候…");
+        stageTips << bi("正在隔离沙箱中执行静默预安装，不会污染正式容器…",
+                        "Running silent pre-install inside an isolated sandbox without touching managed prefixes…")
+                  << bi("正在监控安装程序释放的可执行文件与注册表写入记录…",
+                        "Tracking extracted executables and registry changes written by the installer…")
+                  << bi("正在试启动主程序并验证图形窗口、渲染与启动入口…",
+                        "Test-launching the application to verify window rendering and entrypoint…")
+                  << bi("正在分析安装日志以确保所有组件就绪，请稍候…",
+                        "Analyzing installation logs to confirm all components are ready…");
         break;
     case WaitingApproval:
-        stageTips << QStringLiteral("请核对下方安装方案与依赖项，确认后立即执行正式安装。");
+        stageTips << bi("请核对下方安装方案与依赖项，确认后立即执行正式安装。",
+                        "Review the installation plan and dependencies below, then confirm to start formal installation.");
         break;
     case Installing:
-        stageTips << QStringLiteral("正在将 Windows 程序正式写入受管容器目录…")
-                  << QStringLiteral("正在配置容器注册表与文件关联环境…")
-                  << QStringLiteral("正在提取程序高清原生图标并创建桌面启动快捷方式…")
-                  << QStringLiteral("即将完成部署，正在收尾并同步本地指纹缓存…");
+        stageTips << bi("正在将 Windows 程序正式写入受管容器目录…",
+                        "Installing the Windows application into the managed Wine container…")
+                  << bi("正在配置容器注册表与文件关联环境…",
+                        "Configuring container registry entries and runtime environment…")
+                  << bi("正在提取程序高清原生图标并创建桌面启动快捷方式…",
+                        "Extracting native application icons and creating desktop shortcuts…")
+                  << bi("即将完成部署，正在收尾并同步本地指纹缓存…",
+                        "Finalizing deployment and updating local verified fingerprint cache…");
         break;
     case Finalizing:
-        stageTips << QStringLiteral("正在写入桌面快捷方式与程序启动入口…")
-                  << QStringLiteral("正在登记已验证安装记录，下次同类软件将极速匹配…");
+        stageTips << bi("正在写入桌面快捷方式与程序启动入口…",
+                        "Writing desktop shortcut and application launcher entry…")
+                  << bi("正在登记已验证安装记录，下次同类软件将极速匹配…",
+                        "Recording verified installation metadata for faster future matches…");
         break;
     default:
         break;
@@ -204,69 +227,70 @@ void InstallProgressWidget::setStage(Stage stage, const QString &headline, const
         floorPct = 0.0;
         targetCeiling = 0.0;
         running = false;
-        setBadge(QStringLiteral("准备就绪"), "badge-info");
+        setBadge(bi("准备就绪", "Ready"), "badge-info");
         ExeHarborTheme::setState(bar, "normal");
-        defaultHead = QStringLiteral("准备开始安装任务");
+        defaultHead = bi("准备开始安装任务", "Ready to start installation");
         break;
     case Analyzing:
         stepIdx = 0;
         floorPct = std::max(currentProgress, 4.0);
         targetCeiling = 21.0;
         running = true;
-        setBadge(QStringLiteral("正在分析"), "badge-info");
+        setBadge(bi("正在分析", "Analyzing"), "badge-info");
         ExeHarborTheme::setState(bar, "normal");
-        defaultHead = QStringLiteral("正在分析安装包结构与运行库依赖…");
+        defaultHead = bi("正在分析安装包结构与运行库依赖…", "Analyzing installer structure and runtime dependencies…");
         break;
     case PreparingEnv:
         stepIdx = 1;
         floorPct = std::max(currentProgress, 24.0);
         targetCeiling = 41.0;
         running = true;
-        setBadge(QStringLiteral("准备环境"), "badge-info");
+        setBadge(bi("准备环境", "Preparing"), "badge-info");
         ExeHarborTheme::setState(bar, "normal");
-        defaultHead = QStringLiteral("正在准备 Wine 容器与运行库…");
+        defaultHead = bi("正在准备 Wine 容器与运行库…", "Preparing Wine container and runtimes…");
         break;
     case Preinstalling:
         stepIdx = 2;
         floorPct = std::max(currentProgress, 43.0);
         targetCeiling = 71.0;
         running = true;
-        setBadge(QStringLiteral("隔离试装中"), "badge-info");
+        setBadge(bi("隔离试装中", "Sandbox Trial"), "badge-info");
         ExeHarborTheme::setState(bar, "normal");
-        defaultHead = QStringLiteral("正在隔离沙箱中预安装并验证应用…");
+        defaultHead = bi("正在隔离沙箱中预安装并验证应用…", "Running pre-install trial and verification in sandbox…");
         break;
     case WaitingApproval:
         stepIdx = 2;
         floorPct = std::max(currentProgress, 72.0);
         targetCeiling = floorPct;
         running = false;
-        setBadge(QStringLiteral("等待确认"), "badge-warning");
+        setBadge(bi("等待确认", "Needs Approval"), "badge-warning");
         ExeHarborTheme::setState(bar, "paused");
-        defaultHead = QStringLiteral("分析与试装已就绪，请确认后继续正式安装");
+        defaultHead = bi("分析与试装已就绪，请确认后继续正式安装",
+                         "Analysis and trial are ready; confirm to continue formal installation");
         break;
     case Installing:
         stepIdx = 3;
         floorPct = std::max(currentProgress, 74.0);
         targetCeiling = 93.0;
         running = true;
-        setBadge(QStringLiteral("正在安装"), "badge-info");
+        setBadge(bi("正在安装", "Installing"), "badge-info");
         ExeHarborTheme::setState(bar, "normal");
-        defaultHead = QStringLiteral("正在正式安装 Windows 程序到容器…");
+        defaultHead = bi("正在正式安装 Windows 程序到容器…", "Installing Windows application into managed container…");
         break;
     case Finalizing:
         stepIdx = 4;
         floorPct = std::max(currentProgress, 94.0);
         targetCeiling = 98.5;
         running = true;
-        setBadge(QStringLiteral("收尾配置"), "badge-info");
+        setBadge(bi("收尾配置", "Finalizing"), "badge-info");
         ExeHarborTheme::setState(bar, "normal");
-        defaultHead = QStringLiteral("正在创建桌面快捷方式与启动图标…");
+        defaultHead = bi("正在创建桌面快捷方式与启动图标…", "Creating desktop shortcuts and launch icons…");
         break;
     case Completed:
-        finishSuccess(headline.isEmpty() ? QStringLiteral("安装已完成") : headline, hint);
+        finishSuccess(headline.isEmpty() ? bi("安装已完成", "Installation complete") : headline, hint);
         return;
     case Failed:
-        finishError(headline.isEmpty() ? QStringLiteral("安装未能完成") : headline, hint);
+        finishError(headline.isEmpty() ? bi("安装未能完成", "Installation failed") : headline, hint);
         return;
     case Cancelled:
         finishCancelled(headline);
@@ -292,36 +316,36 @@ void InstallProgressWidget::setStage(Stage stage, const QString &headline, const
 void InstallProgressWidget::advanceToBackendStage(const QString &backendStage, const QString &customHint)
 {
     if (backendStage == QStringLiteral("fingerprint")) {
-        setStage(Analyzing, QStringLiteral("正在检索本机已验证指纹知识库…"), customHint);
+        setStage(Analyzing, bi("正在检索本机已验证指纹知识库…", "Checking local verified fingerprint database…"), customHint);
     } else if (backendStage == QStringLiteral("analyze") || backendStage == QStringLiteral("compatibility")) {
         currentProgress = std::max(currentProgress, 10.0);
-        setStage(Analyzing, QStringLiteral("正在深度分析安装包与内层框架…"), customHint);
+        setStage(Analyzing, bi("正在深度分析安装包与内层框架…", "Analyzing installer package and inner framework…"), customHint);
     } else if (backendStage == QStringLiteral("review_dependencies") || backendStage == QStringLiteral("vendor_payload")) {
-        setStage(PreparingEnv, QStringLiteral("正在核对依赖与厂商完整载荷…"), customHint);
+        setStage(PreparingEnv, bi("正在核对依赖与厂商完整载荷…", "Checking dependencies and vendor payload…"), customHint);
     } else if (backendStage == QStringLiteral("trial") || backendStage == QStringLiteral("reuse_trial")) {
-        setStage(Preinstalling, QStringLiteral("正在隔离沙箱中执行静默预安装…"), customHint);
+        setStage(Preinstalling, bi("正在隔离沙箱中执行静默预安装…", "Executing silent pre-install in isolated sandbox…"), customHint);
     } else if (backendStage == QStringLiteral("verify_trial")) {
         currentProgress = std::max(currentProgress, 58.0);
-        setStage(Preinstalling, QStringLiteral("正在验收试装日志、注册表与主窗口…"), customHint);
+        setStage(Preinstalling, bi("正在验收试装日志、注册表与主窗口…", "Verifying trial logs, registry, and application window…"), customHint);
     } else if (backendStage == QStringLiteral("diagnose_trial")) {
         currentProgress = std::max(currentProgress, 63.0);
-        setStage(Preinstalling, QStringLiteral("正在智能诊断并调整试装方案…"), customHint);
+        setStage(Preinstalling, bi("正在智能诊断并调整试装方案…", "Diagnosing trial evidence and adjusting plan…"), customHint);
     } else if (backendStage == QStringLiteral("install") || backendStage == QStringLiteral("formal_prefix")) {
-        setStage(Installing, QStringLiteral("正在准备正式 Wine 容器环境…"), customHint);
+        setStage(Installing, bi("正在准备正式 Wine 容器环境…", "Preparing formal Wine container environment…"), customHint);
     } else if (backendStage == QStringLiteral("formal_dependencies")) {
         currentProgress = std::max(currentProgress, 79.0);
-        setStage(Installing, QStringLiteral("正在安装程序所需的离线运行库…"), customHint);
+        setStage(Installing, bi("正在安装程序所需的离线运行库…", "Installing required offline runtimes…"), customHint);
     } else if (backendStage == QStringLiteral("formal_installer") || backendStage == QStringLiteral("formal_restart")) {
         currentProgress = std::max(currentProgress, 84.0);
-        setStage(Installing, QStringLiteral("正在向受管容器写入程序文件…"), customHint);
+        setStage(Installing, bi("正在向受管容器写入程序文件…", "Writing application files into the managed container…"), customHint);
     } else if (backendStage == QStringLiteral("formal_entry") || backendStage == QStringLiteral("formal_window")
                || backendStage == QStringLiteral("verify_formal") || backendStage == QStringLiteral("formal_verification")
                || backendStage == QStringLiteral("diagnose_formal")) {
         currentProgress = std::max(currentProgress, 90.0);
-        setStage(Installing, QStringLiteral("正在核对启动入口与运行状态…"), customHint);
+        setStage(Installing, bi("正在核对启动入口与运行状态…", "Verifying launch entrypoint and runtime status…"), customHint);
     } else if (backendStage == QStringLiteral("formal_shortcut") || backendStage == QStringLiteral("record")
                || backendStage == QStringLiteral("reuse_installed")) {
-        setStage(Finalizing, QStringLiteral("正在生成桌面快捷方式并登记指纹库…"), customHint);
+        setStage(Finalizing, bi("正在生成桌面快捷方式并登记指纹库…", "Creating desktop shortcut and saving fingerprint…"), customHint);
     }
 }
 
@@ -353,7 +377,7 @@ void InstallProgressWidget::finishSuccess(const QString &headline, const QString
         timer->stop();
     currentProgress = 100.0;
     targetCeiling = 100.0;
-    setBadge(QStringLiteral("已完成"), "badge-success");
+    setBadge(bi("已完成", "Completed"), "badge-success");
     ExeHarborTheme::setState(bar, "success");
     percentLabel->setStyleSheet(QStringLiteral("font-size: 22px; font-weight: 700; color: #28A745;"));
     headlineLabel->setText(headline);
@@ -375,7 +399,7 @@ void InstallProgressWidget::finishError(const QString &headline, const QString &
     running = false;
     if (timer->isActive())
         timer->stop();
-    setBadge(QStringLiteral("安装失败"), "badge-error");
+    setBadge(bi("安装失败", "Failed"), "badge-error");
     ExeHarborTheme::setState(bar, "error");
     percentLabel->setStyleSheet(QStringLiteral("font-size: 22px; font-weight: 700; color: #FF3B30;"));
     headlineLabel->setText(headline);
@@ -391,10 +415,10 @@ void InstallProgressWidget::finishCancelled(const QString &headline)
     running = false;
     if (timer->isActive())
         timer->stop();
-    setBadge(QStringLiteral("已取消"), "badge-warning");
+    setBadge(bi("已取消", "Cancelled"), "badge-warning");
     ExeHarborTheme::setState(bar, "paused");
     percentLabel->setStyleSheet(QStringLiteral("font-size: 22px; font-weight: 700; color: #8E8E93;"));
-    headlineLabel->setText(headline.isEmpty() ? QStringLiteral("已取消安装并清理临时环境") : headline);
+    headlineLabel->setText(headline.isEmpty() ? bi("已取消安装并清理临时环境", "Installation cancelled and temporary files cleaned up") : headline);
     applyVisualProgress();
 }
 

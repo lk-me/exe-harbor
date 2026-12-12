@@ -36,6 +36,7 @@ const TaxonomyCache &taxonomyCache()
             const auto owner = value(obj, "owner");
             info.owner = built.ownerSet.contains(owner) ? owner : QStringLiteral("unresolved");
             info.message = value(obj, "message");
+            info.messageEn = value(obj, "message_en");
             info.retryable = obj.value(QStringLiteral("retryable")).toBool();
             built.byCode.insert(info.code, info);
         }

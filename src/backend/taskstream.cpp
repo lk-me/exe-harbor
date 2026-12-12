@@ -81,10 +81,11 @@ QJsonObject frame(QIODevice &input)
     if (line.isEmpty())
         return {};
     if (line.size()>FrameLimit || !line.endsWith('\n'))
-        throw Error(QStringLiteral("任务输入须为一行完整的 JSON，且小于 32 KiB。"),1,{{"reason","invalid_frame"}});
+        throw Error(bi("任务输入须为一行完整的 JSON，且小于 32 KiB。",
+                       "Task input must be a single complete JSON line under 32 KiB."),1,{{"reason","invalid_frame"}});
     const auto parsed=parseJson(line);
     if (!parsed.isObject() || parsed.toObject().isEmpty() || parsed.toObject()["schema_version"]!=1)
-        throw Error(QStringLiteral("任务消息的协议版本无效。"),1,{{"reason","invalid_frame"}});
+        throw Error(bi("任务消息的协议版本无效。", "Invalid task message protocol version."),1,{{"reason","invalid_frame"}});
     return parsed.toObject();
 }
 
@@ -99,19 +100,20 @@ TaskModel providerModel(const Paths &paths, const QJsonObject &config)
         deepseek=true;
         static const QRegularExpression validKey(QStringLiteral("\\A[A-Za-z0-9._-]{1,512}\\z"));
         if (!validKey.match(key).hasMatch() || config["allow_external_summary"]!=true)
-            throw Error(QStringLiteral("使用 DeepSeek 前，请填入模型 API Key 并授权发送分析摘要。"),1,{{"reason","model_configuration"}});
+            throw Error(bi("使用 DeepSeek 前，请填入模型 API Key 并授权发送分析摘要。",
+                           "Enter a DeepSeek API Key and authorize sending redacted analysis summaries first."),1,{{"reason","model_configuration"}});
         address=QUrl(QStringLiteral("https://api.deepseek.com/chat/completions"));
     } else if (providerName=="ollama") {
         const int port=qEnvironmentVariableIsSet("EXEHARBOR_OLLAMA_PORT")?qEnvironmentVariableIntValue("EXEHARBOR_OLLAMA_PORT"):
             readObject(paths.config+"/ollama.json")["port"].toInt(11434);
         if (port<1 || port>65535)
-            throw Error(QStringLiteral("本机 Ollama 端口无效。"),1,{{"reason","model_configuration"}});
+            throw Error(bi("本机 Ollama 端口无效。", "Invalid local Ollama port."),1,{{"reason","model_configuration"}});
         address=QUrl(QStringLiteral("http://127.0.0.1:%1/api/chat").arg(port));
     } else {
-        throw Error(QStringLiteral("请选择 DeepSeek 或本机 Ollama。"),1,{{"reason","model_configuration"}});
+        throw Error(bi("请选择 DeepSeek 或本机 Ollama。", "Please choose DeepSeek or local Ollama."),1,{{"reason","model_configuration"}});
     }
     if (model.isEmpty() || model.size()>100)
-        throw Error(QStringLiteral("模型名无效，请配置服务端已提供的模型。"),1,{{"reason","model_configuration"}});
+        throw Error(bi("模型名无效，请配置服务端已提供的模型。", "Invalid model name; configure a model provided by the server."),1,{{"reason","model_configuration"}});
 
     return [=](const QJsonArray &conversation) {
         QJsonObject request{{"model",model},{"stream",false},{"messages",conversation}};
@@ -128,7 +130,7 @@ TaskModel providerModel(const Paths &paths, const QJsonObject &config)
         }
         const auto reply=http(address,"POST",compact(request).toUtf8(),headers,45000,65536);
         if (reply.status!=200)
-            throw Error(QStringLiteral("AI 模型请求失败（HTTP %1）。").arg(reply.status),1,{{"reason","model_request_failed"}});
+            throw Error(bi("AI 模型请求失败（HTTP %1）。", "AI model request failed (HTTP %1).").arg(reply.status),1,{{"reason","model_request_failed"}});
         const auto payload=parseJson(reply.body).toObject();
         const auto choices=payload["choices"].toArray();
         const auto message=deepseek?(choices.isEmpty()?QJsonObject{}:choices.first().toObject()["message"].toObject())
@@ -141,7 +143,7 @@ QString requestedTitle(const QJsonValue &title)
 {
     const auto name=title.toString().trimmed();
     if (name.size()>160 || std::any_of(name.begin(),name.end(),[](QChar character) { return !character.isPrint(); }))
-        throw Error(QStringLiteral("目标窗口标题无效。"),1,{{"reason","window_title_mismatch"}});
+        throw Error(bi("目标窗口标题无效。", "Invalid target window title."),1,{{"reason","window_title_mismatch"}});
     return name;
 }
 
@@ -191,14 +193,21 @@ public:
         try {
             const auto request=frame(input);
             if (request["type"]!="start" || request["operation"]!="install" || !request["payload"].isObject())
-                throw Error(QStringLiteral("首条任务消息须启动 install 操作。"),1,{{"reason","invalid_start"}});
+                throw Error(bi("首条任务消息须启动 install 操作。", "The first task message must start an install operation."),1,{{"reason","invalid_start"}});
             job=randomHex().left(32);
             paths.ensure();
             audit.emplace(paths.database(),":/exeharbor/manager.sql");
             const auto payload=request["payload"].toObject();
+            if (!qEnvironmentVariableIsSet("EXEHARBOR_LANG")) {
+                const QString reqLang = value(payload, "ui_language").trimmed().toLower();
+                if (reqLang == QStringLiteral("zh") || reqLang == QStringLiteral("zh-cn") || reqLang == QStringLiteral("zh_cn"))
+                    qputenv("EXEHARBOR_LANG", "zh_CN");
+                else if (reqLang == QStringLiteral("en") || reqLang == QStringLiteral("en-us") || reqLang == QStringLiteral("en_us"))
+                    qputenv("EXEHARBOR_LANG", "en_US");
+            }
             const auto path=value(payload,"file");
             if (!QFileInfo(path).isAbsolute() || !QFileInfo(path).isFile())
-                throw Error(QStringLiteral("请选择本机已有的安装文件。"),1,{{"reason","source_missing"}});
+                throw Error(bi("请选择本机已有的安装文件。", "Please choose an existing local installer file."),1,{{"reason","source_missing"}});
             const auto file=absolutePath(path);
             const auto requested=payload["model"].toObject();
             const auto configuration=resolveAiModel(paths,requested);
@@ -213,7 +222,8 @@ public:
             if (payload.contains("expected_state") && (!payload["expected_state"].isString()
                     || !QStringList{"automatic","component","service"}.contains(expected)
                     || (expected!="automatic" && (requireLogin || !window.isEmpty()))))
-                throw Error(QStringLiteral("预期状态无效，或与登录要求、指定窗口冲突。"),1,{{"reason","invalid_start"}});
+                throw Error(bi("预期状态无效，或与登录要求、指定窗口冲突。",
+                               "Invalid expected state, or it conflicts with login verification or a named window."),1,{{"reason","invalid_start"}});
             if (expected=="service") window=QLatin1String(DetectService);
             else if (expected=="component") window=QLatin1String(DetectComponent);
             else if (requireLogin)
@@ -222,7 +232,7 @@ public:
                 window=QLatin1String(DetectWindow);
             acceptanceTarget=window==DetectService?QStringLiteral("service"):window==DetectComponent?QStringLiteral("component"):window==DetectLogin?QStringLiteral("login"):
                 window==DetectWindow?QStringLiteral("automatic"):QStringLiteral("named_window");
-            publish("accepted","start",{{"file",file},{"rules_version",RulesVersion},{"require_login",requireLogin},{"expected_state",acceptanceTarget},
+            publish("accepted","start",{{"file",file},{"rules_version",RulesVersion},{"ui_language",uiLanguageCode()},{"require_login",requireLogin},{"expected_state",acceptanceTarget},
                                           {"provider",configuration["provider"]},{"model",configuration["model"]}});
             dialogue("start","system",QString::fromUtf8(
                 readFile(":/exeharbor/prompts/installer-system.en.txt")).trimmed());
@@ -246,7 +256,8 @@ public:
             publish("evidence","fingerprint",{{"sha256",scan.expectedSha},{"hit",probe["hit"]},{"publisher_startup_login",publisherLogin}});
             if (probe["hit"]=="installed") {
                 if (window==DetectComponent)
-                    throw Error(QStringLiteral("已有记录属于可运行应用，未核实独立组件文件。"),1,{{"reason","component_evidence_missing"}});
+                    throw Error(bi("已有记录属于可运行应用，未核实独立组件文件。",
+                                   "The existing record is a runnable application rather than verified standalone component files."),1,{{"reason","component_evidence_missing"}});
                 const auto appid=value(probe["app"].toObject(),"appid");
                 auto proof=detectsWindow(window)?backend.installedProof(appid,requireLogin):QJsonObject{};
                 if ((proof.isEmpty() || window==DetectService || !targetProof(window,proof)) && detectsWindow(window)) {
@@ -274,7 +285,8 @@ public:
             auto plan=prepared["plan"].toObject();
             publish("evidence","analyze",{{"plan",plan},{"hit",prepared["hit"]}});
             if (plan["kind"]!="installer" && plan["kind"]!="executable")
-                throw Error(QStringLiteral("请先解压文件，再选择其中的 Windows 安装器或程序。"),1,{{"reason","unsupported_input"}});
+                throw Error(bi("请先解压文件，再选择其中的 Windows 安装器或程序。",
+                               "Extract the archive first, then choose the Windows installer or executable inside."),1,{{"reason","unsupported_input"}});
             const auto wine=wineVersion();
             const bool needsWizard=plan["kind"]=="installer" && installerArguments(plan).isEmpty();
             auto compatibility=compatibilityEvidence(*audit,plan,value(prepared,"hit"),needsWizard?QString{}:wine);
@@ -288,7 +300,8 @@ public:
             }
             publish("evidence","compatibility",compatibility);
             if (wine.isEmpty())
-                throw Error(QStringLiteral("本机分析已完成。请安装系统 Wine，或在「设置 → Wine 运行时」中指定 Wine 路径，再启动试装。"),1,{{"reason","wine_unavailable"}});
+                throw Error(bi("本机分析已完成。请在「设置 → Wine 运行时」中选用自带 Wine 或指定 Wine 路径，再启动试装。",
+                               "Local analysis completed. Choose Bundled Wine or specify a Wine path in Settings → Wine Runtime before running the trial."),1,{{"reason","wine_unavailable"}});
             if (needsWizard)
                 throw interactiveHandoff(plan,window,QStringLiteral("no_silent_arguments"));
             const auto payloadKey=installerCacheFor(scan.expectedSha,"installer-payload",value(plan,"arch"));
@@ -324,7 +337,7 @@ public:
                 {"vendor_full_installer",offlinePayload["delivery"]=="vendor_full_installer"
                     ?offlinePayload["filename"]:QJsonValue{}}});
             if (!constantTimeEqual(value(receive("approve")["payload"].toObject(),"plan_token").toLatin1(),token.toLatin1()))
-                throw Error(QStringLiteral("安装确认与当前计划不匹配。"),1,{{"reason","approval_mismatch"}});
+                throw Error(bi("安装确认与当前计划不匹配。", "Installation approval does not match the current plan."),1,{{"reason","approval_mismatch"}});
             publish("input_received","review",{{"approved",true}});
             choose("install",{{"window_observed",evidence["window_observed"]==true},
                               {"component_verified",componentProof(evidence)},{"background_verified",backgroundProof(evidence)},{"console_verified",consoleProof(evidence)},{"user_approved",true}});
@@ -400,7 +413,7 @@ public:
                     try {
                         verifyReadiness("verify_formal",proof);
                     } catch (const Cancelled &) {
-                        throw Error(QStringLiteral("模型取消了正式验收，安装未登记。"));
+                        throw Error(bi("模型取消了正式验收，安装未登记。", "The model cancelled formal verification; installation was not registered."));
                     }
                 };
             }
@@ -426,7 +439,7 @@ public:
             if (result["formal_verification_skipped"]==true
                     || (result["status"]=="installed" && result["launch_verified"]!=true)) {
                 logAttempt(formalAttempt,"failed",QStringLiteral("startup_unverified"),result);
-                throw Error(QStringLiteral("正式安装未通过启动验证。"),1,{{"reason","startup_unverified"}});
+                throw Error(bi("正式安装未通过启动验证。", "Formal installation did not pass startup verification."),1,{{"reason","startup_unverified"}});
             }
             const bool formalComponent=result["status"]=="installed-component" && result["component_verified"]==true;
             if (formalComponent || (result["status"]=="installed" && result["launch_verified"]==true))
@@ -619,17 +632,17 @@ private:
         const auto facts=verificationFacts(report);
         if ((acceptanceTarget=="component" && !targetProof(DetectComponent,report))
                 || (acceptanceTarget=="service" && !targetProof(DetectService,report)))
-            throw Error(QStringLiteral("验收证据与安装前选定的预期状态不符。"),1,{{"reason","expected_state_unverified"}});
+            throw Error(bi("验收证据与安装前选定的预期状态不符。", "Verification evidence does not match the expected installation state."),1,{{"reason","expected_state_unverified"}});
         if (acceptanceTarget=="login" && !loginProof(report))
-            throw Error(QStringLiteral("缺少本任务要求的登录控件证据。"),1,{{"reason","login_controls_unverified"}});
+            throw Error(bi("缺少本任务要求的登录控件证据。", "Required login input controls evidence is missing."),1,{{"reason","login_controls_unverified"}});
         if (!loginProof(report) && report["mode"]!="main" && !consoleProof(report) && !backgroundProof(report) && !componentProof(report))
-            throw Error(QStringLiteral("启动证据不足。"),1,{{"reason","startup_unverified"}});
+            throw Error(bi("启动证据不足。", "Insufficient startup verification evidence."),1,{{"reason","startup_unverified"}});
         const auto action=report["mode"]=="login"?QStringLiteral("verify_login"):
             consoleProof(report)?QStringLiteral("verify_console"):
             backgroundProof(report)?QStringLiteral("verify_background"):
             componentProof(report)?QStringLiteral("verify_component"):QStringLiteral("verify_main");
         if (choose(phase,facts,QJsonArray{action,"reject_install"})["action"]!=action)
-            throw Error(QStringLiteral("AI 未通过安装证据验收。"),1,{{"reason","acceptance_rejected"}});
+            throw Error(bi("AI 未通过安装证据验收。", "AI rejected the installation verification evidence."),1,{{"reason","acceptance_rejected"}});
         publish("readiness",phase,facts);
     }
 
@@ -791,7 +804,7 @@ private:
             publish("input_required","trial_source",{{"field","plan_source"},{"builtin",builtin},{"appdb",option}});
             const auto source=value(receive("input")["payload"].toObject(),"plan_source");
             if (source!="builtin" && source!="appdb")
-                throw Error(QStringLiteral("请选择当前任务提供的试装方案。"),1,{{"reason","task_reply_mismatch"}});
+                throw Error(bi("请选择当前任务提供的试装方案。", "Please select one of the trial plans offered by this task."),1,{{"reason","task_reply_mismatch"}});
             publish("input_received","trial_source",{{"plan_source",source},{"source_url",option["source_url"]}});
             if (source=="appdb") {
                 appliedAppDb=option;
@@ -884,9 +897,9 @@ private:
                 const auto knownBug=value(evidence,"known_wine_bug");
                 auto message=trialFailureMessage(reason);
                 if (!api.isEmpty())
-                    message+=QStringLiteral("接口 %1。").arg(api);
+                    message+=bi("接口 %1。", " Missing API: %1.").arg(api);
                 else if (!knownBug.isEmpty())
-                    message+=QStringLiteral(" 已识别 Wine 已知缺陷 %1（%2!%3）。")
+                    message+=bi(" 已识别 Wine 已知缺陷 %1（%2!%3）。", " Known Wine defect %1 (%2!%3).")
                         .arg(knownBug,value(evidence,"fault_module"),value(evidence,"fault_symbol"));
                 QJsonObject decision{{"reason",reason},{"failure_owner","wine_code"},{"failure_stage",evidence["failure_stage"]},
                     {"message",message},{"action","stop_trial"},{"decision_source","local_evidence"},{"attempt",attempt},
@@ -957,57 +970,66 @@ private:
             auto message=trialFailureMessage(reason);
             const auto pluginHost=evidence["host_requirement"].toObject();
             if (!pluginHost.isEmpty())
-                message+=QStringLiteral(" 已核对的宿主为 %1 %2（%3，最低 Windows 设置 %4）。")
+                message+=bi(" 已核对的宿主为 %1 %2（%3，最低 Windows 设置 %4）。",
+                            " Verified host: %1 %2 (%3, minimum Windows %4).")
                     .arg(value(evidence,"required_host_application"),value(pluginHost,"version"),
                          value(pluginHost,"arch"),value(pluginHost,"minimum_windows"));
             const auto archive=value(installerLog,"installer_payload_filename");
             if (reason=="installer_payload_unavailable" && !archive.isEmpty())
-                message+=QStringLiteral(" 所需文件为 %1。").arg(archive);
+                message+=bi(" 所需文件为 %1。", " Required file: %1.").arg(archive);
             if (reason=="application_exited" && evidence["launch_exit_code"].isDouble()) {
-                message=QStringLiteral("安装后的程序在显示目标窗口前退出，启动退出码 %1。")
+                message=bi("安装后的程序在显示目标窗口前退出，启动退出码 %1。",
+                           "The installed application exited before showing the target window (exit code %1).")
                     .arg(evidence["launch_exit_code"].toInt());
                 const auto observedExceptions=strings(evidence["startup_exception_codes"].toArray());
                 if (!observedExceptions.isEmpty())
-                    message+=QStringLiteral("Wine 启动日志记录异常码 %1。").arg(observedExceptions.join(QStringLiteral("、")));
+                    message+=bi("Wine 启动日志记录异常码 %1。", " Wine launch log recorded exception code(s): %1.")
+                        .arg(observedExceptions.join(bi("、", ", ")));
             }
             if (installerLog["wine_powershell_stub_observed"]==true)
-                message+=QStringLiteral(" 安装日志观察到 Wine PowerShell 桩实现，可能影响安装；请核对所需运行时，尚不能确定其为失败原因。 ");
+                message+=bi(" 安装日志观察到 Wine PowerShell 桩实现，可能影响安装；请核对所需运行时，尚不能确定其为失败原因。 ",
+                            " Wine PowerShell stub observed in installer log; check required runtimes (root cause not confirmed). ");
             if (!dotnetHost.isEmpty())
-                message+=QStringLiteral("应用宿主版本 %1，架构 %2。")
+                message+=bi("应用宿主版本 %1，架构 %2。", " App host version %1, arch %2.")
                     .arg(value(dotnetHost,"version"),value(dotnetHost,"arch"));
             if (reason=="runtime_setup" && (detail.contains("unable to resolve host",Qt::CaseInsensitive)
                     || detail.contains("read-only file system",Qt::CaseInsensitive)))
-                message+=QStringLiteral("隔离环境未找到所需的离线运行库包。");
+                message+=bi("隔离环境未找到所需的离线运行库包。", " Required offline runtime package was not found in the isolated environment.");
             const auto declaredHost=value(installerLog,"msi_declared_host_candidate");
             if (!declaredHost.isEmpty())
-                message+=QStringLiteral("安装包属性声明可能需要宿主 %1（最低 %2，入口 %3）；请核实宿主版本和位宽。")
+                message+=bi("安装包属性声明可能需要宿主 %1（最低 %2，入口 %3）；请核实宿主版本和位宽。",
+                            " Package properties suggest host %1 (min %2, entry %3); verify host version and architecture.")
                     .arg(declaredHost,value(installerLog,"msi_declared_host_minimum"),value(installerLog,"msi_declared_host_executable"));
             const auto installerCodes=strings(installerLog["error_codes"].toArray());
             const auto msiAction=value(installerLog,"msi_failed_action");
             if (!installerCodes.isEmpty() && (reason=="installer_failed" || reason=="installer_network_unresolved"))
-                message+=QStringLiteral("安装日志错误码 %1。").arg(installerCodes.join(", "));
+                message+=bi("安装日志错误码 %1。", " Installer log error code(s): %1.").arg(installerCodes.join(", "));
             if (reason=="installer_failed" && !msiAction.isEmpty())
-                message+=QStringLiteral("Windows Installer 操作 %1 返回 %2。").arg(msiAction)
+                message+=bi("Windows Installer 操作 %1 返回 %2。", " Windows Installer action %1 returned %2.").arg(msiAction)
                     .arg(installerLog["msi_action_result"].toInt());
             if (reason=="installer_failed" && installerLog.contains("msi_custom_action"))
-                message+=QStringLiteral("详细 MSI 日志中的失败自定义操作为 %1，HRESULT 为 %2。")
+                message+=bi("详细 MSI 日志中的失败自定义操作为 %1，HRESULT 为 %2。",
+                            " Failed MSI custom action: %1 (HRESULT %2).")
                     .arg(value(installerLog,"msi_custom_action"),value(installerLog,"msi_custom_action_hresult"));
             if (reason=="installer_failed" && installerLog.contains("msi_custom_action_exception"))
-                message+=QStringLiteral("安装中止前，自定义操作入口 %1 记录异常 %2。")
+                message+=bi("安装中止前，自定义操作入口 %1 记录异常 %2。",
+                            " Custom action entry %1 recorded exception %2 before aborting.")
                     .arg(value(installerLog,"msi_custom_action_entry"),value(installerLog,"msi_custom_action_exception"));
             if (reason=="installer_host_application_required" && installerLog["required_host_application"]=="Internet Explorer")
-                message+=QStringLiteral("安装器提示需 Internet Explorer %1 或更高版本。")
+                message+=bi("安装器提示需 Internet Explorer %1 或更高版本。",
+                            " Installer requires Internet Explorer %1 or later.")
                     .arg(installerLog["installer_host_minimum_version"].toInt());
             if (reason=="installer_failed" && installerLog.contains("burn_apply_hresult")) {
-                message+=QStringLiteral("引导器应用结果 %1。").arg(value(installerLog,"burn_apply_hresult"));
+                message+=bi("引导器应用结果 %1。", " Bootstrapper apply result: %1.").arg(value(installerLog,"burn_apply_hresult"));
                 if (installerLog.contains("burn_failed_package"))
-                    message+=QStringLiteral("同一错误来自子包 %1。").arg(value(installerLog,"burn_failed_package"));
+                    message+=bi("同一错误来自子包 %1。", " Failed child package: %1.").arg(value(installerLog,"burn_failed_package"));
             }
             if (reason=="installer_failed" && installerLog.contains("msi_service_result")) {
                 const auto service=value(installerLog,"msi_failed_service");
                 const auto code=installerLog["msi_service_result"].toInt();
-                message+=service.isEmpty() ? QStringLiteral("服务启动错误码 %1。").arg(code)
-                    : QStringLiteral("服务 %1 启动失败，错误码 %2。").arg(service).arg(code);
+                message+=service.isEmpty()
+                    ? bi("服务启动错误码 %1。", " Service start error code %1.").arg(code)
+                    : bi("服务 %1 启动失败，错误码 %2。", " Service %1 failed to start (error %2).").arg(service).arg(code);
             }
             QJsonObject facts{{"reason",reason},{"failure_stage",evidence["failure_stage"]},{"failure_owner",owner},
                 {"architecture",plan["arch"]},{"installer",plan["installer"]},{"framework",plan["framework"]},
@@ -1056,7 +1078,7 @@ private:
                     publish("diagnosis","diagnose_trial",{{"reason",reason},{"message",message},{"action","model_unavailable"},
                         {"failure_stage",evidence["failure_stage"]},{"installer_log_evidence",installerLog},
                         {"launch_exit_code",evidence["launch_exit_code"]},{"startup_exception_codes",evidence["startup_exception_codes"]}});
-                    throw Error(message+QStringLiteral(" AI 未能给出有效的处理决定。"),1,{{"reason",reason}});
+                    throw Error(message+bi(" AI 未能给出有效的处理决定。", " AI did not provide a valid next action."),1,{{"reason",reason}});
                 }
                 action=actionDecision.localFallbackAction;
                 if (!actionDecision.localFallbackRecipe.isEmpty())
@@ -1115,10 +1137,12 @@ private:
                 invalidateSnapshot();
             } else if (action=="confirm_window_title") {
                 publish("input_required","trial",{{"field","ready_window"},{"observed_window_titles",titles},
-                    {"message",QStringLiteral("请从观察到的窗口中确认实际的登录窗口标题。")}});
+                    {"message",bi("请从观察到的窗口中确认实际的登录窗口标题。",
+                                  "Select the actual login window title from the observed windows.")}});
                 const auto corrected=requestedTitle(receive("input")["payload"].toObject()["ready_window"]);
                 if (corrected.isEmpty() || detectsWindow(corrected) || corrected==window || !titles.contains(corrected))
-                    throw Error(QStringLiteral("请从本次观察到的窗口中选择新的目标标题，然后重试。"),1,{{"reason","window_title_mismatch"}});
+                    throw Error(bi("请从本次观察到的窗口中选择新的目标标题，然后重试。",
+                                   "Choose a new target window title from the observed windows and retry."),1,{{"reason","window_title_mismatch"}});
                 window=corrected;
                 publish("input_received","trial",{{"ready_window",window}});
             } else if (action=="apply_recipe") {
@@ -1126,7 +1150,8 @@ private:
                     chosenRecipe=candidateRecipes.first().toObject()["recipe"].toObject();
                 const auto checked=validateRecipe(chosenRecipe,allowedRuntimes());
                 if (!checked.ok)
-                    throw Error(QStringLiteral("AI 提出的修复配方未通过白名单校验。"),1,{{"reason","model_invalid_action"}});
+                    throw Error(bi("AI 提出的修复配方未通过白名单校验。",
+                                   "The recipe proposed by AI failed whitelist validation."),1,{{"reason","model_invalid_action"}});
                 const auto previousRecipe=plan["recipe"].toObject();
                 const auto nextRecipe=mergeRecipes(previousRecipe,checked.recipe);
                 const auto fp=recipeFingerprint(nextRecipe);
@@ -1136,7 +1161,7 @@ private:
                 const bool needsReinstall=recipeRequiresReinstall(previousRecipe,nextRecipe);
                 if (needsReinstall) {
                     if (installAttempts>=MaxInstallAttempts)
-                        throw Error(QStringLiteral("已达到隔离试装次数上限。"),1,{{"reason","retry_limit"}});
+                        throw Error(bi("已达到隔离试装次数上限。", "Maximum isolated trial attempt limit reached."),1,{{"reason","retry_limit"}});
                     if (nextRecipe.contains("win_version"))
                         plan["win_version"]=nextRecipe["win_version"];
                     if (nextRecipe.contains("arch"))
@@ -1161,7 +1186,7 @@ private:
                 throw Error(message,1,{{"reason",reason}});
             }
         }
-        throw Error(QStringLiteral("已达到隔离试装次数上限。"),1,{{"reason","retry_limit"}});
+        throw Error(bi("已达到隔离试装次数上限。", "Maximum isolated trial attempt limit reached."),1,{{"reason","retry_limit"}});
     }
 
     void publish(const QString &type, const QString &current, QJsonObject payload = {})
@@ -1199,7 +1224,7 @@ private:
         if (response.isEmpty() || (response["type"]=="cancel" && response["task_id"]==job))
             throw Cancelled{};
         if (response["type"]!=type || response["task_id"]!=job || !response["payload"].isObject())
-            throw Error(QStringLiteral("任务回复类型或任务编号不匹配。"),1,{{"reason","task_reply_mismatch"}});
+            throw Error(bi("任务回复类型或任务编号不匹配。", "Task reply type or task ID mismatch."),1,{{"reason","task_reply_mismatch"}});
         return response;
     }
 
@@ -1210,7 +1235,7 @@ private:
             allowed.append(tool);
         allowed.append("cancel");
         publish("progress",tool,{{"status","awaiting_model"}});
-        QJsonObject turn{{"stage",tool},{"acceptance_target",acceptanceTarget},{"allowed_actions",allowed},{"evidence",facts}};
+        QJsonObject turn{{"stage",tool},{"ui_language",uiLanguageCode()},{"acceptance_target",acceptanceTarget},{"allowed_actions",allowed},{"evidence",facts}};
         if (tool=="diagnose_trial" || tool=="diagnose_formal") {
             turn["case_policy"]=installationCase(value(facts,"reason"));
             const auto code=installerObservation(facts);
@@ -1224,7 +1249,7 @@ private:
         }
         if (!decision["action"].isString() || !allowed.contains(decision["action"])) {
             dialogue(tool,"assistant",compact(QJsonObject{{"result","invalid_action"}}));
-            throw Error(QStringLiteral("AI 返回了当前阶段不可用的工具。"),1,{{"reason","model_invalid_action"}});
+            throw Error(bi("AI 返回了当前阶段不可用的工具。", "AI returned an action not allowed in the current stage."),1,{{"reason","model_invalid_action"}});
         }
         QJsonObject accepted{{"action",decision["action"]}};
         if (decision["review"].isArray() && tool=="review_dependencies") {
@@ -1339,8 +1364,11 @@ QString classifyTrialFailure(const QJsonObject &report, const QString &product,
 QString trialFailureMessage(const QString &reason)
 {
     // Messages live in failure-taxonomy.json together with category, owner and retry policy.
-    const auto message=failureInfo(reason).message;
-    return message.isEmpty()?QStringLiteral("试装未验证目标窗口，也没有足够的失败证据。"):message;
+    const auto message=failureInfo(reason).localizedMessage();
+    return message.isEmpty()
+        ? bi("试装未验证目标窗口，也没有足够的失败证据。",
+             "Pre-install trial did not verify the target window and lacked sufficient failure evidence.")
+        : message;
 }
 
 TrialActionDecision selectTrialActions(const TrialActionInput &input)

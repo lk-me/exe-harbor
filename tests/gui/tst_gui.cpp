@@ -1,26 +1,38 @@
+#include "aitaskdialog.h"
+#include "i18n.h"
 #include "installprogress.h"
 #include "mainwindow.h"
 #include "packagedialog.h"
 #include "uninstalldialog.h"
 
+#include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QFile>
+#include <QGroupBox>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
+#include <QMenuBar>
 #include <QPixmap>
+#include <QPlainTextEdit>
 #include <QProcess>
 #include <QPushButton>
+#include <QRegularExpression>
+#include <QSettings>
 #include <QStackedWidget>
 #include <QStatusBar>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <memory>
 
 namespace {
 
@@ -106,7 +118,30 @@ QString writeMockBackend(const QTemporaryDir &dir, const QString &stateFile, con
         QStringLiteral("    sys.exit(0)"),
         QStringLiteral("if cmd == 'package-deb' and len(args) > 1 and args[1] == 'inspect':"),
         QStringLiteral("    selected = [a for a in args[2:] if not a.startswith('--')]"),
-        QStringLiteral("    print(json.dumps({'package': 'exeharbor-' + (selected[0] if selected else 'bundle'), 'version': '136.0.1', 'publisher': 'Mozilla Corporation', 'maintainer_email': 'packaging@example.com', 'architecture': 'amd64', 'section': 'utils', 'homepage': 'https://www.mozilla.org', 'summary': 'Mozilla Firefox (Wine)', 'description': 'Mozilla Firefox packaged with Wine runtime.', 'container_release_dir': '$HOME/.local/share/exeharbor-packaged', 'metadata_sources': ['PE 版本信息', 'Wine 注册表']}, ensure_ascii=False))"),
+        QStringLiteral("    lang = (os.environ.get('EXEHARBOR_LANG') or os.environ.get('LC_ALL') or os.environ.get('LANG') or '').lower()"),
+        QStringLiteral("    is_zh = lang.startswith('zh')"),
+        QStringLiteral("    sources = ['PE 版本信息', 'Wine 注册表'] if is_zh else ['PE Version Info', 'Wine Registry']"),
+        QStringLiteral("    print(json.dumps({'package': 'exeharbor-' + (selected[0] if selected else 'bundle'), 'version': '136.0.1', 'publisher': 'Mozilla Corporation', 'maintainer_email': 'packaging@example.com', 'architecture': 'amd64', 'section': 'utils', 'homepage': 'https://www.mozilla.org', 'summary': 'Mozilla Firefox (Wine)', 'description': 'Mozilla Firefox packaged with Wine runtime.', 'container_release_dir': '/opt/exeharbor-apps', 'metadata_sources': sources}, ensure_ascii=False))"),
+        QStringLiteral("    sys.exit(0)"),
+        QStringLiteral("if cmd == 'wine-runtime':"),
+        QStringLiteral("    sub = args[1] if len(args) > 1 else 'status'"),
+        QStringLiteral("    wpath = state_path + '.wine.json'"),
+        QStringLiteral("    w = {'source': 'configured', 'available': True, 'version': 'wine-11.20', 'wow64': True, 'directory': '/custom/wine', 'bundled_available': True, 'bundled_directory': '/usr/lib/exeharbor/wine'}"),
+        QStringLiteral("    if os.path.exists(wpath):"),
+        QStringLiteral("        with open(wpath, 'r', encoding='utf-8') as fh: w = json.load(fh)"),
+        QStringLiteral("    if sub == 'bundled':"),
+        QStringLiteral("        w.update({'source': 'bundled', 'available': True, 'version': 'wine-11.23', 'wow64': True, 'directory': '/usr/lib/exeharbor/wine'})"),
+        QStringLiteral("        with open(wpath, 'w', encoding='utf-8') as fh: json.dump(w, fh)"),
+        QStringLiteral("    elif sub == 'set' and len(args) > 2:"),
+        QStringLiteral("        w.update({'source': 'configured', 'available': True, 'version': 'wine-11.23', 'wow64': True, 'directory': args[2]})"),
+        QStringLiteral("        with open(wpath, 'w', encoding='utf-8') as fh: json.dump(w, fh)"),
+        QStringLiteral("    elif sub == 'reset':"),
+        QStringLiteral("        w.update({'source': 'bundled', 'available': True, 'version': 'wine-11.23', 'wow64': True, 'directory': '/usr/lib/exeharbor/wine'})"),
+        QStringLiteral("        with open(wpath, 'w', encoding='utf-8') as fh: json.dump(w, fh)"),
+        QStringLiteral("    print(json.dumps(w, ensure_ascii=False))"),
+        QStringLiteral("    sys.exit(0)"),
+        QStringLiteral("if cmd == 'ai-profile':"),
+        QStringLiteral("    print(json.dumps({'provider': 'deepseek', 'models': {'deepseek': 'deepseek-chat', 'ollama': 'qwen2.5:7b'}, 'has_key': False}, ensure_ascii=False))"),
         QStringLiteral("    sys.exit(0)"),
         QStringLiteral("if cmd == 'open':"),
         QStringLiteral("    print(json.dumps({'opened': args[1] if len(args) > 1 else ''}, ensure_ascii=False))"),
@@ -150,6 +185,56 @@ int visibleRowCount(QTableWidget *table)
     return count;
 }
 
+void assertNoChineseInWidgetTree(QWidget *root, const char *context)
+{
+    static const QRegularExpression cjkRe(QStringLiteral("[\\x{4e00}-\\x{9fff}]"));
+    auto checkText = [context](const QString &where, const QString &text) {
+        if (text.contains(cjkRe)) {
+            QFAIL(qPrintable(QStringLiteral("[%1] Unexpected Chinese text in %2: %3")
+                .arg(QString::fromLatin1(context), where, text)));
+        }
+    };
+    checkText(QStringLiteral("windowTitle"), root->windowTitle());
+    for (const auto *w : root->findChildren<QWidget *>()) {
+        if (!w->toolTip().isEmpty())
+            checkText(QStringLiteral("toolTip(%1)").arg(QString::fromLatin1(w->metaObject()->className())), w->toolTip());
+        if (const auto *lbl = qobject_cast<const QLabel *>(w))
+            checkText(QStringLiteral("QLabel"), lbl->text());
+        if (const auto *btn = qobject_cast<const QAbstractButton *>(w))
+            checkText(QStringLiteral("QAbstractButton"), btn->text());
+        if (const auto *grp = qobject_cast<const QGroupBox *>(w))
+            checkText(QStringLiteral("QGroupBox"), grp->title());
+        if (const auto *edit = qobject_cast<const QLineEdit *>(w)) {
+            checkText(QStringLiteral("QLineEdit::placeholder"), edit->placeholderText());
+            checkText(QStringLiteral("QLineEdit::accessibleName"), edit->accessibleName());
+        }
+        if (const auto *combo = qobject_cast<const QComboBox *>(w)) {
+            for (int i = 0; i < combo->count(); ++i)
+                checkText(QStringLiteral("QComboBox[%1]").arg(i), combo->itemText(i));
+        }
+        if (const auto *tbl = qobject_cast<const QTableWidget *>(w)) {
+            for (int c = 0; c < tbl->columnCount(); ++c) {
+                if (const auto *hdr = tbl->horizontalHeaderItem(c))
+                    checkText(QStringLiteral("QTableWidget::header[%1]").arg(c), hdr->text());
+            }
+            for (int r = 0; r < tbl->rowCount(); ++r) {
+                for (int c = 0; c < tbl->columnCount(); ++c) {
+                    if (const auto *cell = tbl->item(r, c)) {
+                        checkText(QStringLiteral("QTableWidget::cell[%1,%2]").arg(r).arg(c), cell->text());
+                        checkText(QStringLiteral("QTableWidget::cellTip[%1,%2]").arg(r).arg(c), cell->toolTip());
+                    }
+                }
+            }
+        }
+        if (const auto *bar = qobject_cast<const QStatusBar *>(w))
+            checkText(QStringLiteral("QStatusBar"), bar->currentMessage());
+    }
+    for (const auto *act : root->findChildren<QAction *>())
+        checkText(QStringLiteral("QAction"), act->text());
+    for (const auto *menu : root->findChildren<QMenu *>())
+        checkText(QStringLiteral("QMenu"), menu->title());
+}
+
 } // namespace
 
 class GuiTest final : public QObject
@@ -157,6 +242,8 @@ class GuiTest final : public QObject
     Q_OBJECT
 
 private slots:
+    void init();
+    void cleanup();
     void allBinariesLinkQt5Only();
     void embeddedResourcesLoaded();
     void emptyStateAndPopulatedSwitchingAndSidebarFilters();
@@ -169,7 +256,21 @@ private slots:
     void sharedContainerLaunchFailAndSuccessLinkageIsolation();
     void toolbarActionStatesAndSortedSelectionLinkage();
     void packageDebDialogContainerReleasePathSelectionAndValidation();
+    void wineRuntimeDialogUsesBundledButtonAndHidesSystemButton();
+    void englishLocaleSwitchesAllGuiAndAiDialogsWithoutChineseResidue();
 };
+
+void GuiTest::init()
+{
+    // Existing GUI regression tests assert Chinese labels; pin deterministic locale before each test.
+    qputenv("EXEHARBOR_LANG", "zh_CN");
+}
+
+void GuiTest::cleanup()
+{
+    qunsetenv("EXEHARBOR_BACKEND");
+    qunsetenv("EXEHARBOR_LANG");
+}
 
 void GuiTest::allBinariesLinkQt5Only()
 {
@@ -928,21 +1029,33 @@ void GuiTest::packageDebDialogContainerReleasePathSelectionAndValidation()
     };
     writeAppsState(stateFile, apps);
 
+    QSettings().remove(QStringLiteral("packager/release_dir_v2"));
     PackageDebDialog dlg(apps, {QStringLiteral("firefox")}, backend);
     QVERIFY(dlg.releaseDirInput() != nullptr);
     QVERIFY(dlg.releaseDirInput()->count() >= 3);
+    // Default release path MUST match actual /opt/exeharbor-apps install & release root!
+    QCOMPARE(dlg.containerReleaseDir(), QStringLiteral("/opt/exeharbor-apps"));
     dlg.outputDirInput()->setText(tmp.path());
 
     // Wait for mock inspect metadata to populate package & version
     QTRY_VERIFY_WITH_TIMEOUT(dlg.buildSpec().value(QStringLiteral("package")).toString() == QStringLiteral("exeharbor-firefox"), 4000);
     QCOMPARE(dlg.buildSpec().value(QStringLiteral("version")).toString(), QStringLiteral("136.0.1"));
+    QCOMPARE(dlg.buildSpec().value(QStringLiteral("container_release_dir")).toString(), QStringLiteral("/opt/exeharbor-apps"));
     QVERIFY(dlg.buildButton()->isEnabled());
+
+    // /opt/exeharbor-apps and subpaths under /opt are valid unified release paths
+    for (const QString &optPath : {QStringLiteral("/opt/exeharbor-apps"),
+                                   QStringLiteral("/opt/exeharbor-apps/custom")}) {
+        dlg.releaseDirInput()->setCurrentText(optPath);
+        QVERIFY2(dlg.buildButton()->isEnabled(),
+                 qPrintable(QStringLiteral("Expected valid /opt release path to enable build: %1").arg(optPath)));
+    }
 
     // Invalid paths must disable build button & display warning
     for (const QString &badPath : {QStringLiteral("/etc/evil"),
                                    QStringLiteral("$HOME/bad;id"),
                                    QStringLiteral("relative/path"),
-                                   QStringLiteral("/opt/exeharbor-apps/test")}) {
+                                   QStringLiteral("/usr/local/wine")}) {
         dlg.releaseDirInput()->setCurrentText(badPath);
         QVERIFY2(!dlg.buildButton()->isEnabled(),
                  qPrintable(QStringLiteral("Expected invalid release path to disable build: %1").arg(badPath)));
@@ -958,9 +1071,181 @@ void GuiTest::packageDebDialogContainerReleasePathSelectionAndValidation()
     // Valid custom absolute path
     dlg.releaseDirInput()->setCurrentText(QStringLiteral("/data/wine-containers"));
     QVERIFY(dlg.buildButton()->isEnabled());
+    QCOMPARE(dlg.containerReleaseDir(), QStringLiteral("/data/wine-containers"));
     QCOMPARE(dlg.buildSpec().value(QStringLiteral("container_release_dir")).toString(), QStringLiteral("/data/wine-containers"));
 
     qunsetenv("EXEHARBOR_BACKEND");
+}
+
+void GuiTest::wineRuntimeDialogUsesBundledButtonAndHidesSystemButton()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString stateFile = tmp.filePath(QStringLiteral("apps.json"));
+    const QString logFile = tmp.filePath(QStringLiteral("calls.log"));
+    const QString backend = writeMockBackend(tmp, stateFile, logFile, 0);
+    QVERIFY(!backend.isEmpty());
+    qputenv("EXEHARBOR_BACKEND", backend.toUtf8());
+
+    // 1. Chinese locale check + click "使用自带 Wine" invokes `wine-runtime bundled`
+    qputenv("EXEHARBOR_LANG", "zh_CN");
+    {
+        std::unique_ptr<QDialog> dlg(ExeHarborGui::createWineRuntimeDialog());
+        auto *bundledBtn = dlg->findChild<QPushButton *>(QStringLiteral("useBundledWineButton"));
+        QVERIFY(bundledBtn != nullptr);
+        QCOMPARE(bundledBtn->text(), QStringLiteral("使用自带 Wine"));
+
+        for (const auto *btn : dlg->findChildren<QPushButton *>()) {
+            QVERIFY2(!btn->text().contains(QStringLiteral("系统 Wine"))
+                     && !btn->text().contains(QStringLiteral("System Wine")),
+                     qPrintable(QStringLiteral("System Wine button must be removed, found: %1").arg(btn->text())));
+        }
+
+        // Wait for initial wine-runtime status to finish
+        QTRY_VERIFY_WITH_TIMEOUT(bundledBtn->isEnabled(), 4000);
+        bundledBtn->click();
+
+        QTRY_VERIFY_WITH_TIMEOUT(([&logFile] {
+            QFile fh(logFile);
+            return fh.open(QIODevice::ReadOnly)
+                && QString::fromUtf8(fh.readAll()).contains(QStringLiteral("wine-runtime bundled"));
+        }()), 4000);
+    }
+
+    // 2. English locale check
+    qputenv("EXEHARBOR_LANG", "en_US");
+    {
+        std::unique_ptr<QDialog> dlg(ExeHarborGui::createWineRuntimeDialog());
+        auto *bundledBtn = dlg->findChild<QPushButton *>(QStringLiteral("useBundledWineButton"));
+        QVERIFY(bundledBtn != nullptr);
+        QCOMPARE(bundledBtn->text(), QStringLiteral("Use Bundled Wine"));
+        QTRY_VERIFY_WITH_TIMEOUT(bundledBtn->isEnabled(), 4000);
+        assertNoChineseInWidgetTree(dlg.get(), "WineRuntimeDialog(en_US)");
+    }
+}
+
+void GuiTest::englishLocaleSwitchesAllGuiAndAiDialogsWithoutChineseResidue()
+{
+    qputenv("EXEHARBOR_LANG", "en_US");
+    QCOMPARE(ExeHarborGui::uiLanguageCode(), QStringLiteral("en-US"));
+    QVERIFY(!ExeHarborGui::isChineseUi());
+
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString stateFile = tmp.filePath(QStringLiteral("apps.json"));
+    const QString logFile = tmp.filePath(QStringLiteral("calls.log"));
+    const QString backend = writeMockBackend(tmp, stateFile, logFile, 0);
+    QVERIFY(!backend.isEmpty());
+    qputenv("EXEHARBOR_BACKEND", backend.toUtf8());
+
+    // 1. MainWindow empty state -> zero Chinese
+    writeAppsState(stateFile, QJsonArray{});
+    ExeHarborGui::MainWindow window;
+    window.setSuppressDialogs(true);
+    window.refresh();
+    QTRY_VERIFY(!window.isBusy());
+    QCOMPARE(window.launchButton()->text(), QStringLiteral("Launch"));
+    QCOMPARE(window.uninstallButton()->text(), QStringLiteral("Uninstall"));
+    QCOMPARE(window.packageButton()->text(), QStringLiteral("Package DEB…"));
+    assertNoChineseInWidgetTree(&window, "MainWindow(empty, en_US)");
+
+    // 2. MainWindow populated state (running + stopped + missing files) -> zero Chinese
+    const QJsonArray apps{
+        QJsonObject{
+            {QStringLiteral("appid"), QStringLiteral("app-run")},
+            {QStringLiteral("name"), QStringLiteral("Alpha App")},
+            {QStringLiteral("win_version"), QStringLiteral("win10")},
+            {QStringLiteral("arch"), QStringLiteral("x64")},
+            {QStringLiteral("container_path"), QStringLiteral("/tmp/c1")},
+            {QStringLiteral("entry"), QStringLiteral("/tmp/c1/drive_c/alpha.exe")},
+            {QStringLiteral("install_dir"), QStringLiteral("/tmp/c1/drive_c")},
+            {QStringLiteral("entry_exists"), true},
+            {QStringLiteral("app_running"), true},
+            {QStringLiteral("container_running"), true},
+            {QStringLiteral("can_purge"), false},
+            {QStringLiteral("container_siblings"), QJsonArray{QStringLiteral("Beta App")}}
+        },
+        QJsonObject{
+            {QStringLiteral("appid"), QStringLiteral("app-stop")},
+            {QStringLiteral("name"), QStringLiteral("Beta App")},
+            {QStringLiteral("win_version"), QStringLiteral("win10")},
+            {QStringLiteral("arch"), QStringLiteral("x64")},
+            {QStringLiteral("container_path"), QStringLiteral("/tmp/c1")},
+            {QStringLiteral("entry"), QStringLiteral("/tmp/c1/drive_c/beta.exe")},
+            {QStringLiteral("install_dir"), QStringLiteral("/tmp/c1/drive_c")},
+            {QStringLiteral("entry_exists"), true},
+            {QStringLiteral("app_running"), false},
+            {QStringLiteral("container_running"), true},
+            {QStringLiteral("can_purge"), true}
+        },
+        QJsonObject{
+            {QStringLiteral("appid"), QStringLiteral("app-miss")},
+            {QStringLiteral("name"), QStringLiteral("Gamma Orphan")},
+            {QStringLiteral("win_version"), QStringLiteral("win7")},
+            {QStringLiteral("arch"), QStringLiteral("x86")},
+            {QStringLiteral("container_path"), QStringLiteral("/tmp/missing")},
+            {QStringLiteral("entry"), QStringLiteral("/tmp/missing/drive_c/gamma.exe")},
+            {QStringLiteral("entry_exists"), false},
+            {QStringLiteral("can_purge"), true}
+        }
+    };
+    writeAppsState(stateFile, apps);
+    window.refresh();
+    QTRY_VERIFY(!window.isBusy());
+    QCOMPARE(window.appTable()->rowCount(), 3);
+    assertNoChineseInWidgetTree(&window, "MainWindow(populated, en_US)");
+
+    // 3. PackageDebDialog -> zero Chinese
+    QSettings().remove(QStringLiteral("packager/release_dir_v2"));
+    {
+        PackageDebDialog pkgDlg(apps, {QStringLiteral("app-run")}, backend);
+        QTRY_VERIFY_WITH_TIMEOUT(pkgDlg.buildSpec().value(QStringLiteral("package")).toString() == QStringLiteral("exeharbor-app-run"), 4000);
+        QCOMPARE(pkgDlg.containerReleaseDir(), QStringLiteral("/opt/exeharbor-apps"));
+        assertNoChineseInWidgetTree(&pkgDlg, "PackageDebDialog(en_US)");
+    }
+
+    // 4. UninstallDialog (both shared-container and purgeable) -> zero Chinese
+    {
+        UninstallDialog sharedDlg(apps.at(0).toObject());
+        assertNoChineseInWidgetTree(&sharedDlg, "UninstallDialog(shared, en_US)");
+        UninstallDialog soloDlg(apps.at(1).toObject());
+        assertNoChineseInWidgetTree(&soloDlg, "UninstallDialog(solo, en_US)");
+    }
+
+    // 5. InstallProgressWidget -> zero Chinese across all stages
+    {
+        InstallProgressWidget prog(QStringLiteral("Setup.exe"));
+        prog.setStage(InstallProgressWidget::Analyzing);
+        assertNoChineseInWidgetTree(&prog, "InstallProgressWidget(Analyzing, en_US)");
+        prog.setStage(InstallProgressWidget::PreparingEnv);
+        assertNoChineseInWidgetTree(&prog, "InstallProgressWidget(PreparingEnv, en_US)");
+        prog.setStage(InstallProgressWidget::Preinstalling);
+        assertNoChineseInWidgetTree(&prog, "InstallProgressWidget(Preinstalling, en_US)");
+        prog.setStage(InstallProgressWidget::WaitingApproval);
+        assertNoChineseInWidgetTree(&prog, "InstallProgressWidget(WaitingApproval, en_US)");
+        prog.setStage(InstallProgressWidget::Installing);
+        assertNoChineseInWidgetTree(&prog, "InstallProgressWidget(Installing, en_US)");
+        prog.setStage(InstallProgressWidget::Finalizing);
+        assertNoChineseInWidgetTree(&prog, "InstallProgressWidget(Finalizing, en_US)");
+        prog.finishSuccess(QStringLiteral("Installation completed"));
+        assertNoChineseInWidgetTree(&prog, "InstallProgressWidget(Done, en_US)");
+        prog.finishError(QStringLiteral("Installation failed"));
+        assertNoChineseInWidgetTree(&prog, "InstallProgressWidget(Error, en_US)");
+        prog.finishCancelled();
+        assertNoChineseInWidgetTree(&prog, "InstallProgressWidget(Cancelled, en_US)");
+    }
+
+    // 6. AiTaskDialog -> zero Chinese
+    {
+        const QString dummyExe = tmp.filePath(QStringLiteral("SampleSetup.exe"));
+        QFile f(dummyExe);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("MZ");
+        f.close();
+        AiTaskDialog aiDlg(dummyExe, backend, nullptr, [](QWidget *) {});
+        QTest::qWait(150);
+        assertNoChineseInWidgetTree(&aiDlg, "AiTaskDialog(en_US)");
+    }
 }
 
 int main(int argc, char **argv)

@@ -80,13 +80,13 @@ QString planSummaryText(const QJsonObject &plan)
         deps.append(value(dep,"name")+'['+value(dep,"source")+']');
     }
     QStringList lines{
-        QStringLiteral("应用  %1 (%2)").arg(value(plan,"name"),value(plan,"appid")),
-        QStringLiteral("文件  %1").arg(value(plan,"source_exe")),
+        bi("应用  %1 (%2)", "App  %1 (%2)").arg(value(plan,"name"),value(plan,"appid")),
+        bi("文件  %1", "File  %1").arg(value(plan,"source_exe")),
         QStringLiteral("SHA256  %1").arg(value(plan,"sha256")),
-        QStringLiteral("容器  %1-%2").arg(value(plan,"win_version"),value(plan,"arch")),
-        QStringLiteral("安装器  %1 / 运行时  %2").arg(value(plan,"installer"),value(plan,"framework")),
-        QStringLiteral("静默参数  %1").arg(value(plan,"silent_args").isEmpty()?QStringLiteral("无"):value(plan,"silent_args")),
-        QStringLiteral("依赖  %1").arg(deps.isEmpty()?QStringLiteral("无"):deps.join(", "))};
+        bi("容器  %1-%2", "Container  %1-%2").arg(value(plan,"win_version"),value(plan,"arch")),
+        bi("安装器  %1 / 运行时  %2", "Installer  %1 / Runtime  %2").arg(value(plan,"installer"),value(plan,"framework")),
+        bi("静默参数  %1", "Silent Args  %1").arg(value(plan,"silent_args").isEmpty()?bi("无", "None"):value(plan,"silent_args")),
+        bi("依赖  %1", "Dependencies  %1").arg(deps.isEmpty()?bi("无", "None"):deps.join(", "))};
     lines.append(strings(plan["notes"].toArray()));
     return lines.join('\n');
 }
@@ -125,7 +125,8 @@ void confirm(const QCommandLineParser &parser, const QString &prompt)
 
 void setupParser(QCommandLineParser &parser)
 {
-    parser.setApplicationDescription(QStringLiteral("ExeHarbor 原生 Wine 安装、管理和自托管服务"));
+    parser.setApplicationDescription(bi("ExeHarbor 原生 Wine 安装、管理和自托管服务",
+                                        "ExeHarbor native Wine installer, container manager, and self-hosted service"));
     parser.addHelpOption();
     parser.addVersionOption();
     parser.addPositionalArgument("command", "analyze, prepare, inspect-dependencies, install, list, run, uninstall, processes, terminate, stop, "
@@ -133,23 +134,23 @@ void setupParser(QCommandLineParser &parser)
         "remote-artifact, publish-fingerprint, ai-profile, wine-runtime, task-stream, export-task, export-data, import-data, "
         "import-appdb, export-appdb, appdb-match, appdb-bind, appdb-sync, appdb-classify, appdb-status, repair-shortcuts, package-deb, "
         "export-evidence, replay, replay-gate, report-attempts, install-tasks");
-    parser.addPositionalArgument("arguments",QStringLiteral("命令的文件、应用 ID 或其他位置参数。"),"[arguments...]");
+    parser.addPositionalArgument("arguments",bi("命令的文件、应用 ID 或其他位置参数。", "File path, app ID, or positional command arguments."),"[arguments...]");
     const QStringList switches{"json","no-rea","offer-remote","no-deps","local-dependencies-stdin","retry-offline-stdin",
         "no-run-installer","interactive","force-installer","auto-wizard","accept-installer-license","require-login","preinstall","no-launch","status","exact","purge","all",
         "overwrite","for-trial","app","verify-window","console","spec-stdin","stdin","resume-latest",
         "no-ratchet","allow-action-changes","include-synthesized"};
     for (const auto &name : switches)
         parser.addOption(QCommandLineOption(name,name));
-    parser.addOption(QCommandLineOption(QStringList{"y","yes"},QStringLiteral("确认执行命令")));
+    parser.addOption(QCommandLineOption(QStringList{"y","yes"},bi("确认执行命令", "Confirm command execution")));
     const QStringList values{"home","remote-url","expected-state","expected-sha","reviewed-plan","remote-trial-url","recovery-task",
        "expected-url","ghidra-dir","ghidra-archive","gui","db","stage","source","wine-version","rules-version","sha256","task","limit","cache",
        "resume","stop-after-stage","task-status"};
     for (const auto &name : values)
-        parser.addOption(QCommandLineOption(name,name,QStringLiteral("值")));
-    parser.addOption(QCommandLineOption("port",QStringLiteral("回环服务端口"),"port","8765"));
-    parser.addOption(QCommandLineOption("runtime-timeout",QStringLiteral("前置运行库安装超时（秒）"),"seconds"));
-    parser.addOption(QCommandLineOption("timeout",QStringLiteral("安装超时（秒）"),"seconds","1800"));
-    parser.addOption(QCommandLineOption("max-requests",QStringLiteral("每轮 AppDB 采集请求上限"),"count","30"));
+        parser.addOption(QCommandLineOption(name,name,bi("值", "value")));
+    parser.addOption(QCommandLineOption("port",bi("回环服务端口", "Loopback service port"),"port","8765"));
+    parser.addOption(QCommandLineOption("runtime-timeout",bi("前置运行库安装超时（秒）", "Prerequisite runtime timeout (seconds)"),"seconds"));
+    parser.addOption(QCommandLineOption("timeout",bi("安装超时（秒）", "Installation timeout (seconds)"),"seconds","1800"));
+    parser.addOption(QCommandLineOption("max-requests",bi("每轮 AppDB 采集请求上限", "Maximum AppDB sync requests per round"),"count","30"));
 }
 
 int dispatch(const QCommandLineParser &parser)
@@ -169,12 +170,15 @@ int dispatch(const QCommandLineParser &parser)
     if (operation=="wine-runtime") {
         if (target=="set" && args.size()==2)
             saveWineRuntime(paths,args[1]);
+        else if (target=="bundled" && args.size()==1)
+            useBundledWineRuntime(paths);
         else if (target=="reset" && args.size()==1)
             saveWineRuntime(paths,{});
         else if (target=="system" && args.size()==1)
             saveWineRuntime(paths,{},true);
         else if (target!="status" || args.size()!=1)
-            throw Error(QStringLiteral("用法为 wine-runtime status、set <路径>、reset 或 system。"),2);
+            throw Error(bi("用法为 wine-runtime status、set <路径>、bundled、reset 或 system。",
+                           "Usage: wine-runtime status | set <path> | bundled | reset | system."),2);
         print(wineRuntimeStatus(paths),true);
         return 0;
     }
@@ -198,19 +202,20 @@ int dispatch(const QCommandLineParser &parser)
         if (target=="inspect") {
             const auto appIds = args.mid(1);
             if (appIds.isEmpty())
-                throw Error(QStringLiteral("用法为 package-deb inspect <appid> [appid...]"),2);
+                throw Error(bi("用法为 package-deb inspect <appid> [appid...]", "Usage: package-deb inspect <appid> [appid...]"),2);
             print(inspectPackageDeb(paths, appIds), true);
             return 0;
         }
         if (target=="build") {
             if (!parser.isSet("spec-stdin"))
-                throw Error(QStringLiteral("用法为 package-deb build --spec-stdin"),2);
+                throw Error(bi("用法为 package-deb build --spec-stdin", "Usage: package-deb build --spec-stdin"),2);
             const auto spec = parseJson(input(256*1024, false)).toObject();
             const auto result = buildPackageDeb(paths, spec);
             print(result, json, value(result, "deb_path"));
             return 0;
         }
-        throw Error(QStringLiteral("用法为 package-deb inspect <appid...> 或 package-deb build --spec-stdin。"),2);
+        throw Error(bi("用法为 package-deb inspect <appid...> 或 package-deb build --spec-stdin。",
+                       "Usage: package-deb inspect <appid...> or package-deb build --spec-stdin."),2);
     }
 
     if (operation=="export-task") {
@@ -281,7 +286,8 @@ int dispatch(const QCommandLineParser &parser)
             }
         }
         const auto report=replayEvidenceArchive(parsed.toObject(),cache,fileSha);
-        const QString summary=QStringLiteral("离线回放完成：%1/%2 通过（其中原始证据 %3/%4，跳过 %5，总成功率 %6%，耗时 %7 ms）")
+        const QString summary=bi("离线回放完成：%1/%2 通过（其中原始证据 %3/%4，跳过 %5，总成功率 %6%，耗时 %7 ms）",
+                                 "Offline replay finished: %1/%2 passed (authentic %3/%4, skipped %5, overall %6%, %7 ms)")
             .arg(report.value("passed").toInt())
             .arg(report.value("total").toInt())
             .arg(report.value("authentic_passed").toInt())
@@ -340,19 +346,19 @@ int dispatch(const QCommandLineParser &parser)
         if (target=="prune") {
             require(1);
             if (!QFileInfo::exists(dbPath)) {
-                print(QJsonObject{{"pruned",0}},json,QStringLiteral("已清理 0 条检查点。"));
+                print(QJsonObject{{"pruned",0}},json,bi("已清理 0 条检查点。", "Pruned 0 checkpoints."));
                 return 0;
             }
             Database db(dbPath);
             const int keepTotal=parser.isSet("limit")?number(parser,"limit",0,10000):200;
             const int pruned=pruneInstallTasks(db,keepTotal,3);
             print(QJsonObject{{"pruned",pruned},{"keep_total",keepTotal}},json,
-                  QStringLiteral("已清理 %1 条历史安装检查点。").arg(pruned));
+                  bi("已清理 %1 条历史安装检查点。", "Pruned %1 install task checkpoint(s).").arg(pruned));
             return 0;
         }
         require(0);
         if (!QFileInfo::exists(dbPath)) {
-            print(QJsonArray{},json,QStringLiteral("暂无安装任务检查点。"));
+            print(QJsonArray{},json,bi("暂无安装任务检查点。", "No install task checkpoints found."));
             return 0;
         }
         Database db(dbPath,{},true);
@@ -367,7 +373,7 @@ int dispatch(const QCommandLineParser &parser)
                 .arg(value(t,"last_completed_stage").isEmpty()?QStringLiteral("-"):value(t,"last_completed_stage"),
                      value(t,"appid").isEmpty()?value(t,"sha256").left(12):value(t,"appid")));
         }
-        print(tasks,json,lines.isEmpty()?QStringLiteral("暂无安装任务检查点。"):lines.join(QLatin1Char('\n')));
+        print(tasks,json,lines.isEmpty()?bi("暂无安装任务检查点。", "No install task checkpoints found."):lines.join(QLatin1Char('\n')));
         return 0;
     }
 
@@ -439,7 +445,7 @@ int dispatch(const QCommandLineParser &parser)
     }
     if (operation=="key") {
         if (args.size()>1)
-            throw Error(QStringLiteral("凭证操作无效。"),2);
+            throw Error(bi("凭证操作无效。", "Invalid key operation."),2);
         const auto action=target.isEmpty()?QStringLiteral("show"):target;
         QJsonObject result;
         QString message;
@@ -453,43 +459,43 @@ int dispatch(const QCommandLineParser &parser)
             const auto key=value(status,"api_key");
             if (action=="show") {
                 if (key.isEmpty())
-                    throw Error(QStringLiteral("尚未初始化，请执行 exe-manager key init。"));
+                    throw Error(bi("尚未初始化，请执行 exe-manager key init。", "Not initialized yet; run 'exe-manager key init'."));
                 result={{"key",key}};
                 message=key;
             } else {
                 const bool verified=!key.isEmpty()&&status["desktop_verified"].toBool();
                 result={{"verified",verified}};
-                message=verified?QStringLiteral("已校验"):QStringLiteral("待校验");
+                message=verified?bi("已校验", "Verified"):bi("待校验", "Pending verification");
             }
         } else if (action=="verify" || action=="rotate") {
             const bool rotate=action=="rotate";
             const auto key=verifyOrRotate(paths,QString::fromUtf8(input(4096,true)).trimmed(),rotate);
             result=rotate?QJsonObject{{"rotated",true},{"key",key}}:QJsonObject{{"verified",true}};
-            message=rotate?QStringLiteral("本机 API Key 已更换。可通过 key show 查看新 Key。")
-                          :QStringLiteral("本机 API Key 已校验。");
+            message=rotate?bi("本机 API Key 已更换。可通过 key show 查看新 Key。", "Local API key rotated. Run 'key show' to view the new key.")
+                          :bi("本机 API Key 已校验。", "Local API key verified.");
         } else {
-            throw Error(QStringLiteral("凭证操作无效。"),2);
+            throw Error(bi("凭证操作无效。", "Invalid key operation."),2);
         }
         print(result,json,message);
         return 0;
     }
     if (operation=="gui" || operation.isEmpty()) {
         if (args.size()>1)
-            throw Error(QStringLiteral("桌面程序只接受一个文件路径。"),2);
+            throw Error(bi("桌面程序只接受一个文件路径。", "Desktop application accepts only one file path."),2);
         const auto path=guiPath();
         if (path.isEmpty() && operation.isEmpty()) {
             QTextStream(stdout) << parser.helpText() << flush;
             return 0;
         }
         if (path.isEmpty())
-            throw Error(QStringLiteral("找不到 ExeHarbor 桌面程序，请先用 CMake 构建。"),2);
+            throw Error(bi("找不到 ExeHarbor 桌面程序，请先用 CMake 构建。", "ExeHarbor desktop application not found; build it with CMake first."),2);
         return QProcess::execute(path,args);
     }
     if (operation=="mime") {
         if (args.size()>1 || (!target.isEmpty() && target!="install"))
-            throw Error(QStringLiteral("MIME 操作无效。"),2);
+            throw Error(bi("MIME 操作无效。", "Invalid MIME operation."),2);
         const auto path=registerMime(paths,parser.value("gui").isEmpty()?guiPath():parser.value("gui"));
-        print(QJsonObject{{"path",path}},json,QStringLiteral("已注册 .exe 处理器: ")+path);
+        print(QJsonObject{{"path",path}},json,bi("已注册 .exe 处理器: ", "Registered .exe handler: ")+path);
         return 0;
     }
     if (operation=="setup-analysis") {
@@ -642,7 +648,7 @@ int dispatch(const QCommandLineParser &parser)
     } else if (operation=="list") {
         require(0);
         const auto apps=lifecycle.list(parser.isSet("status"));
-        QStringList lines{apps.isEmpty()?QStringLiteral("尚未安装任何程序。"):QStringLiteral("APPID  名称  入口")};
+        QStringList lines{apps.isEmpty()?bi("尚未安装任何程序。", "No applications installed yet."):bi("APPID  名称  入口", "APPID  Name  Entry")};
         for (const auto &item : apps) {
             const auto app=item.toObject();
             lines.append(QStringLiteral("%1  %2  %3").arg(value(app,"appid"),value(app,"name"),value(app,"entry")));
@@ -662,7 +668,7 @@ int dispatch(const QCommandLineParser &parser)
     } else if (operation=="run" || operation=="open" || operation=="processes") {
         if (operation=="run" && parser.isSet("console")) {
             if (args.isEmpty())
-                throw Error(QStringLiteral("缺少命令行程序的完整应用编号。"),2);
+                throw Error(bi("缺少命令行程序的完整应用编号。", "Missing full application ID for console app."),2);
             return lifecycle.runConsole(target,args.mid(1));
         }
         require(1);
@@ -671,10 +677,10 @@ int dispatch(const QCommandLineParser &parser)
                 const auto evidence=lifecycle.verifyLaunch(target,parser.isSet("require-login"),false,!json);
                 const auto url=value(evidence["browser_route"].toObject(),"url");
                 if (!json && !url.isEmpty() && !QProcess::startDetached("xdg-open",{url}))
-                    throw Error(QStringLiteral("无法打开已验证的本地应用页面。"));
+                    throw Error(bi("无法打开已验证的本地应用页面。", "Unable to open verified local application URL."));
                 print(evidence,true);
             } catch (const Error &error) {
-                command("notify-send",{QStringLiteral("ExeHarbor 启动未通过"),QString::fromUtf8(error.what())},2000);
+                command("notify-send",{bi("ExeHarbor 启动未通过", "ExeHarbor Launch Check Failed"),QString::fromUtf8(error.what())},2000);
                 throw;
             }
             return 0;
@@ -683,25 +689,25 @@ int dispatch(const QCommandLineParser &parser)
         if (operation=="processes")
             print(result["processes"],true);
         else
-            print(result,json,operation=="open"?value(result,"path"):QStringLiteral("已启动 ")+value(result,"name"));
+            print(result,json,operation=="open"?value(result,"path"):bi("已启动 ", "Launched ")+value(result,"name"));
     } else if (operation=="terminate") {
         require(3);
         bool valid=false;
         const auto pid=args[1].toInt(&valid);
         if (!valid || pid<=0)
-            throw Error(QStringLiteral("进程编号无效。"),2);
-        confirm(parser,QStringLiteral("确认结束进程？"));
-        print(lifecycle.manage(operation,target,false,pid,args[2]),json,QStringLiteral("已结束进程。"));
+            throw Error(bi("进程编号无效。", "Invalid process ID."),2);
+        confirm(parser,bi("确认结束进程？", "Terminate this process?"));
+        print(lifecycle.manage(operation,target,false,pid,args[2]),json,bi("已结束进程。", "Process terminated."));
     } else if (operation=="stop") {
         require(parser.isSet("all")?0:1);
-        confirm(parser,QStringLiteral("确认关闭容器？"));
-        print(lifecycle.manage(parser.isSet("all")?"stop-all":operation,target),json,QStringLiteral("已关闭容器。"));
+        confirm(parser,bi("确认关闭容器？", "Stop container?"));
+        print(lifecycle.manage(parser.isSet("all")?"stop-all":operation,target),json,bi("已关闭容器。", "Container stopped."));
     } else if (operation=="uninstall") {
         require(1);
-        confirm(parser,QStringLiteral("确认卸载？"));
-        print(lifecycle.manage(operation,target,parser.isSet("purge")),json,QStringLiteral("已卸载 ")+target);
+        confirm(parser,bi("确认卸载？", "Uninstall this application?"));
+        print(lifecycle.manage(operation,target,parser.isSet("purge")),json,bi("已卸载 ", "Uninstalled ")+target);
     } else {
-        throw Error(QStringLiteral("未知命令 %1。请查看 --help。").arg(operation),2);
+        throw Error(bi("未知命令 %1。请查看 --help。", "Unknown command %1. See --help.").arg(operation),2);
     }
     return 0;
 }
@@ -730,7 +736,7 @@ int main(int argc, char **argv)
         taskCancellationPoint();
         return dispatch(parser);
     } catch (const TaskCancelled &) {
-        QTextStream(stderr) << QStringLiteral("已取消安装任务。") << '\n' << flush;
+        QTextStream(stderr) << bi("已取消安装任务。", "Installation task cancelled.") << '\n' << flush;
         return 130;
     } catch (const Error &error) {
         QTextStream(stderr) << QString::fromUtf8(error.what()) << '\n' << flush;

@@ -32,16 +32,18 @@ Runtime inspectRuntime(const QString &selection)
         return {};
     const QFileInfo selected(selection);
     if (!selected.isAbsolute())
-        throw Error(QStringLiteral("请输入 Wine 安装目录或 bin/wine 的绝对路径。"));
+        throw Error(bi("请输入 Wine 安装目录或 bin/wine 的绝对路径。",
+                       "Please enter an absolute path to a Wine directory or bin/wine."));
     const auto directory=selected.isFile() && selected.fileName()=="wine"
         ? QFileInfo(selected.absolutePath()+"/..").canonicalFilePath()
         : selected.isDir()?selected.canonicalFilePath():QString{};
     if (directory.isEmpty() || directory=="/")
-        throw Error(QStringLiteral("Wine 安装目录不存在。"));
+        throw Error(bi("Wine 安装目录不存在。", "The Wine installation directory does not exist."));
     for (const auto *tool : {"wine","wineboot","wineserver"}) {
         const QFileInfo file(directory+"/bin/"+tool);
         if (!file.isFile() || !file.isExecutable() || !containedPath(file.canonicalFilePath(),directory))
-            throw Error(QStringLiteral("Wine 安装目录缺少可执行的 bin/%1。").arg(QString::fromLatin1(tool)));
+            throw Error(bi("Wine 安装目录缺少可执行的 bin/%1。",
+                           "The Wine installation directory is missing an executable bin/%1.").arg(QString::fromLatin1(tool)));
     }
     for (const auto *name : {"lib/wine","lib64/wine","lib/x86_64-linux-gnu/wine"}) {
         const auto library=QString::fromLatin1(name);
@@ -53,7 +55,8 @@ Runtime inspectRuntime(const QString &selection)
             return {directory,library,wow64};
         }
     }
-    throw Error(QStringLiteral("请选择包含 64 位 Wine 库的完整安装目录。"));
+    throw Error(bi("请选择包含 64 位 Wine 库的完整安装目录。",
+                   "Please choose a complete Wine directory containing 64-bit Wine libraries."));
 }
 
 Runtime selectedRuntime(const QJsonObject &configuration)
@@ -61,8 +64,9 @@ Runtime selectedRuntime(const QJsonObject &configuration)
     const auto directory=value(configuration,"directory");
     if (!directory.isEmpty())
         return inspectRuntime(directory);
-    if (configuration["system"]!=true && QFileInfo(QLatin1String(BundledWine)+QStringLiteral("/bin/wine")).isFile())
-        return inspectRuntime(QLatin1String(BundledWine));
+    const QString bundled=bundledWineDirectory();
+    if (configuration["system"]!=true && QFileInfo(bundled+QStringLiteral("/bin/wine")).isFile())
+        return inspectRuntime(bundled);
     return {};
 }
 
@@ -70,21 +74,37 @@ QString detectVersion(const Runtime &runtime)
 {
     const auto path=runtime.directory.isEmpty()?QStandardPaths::findExecutable("wine"):runtime.directory+"/bin/wine";
     if (path.isEmpty())
-        throw Error(QStringLiteral("未找到系统 Wine。"));
+        throw Error(bi("未找到可用的 Wine 运行时。", "No usable Wine runtime was found."));
     const auto result=command(path,{"--version"},15000);
     const auto version=QString::fromUtf8(result.output).trimmed();
     if (result.exitCode!=0 || !version.startsWith("wine-") || version.contains('\n'))
-        throw Error(QStringLiteral("无法运行所选 Wine。%1").arg(result.detail().left(600)));
+        throw Error(bi("无法运行所选 Wine。%1", "Failed to execute the selected Wine. %1").arg(result.detail().left(600)));
     return version;
 }
 
+}
+
+QString bundledWineDirectory()
+{
+    const QString overrideDir = qEnvironmentVariable("EXEHARBOR_BUNDLED_WINE").trimmed();
+    if (!overrideDir.isEmpty() && QFileInfo(overrideDir).isAbsolute())
+        return QDir::cleanPath(overrideDir);
+    return QString::fromLatin1(BundledWine);
 }
 
 QJsonObject wineRuntimeStatus(const Paths &paths)
 {
     const auto configuration=readObject(setting(paths));
     const auto custom=value(configuration,"directory");
-    QJsonObject status{{"directory",custom},{"configured_directory",custom},{"available",false}};
+    const auto bundled=bundledWineDirectory();
+    const bool bundledAvailable=QFileInfo(bundled+QStringLiteral("/bin/wine")).isFile();
+    QJsonObject status{
+        {"directory",custom},
+        {"configured_directory",custom},
+        {"bundled_directory",bundled},
+        {"bundled_available",bundledAvailable},
+        {"available",false}
+    };
     try {
         const auto runtime=selectedRuntime(configuration);
         status["directory"]=runtime.directory;
@@ -101,6 +121,17 @@ QJsonObject wineRuntimeStatus(const Paths &paths)
         status["message"]=QString::fromUtf8(error.what());
     }
     return status;
+}
+
+void useBundledWineRuntime(const Paths &paths)
+{
+    const QString bundled=bundledWineDirectory();
+    if (!QFileInfo(bundled+QStringLiteral("/bin/wine")).isFile())
+        throw Error(bi("未检测到 ExeHarbor 安装包自带的 Wine 运行时（%1）。",
+                       "Bundled ExeHarbor Wine runtime was not found (%1).").arg(bundled));
+    const auto runtime=inspectRuntime(bundled);
+    detectVersion(runtime);
+    writeFile(setting(paths),compact(QJsonObject{{"directory",QString{}},{"system",false}}).toUtf8());
 }
 
 void saveWineRuntime(const Paths &paths, const QString &directory, bool system)
@@ -548,7 +579,7 @@ void prepareVendorPayload(const QString &key,const QString &installer)
     const QUrl source(value(profile,"source"));
     if (filename.isEmpty() || QFileInfo(filename).fileName()!=filename || bytes<=0 || bytes>512*1024*1024
             || !isSha(value(profile,"sha256")) || !source.isValid() || source.scheme()!="https" || source.host().isEmpty())
-        throw Error(QStringLiteral("厂商完整包的来源或摘要记录不完整。"));
+        throw Error(bi("厂商完整包的来源或摘要记录不完整。", "The vendor package source or digest metadata is incomplete."));
     const FileLock lock(directory+'/'+filename+".download.lock");
     if (!cachedOfflineRuntime(key).isEmpty()) return;
     const auto destination=directory+'/'+filename;
@@ -560,18 +591,19 @@ void prepareVendorPayload(const QString &key,const QString &installer)
     QTemporaryFile download(destination+".XXXXXX");
     QIODevice *content=&local;
     if (QFileInfo(sibling).isSymLink() || !local.open(QIODevice::ReadOnly) || local.size()!=bytes) {
-        if (!download.open()) throw failure(QStringLiteral("无法创建完整安装包的下载文件。"));
+        if (!download.open()) throw failure(bi("无法创建完整安装包的下载文件。", "Failed to create download file for the vendor package."));
         try {
             const auto response=http(source,"GET",{}, {},300000,bytes,&download);
             if (response.status!=200 || !download.flush() || download.size()!=bytes || !download.seek(0))
-                throw Error(QStringLiteral("厂商返回的文件长度不符。"));
+                throw Error(bi("厂商返回的文件长度不符。", "The vendor download length did not match."));
         } catch (const Error &) {
-            throw failure(QStringLiteral("未能从厂商下载 %1。也可以将正确版本的完整包放到引导器所在目录后重试。").arg(filename));
+            throw failure(bi("未能从厂商下载 %1。也可以将正确版本的完整包放到引导器所在目录后重试。",
+                             "Failed to download %1 from the vendor. You may also place the matching full package next to the bootstrapper and retry.").arg(filename));
         }
         content=&download;
     }
     QSaveFile cache(destination);
-    if (!cache.open(QIODevice::WriteOnly)) throw failure(QStringLiteral("无法写入安装包缓存。"));
+    if (!cache.open(QIODevice::WriteOnly)) throw failure(bi("无法写入安装包缓存。", "Failed to write package cache."));
     cache.setPermissions(QFile::ReadOwner|QFile::WriteOwner);
     QCryptographicHash sha256(QCryptographicHash::Sha256),sha512(QCryptographicHash::Sha512);
     qint64 received=0;
@@ -579,13 +611,14 @@ void prepareVendorPayload(const QString &key,const QString &installer)
         taskCancellationPoint();
         const auto chunk=content->read(1024*1024);
         if (chunk.isEmpty() || (received+=chunk.size())>bytes || cache.write(chunk)!=chunk.size())
-            throw failure(QStringLiteral("无法完整读取厂商安装包。"));
+            throw failure(bi("无法完整读取厂商安装包。", "Failed to read the complete vendor package."));
         sha256.addData(chunk);
         sha512.addData(chunk);
     }
     if (received!=bytes || sha256.result().toHex()!=value(profile,"sha256").toLatin1()
             || sha512.result().toHex()!=value(profile,"sha512").toLatin1() || !cache.commit())
-        throw failure(QStringLiteral("完整安装包 %1 未通过厂商摘要校验。请换用与引导器对应的版本。").arg(filename));
+        throw failure(bi("完整安装包 %1 未通过厂商摘要校验。请换用与引导器对应的版本。",
+                         "Full package %1 failed vendor digest verification. Provide the version matching this bootstrapper.").arg(filename));
 }
 
 }

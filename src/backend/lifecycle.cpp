@@ -5960,7 +5960,7 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
 
     const auto found = findApp(db,key,operation!="run" && operation!="open" ? true : option);
     if (found.isEmpty())
-        throw Error(QStringLiteral("未找到已安装程序 %1。").arg(key));
+        throw Error(bi("未找到已安装程序 %1。", "Installed application not found: %1.").arg(key));
     const auto appId = value(found,"appid");
     const auto container = db.one("SELECT * FROM containers WHERE id=?",{field(found,"container_id")});
     if (operation=="stop") {
@@ -5973,7 +5973,7 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
         lock.emplace(applicationLockPath(paths,owner),false);
     const auto app = db.one("SELECT * FROM apps WHERE appid=?",{appId});
     if (app.isEmpty() || app["id"]!=found["id"] || app["container_id"]!=found["container_id"])
-        throw Error(QStringLiteral("程序记录发生变化，请刷新列表。"));
+        throw Error(bi("程序记录发生变化，请刷新列表。", "Application record changed; please refresh the list."));
     QString prefix;
     if (!container.isEmpty()) {
         if (operation == "uninstall") {
@@ -6003,11 +6003,11 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
     };
     if (operation == "run" || operation == "open") {
         if (prefix.isEmpty())
-            throw Error(QStringLiteral("容器记录缺失。"));
+            throw Error(bi("容器记录缺失。", "Container record is missing."));
         if (operation == "run") {
             const auto program = drivePath(prefix,entry);
             if (!QFileInfo(program).isFile())
-                throw Error(QStringLiteral("程序入口已丢失或无效。"));
+                throw Error(bi("程序入口已丢失或无效。", "Application entrypoint is missing or invalid."));
             const auto previous=db.one("SELECT detail_json FROM audit WHERE target=? AND result='ok' "
                                        "AND action IN ('app.window','app.launch_verify') ORDER BY id DESC LIMIT 1",{appId});
             auto proof=QJsonDocument::fromJson(value(previous,"detail_json").toUtf8()).object();
@@ -6017,7 +6017,7 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
                 if (backgroundProof(proof) && proof["registration"]=="service") {
                     const auto current=inspectBackground(program,arch,wineEnv(prefix,arch));
                     if (!backgroundProof(current) || current["registration"]!="service" || current["service"]!=proof["service"])
-                        throw Error(QStringLiteral("已安装的 Windows 服务未通过启动验证。"));
+                        throw Error(bi("已安装的 Windows 服务未通过启动验证。", "Installed Windows service failed startup verification."));
                 } else {
                     detached(paths,wineTool("wine",prefix),entryArguments(prefix,program),"launch.log",wineEnv(prefix,arch),QFileInfo(program).absolutePath());
                 }
@@ -6030,7 +6030,7 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
         }
         const auto target = drivePath(prefix,image=="app" ? installDir : QString{});
         if (!QFileInfo(target).isDir())
-            throw Error(QStringLiteral("目录不存在。"));
+            throw Error(bi("目录不存在。", "Directory does not exist."));
         detached(paths,"xdg-open",{target},"open.log");
         return {{"path",target}};
     }
@@ -6051,7 +6051,8 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
                     const auto row=item.toObject();
                     return row["pid"].toInt()==pid && value(row,"name").compare(image,Qt::CaseInsensitive)==0;
                 }))
-                throw Error(QStringLiteral("只能结束所选应用已登记并且仍在运行的程序进程。"));
+                throw Error(bi("只能结束所选应用已登记并且仍在运行的程序进程。",
+                               "Only registered running processes belonging to the selected application can be terminated."));
             checkedCommand(wineTool("wine",prefix),{R"(C:\windows\system32\taskkill.exe)","/PID",QString::number(pid),"/F"},15000,
                            wineEnv(prefix,arch));
         } catch (const Error &error) {
@@ -6063,7 +6064,7 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
         return {};
     }
     if (operation != "uninstall")
-        throw Error(QStringLiteral("未知应用操作。"));
+        throw Error(bi("未知应用操作。", "Unknown application operation."));
 
     QJsonArray removed, missing, retained;
     QJsonObject report{{"appid",appId},{"purged",false}};
@@ -6074,21 +6075,22 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
             return;
         }
         if (!(directory && !info.isSymLink() ? QDir(path).removeRecursively() : QFile::remove(path)))
-            throw Error(QStringLiteral("无法删除 %1。").arg(path));
+            throw Error(bi("无法删除 %1。", "Unable to delete %1.").arg(path));
         removed.append(path);
     };
     try {
         const bool hasComponents=!container.isEmpty() && !db.one(
             "SELECT 1 FROM local_components WHERE container_id=? LIMIT 1",{field(container,"id")}).isEmpty();
         if (!safeComponent(appId) || (option && (!peers.isEmpty() || hasComponents)))
-            throw Error(QStringLiteral("应用 ID 无效或容器仍由其他程序使用。"));
+            throw Error(bi("应用 ID 无效或容器仍由其他程序使用。",
+                           "Invalid application ID or the container is still used by other applications."));
         const auto filename = "exe-manager-" + appId + ".desktop";
         const auto menu = paths.applications() + '/' + filename;
         const auto shortcut = paths.desktop() + '/' + filename;
         const auto icon = paths.root+"/apps/"+appId+"/icon.png";
         const auto registered = value(app,"desktop_file");
         if (!registered.isEmpty() && registered != menu && registered != shortcut)
-            retained.append(QJsonObject{{"path",registered},{"reason",QStringLiteral("原快捷方式位于当前桌面目录之外")}});
+            retained.append(QJsonObject{{"path",registered},{"reason",bi("原快捷方式位于当前桌面目录之外", "Original shortcut is outside the current desktop directory")}});
         if (!prefix.isEmpty()) {
             if (peers.isEmpty() && !hasComponents)
                 stopRecord(container);
@@ -6102,18 +6104,18 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
                         peerEntryRels.insert(peerRel);
                 }
                 if (isAppRunningInPrefix(activeProcs, prefix, entry, installDir, peerEntryRels))
-                    throw Error(QStringLiteral("请先结束所选应用的进程。"));
+                    throw Error(bi("请先结束所选应用的进程。", "Please terminate the selected application's running process first."));
                 // Only fall back to Wine tasklist when wineserver is already active and /proc saw no user processes.
                 if (activeProcs.isEmpty() && running(prefix, arch)) {
                     for (const auto &row : processes(prefix, arch))
                         if (value(row.toObject(), "name").compare(QFileInfo(entry).fileName(), Qt::CaseInsensitive) == 0)
-                            throw Error(QStringLiteral("请先结束所选应用的进程。"));
+                            throw Error(bi("请先结束所选应用的进程。", "Please terminate the selected application's running process first."));
                 }
             }
             if (option) {
                 remove(prefix,true);
             } else {
-                retained.append(QJsonObject{{"path",prefix},{"reason",QStringLiteral("保留 Wine 前缀和注册表")}});
+                retained.append(QJsonObject{{"path",prefix},{"reason",bi("保留 Wine 前缀和注册表", "Wine prefix and registry retained")}});
                 if (!entry.isEmpty()) {
                     try {
                         const auto program = drivePath(prefix,entry);
@@ -6135,14 +6137,14 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
                         if (!reference)
                             remove(broad?program:folder,!broad);
                         else
-                            retained.append(QJsonObject{{"path",program},{"reason",QStringLiteral("其他应用引用同一程序入口")}});
+                            retained.append(QJsonObject{{"path",program},{"reason",bi("其他应用引用同一程序入口", "Another application references the same entrypoint")}});
                     } catch (const Error &) {
-                        retained.append(QJsonObject{{"path",entry},{"reason",QStringLiteral("程序路径不在当前受管容器内，已跳过文件删除并清理记录")}});
+                        retained.append(QJsonObject{{"path",entry},{"reason",bi("程序路径不在当前受管容器内，已跳过文件删除并清理记录", "Application path is outside the managed container; skipped file deletion and cleaned record")}});
                     }
                 }
             }
         } else if (!container.isEmpty() && !value(container, "path").isEmpty()) {
-            retained.append(QJsonObject{{"path",value(container,"path")},{"reason",QStringLiteral("原容器路径已失效或位于其他目录，已仅清理失效应用记录")}});
+            retained.append(QJsonObject{{"path",value(container,"path")},{"reason",bi("原容器路径已失效或位于其他目录，已仅清理失效应用记录", "Original container path is missing or relocated; cleaned stale application record only")}});
         }
         if (QFileInfo(icon).isFile()) remove(icon,false);
         remove(menu,false);

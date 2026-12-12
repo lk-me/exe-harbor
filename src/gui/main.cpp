@@ -1,4 +1,5 @@
 #include "aitaskdialog.h"
+#include "i18n.h"
 #include "installprogress.h"
 #include "mainwindow.h"
 #include "packagedialog.h"
@@ -63,6 +64,9 @@
 
 namespace {
 
+using ExeHarborGui::bi;
+using ExeHarborGui::localizeButtonBox;
+
 QString backendPath()
 {
     const QString override = qEnvironmentVariable("EXEHARBOR_BACKEND");
@@ -101,7 +105,7 @@ QProcess *runBackend(const QStringList &arguments, QObject *context, Completion 
         if (error == QProcess::FailedToStart) {
             const QString message = process->errorString();
             process->deleteLater();
-            complete({{}, QStringLiteral("无法启动安装服务：") + message});
+            complete({{}, bi("无法启动安装服务：", "Failed to start installation service: ") + message});
         }
     });
     QObject::connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
@@ -111,7 +115,7 @@ QProcess *runBackend(const QStringList &arguments, QObject *context, Completion 
         if (status != QProcess::NormalExit || code != 0) {
             error = QString::fromUtf8(process->readAllStandardError()).trimmed();
             if (error.isEmpty())
-                error = QStringLiteral("安装服务退出码：%1").arg(code);
+                error = bi("安装服务退出码：%1", "Installation service exited with code %1").arg(code);
         }
         process->deleteLater();
         complete({output,error,code==130 || status==QProcess::CrashExit});
@@ -156,11 +160,11 @@ public:
     explicit FirstRunDialog(QWidget *parent)
         : QDialog(parent)
     {
-        setWindowTitle(QStringLiteral("首次启动 · 本机 API Key"));
+        setWindowTitle(bi("首次启动 · 本机 API Key", "First Run · Local API Key"));
         resize(460, 150);
         ExeHarborGui::centerOnScreen(this, parent);
         auto *layout = new QVBoxLayout(this);
-        layout->addWidget(new QLabel(QStringLiteral("复制本机 API Key，粘贴后校验。"), this));
+        layout->addWidget(new QLabel(bi("复制本机 API Key，粘贴后校验。", "Copy the local API Key, paste it below, and verify."), this));
         key = new QLineEdit(this);
         key->setEchoMode(QLineEdit::Password);
         key->setMaxLength(256);
@@ -168,8 +172,9 @@ public:
         status = new QLabel(this);
         layout->addWidget(status);
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
-        copy = buttons->addButton(QStringLiteral("复制本机 Key"), QDialogButtonBox::ActionRole);
-        verify = buttons->addButton(QStringLiteral("校验"), QDialogButtonBox::AcceptRole);
+        localizeButtonBox(buttons);
+        copy = buttons->addButton(bi("复制本机 Key", "Copy Local Key"), QDialogButtonBox::ActionRole);
+        verify = buttons->addButton(bi("校验", "Verify"), QDialogButtonBox::AcceptRole);
         ExeHarborTheme::setRole(verify, "primary");
         verify->setDefault(true);
         verify->setEnabled(false);
@@ -197,11 +202,11 @@ private:
             updateButtons(false);
             const QString generated = value(result.json().object(), "key");
             if (!result.error.isEmpty() || generated.isEmpty()) {
-                status->setText(QStringLiteral("无法读取本机 API Key。"));
+                status->setText(bi("无法读取本机 API Key。", "Unable to read local API Key."));
                 return;
             }
             QApplication::clipboard()->setText(generated);
-            status->setText(QStringLiteral("已复制本机 API Key。"));
+            status->setText(bi("已复制本机 API Key。", "Local API Key copied."));
             key->setFocus();
         });
     }
@@ -220,7 +225,7 @@ private:
                 return;
             }
             updateButtons(false);
-            status->setText(QStringLiteral("本机 API Key 校验失败，请重新输入。"));
+            status->setText(bi("本机 API Key 校验失败，请重新输入。", "Local API Key verification failed. Please re-enter."));
             key->setFocus();
             key->selectAll();
         }, input);
@@ -238,11 +243,11 @@ public:
     explicit KeyRotationDialog(QWidget *parent)
         : QDialog(parent)
     {
-        setWindowTitle(QStringLiteral("更换本机 API Key"));
+        setWindowTitle(bi("更换本机 API Key", "Rotate Local API Key"));
         resize(440, 160);
         ExeHarborGui::centerOnScreen(this, parent);
         auto *layout = new QVBoxLayout(this);
-        auto *label = new QLabel(QStringLiteral("当前本机 API Key"), this);
+        auto *label = new QLabel(bi("当前本机 API Key", "Current Local API Key"), this);
         oldKey = new QLineEdit(this);
         oldKey->setEchoMode(QLineEdit::Password);
         oldKey->setMaxLength(256);
@@ -254,10 +259,10 @@ public:
         status->setWordWrap(true);
         layout->addWidget(status);
         auto *buttons = new QDialogButtonBox(this);
-        closeButton = buttons->addButton(QStringLiteral("关闭"), QDialogButtonBox::RejectRole);
-        copy = buttons->addButton(QStringLiteral("复制新 Key"), QDialogButtonBox::ActionRole);
+        closeButton = buttons->addButton(bi("关闭", "Close"), QDialogButtonBox::RejectRole);
+        copy = buttons->addButton(bi("复制新 Key", "Copy New Key"), QDialogButtonBox::ActionRole);
         copy->hide();
-        rotate = buttons->addButton(QStringLiteral("校验并更换"), QDialogButtonBox::ActionRole);
+        rotate = buttons->addButton(bi("校验并更换", "Verify & Rotate"), QDialogButtonBox::ActionRole);
         rotate->setDefault(true);
         layout->addWidget(buttons);
         connect(buttons, &QDialogButtonBox::rejected, this, &KeyRotationDialog::reject);
@@ -265,7 +270,7 @@ public:
         connect(rotate, &QPushButton::clicked, this, [this, label] { rotateKey(label); });
         connect(copy, &QPushButton::clicked, this, [this] {
             QApplication::clipboard()->setText(newKey);
-            status->setText(QStringLiteral("已复制新 Key。"));
+            status->setText(bi("已复制新 Key。", "New Key copied."));
         });
         updateButtons();
         oldKey->setFocus();
@@ -301,7 +306,7 @@ private:
                 newKey = value(response, "key");
             if (newKey.isEmpty()) {
                 status->setText(result.error.isEmpty()
-                    ? QStringLiteral("安装服务未返回新 Key。") : result.error);
+                    ? bi("安装服务未返回新 Key。", "Installation service did not return a new key.") : result.error);
                 updateButtons();
                 oldKey->setFocus();
                 oldKey->selectAll();
@@ -315,7 +320,7 @@ private:
             copy->show();
             copy->setDefault(true);
             copy->setFocus();
-            status->setText(QStringLiteral("本机 API Key 已更换。请复制并保存新 Key。"));
+            status->setText(bi("本机 API Key 已更换。请复制并保存新 Key。", "Local API Key rotated. Copy and store the new key."));
         }, input);
     }
 
@@ -334,19 +339,20 @@ public:
     explicit WineRuntimeDialog(QWidget *parent)
         : QDialog(parent)
     {
-        setWindowTitle(tr("Wine 运行时"));
-        resize(540, 140);
+        setWindowTitle(bi("Wine 运行时", "Wine Runtime"));
+        resize(560, 155);
         ExeHarborGui::centerOnScreen(this, parent);
         auto *layout = new QVBoxLayout(this);
-        auto *label = new QLabel(tr("Wine 安装目录或 bin/wine"), this);
+        auto *label = new QLabel(bi("Wine 安装目录或 bin/wine", "Wine installation directory or bin/wine"), this);
         layout->addWidget(label);
         auto *row = new QHBoxLayout;
         path = new QLineEdit(this);
-        path->setPlaceholderText(tr("留空使用随包 Wine（可用时）"));
+        path->setPlaceholderText(bi("留空或点击下方按钮使用安装包自带 Wine",
+                                    "Leave empty or click below to use ExeHarbor's bundled Wine"));
         label->setBuddy(path);
         path->setAccessibleName(label->text());
         row->addWidget(path);
-        browse = new QPushButton(tr("浏览…"), this);
+        browse = new QPushButton(bi("浏览…", "Browse…"), this);
         row->addWidget(browse);
         layout->addLayout(row);
         status = new QLabel(this);
@@ -354,16 +360,18 @@ public:
         status->setWordWrap(true);
         layout->addWidget(status);
         buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Close, this);
-        auto *useSystem=buttons->addButton(tr("使用系统 Wine"),QDialogButtonBox::ActionRole);
+        localizeButtonBox(buttons);
+        useBundled = buttons->addButton(bi("使用自带 Wine", "Use Bundled Wine"), QDialogButtonBox::ActionRole);
+        useBundled->setObjectName(QStringLiteral("useBundledWineButton"));
         layout->addWidget(buttons);
         connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
         connect(buttons, &QDialogButtonBox::accepted, this, [this] {
-            const auto chosen=path->text().trimmed();
-            request(chosen.isEmpty()?QStringList{"reset"}:QStringList{"set",chosen});
+            const auto chosen = path->text().trimmed();
+            request(chosen.isEmpty() ? QStringList{"bundled"} : QStringList{"set", chosen});
         });
-        connect(useSystem,&QPushButton::clicked,this,[this] { request({"system"}); });
+        connect(useBundled, &QPushButton::clicked, this, [this] { request({"bundled"}); });
         connect(browse, &QPushButton::clicked, this, [this] {
-            const auto selected=QFileDialog::getOpenFileName(this,tr("选择 Wine 的 bin/wine"),path->text());
+            const auto selected = QFileDialog::getOpenFileName(this, bi("选择 Wine 的 bin/wine", "Select Wine bin/wine"), path->text());
             if (!selected.isEmpty())
                 path->setText(selected);
         });
@@ -373,26 +381,29 @@ public:
 private:
     void request(const QStringList &arguments)
     {
-        for (auto *widget : QList<QWidget *>{path,browse,buttons})
+        for (auto *widget : QList<QWidget *>{path, browse, buttons})
             widget->setEnabled(false);
-        status->setText(tr("正在检查 Wine…"));
-        runBackend(QStringList{"wine-runtime"}+arguments,this,[this](const ProcessResult &result) {
-            for (auto *widget : QList<QWidget *>{path,browse,buttons})
+        status->setText(bi("正在检查 Wine…", "Checking Wine…"));
+        runBackend(QStringList{"wine-runtime"} + arguments, this, [this](const ProcessResult &result) {
+            for (auto *widget : QList<QWidget *>{path, browse, buttons})
                 widget->setEnabled(true);
             if (!result.error.isEmpty()) {
                 status->setText(result.error);
                 return;
             }
-            const auto settings=result.json().object();
-            path->setText(value(settings,"configured_directory"));
-            if (settings["available"]!=true) {
-                status->setText(value(settings,"message"));
+            const auto settings = result.json().object();
+            path->setText(value(settings, "configured_directory"));
+            if (settings["available"] != true) {
+                status->setText(value(settings, "message"));
                 return;
             }
-            const auto version=value(settings,"version");
-            const auto origin=value(settings,"source");
-            const auto source=origin=="bundled"?tr("随包 Wine"):origin=="custom"?tr("指定路径"):tr("系统 Wine");
-            status->setText(tr("%1 · %2").arg(source,settings["wow64"]==true?tr("%1 · WoW64").arg(version):version));
+            const auto version = value(settings, "version");
+            const auto origin = value(settings, "source");
+            const auto source = origin == "bundled" ? bi("自带 Wine", "Bundled Wine")
+                : origin == "custom" ? bi("指定路径", "Custom Path")
+                : bi("系统 Wine", "System Wine");
+            status->setText(QStringLiteral("%1 · %2").arg(
+                source, settings["wow64"] == true ? QStringLiteral("%1 · WoW64").arg(version) : version));
         });
     }
 
@@ -400,6 +411,7 @@ private:
     QLabel *status = nullptr;
     QDialogButtonBox *buttons = nullptr;
     QPushButton *browse = nullptr;
+    QPushButton *useBundled = nullptr;
 };
 
 class AnalysisProviderDialog final : public QDialog
@@ -408,15 +420,15 @@ public:
     explicit AnalysisProviderDialog(QWidget *parent)
         : QDialog(parent)
     {
-        setWindowTitle(QStringLiteral("分析后端"));
+        setWindowTitle(bi("分析后端", "Analysis Provider"));
         resize(475, 220);
         ExeHarborGui::centerOnScreen(this, parent);
         auto *layout = new QVBoxLayout(this);
         provider = new QComboBox(this);
-        provider->setAccessibleName(QStringLiteral("后端类型"));
-        provider->addItems({QStringLiteral("本地分析"), QStringLiteral("远程分析"), QStringLiteral("离线分析")});
+        provider->setAccessibleName(bi("后端类型", "Provider Type"));
+        provider->addItems({bi("本地分析", "Local Analysis"), bi("远程分析", "Remote Analysis"), bi("离线分析", "Offline Analysis")});
         layout->addWidget(provider);
-        auto *urlLabel = new QLabel(QStringLiteral("服务根地址"), this);
+        auto *urlLabel = new QLabel(bi("服务根地址", "Server Base URL"), this);
         url = new QLineEdit(this);
         url->setAccessibleName(urlLabel->text());
         url->setPlaceholderText(QStringLiteral("http://127.0.0.1:8765"));
@@ -424,7 +436,7 @@ public:
         urlLabel->setBuddy(url);
         layout->addWidget(urlLabel);
         layout->addWidget(url);
-        auto *tokenLabel = new QLabel(QStringLiteral("远程 API Token"), this);
+        auto *tokenLabel = new QLabel(bi("远程 API Token", "Remote API Token"), this);
         token = new QLineEdit(this);
         token->setAccessibleName(tokenLabel->text());
         token->setEchoMode(QLineEdit::Password);
@@ -437,8 +449,8 @@ public:
         status->setWordWrap(true);
         layout->addWidget(status);
         auto *buttons = new QDialogButtonBox(this);
-        closeButton = buttons->addButton(QStringLiteral("关闭"), QDialogButtonBox::RejectRole);
-        save = buttons->addButton(QStringLiteral("应用设置"), QDialogButtonBox::ActionRole);
+        closeButton = buttons->addButton(bi("关闭", "Close"), QDialogButtonBox::RejectRole);
+        save = buttons->addButton(bi("应用设置", "Apply"), QDialogButtonBox::ActionRole);
         layout->addWidget(buttons);
         connect(buttons, &QDialogButtonBox::rejected, this, &AnalysisProviderDialog::reject);
         connect(provider, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { updateActions(); });
@@ -481,7 +493,8 @@ private:
     {
         busy = true;
         status->setText(operation == QStringLiteral("set-remote")
-            ? QStringLiteral("正在检查远程服务与 Token…") : QStringLiteral("正在读取分析设置…"));
+            ? bi("正在检查远程服务与 Token…", "Checking remote service and token…")
+            : bi("正在读取分析设置…", "Loading analysis settings…"));
         updateActions();
         runBackend({QStringLiteral("--json"), QStringLiteral("analysis-provider"), operation}, this,
                    [this, operation](const ProcessResult &result) {
@@ -490,7 +503,7 @@ private:
             const QString mode = value(data, "provider");
             if (!result.error.isEmpty() || (mode != QStringLiteral("local") && mode != QStringLiteral("remote")
                                            && mode != QStringLiteral("offline"))) {
-                status->setText(result.error.isEmpty() ? QStringLiteral("分析设置响应无效。") : result.error);
+                status->setText(result.error.isEmpty() ? bi("分析设置响应无效。", "Invalid analysis settings response.") : result.error);
                 updateActions();
                 if (operation == QStringLiteral("set-remote")) {
                     token->setFocus();
@@ -501,7 +514,7 @@ private:
             provider->setCurrentIndex(mode == QStringLiteral("remote") ? 1 : mode == QStringLiteral("offline") ? 2 : 0);
             url->setText(value(data, "url"));
             token->clear();
-            status->setText(QStringLiteral("当前使用%1。").arg(provider->currentText()));
+            status->setText(bi("当前使用%1。", "Currently using %1.").arg(provider->currentText()));
             updateActions();
             if (operation == QStringLiteral("status"))
                 provider->setFocus();
@@ -525,7 +538,7 @@ public:
         : QDialog(parent),file(std::move(path)),forceInstaller(interactive),requireLogin(loginRequired),
           recoveryTask(std::move(task)),recoveryContext(recovery)
     {
-        setWindowTitle(QStringLiteral("安装 %1").arg(QFileInfo(file).fileName()));
+        setWindowTitle(bi("安装 %1", "Install %1").arg(QFileInfo(file).fileName()));
         resize(680, 580);
         setMinimumSize(580, 480);
         ExeHarborGui::centerOnScreen(this, parent);
@@ -539,18 +552,18 @@ public:
         status->setWordWrap(true);
         status->hide();
         layout->addWidget(status);
-        optionsCard = new QGroupBox(QStringLiteral("安装选项"), this);
+        optionsCard = new QGroupBox(bi("安装选项", "Installation Options"), this);
         auto *optLayout = new QVBoxLayout(optionsCard);
         optLayout->setSpacing(8);
         localPanel = new QWidget(optionsCard);
         auto *localLayout = new QVBoxLayout(localPanel);
         localLayout->setContentsMargins(0, 4, 0, 0);
         auto *localButtons = new QHBoxLayout;
-        addLocal = new QPushButton(QStringLiteral("添加本地依赖…"), localPanel);
-        addRemote = new QPushButton(QStringLiteral("从服务下载依赖…"), localPanel);
+        addLocal = new QPushButton(bi("添加本地依赖…", "Add Local Dependency…"), localPanel);
+        addRemote = new QPushButton(bi("从服务下载依赖…", "Download Dependency…"), localPanel);
         addRemote->hide();
-        editLocal = new QPushButton(QStringLiteral("设置安装参数…"), localPanel);
-        removeLocal = new QPushButton(QStringLiteral("移除依赖"), localPanel);
+        editLocal = new QPushButton(bi("设置安装参数…", "Edit Arguments…"), localPanel);
+        removeLocal = new QPushButton(bi("移除依赖", "Remove"), localPanel);
         localButtons->addWidget(addLocal);
         localButtons->addWidget(addRemote);
         localButtons->addWidget(editLocal);
@@ -558,38 +571,44 @@ public:
         localButtons->addStretch();
         localLayout->addLayout(localButtons);
         localList = new QListWidget(localPanel);
-        localList->setAccessibleName(QStringLiteral("本地依赖清单"));
+        localList->setAccessibleName(bi("本地依赖清单", "Local Dependencies"));
         localList->setMaximumHeight(94);
         localList->hide();
         localLayout->addWidget(localList);
-        dependencies = new QCheckBox(QStringLiteral("自动安装检测到的运行库（Winetricks / Wine Mono）"), optionsCard);
-        const auto runtimes=recoveryContext["runtime_repairs"].toArray();
+        dependencies = new QCheckBox(bi("自动安装检测到的运行库（Winetricks / Wine Mono）",
+                                        "Automatically install detected runtimes (Winetricks / Wine Mono)"), optionsCard);
+        const auto runtimes = recoveryContext["runtime_repairs"].toArray();
         if (!runtimes.isEmpty()) {
             QStringList names;
             for (const auto &entry : runtimes)
                 names.append(entry.toString());
-            dependencies->setText(QStringLiteral("使用原任务补齐的离线运行库（%1）").arg(names.join(", ")));
+            dependencies->setText(bi("使用原任务补齐的离线运行库（%1）",
+                                     "Use offline runtimes resolved by previous task (%1)").arg(names.join(", ")));
         }
         dependencies->setChecked(true);
         optLayout->addWidget(dependencies);
-        trial = new QCheckBox(QStringLiteral("先在独立 Wine 沙箱中试装验证（推荐）"), optionsCard);
+        trial = new QCheckBox(bi("先在独立 Wine 沙箱中试装验证（推荐）",
+                                 "Run isolated Wine sandbox trial first (Recommended)"), optionsCard);
         trial->setEnabled(false);
         optLayout->addWidget(trial);
-        remoteTrial = new QCheckBox(QStringLiteral("使用服务端试装并申请放行"), optionsCard);
+        remoteTrial = new QCheckBox(bi("使用服务端试装并申请放行",
+                                       "Use remote server trial and request approval"), optionsCard);
         remoteTrial->hide();
         optLayout->addWidget(remoteTrial);
-        autoWizard = new QCheckBox(QStringLiteral("自动操作安装向导（协议和安装选项由你确认）"), optionsCard);
+        autoWizard = new QCheckBox(bi("自动操作安装向导（协议和安装选项由你确认）",
+                                      "Automate installer wizard clicks (license and options remain yours)"), optionsCard);
         autoWizard->setChecked(forceInstaller);
         optLayout->addWidget(autoWizard);
-        launch = new QCheckBox(requireLogin ? QStringLiteral("安装后启动并验证登录输入框")
-                                           : QStringLiteral("安装完成后自动启动"), optionsCard);
+        launch = new QCheckBox(requireLogin
+            ? bi("安装后启动并验证登录输入框", "Launch after install and verify login controls")
+            : bi("安装完成后自动启动", "Launch automatically after installation"), optionsCard);
         launch->setChecked(true);
         optLayout->addWidget(launch);
         optLayout->addWidget(localPanel);
         layout->addWidget(optionsCard);
 
         auto *detailToggleRow = new QHBoxLayout;
-        toggleDetailsBtn = new QPushButton(QStringLiteral("查看详细分析计划 ▸"), this);
+        toggleDetailsBtn = new QPushButton(bi("查看详细分析计划 ▸", "Show Analysis Plan ▸"), this);
         ExeHarborTheme::setRole(toggleDetailsBtn, "ghost");
         detailToggleRow->addWidget(toggleDetailsBtn);
         detailToggleRow->addStretch();
@@ -597,15 +616,16 @@ public:
 
         details = new QPlainTextEdit(this);
         details->setReadOnly(true);
-        details->setAccessibleName(QStringLiteral("安装计划"));
+        details->setAccessibleName(bi("安装计划", "Installation Plan"));
         details->setMaximumHeight(150);
         details->hide();
         layout->addWidget(details, 1);
         connect(toggleDetailsBtn, &QPushButton::clicked, this, [this] {
             const bool showNow = !details->isVisible();
             details->setVisible(showNow);
-            toggleDetailsBtn->setText(showNow ? QStringLiteral("收起详细分析计划 ▾")
-                                              : QStringLiteral("查看详细分析计划 ▸"));
+            toggleDetailsBtn->setText(showNow
+                ? bi("收起详细分析计划 ▾", "Hide Analysis Plan ▾")
+                : bi("查看详细分析计划 ▸", "Show Analysis Plan ▸"));
         });
 
         stageTimer = new QTimer(this);
@@ -613,11 +633,11 @@ public:
         connect(stageTimer, &QTimer::timeout, this, [this] { advanceSimulatedInstallPhase(); });
 
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
-        action = buttons->addButton(QStringLiteral("开始安装"), QDialogButtonBox::ActionRole);
+        localizeButtonBox(buttons);
+        action = buttons->addButton(bi("开始安装", "Install"), QDialogButtonBox::ActionRole);
         ExeHarborTheme::setRole(action, "primary");
         action->setDefault(true);
         cancelButton = buttons->button(QDialogButtonBox::Cancel);
-        cancelButton->setText(QStringLiteral("取消"));
         layout->addWidget(buttons);
         connect(buttons, &QDialogButtonBox::rejected, this, &InstallDialog::reject);
         connect(addLocal, &QPushButton::clicked, this, [this] { addLocalFiles(); });
@@ -669,8 +689,9 @@ public:
             cancelling=true;
             cancelButton->setEnabled(false);
             stageTimer->stop();
-            progress->finishCancelled(QStringLiteral("正在取消安装并回滚容器…"));
-            status->setText(tr("正在取消安装。程序会清理本次任务的文件或回滚容器。"));
+            progress->finishCancelled(bi("正在取消安装并回滚容器…", "Cancelling installation and rolling back container…"));
+            status->setText(bi("正在取消安装。程序会清理本次任务的文件或回滚容器。",
+                               "Cancelling installation. Files will be cleaned up or container rolled back."));
             if (active->state()==QProcess::Running)
                 active->terminate();
         }
@@ -733,8 +754,8 @@ private:
             trial->setChecked(false);
         trial->setEnabled(!busy && trialAvailable && !interactive && !useWizard);
         trial->setText(trialAvailable && interactive
-            ? QStringLiteral("交互运行库将在正式安装时运行，跳过试装")
-            : QStringLiteral("先在独立 Wine 沙箱中试装验证（推荐）"));
+            ? bi("交互运行库将在正式安装时运行，跳过试装", "Interactive dependencies run during formal install; skipping trial")
+            : bi("先在独立 Wine 沙箱中试装验证（推荐）", "Run isolated Wine sandbox trial first (Recommended)"));
         dependencies->setEnabled(!busy && recoveryContext["runtime_repairs"].toArray().isEmpty()
             && value(prepared, "analysis_provider") != QStringLiteral("offline"));
         const bool supportsRemoteTrial = prepared.value(QStringLiteral("remote_capabilities")).toArray()
@@ -767,9 +788,9 @@ private:
             const QJsonObject entry = item.toObject();
             const QString kind = value(entry, "kind");
             const QString arch = value(entry, "arch") == QStringLiteral("unknown")
-                ? QStringLiteral("由安装器判断") : value(entry, "arch");
-            const QString mode = kind == QStringLiteral("dll") ? QStringLiteral("复制到程序目录")
-                : interactiveDependency(entry) ? QStringLiteral("交互安装") : QStringLiteral("带参数运行");
+                ? bi("由安装器判断", "Auto") : value(entry, "arch");
+            const QString mode = kind == QStringLiteral("dll") ? bi("复制到程序目录", "Copy to App Dir")
+                : interactiveDependency(entry) ? bi("交互安装", "Interactive") : bi("带参数运行", "Run with Args");
             auto *row = new QListWidgetItem(QStringLiteral("%1  [%2 · %3 · %4]")
                 .arg(value(entry, "name"), kind.toUpper(), arch, mode), localList);
             row->setToolTip(QStringLiteral("%1\nSHA-256 %2\n%3")
@@ -783,19 +804,19 @@ private:
     void addLocalFiles()
     {
         const QStringList files = QFileDialog::getOpenFileNames(this,
-            QStringLiteral("选择本地 DLL 或运行库安装包"), QFileInfo(file).absolutePath(),
-            QStringLiteral("Windows 依赖 (*.dll *.DLL *.exe *.EXE *.msi *.MSI)"));
+            bi("选择本地 DLL 或运行库安装包", "Select Local DLL or Runtime Installer"), QFileInfo(file).absolutePath(),
+            bi("Windows 依赖 (*.dll *.DLL *.exe *.EXE *.msi *.MSI)", "Windows Dependencies (*.dll *.DLL *.exe *.EXE *.msi *.MSI)"));
         if (files.isEmpty())
             return;
         const QString previousStatus = status->text();
-        setBusy(true, QStringLiteral("正在读取本地依赖和 SHA-256…"));
+        setBusy(true, bi("正在读取本地依赖和 SHA-256…", "Inspecting local dependencies and SHA-256…"));
         runInstallationStep(QStringList{QStringLiteral("--json"), QStringLiteral("inspect-dependencies"),
                                        QStringLiteral("--")} + files,
                    [this, previousStatus](const ProcessResult &result) {
             setBusy(false, previousStatus);
             if (!result.error.isEmpty() || !result.json().isArray()) {
-                QMessageBox::warning(this, QStringLiteral("无法添加本地依赖"),
-                    result.error.isEmpty() ? QStringLiteral("依赖信息格式无效。") : result.error);
+                QMessageBox::warning(this, bi("无法添加本地依赖", "Cannot Add Dependency"),
+                    result.error.isEmpty() ? bi("依赖信息格式无效。", "Invalid dependency metadata format.") : result.error);
                 return;
             }
             addDependencies(result.json().array());
@@ -806,20 +827,21 @@ private:
     {
         bool accepted = false;
         const QString url = value(prepared, "remote_url");
-        const QString sha = QInputDialog::getText(this, QStringLiteral("下载远程依赖"),
-            QStringLiteral("从 %1 下载。请输入服务器管理员提供的制品 SHA-256。").arg(url),
+        const QString sha = QInputDialog::getText(this, bi("下载远程依赖", "Download Remote Dependency"),
+            bi("从 %1 下载。请输入服务器管理员提供的制品 SHA-256。",
+               "Download from %1. Enter the artifact SHA-256 provided by your server administrator.").arg(url),
             QLineEdit::Normal, {}, &accepted).trimmed().toLower();
         if (!accepted || sha.isEmpty())
             return;
         const QString previousStatus = status->text();
-        setBusy(true, QStringLiteral("正在下载并校验依赖…"));
+        setBusy(true, bi("正在下载并校验依赖…", "Downloading and verifying dependency…"));
         runInstallationStep({QStringLiteral("--json"), QStringLiteral("remote-artifact"), QStringLiteral("download"),
                              QStringLiteral("--expected-url"), url, QStringLiteral("--"), sha},
                    [this, previousStatus](const ProcessResult &result) {
             setBusy(false, previousStatus);
             if (!result.error.isEmpty() || !result.json().isObject()) {
-                QMessageBox::warning(this, QStringLiteral("无法下载依赖"),
-                    result.error.isEmpty() ? QStringLiteral("依赖信息格式无效。") : result.error);
+                QMessageBox::warning(this, bi("无法下载依赖", "Download Failed"),
+                    result.error.isEmpty() ? bi("依赖信息格式无效。", "Invalid dependency metadata format.") : result.error);
                 return;
             }
             addDependencies(QJsonArray{result.json().object()});
@@ -837,8 +859,8 @@ private:
                 if (target == QStringLiteral("unknown") || target.isEmpty())
                     target = QStringLiteral("x64");
                 if ((dll && arch != target) || (arch == QStringLiteral("x64") && target == QStringLiteral("x86"))) {
-                    QMessageBox::warning(this, QStringLiteral("无法添加本地依赖"),
-                        QStringLiteral("%1 的架构 %2 与目标容器 %3 不兼容。")
+                    QMessageBox::warning(this, bi("无法添加本地依赖", "Cannot Add Dependency"),
+                        bi("%1 的架构 %2 与目标容器 %3 不兼容。", "%1 (%2) is incompatible with target container architecture %3.")
                             .arg(value(entry, "name"), arch, target));
                     return;
                 }
@@ -850,9 +872,9 @@ private:
                     return value(other, "sha256") == value(entry, "sha256");
                 });
                 if (duplicate || pending.size() >= 32) {
-                    QMessageBox::warning(this, QStringLiteral("无法添加本地依赖"),
-                        duplicate ? QStringLiteral("依赖重复或 DLL 同名：%1").arg(value(entry, "name"))
-                                  : QStringLiteral("最多可以添加 32 个本地依赖。"));
+                    QMessageBox::warning(this, bi("无法添加本地依赖", "Cannot Add Dependency"),
+                        duplicate ? bi("依赖重复或 DLL 同名：%1", "Duplicate dependency or DLL name: %1").arg(value(entry, "name"))
+                                  : bi("最多可以添加 32 个本地依赖。", "At most 32 local dependencies may be added."));
                     return;
                 }
                 pending.append(item);
@@ -867,8 +889,9 @@ private:
         const int row = localList->currentRow();
         QJsonObject entry = custom.at(row).toObject();
         bool accepted = false;
-        const QString text = QInputDialog::getMultiLineText(this, QStringLiteral("运行库安装参数"),
-            QStringLiteral("每行一个参数。留空时运行安装程序的交互界面。"), argumentText(entry), &accepted);
+        const QString text = QInputDialog::getMultiLineText(this, bi("运行库安装参数", "Dependency Installer Arguments"),
+            bi("每行一个参数。留空时运行安装程序的交互界面。", "One argument per line. Leave empty to run interactively."),
+            argumentText(entry), &accepted);
         if (!accepted)
             return;
         QJsonArray args;
@@ -884,11 +907,12 @@ private:
     bool confirmLocalDependencies()
     {
         QDialog confirm(this);
-        confirm.setWindowTitle(QStringLiteral("确认本地依赖"));
+        confirm.setWindowTitle(bi("确认本地依赖", "Confirm Local Dependencies"));
         confirm.resize(650, 430);
         auto *layout = new QVBoxLayout(&confirm);
-        auto *label = new QLabel(QStringLiteral(
-            "运行库先在当前应用的 Wine 容器中执行，DLL 随后复制到程序目录。请核对文件和参数。"), &confirm);
+        auto *label = new QLabel(bi(
+            "运行库先在当前应用的 Wine 容器中执行，DLL 随后复制到程序目录。请核对文件和参数。",
+            "Runtime installers run inside this app's Wine container first; DLLs are then copied into the application folder. Please review."), &confirm);
         label->setWordWrap(true);
         layout->addWidget(label);
         auto *review = new QPlainTextEdit(&confirm);
@@ -901,17 +925,18 @@ private:
                     continue;
                 const QString mode = dll ? QStringLiteral("DLL")
                     : value(dep, "kind").toUpper() + (interactiveDependency(dep)
-                          ? QStringLiteral("（交互运行）") : QStringLiteral("（带参数运行）"));
+                          ? bi("（交互运行）", " (Interactive)") : bi("（带参数运行）", " (With Args)"));
                 const QString parameters = QString::fromUtf8(
                     QJsonDocument(dep.value(QStringLiteral("args")).toArray()).toJson(QJsonDocument::Compact));
-                entries << QStringLiteral("%1  %2\n架构 %3  SHA-256 %4\n参数 %5").arg(
+                entries << bi("%1  %2\n架构 %3  SHA-256 %4\n参数 %5", "%1  %2\nArch %3  SHA-256 %4\nArgs %5").arg(
                     mode, value(dep, "path"), value(dep, "arch"), value(dep, "sha256"), parameters);
             }
         }
         review->setPlainText(entries.join(QStringLiteral("\n\n")));
         layout->addWidget(review);
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &confirm);
-        auto *apply = buttons->addButton(QStringLiteral("确认安装"), QDialogButtonBox::AcceptRole);
+        localizeButtonBox(buttons);
+        auto *apply = buttons->addButton(bi("确认安装", "Confirm Install"), QDialogButtonBox::AcceptRole);
         buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
         connect(apply, &QPushButton::clicked, &confirm, &QDialog::accept);
         connect(buttons, &QDialogButtonBox::rejected, &confirm, &QDialog::reject);
@@ -922,10 +947,10 @@ private:
     void showFailure(const QString &message)
     {
         stageTimer->stop();
-        setBusy(false, QStringLiteral("操作失败"));
-        progress->finishError(QStringLiteral("安装未能完成"), message.section('\n', 0, 0));
-        action->setText(QStringLiteral("重试"));
-        QMessageBox::warning(this, QStringLiteral("失败"), message);
+        setBusy(false, bi("操作失败", "Operation failed"));
+        progress->finishError(bi("安装未能完成", "Installation failed"), message.section('\n', 0, 0));
+        action->setText(bi("重试", "Retry"));
+        QMessageBox::warning(this, bi("失败", "Error"), message);
     }
 
     void advanceSimulatedInstallPhase()
@@ -934,28 +959,34 @@ private:
         if (installUsesPreinstall) {
             if (installPhaseTick == 2)
                 progress->setStage(InstallProgressWidget::Preinstalling,
-                                   QStringLiteral("正在隔离沙箱中执行静默预安装并检测程序入口…"));
+                                   bi("正在隔离沙箱中执行静默预安装并检测程序入口…",
+                                      "Running silent pre-install in isolated sandbox and detecting entrypoint…"));
             else if (installPhaseTick == 7)
                 progress->setStage(InstallProgressWidget::Installing,
-                                   QStringLiteral("预安装校验通过，正在写入受管 Wine 容器…"));
+                                   bi("预安装校验通过，正在写入受管 Wine 容器…",
+                                      "Pre-install verified; installing into managed Wine container…"));
             else if (installPhaseTick == 11)
                 progress->setStage(InstallProgressWidget::Finalizing,
-                                   QStringLiteral("正在提取高清图标并创建桌面快捷方式…"));
+                                   bi("正在提取高清图标并创建桌面快捷方式…",
+                                      "Extracting application icon and creating desktop shortcut…"));
         } else {
             if (installPhaseTick == 2)
                 progress->setStage(InstallProgressWidget::Installing,
-                                   QStringLiteral("正在将 Windows 程序安装至受管容器…"));
+                                   bi("正在将 Windows 程序安装至受管容器…",
+                                      "Installing Windows application into managed container…"));
             else if (installPhaseTick == 6)
                 progress->setStage(InstallProgressWidget::Finalizing,
-                                   QStringLiteral("正在提取高清图标并创建桌面快捷方式…"));
+                                   bi("正在提取高清图标并创建桌面快捷方式…",
+                                      "Extracting application icon and creating desktop shortcut…"));
         }
     }
 
     void prepare(const QStringList &options = {QStringLiteral("--offer-remote")})
     {
-        setBusy(true, QStringLiteral("正在分析安装文件…"));
+        setBusy(true, bi("正在分析安装文件…", "Analyzing installer…"));
         progress->setStage(InstallProgressWidget::Analyzing,
-                           QStringLiteral("正在分析安装程序、检测框架与匹配本地指纹库…"));
+                           bi("正在分析安装程序、检测框架与匹配本地指纹库…",
+                              "Analyzing installer, detecting framework, and querying local fingerprint DB…"));
         QStringList arguments{QStringLiteral("--json"), QStringLiteral("prepare")};
         arguments << options << QStringLiteral("--") << file;
         runInstallationStep(arguments, [this](const ProcessResult &result) {
@@ -967,7 +998,7 @@ private:
             const QString sha = value(response, "sha256");
             if (sha.isEmpty()) {
                 prepared = {};
-                showFailure(QStringLiteral("安装服务未返回有效的文件指纹。"));
+                showFailure(bi("安装服务未返回有效的文件指纹。", "Backend did not return a valid file fingerprint."));
                 return;
             }
 
@@ -980,13 +1011,13 @@ private:
             if (value(prepared, "analysis_provider") == QStringLiteral("offline"))
                 dependencies->setChecked(false);
             if (value(prepared, "hit") == QStringLiteral("installed")) {
-                setBusy(false, QStringLiteral("该文件已安装：") + value(prepared, "name"));
-                progress->finishSuccess(QStringLiteral("该程序已安装 · 可直接启动"),
+                setBusy(false, bi("该文件已安装：", "Already installed: ") + value(prepared, "name"));
+                progress->finishSuccess(bi("该程序已安装 · 可直接启动", "Already installed · Ready to launch"),
                                         value(prepared.value(QStringLiteral("app")).toObject(), "entry"));
                 details->setPlainText(value(prepared.value(QStringLiteral("app")).toObject(), "entry"));
                 details->setMaximumHeight(80);
                 optionsCard->hide();
-                action->setText(QStringLiteral("立即启动"));
+                action->setText(bi("立即启动", "Launch Now"));
                 resize(620, 290);
                 return;
             }
@@ -996,40 +1027,41 @@ private:
                 const QJsonObject item = dep.toObject();
                 const QString source = value(item, "source");
                 const QString label = source == QStringLiteral("manual")
-                    ? QStringLiteral("需确认") : source;
+                    ? bi("需确认", "Manual") : source;
                 notes << QStringLiteral("%1 [%2]").arg(value(item, "name"), label);
             }
             const QString silent = value(plan, "silent_args");
             trialAvailable = value(plan, "kind") == QStringLiteral("installer") && !silent.isEmpty();
             trial->setChecked(trialAvailable);
-            const QString dependencyNames = notes.isEmpty() ? QStringLiteral("无需额外运行库") : notes.join(", ");
+            const QString dependencyNames = notes.isEmpty() ? bi("无需额外运行库", "None") : notes.join(", ");
             const QString mode = value(plan, "backend");
-            const auto environment=recoveryContext.isEmpty()?plan:recoveryContext;
-            QString text = QStringLiteral("文件：%1\nSHA-256：%2\n分析：%3 / %4\n"
-                                          "容器：%5-%6\n安装器：%7\n依赖：%8")
+            const auto environment = recoveryContext.isEmpty() ? plan : recoveryContext;
+            QString text = bi("文件：%1\nSHA-256：%2\n分析：%3 / %4\n容器：%5-%6\n安装器：%7\n依赖：%8",
+                              "File: %1\nSHA-256: %2\nAnalysis: %3 / %4\nContainer: %5-%6\nInstaller: %7\nDependencies: %8")
                                .arg(file, value(prepared, "sha256"), mode, value(prepared, "hit"),
                                     value(environment, "win_version"), value(environment, "arch"),
                                     value(plan, "installer"), dependencyNames);
-            if (!value(recoveryContext,"ready_window").isEmpty())
-                text += QStringLiteral("\n验收窗口：%1").arg(value(recoveryContext,"ready_window"));
+            if (!value(recoveryContext, "ready_window").isEmpty())
+                text += bi("\n验收窗口：%1", "\nTarget Window: %1").arg(value(recoveryContext, "ready_window"));
             const QString analysisId = value(plan, "analysis_id");
             if (!analysisId.isEmpty())
-                text += QStringLiteral("\n远程分析编号：%1").arg(analysisId);
+                text += bi("\n远程分析编号：%1", "\nRemote Analysis ID: %1").arg(analysisId);
             if (plan.contains(QStringLiteral("fingerprint_id")))
-                text += QStringLiteral("\n共享指纹编号：%1").arg(
+                text += bi("\n共享指纹编号：%1", "\nShared Fingerprint ID: %1").arg(
                     plan.value(QStringLiteral("fingerprint_id")).toVariant().toLongLong());
             for (const QJsonValue &note : plan.value(QStringLiteral("notes")).toArray())
                 text += QStringLiteral("\n") + note.toString();
             details->setPlainText(text);
             const QString notice = value(response, "analysis_notice");
-            const QString envSummary = QStringLiteral("目标环境：%1-%2 · 安装器：%3 · 依赖：%4")
+            const QString envSummary = bi("目标环境：%1-%2 · 安装器：%3 · 依赖：%4",
+                                          "Target: %1-%2 · Installer: %3 · Dependencies: %4")
                 .arg(value(environment, "win_version"), value(environment, "arch"),
                      value(plan, "installer"), dependencyNames);
-            setBusy(false, notice.isEmpty() ? QStringLiteral("分析完成，请确认安装计划") : notice);
-            progress->pauseWaiting(QStringLiteral("分析完成"),
-                                   notice.isEmpty() ? QStringLiteral("分析完成，点击“开始安装”继续") : notice,
+            setBusy(false, notice.isEmpty() ? bi("分析完成，请确认安装计划", "Analysis complete; review and confirm plan") : notice);
+            progress->pauseWaiting(bi("分析完成", "Analyzed"),
+                                   notice.isEmpty() ? bi("分析完成，点击“开始安装”继续", "Analysis complete; click 'Install' to continue") : notice,
                                    envSummary, 24, 1);
-            action->setText(QStringLiteral("开始安装"));
+            action->setText(bi("开始安装", "Install"));
         });
     }
 
@@ -1038,14 +1070,17 @@ private:
         const QString url = value(offer, "url");
         const qlonglong size = offer.value(QStringLiteral("size")).toVariant().toLongLong();
         const int retention = offer.value(QStringLiteral("retention_seconds")).toInt();
-        QMessageBox confirmation(QMessageBox::Question, QStringLiteral("授权远程特征分析"), {}, {}, this);
+        QMessageBox confirmation(QMessageBox::Question, bi("授权远程特征分析", "Authorize Remote Analysis"), {}, {}, this);
         confirmation.setTextFormat(Qt::PlainText);
-        confirmation.setText(QStringLiteral("向 %1 发送此文件的分析特征？").arg(url));
-        confirmation.setInformativeText(QStringLiteral("原文件大小 %1 字节。发送 SHA-256、结构指纹、类型和 DLL 名称，用于依赖分析。原文件留在本机。\n%2")
-            .arg(size).arg(retention > 0 ? QStringLiteral("服务声明特征保留 %1 秒。").arg(retention)
-                                         : QStringLiteral("服务声明请求完成后不保留特征。")));
-        auto *send = confirmation.addButton(QStringLiteral("发送特征"), QMessageBox::AcceptRole);
-        auto *local = confirmation.addButton(QStringLiteral("仅本地分析"), QMessageBox::RejectRole);
+        confirmation.setText(bi("向 %1 发送此文件的分析特征？", "Send file analysis metadata to %1?").arg(url));
+        confirmation.setInformativeText(bi(
+            "原文件大小 %1 字节。发送 SHA-256、结构指纹、类型和 DLL 名称，用于依赖分析。原文件留在本机。\n%2",
+            "File size: %1 bytes. Sends SHA-256, structural fingerprint, type, and DLL names for dependency analysis. The original file stays local.\n%2")
+            .arg(size).arg(retention > 0
+                ? bi("服务声明特征保留 %1 秒。", "Server declares metadata retention of %1 seconds.").arg(retention)
+                : bi("服务声明请求完成后不保留特征。", "Server declares metadata is not retained after completion.")));
+        auto *send = confirmation.addButton(bi("发送特征", "Send Metadata"), QMessageBox::AcceptRole);
+        auto *local = confirmation.addButton(bi("仅本地分析", "Local Only"), QMessageBox::RejectRole);
         confirmation.setDefaultButton(local);
         confirmation.setEscapeButton(local);
         confirmation.exec();
@@ -1059,8 +1094,8 @@ private:
     {
         if (value(prepared, "hit") == QStringLiteral("installed") && recoveryTask.isEmpty()
                 && !recoveryContext.contains("expected_state")) {
-            setBusy(true, QStringLiteral("正在启动…"));
-            QStringList args{QStringLiteral("run"),value(prepared,"appid")};
+            setBusy(true, bi("正在启动…", "Launching…"));
+            QStringList args{QStringLiteral("run"), value(prepared, "appid")};
             if (requireLogin)
                 args << QStringLiteral("--require-login");
             runInstallationStep(args,
@@ -1076,10 +1111,13 @@ private:
         if (!custom.isEmpty() && !confirmLocalDependencies())
             return;
         if (remoteTrial->isChecked()) {
-            QMessageBox approval(QMessageBox::Question, QStringLiteral("确认服务端试装"), {},
+            QMessageBox approval(QMessageBox::Question, bi("确认服务端试装", "Confirm Remote Server Trial"), {},
                                  QMessageBox::Yes | QMessageBox::No, this);
+            if (auto *y = approval.button(QMessageBox::Yes)) y->setText(bi("是", "Yes"));
+            if (auto *n = approval.button(QMessageBox::No)) n->setText(bi("否", "No"));
             approval.setTextFormat(Qt::PlainText);
-            approval.setText(QStringLiteral("向 %1 发送文件摘要和 Wine 环境，试装管理员已登记的同一安装器？")
+            approval.setText(bi("向 %1 发送文件摘要和 Wine 环境，试装管理员已登记的同一安装器？",
+                                "Send file digest and Wine environment to %1 for an approved remote trial?")
                                  .arg(value(prepared, "remote_url")));
             approval.setDefaultButton(QMessageBox::No);
             if (approval.exec() != QMessageBox::Yes)
@@ -1097,8 +1135,8 @@ private:
         }
         if (!dependencies->isChecked())
             args << QStringLiteral("--no-deps");
-        const auto expected=value(recoveryContext,"expected_state");
-        if (expected=="service" || expected=="component")
+        const auto expected = value(recoveryContext, "expected_state");
+        if (expected == "service" || expected == "component")
             args << QStringLiteral("--expected-state") << expected;
         if (!recoveryTask.isEmpty())
             args << QStringLiteral("--recovery-task") << recoveryTask;
@@ -1121,11 +1159,14 @@ private:
         installUsesPreinstall = trial->isChecked() && !forceInstaller && !automate;
         installPhaseTick = 0;
         setBusy(true, automate
-            ? QStringLiteral("正在自动操作安装向导。需要确认协议或选项时，请在 Windows 安装窗口操作。")
-            : QStringLiteral("正在试装或安装 Windows 程序…"));
+            ? bi("正在自动操作安装向导。需要确认协议或选项时，请在 Windows 安装窗口操作。",
+                 "Automating installer wizard. Interact with the Windows installer window for license terms or custom options.")
+            : bi("正在试装或安装 Windows 程序…", "Running trial or installing Windows application…"));
         progress->setStage(InstallProgressWidget::PreparingEnv,
-                           automate ? QStringLiteral("正在启动安装向导，请留意弹出的 Windows 安装窗口…")
-                                    : QStringLiteral("正在准备 Wine 容器、中文字体与运行库环境…"));
+                           automate ? bi("正在启动安装向导，请留意弹出的 Windows 安装窗口…",
+                                         "Launching installer wizard; watch for the Windows setup window…")
+                                    : bi("正在准备 Wine 容器、中文字体与运行库环境…",
+                                         "Preparing Wine container, fonts, and runtime environment…"));
         stageTimer->start();
         runInstallationStep(args, [this](const ProcessResult &result) {
             stageTimer->stop();
@@ -1134,28 +1175,29 @@ private:
                 return;
             }
             const QJsonObject installed = result.json().object();
-            if (installed["status"]=="installed-component" && installed["component_verified"]==true) {
-                progress->finishSuccess(QStringLiteral("组件安装完成"),
+            if (installed["status"] == "installed-component" && installed["component_verified"] == true) {
+                progress->finishSuccess(bi("组件安装完成", "Component Installed"),
                                         installed["readiness"].toObject()["product_name"].toString());
-                showInstalled(QStringLiteral("组件已安装。已验证 %1 的产品登记及文件。")
+                showInstalled(bi("组件已安装。已验证 %1 的产品登记及文件。",
+                                 "Component installed. Verified product registration and files for %1.")
                               .arg(installed["readiness"].toObject()["product_name"].toString()));
                 return;
             }
             const QString entry = value(installed, "entry");
             if (entry.isEmpty()) {
-                showFailure(QStringLiteral("安装服务未返回有效的程序入口。"));
+                showFailure(bi("安装服务未返回有效的程序入口。", "Backend did not return a valid application entrypoint."));
                 return;
             }
-            progress->finishSuccess(QStringLiteral("安装完成 · %1 已就绪").arg(value(installed, "name")), entry);
-            QString message = QStringLiteral("已安装 %1\n%2").arg(value(installed, "name"), entry);
+            progress->finishSuccess(bi("安装完成 · %1 已就绪", "Installed · %1 is ready").arg(value(installed, "name")), entry);
+            QString message = bi("已安装 %1\n%2", "Installed %1\n%2").arg(value(installed, "name"), entry);
             const QJsonArray results = installed.value(QStringLiteral("deps")).toObject()
                 .value(QStringLiteral("custom")).toArray();
             for (const QJsonValue &item : results) {
                 const QJsonObject dep = item.toObject();
                 const QString outcome = value(dep, "status");
-                const QString label = outcome == QStringLiteral("copied") ? QStringLiteral("已复制")
-                    : outcome == QStringLiteral("reused") ? QStringLiteral("已复用") : QStringLiteral("安装成功");
-                message += QStringLiteral("\n%1：%2").arg(value(dep, "name"), label);
+                const QString label = outcome == QStringLiteral("copied") ? bi("已复制", "Copied")
+                    : outcome == QStringLiteral("reused") ? bi("已复用", "Reused") : bi("安装成功", "Installed");
+                message += QStringLiteral("\n%1: %2").arg(value(dep, "name"), label);
             }
             for (const QJsonValue &note : installed.value(QStringLiteral("notes")).toArray())
                 message += QStringLiteral("\n") + note.toString();
@@ -1169,29 +1211,31 @@ private:
         const qlonglong planId = prepared.value(QStringLiteral("plan_id")).toVariant().toLongLong();
         if (planId <= 0 || !prepared.value(QStringLiteral("remote_capabilities")).toArray().contains(
                 QJsonValue(QStringLiteral("fingerprints:install")))) {
-            QMessageBox::information(this, QStringLiteral("完成"), message);
+            QMessageBox::information(this, bi("完成", "Complete"), message);
             accept();
             return;
         }
-        QMessageBox complete(QMessageBox::Information, QStringLiteral("完成"), message, QMessageBox::Ok, this);
+        QMessageBox complete(QMessageBox::Information, bi("完成", "Complete"), message, QMessageBox::Ok, this);
+        if (auto *ok = complete.button(QMessageBox::Ok)) ok->setText(bi("确定", "OK"));
         complete.setTextFormat(Qt::PlainText);
         const QString url = value(prepared, "remote_url");
-        complete.setInformativeText(QStringLiteral("可以向 %1 共享安装指纹、运行环境和依赖摘要。").arg(url));
-        auto *share = complete.addButton(QStringLiteral("共享安装指纹"), QMessageBox::ActionRole);
+        complete.setInformativeText(bi("可以向 %1 共享安装指纹、运行环境和依赖摘要。",
+                                       "You may share the installation fingerprint, runtime, and dependency summary with %1.").arg(url));
+        auto *share = complete.addButton(bi("共享安装指纹", "Share Fingerprint"), QMessageBox::ActionRole);
         complete.exec();
         if (complete.clickedButton() != share) {
             accept();
             return;
         }
-        setBusy(true, QStringLiteral("正在共享安装指纹…"));
+        setBusy(true, bi("正在共享安装指纹…", "Sharing installation fingerprint…"));
         runInstallationStep({QStringLiteral("publish-fingerprint"), QStringLiteral("--reviewed-plan"), QString::number(planId),
                              QStringLiteral("--expected-url"), url, QStringLiteral("--"), file},
                    [this](const ProcessResult &result) {
             busy = false;
             if (result.error.isEmpty())
-                QMessageBox::information(this, QStringLiteral("已共享"), QStringLiteral("安装指纹已保存到服务。"));
+                QMessageBox::information(this, bi("已共享", "Shared"), bi("安装指纹已保存到服务。", "Installation fingerprint saved to server."));
             else
-                QMessageBox::warning(this, QStringLiteral("共享失败"), result.error);
+                QMessageBox::warning(this, bi("共享失败", "Share Failed"), result.error);
             accept();
         });
     }
@@ -1236,13 +1280,12 @@ public:
     ProcessDialog(QString appid, const QString &name, QWidget *parent)
         : QDialog(parent), appid(std::move(appid))
     {
-        setWindowTitle(QStringLiteral("%1 的容器进程").arg(name));
+        setWindowTitle(bi("%1 的容器进程", "Container Processes · %1").arg(name));
         resize(590, 360);
         ExeHarborGui::centerOnScreen(this, parent);
         auto *layout = new QVBoxLayout(this);
         table = new QTableWidget(0, 3, this);
-        table->setHorizontalHeaderLabels({QStringLiteral("进程"), QStringLiteral("PID"),
-                                          QStringLiteral("操作权限")});
+        table->setHorizontalHeaderLabels({bi("进程", "Process"), QStringLiteral("PID"), bi("操作权限", "Control")});
         table->horizontalHeader()->setStretchLastSection(true);
         table->setSelectionBehavior(QAbstractItemView::SelectRows);
         table->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -1251,9 +1294,10 @@ public:
         status = new QLabel(this);
         layout->addWidget(status);
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
+        localizeButtonBox(buttons);
         close = buttons->button(QDialogButtonBox::Close);
-        reload = buttons->addButton(QStringLiteral("刷新进程"), QDialogButtonBox::ActionRole);
-        terminate = buttons->addButton(QStringLiteral("结束进程"), QDialogButtonBox::ActionRole);
+        reload = buttons->addButton(bi("刷新进程", "Refresh"), QDialogButtonBox::ActionRole);
+        terminate = buttons->addButton(bi("结束进程", "Terminate"), QDialogButtonBox::ActionRole);
         layout->addWidget(buttons);
         connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
         connect(reload, &QPushButton::clicked, this, [this] { refresh(); });
@@ -1281,7 +1325,7 @@ private:
     void refresh()
     {
         busy = true;
-        status->setText(QStringLiteral("正在读取进程…"));
+        status->setText(bi("正在读取进程…", "Loading processes…"));
         updateActions();
         runBackend({QStringLiteral("--json"), QStringLiteral("processes"), appid}, this,
                    [this](const ProcessResult &result) {
@@ -1289,7 +1333,7 @@ private:
             const QJsonDocument data = result.json();
             if (!result.error.isEmpty() || !data.isArray()) {
                 table->setRowCount(0);
-                status->setText(result.error.isEmpty() ? QStringLiteral("进程记录格式无效。") : result.error);
+                status->setText(result.error.isEmpty() ? bi("进程记录格式无效。", "Invalid process list format.") : result.error);
                 updateActions();
                 return;
             }
@@ -1304,10 +1348,10 @@ private:
                 table->setItem(row, 1, new QTableWidgetItem(
                     QString::number(process.value(QStringLiteral("pid")).toVariant().toLongLong())));
                 table->setItem(row, 2, new QTableWidgetItem(
-                    allowed ? QStringLiteral("可结束") : QStringLiteral("受保护")));
+                    allowed ? bi("可结束", "Terminable") : bi("受保护", "Protected")));
             }
             table->clearSelection();
-            status->setText(rows.isEmpty() ? QStringLiteral("容器中没有运行的进程。") : QString());
+            status->setText(rows.isEmpty() ? bi("容器中没有运行的进程。", "No running processes in this container.") : QString());
             updateActions();
         });
     }
@@ -1317,8 +1361,8 @@ private:
         const int row = table->currentRow();
         const QString image = table->item(row, 0)->text();
         const QString pid = table->item(row, 1)->text();
-        if (QMessageBox::question(this, QStringLiteral("结束进程"),
-                QStringLiteral("结束 %1（PID %2）？未保存的数据可能丢失。").arg(image, pid))
+        if (QMessageBox::question(this, bi("结束进程", "Terminate Process"),
+                bi("结束 %1（PID %2）？未保存的数据可能丢失。", "Terminate %1 (PID %2)? Unsaved data may be lost.").arg(image, pid))
                 != QMessageBox::Yes)
             return;
         busy = true;
@@ -1326,7 +1370,7 @@ private:
         runBackend({QStringLiteral("terminate"), appid, pid, image, QStringLiteral("--yes")},
                    this, [this](const ProcessResult &result) {
             if (!result.error.isEmpty())
-                QMessageBox::warning(this, QStringLiteral("结束进程失败"), result.error);
+                QMessageBox::warning(this, bi("结束进程失败", "Terminate Failed"), result.error);
             refresh();
         });
     }
@@ -1346,14 +1390,14 @@ public:
     explicit AuditDialog(QWidget *parent)
         : QDialog(parent)
     {
-        setWindowTitle(QStringLiteral("审计与日志"));
+        setWindowTitle(bi("审计与日志", "Audit & Logs"));
         resize(850, 560);
         setMinimumSize(680, 420);
         ExeHarborGui::centerOnScreen(this, parent);
         auto *layout = new QVBoxLayout(this);
         table = new QTableWidget(0, 4, this);
-        table->setHorizontalHeaderLabels({QStringLiteral("时间"), QStringLiteral("操作"),
-                                          QStringLiteral("目标"), QStringLiteral("结果")});
+        table->setHorizontalHeaderLabels({bi("时间", "Time"), bi("操作", "Action"),
+                                          bi("目标", "Target"), bi("结果", "Result")});
         table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
         table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
         table->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -1362,29 +1406,29 @@ public:
         layout->addWidget(table, 2);
         detail = new QPlainTextEdit(this);
         detail->setReadOnly(true);
-        detail->setAccessibleName(QStringLiteral("所选记录详情"));
+        detail->setAccessibleName(bi("所选记录详情", "Selected Entry Details"));
         layout->addWidget(detail, 1);
         status = new QLabel(this);
         status->setTextFormat(Qt::PlainText);
         status->setWordWrap(true);
         layout->addWidget(status);
         auto *buttons = new QDialogButtonBox(this);
-        closeButton = buttons->addButton(QStringLiteral("关闭"), QDialogButtonBox::RejectRole);
-        reload = buttons->addButton(QStringLiteral("刷新记录"), QDialogButtonBox::ActionRole);
-        exportButton = buttons->addButton(QStringLiteral("导出日志 ZIP…"), QDialogButtonBox::ActionRole);
-        exportDialogue = buttons->addButton(QStringLiteral("导出 AI 对话…"), QDialogButtonBox::ActionRole);
-        exportData = buttons->addButton(QStringLiteral("导出本机数据…"),QDialogButtonBox::ActionRole);
-        importData = buttons->addButton(QStringLiteral("导入本机数据…"),QDialogButtonBox::ActionRole);
+        closeButton = buttons->addButton(bi("关闭", "Close"), QDialogButtonBox::RejectRole);
+        reload = buttons->addButton(bi("刷新记录", "Refresh"), QDialogButtonBox::ActionRole);
+        exportButton = buttons->addButton(bi("导出日志 ZIP…", "Export Logs ZIP…"), QDialogButtonBox::ActionRole);
+        exportDialogue = buttons->addButton(bi("导出 AI 对话…", "Export AI Log…"), QDialogButtonBox::ActionRole);
+        exportData = buttons->addButton(bi("导出本机数据…", "Export Local Data…"), QDialogButtonBox::ActionRole);
+        importData = buttons->addButton(bi("导入本机数据…", "Import Local Data…"), QDialogButtonBox::ActionRole);
         layout->addWidget(buttons);
         connect(buttons, &QDialogButtonBox::rejected, this, &AuditDialog::reject);
         connect(reload, &QPushButton::clicked, this, [this] { refresh(); });
         connect(exportButton, &QPushButton::clicked, this, [this] { exportLogs(); });
-        connect(exportData,&QPushButton::clicked,this,[this] { transferData(false); });
-        connect(importData,&QPushButton::clicked,this,[this] { transferData(true); });
+        connect(exportData, &QPushButton::clicked, this, [this] { transferData(false); });
+        connect(importData, &QPushButton::clicked, this, [this] { transferData(true); });
         connect(exportDialogue, &QPushButton::clicked, this, [this] {
-            const auto task=selectedTask();
+            const auto task = selectedTask();
             if (!task.isEmpty())
-                showAiTaskExport(this,backendPath(),task);
+                showAiTaskExport(this, backendPath(), task);
         });
         connect(table, &QTableWidget::itemSelectionChanged, this, [this] {
             const QTableWidgetItem *item = table->item(table->currentRow(), 0);
@@ -1403,9 +1447,9 @@ public:
 private:
     QString selectedTask() const
     {
-        const auto row=table->currentRow();
-        const auto *action=table->item(row,1);
-        const auto *target=table->item(row,2);
+        const auto row = table->currentRow();
+        const auto *action = table->item(row, 1);
+        const auto *target = table->item(row, 2);
         if (action && target && action->isSelected() && action->text().startsWith(QStringLiteral("ai.task.")))
             return target->text();
         return {};
@@ -1425,12 +1469,12 @@ private:
 
     void refresh()
     {
-        setBusy(true, QStringLiteral("正在读取审计记录…"));
+        setBusy(true, bi("正在读取审计记录…", "Loading audit records…"));
         runBackend({QStringLiteral("--json"), QStringLiteral("audit")}, this,
                    [this](const ProcessResult &result) {
             const QJsonDocument data = result.json();
             if (!result.error.isEmpty() || !data.isArray()) {
-                setBusy(false, result.error.isEmpty() ? QStringLiteral("审计记录格式无效。") : result.error);
+                setBusy(false, result.error.isEmpty() ? bi("审计记录格式无效。", "Invalid audit log format.") : result.error);
                 return;
             }
             const QJsonArray rows = data.array();
@@ -1448,14 +1492,14 @@ private:
             }
             if (!rows.isEmpty())
                 table->selectRow(0);
-            setBusy(false, rows.isEmpty() ? QStringLiteral("暂无审计记录。")
-                                          : QStringLiteral("显示最近 %1 条审计记录。").arg(rows.size()));
+            setBusy(false, rows.isEmpty() ? bi("暂无审计记录。", "No audit entries yet.")
+                                          : bi("显示最近 %1 条审计记录。", "Showing %1 recent audit entries.").arg(rows.size()));
         });
     }
 
     void exportLogs()
     {
-        QFileDialog save(this, QStringLiteral("保存审计与日志 ZIP"), QDir::homePath(),
+        QFileDialog save(this, bi("保存审计与日志 ZIP", "Save Audit & Logs ZIP"), QDir::homePath(),
                          QStringLiteral("ZIP (*.zip)"));
         save.setAcceptMode(QFileDialog::AcceptSave);
         save.setDefaultSuffix(QStringLiteral("zip"));
@@ -1463,18 +1507,18 @@ private:
         if (save.exec() != QDialog::Accepted)
             return;
         const QString destination = save.selectedFiles().first();
-        setBusy(true, QStringLiteral("正在导出审计与日志…"));
+        setBusy(true, bi("正在导出审计与日志…", "Exporting audit and logs…"));
         runBackend({QStringLiteral("export-logs"), QStringLiteral("--overwrite"),
                     QStringLiteral("--"), destination}, this, [this, destination](const ProcessResult &result) {
             setBusy(false, result.error.isEmpty()
-                ? QStringLiteral("已导出到 %1").arg(destination) : result.error);
+                ? bi("已导出到 %1", "Exported to %1").arg(destination) : result.error);
         });
     }
 
     void transferData(bool importing)
     {
-        QFileDialog dialog(this,importing?QStringLiteral("导入本机数据包"):QStringLiteral("导出本机数据包"),
-                           QDir::homePath(),QStringLiteral("JSON (*.json)"));
+        QFileDialog dialog(this, importing ? bi("导入本机数据包", "Import Local Data") : bi("导出本机数据包", "Export Local Data"),
+                           QDir::homePath(), QStringLiteral("JSON (*.json)"));
         if (importing) {
             dialog.setFileMode(QFileDialog::ExistingFile);
         } else {
@@ -1482,27 +1526,28 @@ private:
             dialog.setDefaultSuffix(QStringLiteral("json"));
             dialog.selectFile(QStringLiteral("exeharbor-data.json"));
         }
-        if (dialog.exec()!=QDialog::Accepted)
+        if (dialog.exec() != QDialog::Accepted)
             return;
-        const auto path=dialog.selectedFiles().first();
-        QStringList args{importing?QStringLiteral("import-data"):QStringLiteral("export-data")};
+        const auto path = dialog.selectedFiles().first();
+        QStringList args{importing ? QStringLiteral("import-data") : QStringLiteral("export-data")};
         if (!importing)
             args << QStringLiteral("--overwrite");
         args << QStringLiteral("--") << path;
-        setBusy(true,importing?QStringLiteral("正在导入本机数据…"):QStringLiteral("正在导出本机数据…"));
-        runBackend(args,this,[this,importing,path](const ProcessResult &result) {
+        setBusy(true, importing ? bi("正在导入本机数据…", "Importing local data…") : bi("正在导出本机数据…", "Exporting local data…"));
+        runBackend(args, this, [this, importing, path](const ProcessResult &result) {
             if (!result.error.isEmpty()) {
-                setBusy(false,result.error);
+                setBusy(false, result.error);
                 return;
             }
             if (!importing) {
-                setBusy(false,QStringLiteral("已导出到 %1").arg(path));
+                setBusy(false, bi("已导出到 %1", "Exported to %1").arg(path));
                 return;
             }
-            const auto counts=result.json().object();
+            const auto counts = result.json().object();
             refresh();
-            QMessageBox::information(this,QStringLiteral("本机数据已导入"),
-                QStringLiteral("新增 %1 份计划、%2 个导入库签名、%3 条 AI 事件和 %4 份可复用试装证据。")
+            QMessageBox::information(this, bi("本机数据已导入", "Local Data Imported"),
+                bi("新增 %1 份计划、%2 个导入库签名、%3 条 AI 事件和 %4 份可复用试装证据。",
+                   "Added %1 plan(s), %2 import signature(s), %3 AI event(s), and %4 reusable trial evidence record(s).")
                     .arg(counts["plans"].toInt()).arg(counts["signatures"].toInt())
                     .arg(counts["task_events"].toInt()).arg(counts["trial_evidence"].toInt()));
         });
@@ -1526,25 +1571,26 @@ public:
     explicit DoctorDialog(QWidget *parent)
         : QDialog(parent)
     {
-        setWindowTitle(QStringLiteral("环境自检 (Doctor)"));
+        setWindowTitle(bi("环境自检 (Doctor)", "Environment Check (Doctor)"));
         resize(660, 440);
         setMinimumSize(520, 320);
         ExeHarborGui::centerOnScreen(this, parent);
         auto *layout = new QVBoxLayout(this);
-        status = new QLabel(QStringLiteral("正在检查本机运行环境…"), this);
+        status = new QLabel(bi("正在检查本机运行环境…", "Checking local runtime environment…"), this);
         layout->addWidget(status);
         output = new QPlainTextEdit(this);
         output->setReadOnly(true);
-        output->setAccessibleName(QStringLiteral("环境诊断详情"));
+        output->setAccessibleName(bi("环境诊断详情", "Environment Diagnostics"));
         layout->addWidget(output);
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
-        auto *copy = buttons->addButton(QStringLiteral("复制报告"), QDialogButtonBox::ActionRole);
-        auto *recheck = buttons->addButton(QStringLiteral("重新检查"), QDialogButtonBox::ActionRole);
+        localizeButtonBox(buttons);
+        auto *copy = buttons->addButton(bi("复制报告", "Copy Report"), QDialogButtonBox::ActionRole);
+        auto *recheck = buttons->addButton(bi("重新检查", "Recheck"), QDialogButtonBox::ActionRole);
         layout->addWidget(buttons);
         connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
         connect(copy, &QPushButton::clicked, this, [this] {
             QApplication::clipboard()->setText(output->toPlainText());
-            status->setText(QStringLiteral("已复制环境诊断报告。"));
+            status->setText(bi("已复制环境诊断报告。", "Diagnostics report copied."));
         });
         connect(recheck, &QPushButton::clicked, this, [this] { refresh(); });
         refresh();
@@ -1553,19 +1599,19 @@ public:
 private:
     void refresh()
     {
-        status->setText(QStringLiteral("正在检查本机运行环境…"));
+        status->setText(bi("正在检查本机运行环境…", "Checking local runtime environment…"));
         output->clear();
         runBackend({QStringLiteral("--json"), QStringLiteral("doctor")}, this, [this](const ProcessResult &result) {
             if (!result.error.isEmpty()) {
-                status->setText(QStringLiteral("环境检查失败"));
+                status->setText(bi("环境检查失败", "Environment check failed"));
                 output->setPlainText(result.error);
                 return;
             }
             const auto doc = result.json();
             const auto obj = doc.object();
             const bool ok = obj.value(QStringLiteral("ok")).toBool();
-            status->setText(ok ? QStringLiteral("环境检查通过：内置运行环境与依赖正常。")
-                               : QStringLiteral("环境检查发现异常项，请查看下方详情。"));
+            status->setText(ok ? bi("环境检查通过：内置运行环境与依赖正常。", "Environment check passed: bundled runtimes and dependencies look healthy.")
+                               : bi("环境检查发现异常项，请查看下方详情。", "Environment check found issues; see details below."));
             output->setPlainText(QString::fromUtf8(doc.toJson(QJsonDocument::Indented)));
         });
     }
@@ -1610,7 +1656,7 @@ MainWindow::MainWindow()
         brandCol->setSpacing(1);
         auto *brandTitle = new QLabel(QStringLiteral("ExeHarbor"), sidebar);
         brandTitle->setObjectName(QStringLiteral("brandTitle"));
-        auto *brandSub = new QLabel(QStringLiteral("v%1 · Wine 容器").arg(QStringLiteral(EXEHARBOR_VERSION)), sidebar);
+        auto *brandSub = new QLabel(bi("v%1 · Wine 容器", "v%1 · Wine Containers").arg(QStringLiteral(EXEHARBOR_VERSION)), sidebar);
         brandSub->setObjectName(QStringLiteral("brandSub"));
         brandCol->addWidget(brandTitle);
         brandCol->addWidget(brandSub);
@@ -1618,7 +1664,7 @@ MainWindow::MainWindow()
         sideLayout->addLayout(brandRow);
         sideLayout->addSpacing(10);
 
-        auto *navSection = new QLabel(QStringLiteral("应用库"), sidebar);
+        auto *navSection = new QLabel(bi("应用库", "Library"), sidebar);
         navSection->setObjectName(QStringLiteral("sidebarSection"));
         sideLayout->addWidget(navSection);
 
@@ -1630,15 +1676,15 @@ MainWindow::MainWindow()
             sideLayout->addWidget(btn);
             return btn;
         };
-        navAll = addNavBtn(QStringLiteral("  全部应用"));
-        navRunning = addNavBtn(QStringLiteral("  运行中"));
-        navGui = addNavBtn(QStringLiteral("  桌面应用"));
-        navOther = addNavBtn(QStringLiteral("  工具与服务"));
+        navAll = addNavBtn(bi("  全部应用", "  All Apps"));
+        navRunning = addNavBtn(bi("  运行中", "  Running"));
+        navGui = addNavBtn(bi("  桌面应用", "  Desktop Apps"));
+        navOther = addNavBtn(bi("  工具与服务", "  Tools & Services"));
         navAll->setChecked(true);
 
         sideLayout->addStretch();
 
-        auto *toolSection = new QLabel(QStringLiteral("快捷工具"), sidebar);
+        auto *toolSection = new QLabel(bi("快捷工具", "Quick Tools"), sidebar);
         toolSection->setObjectName(QStringLiteral("sidebarSection"));
         sideLayout->addWidget(toolSection);
 
@@ -1649,11 +1695,11 @@ MainWindow::MainWindow()
             sideLayout->addWidget(btn);
             return btn;
         };
-        sidePackage = addSideTool(QStringLiteral("  打包应用为 DEB…"));
-        sideWine = addSideTool(QStringLiteral("  Wine 运行时…"));
-        sideAnalysis = addSideTool(QStringLiteral("  分析后端设置…"));
-        sideDoctor = addSideTool(QStringLiteral("  环境自检 (Doctor)…"));
-        sideAudit = addSideTool(QStringLiteral("  审计与日志…"));
+        sidePackage = addSideTool(bi("  打包应用为 DEB…", "  Package as DEB…"));
+        sideWine = addSideTool(bi("  Wine 运行时…", "  Wine Runtime…"));
+        sideAnalysis = addSideTool(bi("  分析后端设置…", "  Analysis Provider…"));
+        sideDoctor = addSideTool(bi("  环境自检 (Doctor)…", "  Environment Doctor…"));
+        sideAudit = addSideTool(bi("  审计与日志…", "  Audit & Logs…"));
         rootLayout->addWidget(sidebar);
 
         // ===== Right Apple / macOS Content Workspace =====
@@ -1668,9 +1714,9 @@ MainWindow::MainWindow()
         headerRow->setSpacing(12);
         auto *titleCol = new QVBoxLayout;
         titleCol->setSpacing(2);
-        pageTitle = new QLabel(QStringLiteral("全部应用"), content);
+        pageTitle = new QLabel(bi("全部应用", "All Apps"), content);
         pageTitle->setObjectName(QStringLiteral("pageTitle"));
-        pageSubtitle = new QLabel(QStringLiteral("正在读取已安装应用…"), content);
+        pageSubtitle = new QLabel(bi("正在读取已安装应用…", "Loading installed applications…"), content);
         pageSubtitle->setObjectName(QStringLiteral("pageSubtitle"));
         titleCol->addWidget(pageTitle);
         titleCol->addWidget(pageSubtitle);
@@ -1678,13 +1724,13 @@ MainWindow::MainWindow()
 
         searchBox = new QLineEdit(content);
         ExeHarborTheme::setRole(searchBox, "search");
-        searchBox->setPlaceholderText(QStringLiteral("搜索应用 (Ctrl+F)"));
+        searchBox->setPlaceholderText(bi("搜索应用 (Ctrl+F)", "Search apps (Ctrl+F)"));
         searchBox->setClearButtonEnabled(true);
         searchBox->setFixedWidth(230);
-        searchBox->setAccessibleName(QStringLiteral("搜索已安装应用"));
+        searchBox->setAccessibleName(bi("搜索已安装应用", "Search installed applications"));
         headerRow->addWidget(searchBox);
 
-        open = new QPushButton(QStringLiteral("+ 安装应用"), content);
+        open = new QPushButton(bi("+ 安装应用", "+ Install App"), content);
         ExeHarborTheme::setRole(open, "primary");
         open->setCursor(Qt::PointingHandCursor);
         headerRow->addWidget(open);
@@ -1702,16 +1748,18 @@ MainWindow::MainWindow()
             buttons->addWidget(button);
             return button;
         };
-        run = addButton(QStringLiteral("启动"));
+        run = addButton(bi("启动", "Launch"));
         ExeHarborTheme::setRole(run, "primary");
-        folder = addButton(QStringLiteral("程序目录"));
-        drive = addButton(QStringLiteral("C 盘"));
-        processes = addButton(QStringLiteral("进程"));
-        stop = addButton(QStringLiteral("关闭容器"));
+        folder = addButton(bi("程序目录", "App Folder"));
+        drive = addButton(bi("C 盘", "Drive C"));
+        processes = addButton(bi("进程", "Processes"));
+        stop = addButton(bi("关闭容器", "Stop Container"));
         buttons->addStretch();
-        packageDeb = addButton(QStringLiteral("打包 DEB…"));
-        packageDeb->setToolTip(QStringLiteral("将选中的单个或多个应用与对应 Wine 打包为独立 .deb 安装包（支持 Ctrl/Shift 多选）"));
-        remove = addButton(QStringLiteral("卸载"));
+        packageDeb = addButton(bi("打包 DEB…", "Package DEB…"));
+        packageDeb->setToolTip(bi(
+            "将选中的单个或多个应用与对应 Wine 打包为独立 .deb 安装包（支持 Ctrl/Shift 多选）",
+            "Package one or more selected apps with their Wine runtime into a standalone .deb (supports Ctrl/Shift multi-select)"));
+        remove = addButton(bi("卸载", "Uninstall"));
         ExeHarborTheme::setRole(remove, "destructive");
         layout->addWidget(actionStrip);
 
@@ -1730,18 +1778,20 @@ MainWindow::MainWindow()
         if (!heroPix.isNull())
             heroImg->setPixmap(heroPix.scaled(300, 170, Qt::KeepAspectRatio, Qt::SmoothTransformation));
         emptyLayout->addWidget(heroImg);
-        auto *emptyTitle = new QLabel(QStringLiteral("拖入 Windows 安装包即可开始"), emptyCard);
+        auto *emptyTitle = new QLabel(bi("拖入 Windows 安装包即可开始", "Drop a Windows installer to get started"), emptyCard);
         emptyTitle->setAlignment(Qt::AlignCenter);
         emptyTitle->setStyleSheet(QStringLiteral("font-size: 18px; font-weight: 700; color: #1D1D1F;"));
         emptyLayout->addWidget(emptyTitle);
-        auto *emptySub = new QLabel(QStringLiteral(
+        auto *emptySub = new QLabel(bi(
             "支持 .exe / .msi 自动框架分析、独立沙箱试装与容器隔离运行，\n"
-            "安装后可一键导出为带 Wine 的独立 DEB 软件包。"), emptyCard);
+            "安装后可一键导出为带 Wine 的独立 DEB 软件包。",
+            "Supports .exe / .msi framework analysis, isolated sandbox pre-installation, and container isolation.\n"
+            "Export installed apps into standalone DEB packages with Wine included."), emptyCard);
         emptySub->setAlignment(Qt::AlignCenter);
         emptySub->setStyleSheet(QStringLiteral("font-size: 13px; color: #6E6E73;"));
         emptyLayout->addWidget(emptySub);
         emptyLayout->addSpacing(4);
-        emptyInstallBtn = new QPushButton(QStringLiteral("+ 选择 .exe / .msi 安装包"), emptyCard);
+        emptyInstallBtn = new QPushButton(bi("+ 选择 .exe / .msi 安装包", "+ Choose .exe / .msi Installer"), emptyCard);
         ExeHarborTheme::setRole(emptyInstallBtn, "primary");
         emptyInstallBtn->setCursor(Qt::PointingHandCursor);
         emptyInstallBtn->setMinimumWidth(210);
@@ -1750,9 +1800,9 @@ MainWindow::MainWindow()
         auto *pillRow = new QHBoxLayout;
         pillRow->setAlignment(Qt::AlignCenter);
         pillRow->setSpacing(8);
-        for (const QString &feat : {QStringLiteral("随包 Wine 11.23 WoW64"),
-                                    QStringLiteral("内置中文字体防方框"),
-                                    QStringLiteral("单/多应用独立打包 DEB")}) {
+        for (const QString &feat : {bi("随包 Wine 11.23 WoW64", "Bundled Wine 11.23 WoW64"),
+                                    bi("内置中文字体防方框", "Built-in CJK Fonts"),
+                                    bi("单/多应用独立打包 DEB", "Single / Multi-App DEB Packaging")}) {
             auto *pill = new QLabel(feat, emptyCard);
             ExeHarborTheme::setRole(pill, "badge-info");
             pillRow->addWidget(pill);
@@ -1762,9 +1812,9 @@ MainWindow::MainWindow()
         contentStack->addWidget(emptyCard);
 
         table = new QTableWidget(0, 4, contentStack);
-        table->setHorizontalHeaderLabels({QStringLiteral("应用名称"), QStringLiteral("容器配置"),
-                                          QStringLiteral("运行状态"),
-                                          QStringLiteral("程序入口")});
+        table->setHorizontalHeaderLabels({bi("应用名称", "Application"), bi("容器配置", "Container"),
+                                          bi("运行状态", "Status"),
+                                          bi("程序入口", "Entry Point")});
         table->verticalHeader()->setVisible(false);
         table->verticalHeader()->setDefaultSectionSize(46);
         table->setIconSize(QSize(26, 26));
@@ -1818,8 +1868,9 @@ MainWindow::MainWindow()
         });
         connect(stop, &QPushButton::clicked, this, [this] {
             const QString name = value(selectedApp(), "name");
-            if (QMessageBox::question(this, QStringLiteral("关闭容器"),
-                    QStringLiteral("关闭 %1 所在的容器？该容器的安装任务和正在运行的应用也会停止。").arg(name))
+            if (QMessageBox::question(this, bi("关闭容器", "Stop Container"),
+                    bi("关闭 %1 所在的容器？该容器的安装任务和正在运行的应用也会停止。",
+                       "Stop the container hosting %1? Any active installer or running apps in that container will also stop.").arg(name))
                     == QMessageBox::Yes)
                 stopContainers({QStringLiteral("stop"), appId(), QStringLiteral("--yes")});
         });
@@ -1834,78 +1885,79 @@ MainWindow::MainWindow()
             showTableContextMenu(pos);
         });
 
-        auto *fileMenu = menuBar()->addMenu(QStringLiteral("文件(&F)"));
-        auto *installAction = fileMenu->addAction(QStringLiteral("安装 EXE / MSI…"));
+        auto *fileMenu = menuBar()->addMenu(bi("文件(&F)", "&File"));
+        auto *installAction = fileMenu->addAction(bi("安装 EXE / MSI…", "Install EXE / MSI…"));
         installAction->setShortcut(QKeySequence::Open);
         connect(installAction, &QAction::triggered, this, [this] { chooseInstallerFile(); });
         fileMenu->addSeparator();
-        auto *quitAction = fileMenu->addAction(QStringLiteral("退出(&Q)"));
+        auto *quitAction = fileMenu->addAction(bi("退出(&Q)", "&Quit"));
         quitAction->setShortcut(QKeySequence::Quit);
         connect(quitAction, &QAction::triggered, this, [this] { requestQuit(); });
 
-        auto *tools = menuBar()->addMenu(QStringLiteral("工具(&T)"));
-        auto *mime = tools->addAction(QStringLiteral("注册 .exe 双击处理器"));
+        auto *tools = menuBar()->addMenu(bi("工具(&T)", "&Tools"));
+        auto *mime = tools->addAction(bi("注册 .exe 双击处理器", "Register .exe File Handler"));
         connect(mime, &QAction::triggered, this, [this] {
             runBackend(registerArguments(), this, [this](const ProcessResult &result) {
                 if (result.error.isEmpty())
-                    QMessageBox::information(this, QStringLiteral("已注册"),
+                    QMessageBox::information(this, bi("已注册", "Registered"),
                                              QString::fromUtf8(result.output).trimmed());
                 else
-                    QMessageBox::warning(this, QStringLiteral("失败"), result.error);
+                    QMessageBox::warning(this, bi("失败", "Failed"), result.error);
             });
         });
-        closeAll = tools->addAction(QStringLiteral("关闭全部容器"));
+        closeAll = tools->addAction(bi("关闭全部容器", "Stop All Containers"));
         connect(closeAll, &QAction::triggered, this, [this] {
-            if (QMessageBox::question(this, QStringLiteral("关闭全部容器"),
-                    QStringLiteral("关闭 ExeHarbor 的全部容器并结束其中所有进程？"))
+            if (QMessageBox::question(this, bi("关闭全部容器", "Stop All Containers"),
+                    bi("关闭 ExeHarbor 的全部容器并结束其中所有进程？",
+                       "Stop all ExeHarbor containers and terminate all processes inside them?"))
                     == QMessageBox::Yes)
                 stopContainers({QStringLiteral("stop"), QStringLiteral("--all"), QStringLiteral("--yes")});
         });
-        reload = tools->addAction(QStringLiteral("刷新"));
+        reload = tools->addAction(bi("刷新", "Refresh"));
         reload->setShortcuts({QKeySequence::Refresh, QKeySequence(Qt::Key_F5)});
         connect(reload, &QAction::triggered, this, [this] { refresh(); });
-        auto *repairIcons=tools->addAction(tr("重建应用桌面图标"));
+        auto *repairIcons = tools->addAction(bi("重建应用桌面图标", "Rebuild Desktop Shortcuts"));
         connect(repairIcons,&QAction::triggered,this,[this] {
             operate({QStringLiteral("repair-shortcuts")});
         });
-        packageDebAction = tools->addAction(QStringLiteral("打包应用为 DEB…"));
+        packageDebAction = tools->addAction(bi("打包应用为 DEB…", "Package as DEB…"));
         connect(packageDebAction, &QAction::triggered, this, [this] { openPackageDebDialog(); });
-        audit = tools->addAction(QStringLiteral("审计与日志…"));
+        audit = tools->addAction(bi("审计与日志…", "Audit & Logs…"));
         connect(audit, &QAction::triggered, this, [this] {
             AuditDialog dialog(this);
             dialog.exec();
         });
-        auto *settings = menuBar()->addMenu(QStringLiteral("设置(&S)"));
-        wineRuntime = settings->addAction(QStringLiteral("Wine 运行时…"));
+        auto *settings = menuBar()->addMenu(bi("设置(&S)", "&Settings"));
+        wineRuntime = settings->addAction(bi("Wine 运行时…", "Wine Runtime…"));
         connect(wineRuntime, &QAction::triggered, this, [this] {
             WineRuntimeDialog dialog(this);
             dialog.exec();
         });
-        analysisProvider = settings->addAction(QStringLiteral("分析后端…"));
+        analysisProvider = settings->addAction(bi("分析后端…", "Analysis Provider…"));
         connect(analysisProvider, &QAction::triggered, this, [this] {
             AnalysisProviderDialog dialog(this);
             dialog.exec();
         });
-        rotateKey = settings->addAction(QStringLiteral("更换本机 API Key…"));
+        rotateKey = settings->addAction(bi("更换本机 API Key…", "Rotate Local API Key…"));
         connect(rotateKey, &QAction::triggered, this, [this] {
             KeyRotationDialog dialog(this);
             dialog.exec();
         });
         settings->addSeparator();
-        minimizeToTrayAction = settings->addAction(QStringLiteral("关闭窗口时最小化到系统托盘"));
+        minimizeToTrayAction = settings->addAction(bi("关闭窗口时最小化到系统托盘", "Minimize to system tray on close"));
         minimizeToTrayAction->setCheckable(true);
         minimizeToTrayAction->setChecked(QSettings().value(QStringLiteral("window/minimize_to_tray"), false).toBool());
         connect(minimizeToTrayAction, &QAction::toggled, this, [](bool checked) {
             QSettings().setValue(QStringLiteral("window/minimize_to_tray"), checked);
         });
 
-        auto *help = menuBar()->addMenu(QStringLiteral("帮助(&H)"));
-        auto *doctorAction = help->addAction(QStringLiteral("环境自检 (Doctor)…"));
+        auto *help = menuBar()->addMenu(bi("帮助(&H)", "&Help"));
+        auto *doctorAction = help->addAction(bi("环境自检 (Doctor)…", "Environment Doctor…"));
         connect(doctorAction, &QAction::triggered, this, [this] {
             DoctorDialog dialog(this);
             dialog.exec();
         });
-        auto *aboutAction = help->addAction(QStringLiteral("关于 ExeHarbor…"));
+        auto *aboutAction = help->addAction(bi("关于 ExeHarbor…", "About ExeHarbor…"));
         aboutAction->setShortcut(QKeySequence::HelpContents);
         connect(aboutAction, &QAction::triggered, this, [this] { showAboutDialog(); });
 
@@ -1950,12 +2002,12 @@ void MainWindow::openExternalFile(const QString &filePath)
         return;
     const QString abs = QFileInfo(filePath).absoluteFilePath();
     if (!QFileInfo(abs).isFile()) {
-        statusBar()->showMessage(QStringLiteral("找不到文件：%1").arg(abs), 5000);
+        statusBar()->showMessage(bi("找不到文件：%1", "File not found: %1").arg(abs), 5000);
         return;
     }
     if (installingDialogOpen) {
         pendingFiles.append(abs);
-        statusBar()->showMessage(QStringLiteral("已加入待安装队列：%1").arg(QFileInfo(abs).fileName()), 5000);
+        statusBar()->showMessage(bi("已加入待安装队列：%1", "Queued for installation: %1").arg(QFileInfo(abs).fileName()), 5000);
         return;
     }
     installFile(abs);
@@ -1965,8 +2017,9 @@ void MainWindow::requestQuit()
 {
     if (busy || installingDialogOpen) {
         if (!suppressDialogs)
-            QMessageBox::information(this, QStringLiteral("正在处理任务"),
-                                     QStringLiteral("当前有正在执行的安装或容器操作，请先等待完成或取消后再退出。"));
+            QMessageBox::information(this, bi("正在处理任务", "Task In Progress"),
+                                     bi("当前有正在执行的安装或容器操作，请先等待完成或取消后再退出。",
+                                        "An installation or container operation is still in progress. Please wait for it to finish or cancel it before quitting."));
         return;
     }
     forceQuit = true;
@@ -2008,7 +2061,7 @@ void MainWindow::installFile(const QString &file)
                    this,[this,file](const ProcessResult &result) {
             if (!result.error.isEmpty()) {
                 if (!suppressDialogs)
-                    QMessageBox::warning(this,QStringLiteral("分析设置读取失败"),result.error);
+                    QMessageBox::warning(this, bi("分析设置读取失败", "Failed to Load Analysis Settings"), result.error);
                 drainPendingFiles();
                 return;
             }
@@ -2057,15 +2110,15 @@ void MainWindow::refresh()
         return;
     ++refreshCalls;
     const QStringList previouslySelected = selectedAppIds();
-    setBusy(true, QStringLiteral("正在读取已安装应用…"));
+    setBusy(true, bi("正在读取已安装应用…", "Loading installed applications…"));
     runBackend({QStringLiteral("--json"), QStringLiteral("list"), QStringLiteral("--status")},
                this, [this, previouslySelected](const ProcessResult &result) {
         const QJsonDocument data = result.json();
         if (!result.error.isEmpty() || !data.isArray()) {
-            setBusy(false, QStringLiteral("无法读取应用列表"));
+            setBusy(false, bi("无法读取应用列表", "Failed to load application list"));
             if (!suppressDialogs)
-                QMessageBox::warning(this, QStringLiteral("刷新失败"),
-                    result.error.isEmpty() ? QStringLiteral("应用列表格式无效。") : result.error);
+                QMessageBox::warning(this, bi("刷新失败", "Refresh Failed"),
+                    result.error.isEmpty() ? bi("应用列表格式无效。", "Invalid application list format.") : result.error);
             return;
         }
         const QJsonArray apps = data.array();
@@ -2100,23 +2153,27 @@ void MainWindow::refresh()
 
             QTableWidgetItem *stateItem = nullptr;
             if (isLaunching) {
-                stateItem = new QTableWidgetItem(QStringLiteral("● 启动中…"));
+                stateItem = new QTableWidgetItem(bi("● 启动中…", "● Launching…"));
                 stateItem->setForeground(QColor(QStringLiteral("#007AFF")));
             } else if (!hasContainer || !entryExists) {
-                stateItem = new QTableWidgetItem(QStringLiteral("⚠ 文件缺失"));
+                stateItem = new QTableWidgetItem(bi("⚠ 文件缺失", "⚠ Missing Files"));
                 stateItem->setForeground(QColor(QStringLiteral("#B86500")));
-                stateItem->setToolTip(QStringLiteral("程序文件或 Wine 容器路径已失效，无法启动，可点击“卸载”清理记录。"));
+                stateItem->setToolTip(bi(
+                    "程序文件或 Wine 容器路径已失效，无法启动，可点击“卸载”清理记录。",
+                    "The application files or Wine container path no longer exist. Click Uninstall to clean up this record."));
             } else if (!hasState) {
-                stateItem = new QTableWidgetItem(QStringLiteral("● 不可用"));
+                stateItem = new QTableWidgetItem(bi("● 不可用", "● Unavailable"));
                 stateItem->setForeground(QColor(QStringLiteral("#8E8E93")));
             } else if (isRunning) {
-                stateItem = new QTableWidgetItem(QStringLiteral("● 运行中"));
+                stateItem = new QTableWidgetItem(bi("● 运行中", "● Running"));
                 stateItem->setForeground(QColor(QStringLiteral("#1F8A3D")));
             } else {
-                stateItem = new QTableWidgetItem(QStringLiteral("○ 已关闭"));
+                stateItem = new QTableWidgetItem(bi("○ 已关闭", "○ Stopped"));
                 stateItem->setForeground(QColor(QStringLiteral("#8E8E93")));
                 if (containerActive)
-                    stateItem->setToolTip(QStringLiteral("当前应用未运行（其所属共享 Wine 容器中有其他进程正在运行）"));
+                    stateItem->setToolTip(bi(
+                        "当前应用未运行（其所属共享 Wine 容器中有其他进程正在运行）",
+                        "This app is not running (other processes are active in its shared Wine container)."));
             }
             table->setItem(row, 2, stateItem);
 
@@ -2145,8 +2202,8 @@ void MainWindow::refresh()
         updateSidebarCounts();
         applyFilter(searchBox->text());
         setBusy(false, apps.isEmpty()
-            ? QStringLiteral("就绪：拖入 .exe / .msi 即可开始安装")
-            : QStringLiteral("共 %1 个已安装应用").arg(apps.size()));
+            ? bi("就绪：拖入 .exe / .msi 即可开始安装", "Ready: drop an .exe / .msi file to begin installation")
+            : bi("共 %1 个已安装应用", "%1 installed application(s)").arg(apps.size()));
     });
 }
 
@@ -2173,21 +2230,22 @@ void MainWindow::launchApp(const QJsonObject &app)
         || app.value(QStringLiteral("entry_exists")).toBool();
     if (!hasContainer || !entryExists || value(app, "entry").isEmpty()) {
         statusBar()->showMessage(
-            QStringLiteral("%1 的程序文件或 Wine 容器已缺失，无法启动。可点击“卸载”清理此失效记录。").arg(name), 6000);
+            bi("%1 的程序文件或 Wine 容器已缺失，无法启动。可点击“卸载”清理此失效记录。",
+               "Files or Wine container for %1 are missing and cannot be launched. Click Uninstall to remove this stale entry.").arg(name), 6000);
         return;
     }
     if (launchingApps.contains(id)) {
-        statusBar()->showMessage(QStringLiteral("%1 正在启动中，请稍候…").arg(name), 3000);
+        statusBar()->showMessage(bi("%1 正在启动中，请稍候…", "%1 is already launching, please wait…").arg(name), 3000);
         return;
     }
 
     if (const int row = findRowByAppId(id); row >= 0) {
         if (auto *stateItem = table->item(row, 2)) {
-            stateItem->setText(QStringLiteral("● 启动中…"));
+            stateItem->setText(bi("● 启动中…", "● Launching…"));
             stateItem->setForeground(QColor(QStringLiteral("#007AFF")));
         }
     }
-    statusBar()->showMessage(QStringLiteral("正在启动 %1…").arg(name), 4000);
+    statusBar()->showMessage(bi("正在启动 %1…", "Launching %1…").arg(name), 4000);
 
     // Independent per-app launch: NEVER locks the whole UI and NEVER refreshes the entire list.
     QProcess *proc = runBackend({QStringLiteral("run"), id, QStringLiteral("--exact")},
@@ -2203,7 +2261,7 @@ void MainWindow::launchApp(const QJsonObject &app)
                     nameItem->setData(Qt::UserRole, updated);
                 }
                 if (auto *stateItem = table->item(row, 2)) {
-                    stateItem->setText(QStringLiteral("● 运行中"));
+                    stateItem->setText(bi("● 运行中", "● Running"));
                     stateItem->setForeground(QColor(QStringLiteral("#1F8A3D")));
                     stateItem->setToolTip(QString());
                 }
@@ -2219,21 +2277,21 @@ void MainWindow::launchApp(const QJsonObject &app)
             }
             updateSidebarCounts();
             applyFilter(searchBox->text());
-            statusBar()->showMessage(QStringLiteral("已启动 %1").arg(name), 4000);
+            statusBar()->showMessage(bi("已启动 %1", "Launched %1").arg(name), 4000);
         } else {
             if (row >= 0) {
                 const QJsonObject cur = table->item(row, 0)
                     ? table->item(row, 0)->data(Qt::UserRole).toJsonObject() : QJsonObject();
                 const bool wasRunning = isAppRunning(cur);
                 if (auto *stateItem = table->item(row, 2)) {
-                    stateItem->setText(wasRunning ? QStringLiteral("● 运行中") : QStringLiteral("○ 已关闭"));
+                    stateItem->setText(wasRunning ? bi("● 运行中", "● Running") : bi("○ 已关闭", "○ Stopped"));
                     stateItem->setForeground(wasRunning ? QColor(QStringLiteral("#1F8A3D")) : QColor(QStringLiteral("#8E8E93")));
                 }
             }
-            statusBar()->showMessage(QStringLiteral("启动 %1 失败：%2").arg(name, result.error), 6000);
+            statusBar()->showMessage(bi("启动 %1 失败：%2", "Failed to launch %1: %2").arg(name, result.error), 6000);
             if (!suppressDialogs)
-                QMessageBox::warning(this, QStringLiteral("启动失败"),
-                                     QStringLiteral("无法启动 %1：\n%2").arg(name, result.error));
+                QMessageBox::warning(this, bi("启动失败", "Launch Failed"),
+                                     bi("无法启动 %1：\n%2", "Unable to launch %1:\n%2").arg(name, result.error));
         }
         updateActions();
     });
@@ -2255,7 +2313,8 @@ void MainWindow::closeEvent(QCloseEvent *event)
 {
     if (busy || installingDialogOpen) {
         event->ignore();
-        statusBar()->showMessage(QStringLiteral("当前有正在执行的任务，请等待完成或取消后再关闭。"), 4000);
+        statusBar()->showMessage(bi("当前有正在执行的任务，请等待完成或取消后再关闭。",
+                                    "A task is currently running. Please wait for it to finish or cancel it before closing."), 4000);
         return;
     }
     saveWindowGeometry();
@@ -2264,7 +2323,8 @@ void MainWindow::closeEvent(QCloseEvent *event)
         event->ignore();
         hide();
         trayIcon->showMessage(QStringLiteral("ExeHarbor"),
-                              QStringLiteral("程序已最小化到系统托盘，点击托盘图标可随时恢复窗口。"),
+                              bi("程序已最小化到系统托盘，点击托盘图标可随时恢复窗口。",
+                                 "ExeHarbor was minimized to the system tray. Click the tray icon to restore."),
                               QSystemTrayIcon::Information, 2500);
         return;
     }
@@ -2322,8 +2382,9 @@ void MainWindow::chooseInstallerFile()
 {
     const QString lastDir = QSettings().value(QStringLiteral("paths/last_installer_dir"),
                                               QStandardPaths::writableLocation(QStandardPaths::DownloadLocation)).toString();
-    const QString file = QFileDialog::getOpenFileName(this, QStringLiteral("选择安装文件"), lastDir,
-        QStringLiteral("Windows 程序 (*.exe *.msi *.EXE *.MSI);;所有文件 (*)"));
+    const QString file = QFileDialog::getOpenFileName(this, bi("选择安装文件", "Select Installer File"), lastDir,
+        bi("Windows 程序 (*.exe *.msi *.EXE *.MSI);;所有文件 (*)",
+           "Windows Installers (*.exe *.msi *.EXE *.MSI);;All Files (*)"));
     if (!file.isEmpty()) {
         QSettings().setValue(QStringLiteral("paths/last_installer_dir"), QFileInfo(file).absolutePath());
         installFile(file);
@@ -2338,8 +2399,8 @@ void MainWindow::setSidebarFilter(int mode)
     navGui->setChecked(mode == 2);
     navOther->setChecked(mode == 3);
     const QStringList titles{
-        QStringLiteral("全部应用"), QStringLiteral("运行中应用"),
-        QStringLiteral("桌面应用"), QStringLiteral("工具与服务")
+        bi("全部应用", "All Apps"), bi("运行中应用", "Running Apps"),
+        bi("桌面应用", "Desktop Apps"), bi("工具与服务", "Tools & Services")
     };
     if (mode >= 0 && mode < titles.size())
         pageTitle->setText(titles.at(mode));
@@ -2386,29 +2447,29 @@ void MainWindow::showTableContextMenu(const QPoint &pos)
         table->selectRow(idx.row());
     const int selCount = selectedAppIds().size();
     QMenu menu(this);
-    auto *aRun = menu.addAction(QStringLiteral("启动"));
+    auto *aRun = menu.addAction(bi("启动", "Launch"));
     aRun->setEnabled(run->isEnabled());
     connect(aRun, &QAction::triggered, run, &QPushButton::click);
-    auto *aFolder = menu.addAction(QStringLiteral("打开程序目录"));
+    auto *aFolder = menu.addAction(bi("打开程序目录", "Open App Folder"));
     aFolder->setEnabled(folder->isEnabled());
     connect(aFolder, &QAction::triggered, folder, &QPushButton::click);
-    auto *aDrive = menu.addAction(QStringLiteral("打开 C 盘"));
+    auto *aDrive = menu.addAction(bi("打开 C 盘", "Open Drive C"));
     aDrive->setEnabled(drive->isEnabled());
     connect(aDrive, &QAction::triggered, drive, &QPushButton::click);
-    auto *aProc = menu.addAction(QStringLiteral("查看容器进程…"));
+    auto *aProc = menu.addAction(bi("查看容器进程…", "Inspect Container Processes…"));
     aProc->setEnabled(processes->isEnabled());
     connect(aProc, &QAction::triggered, processes, &QPushButton::click);
     menu.addSeparator();
     auto *aPkg = menu.addAction(selCount > 1
-        ? QStringLiteral("打包选中的 %1 个应用为 DEB…").arg(selCount)
-        : QStringLiteral("打包为 DEB…"));
+        ? bi("打包选中的 %1 个应用为 DEB…", "Package %1 Selected Apps as DEB…").arg(selCount)
+        : bi("打包为 DEB…", "Package as DEB…"));
     aPkg->setEnabled(packageDeb->isEnabled());
     connect(aPkg, &QAction::triggered, this, [this] { openPackageDebDialog(); });
     menu.addSeparator();
-    auto *aStop = menu.addAction(QStringLiteral("关闭容器"));
+    auto *aStop = menu.addAction(bi("关闭容器", "Stop Container"));
     aStop->setEnabled(stop->isEnabled());
     connect(aStop, &QAction::triggered, stop, &QPushButton::click);
-    auto *aRemove = menu.addAction(QStringLiteral("卸载…"));
+    auto *aRemove = menu.addAction(bi("卸载…", "Uninstall…"));
     aRemove->setEnabled(remove->isEnabled());
     connect(aRemove, &QAction::triggered, remove, &QPushButton::click);
     menu.exec(table->viewport()->mapToGlobal(pos));
@@ -2421,17 +2482,17 @@ void MainWindow::setupSystemTray()
     trayIcon = new QSystemTrayIcon(QApplication::windowIcon(), this);
     trayIcon->setToolTip(QStringLiteral("ExeHarbor"));
     auto *menu = new QMenu(this);
-    auto *showAct = menu->addAction(QStringLiteral("显示主窗口"));
+    auto *showAct = menu->addAction(bi("显示主窗口", "Show Main Window"));
     connect(showAct, &QAction::triggered, this, [this] { bringToFront(); });
-    auto *installAct = menu->addAction(QStringLiteral("安装 EXE / MSI…"));
+    auto *installAct = menu->addAction(bi("安装 EXE / MSI…", "Install EXE / MSI…"));
     connect(installAct, &QAction::triggered, this, [this] {
         bringToFront();
         chooseInstallerFile();
     });
-    auto *refreshAct = menu->addAction(QStringLiteral("刷新列表"));
+    auto *refreshAct = menu->addAction(bi("刷新列表", "Refresh List"));
     connect(refreshAct, &QAction::triggered, this, [this] { refresh(); });
     menu->addSeparator();
-    auto *quitAct = menu->addAction(QStringLiteral("退出 ExeHarbor"));
+    auto *quitAct = menu->addAction(bi("退出 ExeHarbor", "Quit ExeHarbor"));
     connect(quitAct, &QAction::triggered, this, [this] { requestQuit(); });
     trayIcon->setContextMenu(menu);
     connect(trayIcon, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
@@ -2469,14 +2530,18 @@ void MainWindow::saveWindowGeometry()
 void MainWindow::showAboutDialog()
 {
     QMessageBox about(this);
-    about.setWindowTitle(QStringLiteral("关于 ExeHarbor"));
+    about.setWindowTitle(bi("关于 ExeHarbor", "About ExeHarbor"));
     about.setIconPixmap(QApplication::windowIcon().pixmap(64, 64));
     about.setText(QStringLiteral("<h3>ExeHarbor %1</h3>").arg(QStringLiteral(EXEHARBOR_VERSION)));
-    about.setInformativeText(QStringLiteral(
+    about.setInformativeText(bi(
         "Linux 原生 Wine Windows 应用自动安装、隔离试装与容器管理工具。\n\n"
         "• 支持 .exe / .msi 双击关联与拖放安装\n"
         "• 单实例运行、窗口居中与状态记忆、系统托盘\n"
-        "• L1/L2/L3 三层指纹复用、随包 Wine 11.23 WoW64 / Wine Mono / Winetricks / 中文字体"));
+        "• L1/L2/L3 三层指纹复用、随包 Wine 11.23 WoW64 / Wine Mono / Winetricks / 中文字体",
+        "Native Linux Wine manager for automated Windows application installation, isolated pre-installation, and container lifecycle management.\n\n"
+        "• Supports .exe / .msi double-click association and drag-and-drop installation\n"
+        "• Single-instance enforcement, centered geometry persistence, and system tray\n"
+        "• L1/L2/L3 fingerprint reuse, bundled Wine 11.23 WoW64, Wine Mono, Winetricks, and built-in CJK fonts"));
     about.setStandardButtons(QMessageBox::Ok);
     ExeHarborGui::centerOnScreen(&about, this);
     about.exec();
@@ -2551,13 +2616,15 @@ void MainWindow::updateSidebarCounts()
         if (isRunning) ++runningCount;
         if (isGui) ++guiCount; else ++otherCount;
     }
-    navAll->setText(QStringLiteral("  全部应用 (%1)").arg(total));
-    navRunning->setText(QStringLiteral("  运行中 (%1)").arg(runningCount));
-    navGui->setText(QStringLiteral("  桌面应用 (%1)").arg(guiCount));
-    navOther->setText(QStringLiteral("  工具与服务 (%1)").arg(otherCount));
+    navAll->setText(bi("  全部应用 (%1)", "  All Apps (%1)").arg(total));
+    navRunning->setText(bi("  运行中 (%1)", "  Running (%1)").arg(runningCount));
+    navGui->setText(bi("  桌面应用 (%1)", "  Desktop Apps (%1)").arg(guiCount));
+    navOther->setText(bi("  工具与服务 (%1)", "  Tools & Services (%1)").arg(otherCount));
     pageSubtitle->setText(total == 0
-        ? QStringLiteral("尚未安装应用 · 支持直接拖入 .exe / .msi 或点击右上角“+ 安装应用”")
-        : QStringLiteral("共 %1 个已安装应用 · 运行中 %2 个 · 按住 Ctrl/Shift 可多选打包 DEB")
+        ? bi("尚未安装应用 · 支持直接拖入 .exe / .msi 或点击右上角“+ 安装应用”",
+             "No installed apps yet · Drop an .exe / .msi here or click “+ Install App”")
+        : bi("共 %1 个已安装应用 · 运行中 %2 个 · 按住 Ctrl/Shift 可多选打包 DEB",
+             "%1 installed app(s) · %2 running · Hold Ctrl/Shift to multi-select for DEB packaging")
               .arg(total).arg(runningCount));
 }
 
@@ -2565,8 +2632,9 @@ void MainWindow::openPackageDebDialog()
 {
     if (installedApps.isEmpty()) {
         if (!suppressDialogs)
-            QMessageBox::information(this, QStringLiteral("暂无可打包应用"),
-                                     QStringLiteral("请先安装至少一个 Windows 应用后再打包 DEB。"));
+            QMessageBox::information(this, bi("暂无可打包应用", "No Apps to Package"),
+                                     bi("请先安装至少一个 Windows 应用后再打包 DEB。",
+                                        "Please install at least one Windows application before building a DEB package."));
         return;
     }
     installingDialogOpen = true;
@@ -2591,15 +2659,15 @@ void MainWindow::updateActions()
     open->setEnabled(!busy);
     if (emptyInstallBtn) emptyInstallBtn->setEnabled(!busy);
     run->setEnabled(hasContainer && entryExists && !value(app, "entry").isEmpty() && !appLaunching);
-    run->setText(appLaunching ? QStringLiteral("启动中…") : QStringLiteral("启动"));
+    run->setText(appLaunching ? bi("启动中…", "Launching…") : bi("启动", "Launch"));
     folder->setEnabled(hasContainer && !value(app, "install_dir").isEmpty());
     drive->setEnabled(hasContainer);
     processes->setEnabled(hasContainer);
     stop->setEnabled(!stopping && hasContainer);
     packageDeb->setEnabled(canPackage);
     packageDeb->setText(selCount > 1
-        ? QStringLiteral("打包 DEB (%1)…").arg(selCount)
-        : QStringLiteral("打包 DEB…"));
+        ? bi("打包 DEB (%1)…", "Package DEB (%1)…").arg(selCount)
+        : bi("打包 DEB…", "Package DEB…"));
     if (sidePackage) sidePackage->setEnabled(canPackage);
     if (sideWine) sideWine->setEnabled(!busy);
     if (sideAnalysis) sideAnalysis->setEnabled(!busy);
@@ -2631,12 +2699,13 @@ void MainWindow::openFolder(bool appFolder)
     QStringList args{QStringLiteral("open"), id, QStringLiteral("--exact")};
     if (appFolder)
         args << QStringLiteral("--app");
-    statusBar()->showMessage(appFolder ? QStringLiteral("正在打开程序目录…") : QStringLiteral("正在打开 C 盘目录…"), 3000);
+    statusBar()->showMessage(appFolder ? bi("正在打开程序目录…", "Opening application folder…")
+                                       : bi("正在打开 C 盘目录…", "Opening Drive C folder…"), 3000);
     runBackend(args, this, [this](const ProcessResult &result) {
         if (!result.error.isEmpty()) {
-            statusBar()->showMessage(QStringLiteral("打开目录失败：%1").arg(result.error), 5000);
+            statusBar()->showMessage(bi("打开目录失败：%1", "Failed to open folder: %1").arg(result.error), 5000);
             if (!suppressDialogs)
-                QMessageBox::warning(this, QStringLiteral("打开目录失败"), result.error);
+                QMessageBox::warning(this, bi("打开目录失败", "Open Folder Failed"), result.error);
         }
     });
 }
@@ -2644,13 +2713,13 @@ void MainWindow::openFolder(bool appFolder)
 void MainWindow::stopContainers(const QStringList &args)
 {
     stopping=true;
-    statusBar()->showMessage(tr("正在关闭容器…"));
+    statusBar()->showMessage(bi("正在关闭容器…", "Stopping container…"));
     updateActions();
     runBackend(args,this,[this](const ProcessResult &result) {
         stopping=false;
         updateActions();
         if (!result.error.isEmpty() && !suppressDialogs)
-            QMessageBox::warning(this,tr("关闭容器失败"),result.error);
+            QMessageBox::warning(this, bi("关闭容器失败", "Stop Container Failed"), result.error);
         refresh();
     });
 }
@@ -2669,32 +2738,39 @@ void MainWindow::uninstall()
 
 void MainWindow::operate(const QStringList &args, bool showRemoval)
 {
-    setBusy(true, QStringLiteral("正在处理…"));
+    setBusy(true, bi("正在处理…", "Processing…"));
     runBackend(args, this, [this, showRemoval](const ProcessResult &result) {
         setBusy(false);
         if (!result.error.isEmpty()) {
             if (!suppressDialogs)
-                QMessageBox::warning(this, QStringLiteral("操作失败"), result.error);
+                QMessageBox::warning(this, bi("操作失败", "Operation Failed"), result.error);
         } else if (showRemoval && !suppressDialogs) {
             const QJsonObject report = result.json().object();
-            QMessageBox message(QMessageBox::Information, QStringLiteral("卸载完成"),
-                report.value(QStringLiteral("purged")).toBool() ? QStringLiteral("应用和 Wine 容器已删除。")
-                    : QStringLiteral("应用已从列表移除。保留项可在卸载详情中查看。"),
+            QMessageBox message(QMessageBox::Information, bi("卸载完成", "Uninstall Complete"),
+                report.value(QStringLiteral("purged")).toBool()
+                    ? bi("应用和 Wine 容器已删除。", "Application and Wine container have been deleted.")
+                    : bi("应用已从列表移除。保留项可在卸载详情中查看。",
+                         "Application removed from the list. See details for any retained items."),
                 QMessageBox::Ok, this);
             QStringList details;
             for (const QJsonValue &file : report.value(QStringLiteral("removed")).toArray())
-                details << QStringLiteral("已删除 %1").arg(file.toString());
+                details << bi("已删除 %1", "Removed %1").arg(file.toString());
             for (const QJsonValue &file : report.value(QStringLiteral("missing")).toArray())
-                details << QStringLiteral("不存在 %1").arg(file.toString());
+                details << bi("不存在 %1", "Missing %1").arg(file.toString());
             for (const QJsonValue &item : report.value(QStringLiteral("retained")).toArray()) {
                 const QJsonObject entry = item.toObject();
-                details << QStringLiteral("已保留 %1（%2）").arg(value(entry, "path"), value(entry, "reason"));
+                details << bi("已保留 %1（%2）", "Retained %1 (%2)").arg(value(entry, "path"), value(entry, "reason"));
             }
             message.setDetailedText(details.join(QLatin1Char('\n')));
             message.exec();
         }
         refresh();
     });
+}
+
+QDialog *createWineRuntimeDialog(QWidget *parent)
+{
+    return new WineRuntimeDialog(parent);
 }
 
 int runApplication(int argc, char **argv)
@@ -2714,9 +2790,9 @@ int runApplication(int argc, char **argv)
     QCommandLineParser parser;
     parser.addHelpOption();
     parser.addVersionOption();
-    parser.addPositionalArgument(QStringLiteral("file"), QStringLiteral("Windows 安装文件"),
+    parser.addPositionalArgument(QStringLiteral("file"), bi("Windows 安装文件", "Windows installer file"),
                                  QStringLiteral("[file]"));
-    const QCommandLineOption mime(QStringLiteral("register-mime"), QStringLiteral("注册文件关联"));
+    const QCommandLineOption mime(QStringLiteral("register-mime"), bi("注册文件关联", "Register file associations"));
     parser.addOption(mime);
     parser.process(app);
     const QStringList files = parser.positionalArguments();
@@ -2725,7 +2801,7 @@ int runApplication(int argc, char **argv)
     if (parser.isSet(mime)) {
         const QString program = backendPath();
         if (program.isEmpty()) {
-            QTextStream(stderr) << QStringLiteral("找不到安装服务。\n");
+            QTextStream(stderr) << bi("找不到安装服务。\n", "Installer service (exe-manager) not found.\n");
             return 2;
         }
         return QProcess::execute(program, registerArguments());
@@ -2738,8 +2814,9 @@ int runApplication(int argc, char **argv)
             if (singleInstance.sendToPrimary(initialFile))
                 return 0;
             // Fallback: if lock is held by a dying/unresponsive process, warn cleanly instead of spawning duplicates.
-            QMessageBox::information(nullptr, QStringLiteral("ExeHarbor 已在运行"),
-                                     QStringLiteral("ExeHarbor 已在当前会话中运行。请切换至已有窗口。"));
+            QMessageBox::information(nullptr, bi("ExeHarbor 已在运行", "ExeHarbor Is Already Running"),
+                                     bi("ExeHarbor 已在当前会话中运行。请切换至已有窗口。",
+                                        "ExeHarbor is already running in this session. Please switch to the existing window."));
             return 0;
         }
     }
@@ -2765,8 +2842,8 @@ int runApplication(int argc, char **argv)
             const QJsonValue verified = result.json().object().value("verified");
             if (!result.error.isEmpty() || !verified.isBool()) {
                 const QString message = result.error.isEmpty()
-                    ? QStringLiteral("安装服务未返回本机 API Key 状态。") : result.error;
-                QMessageBox::warning(&window, QStringLiteral("启动失败"), message);
+                    ? bi("安装服务未返回本机 API Key 状态。", "Installer service did not return local API Key status.") : result.error;
+                QMessageBox::warning(&window, bi("启动失败", "Startup Failed"), message);
                 app.exit(1);
                 return;
             }

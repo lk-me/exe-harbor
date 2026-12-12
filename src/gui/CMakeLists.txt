@@ -18,6 +18,7 @@ add_library(exeharbor_gui_lib STATIC
     packagedialog.h
     singleinstance.cpp
     singleinstance.h
+    i18n.h
     theme.h
     windowutils.h)
 target_compile_features(exeharbor_gui_lib PUBLIC cxx_std_17)

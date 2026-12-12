@@ -9,8 +9,16 @@ struct FailureInfo {
     QString category;
     QString owner;
     QString message;
+    QString messageEn;
     bool retryable = false;
     bool known = false;
+
+    QString localizedMessage() const
+    {
+        if (!isChineseUi() && !messageEn.isEmpty())
+            return messageEn;
+        return message;
+    }
 };
 
 // Registry loaded from :/exeharbor/failure-taxonomy.json.

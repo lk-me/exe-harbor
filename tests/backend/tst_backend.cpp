@@ -4500,11 +4500,27 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
         flt.rulesVersion = 999;
         QCOMPARE(summarizeAttempts(db, flt)["total_samples"].toInt(), 0);
 
-        const QString md = formatAttemptsReportMarkdown(report);
-        QVERIFY(md.contains(QStringLiteral("总成功率")));
-        QVERIFY(md.contains(QStringLiteral("可解决样本成功率")));
-        QVERIFY(md.contains(QStringLiteral("40.0%")));
-        QVERIFY(md.contains(QStringLiteral("66.7%")));
+        {
+            const QByteArray prevLang = qgetenv("EXEHARBOR_LANG");
+            const auto restoreLang = makeScopeGuard([&] {
+                if (prevLang.isEmpty()) qunsetenv("EXEHARBOR_LANG");
+                else qputenv("EXEHARBOR_LANG", prevLang);
+            });
+            qputenv("EXEHARBOR_LANG", "zh_CN");
+            const QString mdZh = formatAttemptsReportMarkdown(report);
+            QVERIFY(mdZh.contains(QStringLiteral("总成功率")));
+            QVERIFY(mdZh.contains(QStringLiteral("可解决样本成功率")));
+            QVERIFY(mdZh.contains(QStringLiteral("40.0%")));
+            QVERIFY(mdZh.contains(QStringLiteral("66.7%")));
+
+            qputenv("EXEHARBOR_LANG", "en_US");
+            const QString mdEn = formatAttemptsReportMarkdown(report);
+            QVERIFY(mdEn.contains(QStringLiteral("Overall pass rate")));
+            QVERIFY(mdEn.contains(QStringLiteral("Solvable sample pass rate")));
+            QVERIFY(mdEn.contains(QStringLiteral("40.0%")));
+            QVERIFY(mdEn.contains(QStringLiteral("66.7%")));
+            QVERIFY(!mdEn.contains(QRegularExpression(QStringLiteral("[\\x{4e00}-\\x{9fff}]"))));
+        }
     }
 
     void installPipelineCheckpointsAndPureResumeDecisions()
@@ -4867,10 +4883,14 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
 
     void packageDebContainerReleasePathAndValidation()
     {
+        QCOMPARE(QString::fromLatin1(DefaultContainerReleaseDir), QStringLiteral("/opt/exeharbor-apps"));
+
         QString err;
-        // Valid release paths
+        // Valid release paths (including unified /opt/exeharbor-apps default!)
         QVERIFY(isValidContainerReleaseDir(QString(), &err));
         QVERIFY(isValidContainerReleaseDir(QString::fromLatin1(DefaultContainerReleaseDir), &err));
+        QVERIFY(isValidContainerReleaseDir(QStringLiteral("/opt/exeharbor-apps"), &err));
+        QVERIFY(isValidContainerReleaseDir(QStringLiteral("/opt/exeharbor-apps/custom"), &err));
         QVERIFY(isValidContainerReleaseDir(QStringLiteral("$HOME/My Wine Apps"), &err));
         QVERIFY(isValidContainerReleaseDir(QStringLiteral("~/WineContainers"), &err));
         QVERIFY(isValidContainerReleaseDir(QStringLiteral("/data/wine-apps"), &err));
@@ -4883,14 +4903,13 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
         QVERIFY(!isValidContainerReleaseDir(QStringLiteral("/etc/wine"), &err) && !err.isEmpty());
         QVERIFY(!isValidContainerReleaseDir(QStringLiteral("/usr/local/wine"), &err) && !err.isEmpty());
         QVERIFY(!isValidContainerReleaseDir(QStringLiteral("/proc/self"), &err) && !err.isEmpty());
-        QVERIFY(!isValidContainerReleaseDir(QStringLiteral("/opt/exeharbor-apps/foo"), &err) && !err.isEmpty());
         QVERIFY(!isValidContainerReleaseDir(QStringLiteral("$HOME/../escape"), &err) && !err.isEmpty());
         QVERIFY(!isValidContainerReleaseDir(QStringLiteral("$HOME/apps;id"), &err) && !err.isEmpty());
         QVERIFY(!isValidContainerReleaseDir(QStringLiteral("$HOME/$(whoami)"), &err) && !err.isEmpty());
         QVERIFY(!isValidContainerReleaseDir(QStringLiteral("/data/`id`"), &err) && !err.isEmpty());
         QVERIFY(!isValidContainerReleaseDir(QStringLiteral("$HOME/-bad"), &err) && !err.isEmpty());
 
-        // End-to-end build verification for custom home-relative & absolute container release paths
+        // End-to-end build verification for default /opt, custom $HOME, and custom absolute release paths
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
         const Paths paths = Paths::under(temp.filePath(QStringLiteral("home")));
@@ -4914,7 +4933,7 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
         }
 
         const auto inspected = inspectPackageDeb(paths, {QStringLiteral("demo-1")});
-        QCOMPARE(value(inspected, "container_release_dir"), QString::fromLatin1(DefaultContainerReleaseDir));
+        QCOMPARE(value(inspected, "container_release_dir"), QStringLiteral("/opt/exeharbor-apps"));
 
         const QString outDir = temp.filePath(QStringLiteral("out"));
         auto makeSpec = [&](const QString &pkg, const QString &releaseDir) {
@@ -4933,7 +4952,33 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
             };
         };
 
-        // 1. Custom $HOME path with spaces
+        // 0. Default path (/opt/exeharbor-apps): default path == installed payload root == container release path!
+        const auto builtDef = buildPackageDeb(paths, makeSpec(QStringLiteral("demo-default-rel"), QString()));
+        QCOMPARE(value(builtDef, "container_release_dir"), QStringLiteral("/opt/exeharbor-apps"));
+        const QString extractDef = temp.filePath(QStringLiteral("extract-def"));
+        const QString ctrlDef = temp.filePath(QStringLiteral("ctrl-def"));
+        QCOMPARE(command(QStringLiteral("dpkg-deb"), {QStringLiteral("-x"), value(builtDef, "deb_path"), extractDef}, 10000).exitCode, 0);
+        QCOMPARE(command(QStringLiteral("dpkg-deb"), {QStringLiteral("-e"), value(builtDef, "deb_path"), ctrlDef}, 10000).exitCode, 0);
+        const QString launcherDef = extractDef + QStringLiteral("/opt/exeharbor-apps/demo-default-rel/bin/demo-default-rel");
+        const QByteArray scriptDef = readFile(launcherDef);
+        QVERIFY(scriptDef.contains("APP_ROOT='/opt/exeharbor-apps/demo-default-rel'"));
+        QVERIFY(scriptDef.contains("USER_DATA='/opt/exeharbor-apps'/\"$PKG/containers/$CKEY\""));
+        QCOMPARE(command(QStringLiteral("bash"), {QStringLiteral("-n"), launcherDef}, 5000).exitCode, 0);
+        const QString postinstDef = ctrlDef + QStringLiteral("/postinst");
+        const QString postrmDef = ctrlDef + QStringLiteral("/postrm");
+        QVERIFY(QFileInfo(postinstDef).isExecutable());
+        QVERIFY(QFileInfo(postrmDef).isExecutable());
+        QCOMPARE(command(QStringLiteral("bash"), {QStringLiteral("-n"), postinstDef}, 5000).exitCode, 0);
+        QCOMPARE(command(QStringLiteral("bash"), {QStringLiteral("-n"), postrmDef}, 5000).exitCode, 0);
+        const QByteArray postinstBytes = readFile(postinstDef);
+        QVERIFY(postinstBytes.contains("CONTAINERS_DIR='/opt/exeharbor-apps/demo-default-rel/containers'"));
+        QVERIFY(postinstBytes.contains("chmod 1777"));
+        QVERIFY(postinstBytes.contains("SUDO_USER"));
+        const QByteArray manifestDef = readFile(extractDef + QStringLiteral("/opt/exeharbor-apps/demo-default-rel/install-manifest.txt"));
+        QVERIFY(manifestDef.contains("Container-Release-Dir: /opt/exeharbor-apps"));
+        QVERIFY(manifestDef.contains("Package-Install-Root: /opt/exeharbor-apps/demo-default-rel"));
+
+        // 1. Custom $HOME path with spaces: immutable payload in /opt/exeharbor-apps/<pkg>, runtime container in $HOME/...
         const auto builtHome = buildPackageDeb(paths, makeSpec(QStringLiteral("demo-home-rel"), QStringLiteral("$HOME/My Wine Apps")));
         QCOMPARE(value(builtHome, "container_release_dir"), QStringLiteral("$HOME/My Wine Apps"));
         const QString extractHome = temp.filePath(QStringLiteral("extract-home"));
@@ -4945,17 +4990,23 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
         const QByteArray manifestHome = readFile(extractHome + QStringLiteral("/opt/exeharbor-apps/demo-home-rel/install-manifest.txt"));
         QVERIFY(manifestHome.contains("Container-Release-Dir: $HOME/My Wine Apps"));
 
-        // 2. Custom absolute path
+        // 2. Custom absolute path: unified install & container release root directly under /data/company-wine/<pkg>
         const auto builtAbs = buildPackageDeb(paths, makeSpec(QStringLiteral("demo-abs-rel"), QStringLiteral("/data/company-wine")));
         QCOMPARE(value(builtAbs, "container_release_dir"), QStringLiteral("/data/company-wine"));
         const QString extractAbs = temp.filePath(QStringLiteral("extract-abs"));
+        const QString ctrlAbs = temp.filePath(QStringLiteral("ctrl-abs"));
         QCOMPARE(command(QStringLiteral("dpkg-deb"), {QStringLiteral("-x"), value(builtAbs, "deb_path"), extractAbs}, 10000).exitCode, 0);
-        const QString launcherAbs = extractAbs + QStringLiteral("/opt/exeharbor-apps/demo-abs-rel/bin/demo-abs-rel");
+        QCOMPARE(command(QStringLiteral("dpkg-deb"), {QStringLiteral("-e"), value(builtAbs, "deb_path"), ctrlAbs}, 10000).exitCode, 0);
+        const QString launcherAbs = extractAbs + QStringLiteral("/data/company-wine/demo-abs-rel/bin/demo-abs-rel");
+        QVERIFY(QFileInfo(launcherAbs).isExecutable());
         const QByteArray scriptAbs = readFile(launcherAbs);
-        QVERIFY(scriptAbs.contains("USER_DATA='/data/company-wine'/\"$PKG/$CKEY\""));
+        QVERIFY(scriptAbs.contains("APP_ROOT='/data/company-wine/demo-abs-rel'"));
+        QVERIFY(scriptAbs.contains("USER_DATA='/data/company-wine'/\"$PKG/containers/$CKEY\""));
         QCOMPARE(command(QStringLiteral("bash"), {QStringLiteral("-n"), launcherAbs}, 5000).exitCode, 0);
-        const QByteArray manifestAbs = readFile(extractAbs + QStringLiteral("/opt/exeharbor-apps/demo-abs-rel/install-manifest.txt"));
+        QVERIFY(readFile(ctrlAbs + QStringLiteral("/postinst")).contains("CONTAINERS_DIR='/data/company-wine/demo-abs-rel/containers'"));
+        const QByteArray manifestAbs = readFile(extractAbs + QStringLiteral("/data/company-wine/demo-abs-rel/install-manifest.txt"));
         QVERIFY(manifestAbs.contains("Container-Release-Dir: /data/company-wine"));
+        QVERIFY(manifestAbs.contains("Package-Install-Root: /data/company-wine/demo-abs-rel"));
 
         // 3. Invalid paths rejected cleanly
         QVERIFY_EXCEPTION_THROWN(buildPackageDeb(paths, makeSpec(QStringLiteral("demo-bad-1"), QStringLiteral("/etc/evil"))), Error);
@@ -5198,7 +5249,15 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
             QCOMPARE(rep["cancelled_samples"].toInt(), 0);
             QCOMPARE(rep["by_recipe"].toArray().size(), 1);
             QCOMPARE(rep["by_recipe"].toArray().at(0).toObject()["passed"].toInt(), 1);
+            const QByteArray prevLang = qgetenv("EXEHARBOR_LANG");
+            const auto restoreLang = makeScopeGuard([&] {
+                if (prevLang.isEmpty()) qunsetenv("EXEHARBOR_LANG");
+                else qputenv("EXEHARBOR_LANG", prevLang);
+            });
+            qputenv("EXEHARBOR_LANG", "zh_CN");
             QVERIFY(formatAttemptsReportMarkdown(rep).contains(QStringLiteral("去重口径")));
+            qputenv("EXEHARBOR_LANG", "en_US");
+            QVERIFY(formatAttemptsReportMarkdown(rep).contains(QStringLiteral("Deduplication")));
         }
     }
 
@@ -5522,6 +5581,120 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
         } catch (const Error &e) {
             QCOMPARE(e.status, 2);
         }
+    }
+
+    void bundledWineRuntimeAndBilingualI18n()
+    {
+        const QByteArray prevLang = qgetenv("EXEHARBOR_LANG");
+        const QByteArray prevBundled = qgetenv("EXEHARBOR_BUNDLED_WINE");
+        const auto restoreEnv = makeScopeGuard([&] {
+            if (prevLang.isEmpty()) qunsetenv("EXEHARBOR_LANG");
+            else qputenv("EXEHARBOR_LANG", prevLang);
+            if (prevBundled.isEmpty()) qunsetenv("EXEHARBOR_BUNDLED_WINE");
+            else qputenv("EXEHARBOR_BUNDLED_WINE", prevBundled);
+        });
+
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const Paths paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        paths.ensure();
+
+        // 1. Fake bundled Wine runtime vs missing bundled Wine runtime
+        const QString fakeBundled = temp.filePath(QStringLiteral("bundled-wine"));
+        const QString fakeCustom = temp.filePath(QStringLiteral("custom-wine"));
+        auto makeFakeWine = [](const QString &dir, const char *ver) {
+            makeDirectory(dir + QStringLiteral("/bin"));
+            makeDirectory(dir + QStringLiteral("/lib/wine/x86_64-unix"));
+            makeDirectory(dir + QStringLiteral("/lib/wine/x86_64-windows"));
+            const auto execPerm = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
+            writeFile(dir + QStringLiteral("/bin/wine"),
+                      QStringLiteral("#!/bin/sh\necho %1\n").arg(QString::fromLatin1(ver)).toUtf8(), execPerm);
+            writeFile(dir + QStringLiteral("/bin/wineboot"), QByteArray("#!/bin/sh\nexit 0\n"), execPerm);
+            writeFile(dir + QStringLiteral("/bin/wineserver"), QByteArray("#!/bin/sh\nexit 0\n"), execPerm);
+        };
+        makeFakeWine(fakeBundled, "wine-11.23-bundled");
+        makeFakeWine(fakeCustom, "wine-11.20-custom");
+
+        const auto restoreRuntime = makeScopeGuard([&] {
+            saveWineRuntime(paths, {});
+            loadWineRuntime(paths);
+        });
+
+        qputenv("EXEHARBOR_BUNDLED_WINE", fakeBundled.toUtf8());
+        QCOMPARE(bundledWineDirectory(), QDir::cleanPath(fakeBundled));
+
+        // Configure custom first, then switch back to bundled via useBundledWineRuntime()
+        saveWineRuntime(paths, fakeCustom);
+        QCOMPARE(value(wineRuntimeStatus(paths), "source"), QStringLiteral("custom"));
+        QCOMPARE(wineRuntimeStatus(paths).value(QStringLiteral("bundled_available")).toBool(), true);
+        QCOMPARE(value(wineRuntimeStatus(paths), "bundled_directory"), QDir::cleanPath(fakeBundled));
+
+        useBundledWineRuntime(paths);
+        const QJsonObject stBundled = wineRuntimeStatus(paths);
+        QCOMPARE(value(stBundled, "source"), QStringLiteral("bundled"));
+        QCOMPARE(value(stBundled, "directory"), QDir::cleanPath(fakeBundled));
+        QCOMPARE(value(stBundled, "version"), QStringLiteral("wine-11.23-bundled"));
+        QCOMPARE(stBundled.value(QStringLiteral("available")).toBool(), true);
+        QCOMPARE(stBundled.value(QStringLiteral("bundled_available")).toBool(), true);
+
+        // Missing bundled Wine throws localized error in both Chinese and English
+        qputenv("EXEHARBOR_BUNDLED_WINE", temp.filePath(QStringLiteral("missing-bundled")).toUtf8());
+        QCOMPARE(wineRuntimeStatus(paths).value(QStringLiteral("bundled_available")).toBool(), false);
+        qputenv("EXEHARBOR_LANG", "zh_CN");
+        try {
+            useBundledWineRuntime(paths);
+            QFAIL("Expected Error when bundled Wine is missing");
+        } catch (const Error &e) {
+            QVERIFY(QString::fromUtf8(e.what()).contains(QStringLiteral("自带的 Wine")));
+        }
+        qputenv("EXEHARBOR_LANG", "en_US");
+        try {
+            useBundledWineRuntime(paths);
+            QFAIL("Expected Error when bundled Wine is missing");
+        } catch (const Error &e) {
+            const QString msg = QString::fromUtf8(e.what());
+            QVERIFY(msg.contains(QStringLiteral("Bundled ExeHarbor Wine")));
+            QVERIFY(!msg.contains(QRegularExpression(QStringLiteral("[\\x{4e00}-\\x{9fff}]"))));
+        }
+
+        // 2. Every failure code with a Chinese message in failure-taxonomy.json MUST have English message_en without CJK
+        const QRegularExpression cjkRe(QStringLiteral("[\\x{4e00}-\\x{9fff}]"));
+        const QJsonObject failures = failureTaxonomy().value(QStringLiteral("codes")).toObject();
+        QVERIFY(failures.size() >= 80);
+        int checkedWithMsg = 0;
+        for (auto it = failures.constBegin(); it != failures.constEnd(); ++it) {
+            const QString code = it.key();
+            const QJsonObject item = it.value().toObject();
+            if (!item.value(QStringLiteral("message")).toString().isEmpty()) {
+                ++checkedWithMsg;
+                const FailureInfo info = failureInfo(code);
+                QVERIFY2(!info.messageEn.isEmpty(), qPrintable(QStringLiteral("Missing message_en for %1").arg(code)));
+                QVERIFY2(!info.messageEn.contains(cjkRe), qPrintable(QStringLiteral("CJK in message_en for %1").arg(code)));
+                qputenv("EXEHARBOR_LANG", "zh_CN");
+                QCOMPARE(info.localizedMessage(), info.message);
+                qputenv("EXEHARBOR_LANG", "en_US");
+                QCOMPARE(info.localizedMessage(), info.messageEn);
+            }
+        }
+        QVERIFY(checkedWithMsg >= 80);
+
+        // 3. Language helper & replay gate summary bilingual check
+        qputenv("EXEHARBOR_LANG", "zh_CN");
+        QCOMPARE(uiLanguageCode(), QStringLiteral("zh-CN"));
+        QVERIFY(isChineseUi());
+        qputenv("EXEHARBOR_LANG", "en_US");
+        QCOMPARE(uiLanguageCode(), QStringLiteral("en-US"));
+        QVERIFY(!isChineseUi());
+
+        const QJsonObject sampleGate{
+            {"gate_passed", true},
+            {"baseline_passed", 10}, {"baseline_total", 12}, {"baseline_authentic_passed", 10}, {"baseline_rules_version", 1},
+            {"candidate_passed", 10}, {"candidate_total", 12}, {"candidate_authentic_passed", 10}, {"candidate_rules_version", 1},
+            {"net_passed_delta", 0}
+        };
+        const QString gateEn = formatReplayGateSummary(sampleGate);
+        QVERIFY(gateEn.contains(QStringLiteral("Regression Gate Result")));
+        QVERIFY(!gateEn.contains(cjkRe));
     }
 };
 

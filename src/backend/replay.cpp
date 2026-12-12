@@ -962,27 +962,32 @@ QString formatReplayGateSummary(const QJsonObject &gate)
     const bool ok = gate.value(QStringLiteral("gate_passed")).toBool();
     const QStringList reasons = strings(gate.value(QStringLiteral("gate_fail_reasons")).toArray());
     QStringList lines{
-        QStringLiteral("回归门禁结果：%1").arg(ok
-            ? QStringLiteral("PASS（原始已通过样本零回退，动作与配方选择一致）")
-            : QStringLiteral("FAIL（阻断项：%1）").arg(reasons.join(QStringLiteral(", ")))),
-        QStringLiteral("基线通过：%1 / %2（其中原始未修补通过 %3，rules v%4）")
+        bi("回归门禁结果：%1", "Regression Gate Result: %1").arg(ok
+            ? bi("PASS（原始已通过样本零回退，动作与配方选择一致）",
+                 "PASS (zero regressions on authentic passing samples, action and recipe parity preserved)")
+            : bi("FAIL（阻断项：%1）", "FAIL (blockers: %1)").arg(reasons.join(QStringLiteral(", ")))),
+        bi("基线通过：%1 / %2（其中原始未修补通过 %3，rules v%4）",
+           "Baseline passed: %1 / %2 (authentic %3, rules v%4)")
             .arg(gate.value(QStringLiteral("baseline_passed")).toInt())
             .arg(gate.value(QStringLiteral("baseline_total")).toInt())
             .arg(gate.value(QStringLiteral("baseline_authentic_passed")).toInt())
             .arg(gate.value(QStringLiteral("baseline_rules_version")).toInt()),
-        QStringLiteral("候选通过：%1 / %2（其中原始未修补通过 %3，rules v%4，净变化 %5）")
+        bi("候选通过：%1 / %2（其中原始未修补通过 %3，rules v%4，净变化 %5）",
+           "Candidate passed: %1 / %2 (authentic %3, rules v%4, net delta %5)")
             .arg(gate.value(QStringLiteral("candidate_passed")).toInt())
             .arg(gate.value(QStringLiteral("candidate_total")).toInt())
             .arg(gate.value(QStringLiteral("candidate_authentic_passed")).toInt())
             .arg(gate.value(QStringLiteral("candidate_rules_version")).toInt())
             .arg(gate.value(QStringLiteral("net_passed_delta")).toInt()),
-        QStringLiteral("回退（pass→fail）：总 %1 / 原始 %2 | 缺失已通过：总 %3 / 原始 %4 | 新增通过（fail→pass）：%5")
+        bi("回退（pass→fail）：总 %1 / 原始 %2 | 缺失已通过：总 %3 / 原始 %4 | 新增通过（fail→pass）：%5",
+           "Regressions (pass->fail): total %1 / authentic %2 | Missing passed: total %3 / authentic %4 | Improvements (fail->pass): %5")
             .arg(gate.value(QStringLiteral("pass_to_fail_count")).toInt())
             .arg(gate.value(QStringLiteral("authentic_pass_to_fail_count")).toInt())
             .arg(gate.value(QStringLiteral("missing_passed_count")).toInt())
             .arg(gate.value(QStringLiteral("authentic_missing_passed_count")).toInt())
             .arg(gate.value(QStringLiteral("fail_to_pass_count")).toInt()),
-        QStringLiteral("故障码变化：%1 | 归属变化：%2 | 动作变化：%3 | 回退动作变化：%4 | 配方变化：%5 | 修复变化：%6")
+        bi("故障码变化：%1 | 归属变化：%2 | 动作变化：%3 | 回退动作变化：%4 | 配方变化：%5 | 修复变化：%6",
+           "Reason changes: %1 | Owner changes: %2 | Action changes: %3 | Fallback changes: %4 | Recipe changes: %5 | Repair changes: %6")
             .arg(gate.value(QStringLiteral("reason_changed_count")).toInt())
             .arg(gate.value(QStringLiteral("owner_changed_count")).toInt())
             .arg(gate.value(QStringLiteral("action_changed_count")).toInt())
@@ -995,7 +1000,8 @@ QString formatReplayGateSummary(const QJsonObject &gate)
             .arg(value(gate, "baseline_archive_sha256").left(16), value(gate, "candidate_archive_sha256").left(16)));
     }
     if (gate.value(QStringLiteral("ratchet_rebaseline_required")).toBool()) {
-        lines.append(QStringLiteral("  [RATCHET] 检测到 %1 个 fail→pass 改善，请执行 rebaseline 锁定新基线（避免后续再次退回失败）。")
+        lines.append(bi("  [RATCHET] 检测到 %1 个 fail→pass 改善，请执行 rebaseline 锁定新基线（避免后续再次退回失败）。",
+                        "  [RATCHET] Detected %1 fail->pass improvement(s); run rebaseline to lock in the new baseline.")
             .arg(gate.value(QStringLiteral("fail_to_pass_count")).toInt()));
     }
     const auto p2f = gate.value(QStringLiteral("pass_to_fail")).toArray();

@@ -1,4 +1,5 @@
 #include "uninstalldialog.h"
+#include "i18n.h"
 #include "theme.h"
 #include "windowutils.h"
 
@@ -14,6 +15,8 @@
 #include <QVBoxLayout>
 
 namespace {
+
+using ExeHarborGui::bi;
 
 QString jval(const QJsonObject &obj, const char *key)
 {
@@ -34,7 +37,7 @@ UninstallDialog::UninstallDialog(const QJsonObject &app, QWidget *parent)
     const bool hasComponents = app.value(QStringLiteral("container_has_components")).toBool();
     const QJsonArray siblings = app.value(QStringLiteral("container_siblings")).toArray();
 
-    setWindowTitle(QStringLiteral("确认卸载 · %1").arg(name));
+    setWindowTitle(bi("确认卸载 · %1", "Confirm Uninstall · %1").arg(name));
     setMinimumWidth(480);
     resize(520, 310);
     ExeHarborGui::centerOnScreen(this, parent);
@@ -56,10 +59,11 @@ UninstallDialog::UninstallDialog(const QJsonObject &app, QWidget *parent)
 
     auto *titleCol = new QVBoxLayout;
     titleCol->setSpacing(3);
-    auto *title = new QLabel(QStringLiteral("卸载 %1？").arg(name), this);
+    auto *title = new QLabel(bi("卸载 %1？", "Uninstall %1?").arg(name), this);
     title->setStyleSheet(QStringLiteral("font-size: 16px; font-weight: 700; color: #1D1D1F;"));
     title->setWordWrap(true);
-    auto *sub = new QLabel(QStringLiteral("将移除此应用的程序文件、桌面快捷方式与应用图标。"), this);
+    auto *sub = new QLabel(bi("将移除此应用的程序文件、桌面快捷方式与应用图标。",
+                              "This will remove the application files, desktop shortcut, and application icon."), this);
     ExeHarborTheme::setRole(sub, "muted");
     sub->setWordWrap(true);
     titleCol->addWidget(title);
@@ -74,17 +78,22 @@ UninstallDialog::UninstallDialog(const QJsonObject &app, QWidget *parent)
     cardLayout->setContentsMargins(14, 12, 14, 12);
     cardLayout->setSpacing(8);
 
-    auto *whatIsContainer = new QLabel(QStringLiteral(
+    auto *whatIsContainer = new QLabel(bi(
         "什么是 Wine 容器？\n"
-        "Wine 容器相当于该应用运行的独立 Windows C 盘与注册表环境（包含字体、运行库与应用数据）。"), card);
+        "Wine 容器相当于该应用运行的独立 Windows C 盘与注册表环境（包含字体、运行库与应用数据）。",
+        "What is a Wine container?\n"
+        "A Wine container acts as a dedicated Windows C: drive and registry environment (fonts, runtimes, and app data)."),
+        card);
     whatIsContainer->setWordWrap(true);
     whatIsContainer->setStyleSheet(QStringLiteral("font-size: 12px; color: #48484A;"));
     cardLayout->addWidget(whatIsContainer);
 
     purgeCheck = new QCheckBox(
         envLabel.isEmpty()
-            ? QStringLiteral("同时彻底删除所属 Wine 容器及其中的全部数据")
-            : QStringLiteral("同时彻底删除所属 Wine 容器（%1）及其中的全部数据").arg(envLabel),
+            ? bi("同时彻底删除所属 Wine 容器及其中的全部数据",
+                 "Also permanently delete its Wine container and all data inside")
+            : bi("同时彻底删除所属 Wine 容器（%1）及其中的全部数据",
+                 "Also permanently delete its Wine container (%1) and all data inside").arg(envLabel),
         card);
     purgeCheck->setEnabled(canPurge);
     purgeCheck->setChecked(false);
@@ -93,26 +102,36 @@ UninstallDialog::UninstallDialog(const QJsonObject &app, QWidget *parent)
     reason = new QLabel(card);
     reason->setWordWrap(true);
     if (canPurge) {
-        reason->setText(QStringLiteral("可勾选：该容器目前仅包含这 1 个应用。勾选后可彻底删除整个容器目录以释放磁盘空间；不勾选则保留容器以便后续复用。"));
+        reason->setText(bi(
+            "可勾选：该容器目前仅包含这 1 个应用。勾选后可彻底删除整个容器目录以释放磁盘空间；不勾选则保留容器以便后续复用。",
+            "Optional: this container currently holds only this application. Check to delete the entire prefix and reclaim disk space, or leave unchecked to keep it for reuse."));
         reason->setStyleSheet(QStringLiteral("font-size: 12px; color: #1F8A3D;"));
     } else if (!hasContainer) {
-        reason->setText(QStringLiteral("不可勾选：原 Wine 容器目录已不存在或路径已失效。本次卸载将直接清理此失效应用记录与残留快捷方式。"));
+        reason->setText(bi(
+            "不可勾选：原 Wine 容器目录已不存在或路径已失效。本次卸载将直接清理此失效应用记录与残留快捷方式。",
+            "Unavailable: the original Wine container directory no longer exists. Uninstalling will clean up the stale record and shortcut."));
         reason->setStyleSheet(QStringLiteral("font-size: 12px; color: #B86500;"));
     } else if (!siblings.isEmpty()) {
         QStringList names;
         for (int i = 0; i < siblings.size() && i < 4; ++i)
             names.append(siblings.at(i).toString());
-        QString listText = names.join(QStringLiteral("、"));
+        QString listText = names.join(bi("、", ", "));
         if (siblings.size() > 4)
-            listText += QStringLiteral(" 等");
-        reason->setText(QStringLiteral("不可勾选：当前 Wine 容器正与另外 %1 个应用共用（%2）。为防止误删其他软件的数据，本次将保留容器；若需删除该容器，请先卸载同容器的其他应用。")
-                            .arg(siblings.size()).arg(listText));
+            listText += bi(" 等", ", etc.");
+        reason->setText(bi(
+            "不可勾选：当前 Wine 容器正与另外 %1 个应用共用（%2）。为防止误删其他软件的数据，本次将保留容器；若需删除该容器，请先卸载同容器的其他应用。",
+            "Unavailable: this Wine container is shared with %1 other app(s) (%2). The container will be kept to protect their data; uninstall sibling apps first to delete it.")
+            .arg(siblings.size()).arg(listText));
         reason->setStyleSheet(QStringLiteral("font-size: 12px; color: #6E6E73;"));
     } else if (hasComponents) {
-        reason->setText(QStringLiteral("不可勾选：当前 Wine 容器内仍有已登记的共享组件，本次卸载将保留容器，仅移除此应用。"));
+        reason->setText(bi(
+            "不可勾选：当前 Wine 容器内仍有已登记的共享组件，本次卸载将保留容器，仅移除此应用。",
+            "Unavailable: this Wine container still holds registered shared components. The container will be preserved."));
         reason->setStyleSheet(QStringLiteral("font-size: 12px; color: #6E6E73;"));
     } else {
-        reason->setText(QStringLiteral("不可勾选：当前容器暂不支持随此应用一并删除，卸载仅移除此应用本身。"));
+        reason->setText(bi(
+            "不可勾选：当前容器暂不支持随此应用一并删除，卸载仅移除此应用本身。",
+            "Unavailable: this container cannot be deleted alongside this app; only the application itself will be removed."));
         reason->setStyleSheet(QStringLiteral("font-size: 12px; color: #6E6E73;"));
     }
     cardLayout->addWidget(reason);
@@ -121,10 +140,10 @@ UninstallDialog::UninstallDialog(const QJsonObject &app, QWidget *parent)
     root->addStretch();
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
+    ExeHarborGui::localizeButtonBox(buttons);
     auto *cancelBtn = buttons->button(QDialogButtonBox::Cancel);
-    cancelBtn->setText(QStringLiteral("取消"));
     cancelBtn->setDefault(true);
-    confirmBtn = buttons->addButton(QStringLiteral("确认卸载"), QDialogButtonBox::AcceptRole);
+    confirmBtn = buttons->addButton(bi("确认卸载", "Uninstall"), QDialogButtonBox::AcceptRole);
     ExeHarborTheme::setRole(confirmBtn, "destructive");
     root->addWidget(buttons);
 

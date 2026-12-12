@@ -5,6 +5,8 @@
 namespace ExeHarbor {
 
 QJsonObject wineRuntimeStatus(const Paths &paths);
+QString bundledWineDirectory();
+void useBundledWineRuntime(const Paths &paths);
 void saveWineRuntime(const Paths &paths, const QString &directory, bool system = false);
 void loadWineRuntime(const Paths &paths);
 void loadTrialWineRuntime();

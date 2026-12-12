@@ -117,9 +117,9 @@ qint64 recordAttempt(Database &db, const AttemptRecord &record)
 {
     if (!attemptSources().contains(record.source) || !attemptStages().contains(record.stage)
             || !attemptOutcomes().contains(record.outcome))
-        throw Error(QStringLiteral("安装尝试记录的来源、阶段或结果无效。"));
+        throw Error(bi("安装尝试记录的来源、阶段或结果无效。", "Install attempt record has invalid source, stage, or outcome."));
     if (!isSha(record.sha256))
-        throw Error(QStringLiteral("安装尝试记录缺少有效的 SHA-256。"));
+        throw Error(bi("安装尝试记录缺少有效的 SHA-256。", "Install attempt record is missing a valid SHA-256."));
 
     // Passed and reused attempts carry no failure; a failure without a code stays explicit.
     QString code;
@@ -431,29 +431,32 @@ QString formatAttemptsReportMarkdown(const QJsonObject &report)
 {
     const auto pct = [](double r) { return QString::number(r * 100.0, 'f', 1) + QLatin1Char('%'); };
     QStringList lines;
-    lines << QStringLiteral("# ExeHarbor 安装成功率与故障分布报表")
+    lines << bi("# ExeHarbor 安装成功率与故障分布报表", "# ExeHarbor Install Pass Rate & Failure Distribution Report")
           << QString()
-          << QStringLiteral("> 去重口径：按 `sha256` 取最近一次已结束且非取消/中断的结果（未指定 `--stage` 时优先取 `trial` 阶段，避免最近取消吞掉历史结果，`by_recipe` 仅统计 `%1` 阶段防止试装与正式安装重复计次）。")
+          << bi("> 去重口径：按 `sha256` 取最近一次已结束且非取消/中断的结果（未指定 `--stage` 时优先取 `trial` 阶段，避免最近取消吞掉历史结果，`by_recipe` 仅统计 `%1` 阶段防止试装与正式安装重复计次）。",
+                "> Deduplication: picks the latest completed non-cancelled result per `sha256` (preferring `trial` when `--stage` is omitted so recent cancellations do not mask history; `by_recipe` counts `%1` only to avoid double-counting trial and formal runs).")
                 .arg(report.value(QStringLiteral("methodology")).toObject().value(QStringLiteral("recipe_stage_scope")).toString(QStringLiteral("trial")))
           << QString()
-          << QStringLiteral("| 指标 | 数值 |")
+          << bi("| 指标 | 数值 |", "| Metric | Value |")
           << QStringLiteral("| --- | --- |")
-          << QStringLiteral("| 总尝试次数 (`attempts`) | %1 |").arg(report.value(QStringLiteral("total_attempts")).toInt())
-          << QStringLiteral("| 去重样本数 (`sha256`) | %1 |").arg(report.value(QStringLiteral("total_samples")).toInt())
-          << QStringLiteral("| 通过样本数 | %1 |").arg(report.value(QStringLiteral("passed_samples")).toInt())
-          << QStringLiteral("| 失败样本数（其中外部/非 ExeHarbor 阻塞） | %1（%2） |")
+          << bi("| 总尝试次数 (`attempts`) | %1 |", "| Total attempts (`attempts`) | %1 |").arg(report.value(QStringLiteral("total_attempts")).toInt())
+          << bi("| 去重样本数 (`sha256`) | %1 |", "| Unique samples (`sha256`) | %1 |").arg(report.value(QStringLiteral("total_samples")).toInt())
+          << bi("| 通过样本数 | %1 |", "| Passed samples | %1 |").arg(report.value(QStringLiteral("passed_samples")).toInt())
+          << bi("| 失败样本数（其中外部/非 ExeHarbor 阻塞） | %1（%2） |",
+                "| Failed samples (external / non-ExeHarbor blockers) | %1 (%2) |")
                 .arg(report.value(QStringLiteral("failed_samples")).toInt())
                 .arg(report.value(QStringLiteral("external_blocked_samples")).toInt())
-          << QStringLiteral("| **总成功率** | **%1** |").arg(pct(report.value(QStringLiteral("overall_pass_rate")).toDouble()))
-          << QStringLiteral("| **可解决样本成功率**（排除 `wine_code`/外部/驱动/损坏包/人工配置） | **%1**（%2 / %3） |")
+          << bi("| **总成功率** | **%1** |", "| **Overall pass rate** | **%1** |").arg(pct(report.value(QStringLiteral("overall_pass_rate")).toDouble()))
+          << bi("| **可解决样本成功率**（排除 `wine_code`/外部/驱动/损坏包/人工配置） | **%1**（%2 / %3） |",
+                "| **Solvable sample pass rate** (excluding `wine_code`/external/driver/corrupt/manual-input) | **%1** (%2 / %3) |")
                 .arg(pct(report.value(QStringLiteral("solvable_pass_rate")).toDouble()))
                 .arg(report.value(QStringLiteral("passed_samples")).toInt())
                 .arg(report.value(QStringLiteral("solvable_samples")).toInt());
 
     const auto owners = report.value(QStringLiteral("by_owner")).toArray();
     if (!owners.isEmpty()) {
-        lines << QString() << QStringLiteral("## 按故障归属 (`failure_owner`)")
-              << QStringLiteral("| 归属 | 样本数 | 失败尝试数 | 计入可解决分母 |")
+        lines << QString() << bi("## 按故障归属 (`failure_owner`)", "## By Failure Owner (`failure_owner`)")
+              << bi("| 归属 | 样本数 | 失败尝试数 | 计入可解决分母 |", "| Owner | Samples | Failed Attempts | Solvable |")
               << QStringLiteral("| --- | --- | --- | --- |");
         for (const auto &v : owners) {
             const auto o = v.toObject();
@@ -461,14 +464,14 @@ QString formatAttemptsReportMarkdown(const QJsonObject &report)
                 .arg(value(o, "owner"))
                 .arg(o.value(QStringLiteral("samples")).toInt())
                 .arg(o.value(QStringLiteral("attempts")).toInt())
-                .arg(o.value(QStringLiteral("solvable")).toBool() ? QStringLiteral("是") : QStringLiteral("否"));
+                .arg(o.value(QStringLiteral("solvable")).toBool() ? bi("是", "Yes") : bi("否", "No"));
         }
     }
 
     const auto codes = report.value(QStringLiteral("by_failure_code")).toArray();
     if (!codes.isEmpty()) {
-        lines << QString() << QStringLiteral("## 高频故障码（Top 15）")
-              << QStringLiteral("| 故障码 | 类别 | 归属 | 样本数 | 失败尝试数 |")
+        lines << QString() << bi("## 高频故障码（Top 15）", "## Top Failure Codes (Top 15)")
+              << bi("| 故障码 | 类别 | 归属 | 样本数 | 失败尝试数 |", "| Failure Code | Category | Owner | Samples | Failed Attempts |")
               << QStringLiteral("| --- | --- | --- | --- | --- |");
         for (int i = 0; i < codes.size() && i < 15; ++i) {
             const auto c = codes.at(i).toObject();
@@ -481,8 +484,8 @@ QString formatAttemptsReportMarkdown(const QJsonObject &report)
 
     const auto recipes = report.value(QStringLiteral("by_recipe")).toArray();
     if (!recipes.isEmpty()) {
-        lines << QString() << QStringLiteral("## 按配方成功率（Phase 4.3 排序数据）")
-              << QStringLiteral("| 配方 | 通过 | 失败 | 成功率 |")
+        lines << QString() << bi("## 按配方成功率（Phase 4.3 排序数据）", "## Pass Rate by Recipe (Phase 4.3 Ranking)")
+              << bi("| 配方 | 通过 | 失败 | 成功率 |", "| Recipe | Passed | Failed | Pass Rate |")
               << QStringLiteral("| --- | --- | --- | --- |");
         for (int i = 0; i < recipes.size() && i < 15; ++i) {
             const auto r = recipes.at(i).toObject();

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "i18n.h"
 #include "qt5compat.h"
 
 #include <QFile>

@@ -39,7 +39,7 @@ RegistryAppMetadata extractWineRegistryMetadata(const QString &prefix,
                                                 const QString &appName = {});
 
 // Debian Policy compliant normalizers and validators.
-constexpr const char *DefaultContainerReleaseDir = "$HOME/.local/share/exeharbor-packaged";
+constexpr const char *DefaultContainerReleaseDir = "/opt/exeharbor-apps";
 QString normalizeDebianPackageName(const QString &raw);
 QString normalizeDebianVersion(const QString &raw);
 QString formatDebianMaintainer(const QString &publisher, const QString &email = {});

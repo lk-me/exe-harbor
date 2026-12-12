@@ -27,11 +27,12 @@ Use `exe-manager --json setup-analysis` to check the installed analysis tools.
 A ready package reports the private directory `/usr/lib/exeharbor/analysis-runtime`.
 
 The packaged Wine is used by default. Existing custom paths stay selected.
-In **Settings → Wine runtime**, enter a path to override the bundled runtime,
-leave it blank and save to restore the default, or select **Use system Wine**.
-The CLI equivalents are `wine-runtime set /absolute/path/to/bin/wine`,
-`wine-runtime reset`, and `wine-runtime system`. Use `exe-manager wine-runtime
-status` to check the selected source, path and version.
+In **Settings → Wine Runtime**, enter a path to override the bundled runtime,
+click **Use Bundled Wine** to switch back to the packaged Wine runtime, or
+leave it blank and save to restore the default. The CLI equivalents are
+`wine-runtime set /absolute/path/to/bin/wine`, `wine-runtime bundled`, and
+`wine-runtime reset`. Use `exe-manager wine-runtime status` to check the
+selected source, path and version.
 
 The installation dialog accepts cancellation during analysis, trial and formal
 installation. It reports when it is stopping the active task and lets the

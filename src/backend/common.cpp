@@ -413,7 +413,7 @@ QString verifyOrRotate(const Paths &paths, const QString &key, bool rotate)
     const FileLock lock(paths.config + "/credentials.lock");
     auto data = credentials(paths);
     if (!constantTimeEqual(value(data, "api_key").toUtf8(), key.toUtf8()))
-        throw Error(QStringLiteral("本机 API Key 校验失败。"));
+        throw Error(bi("本机 API Key 校验失败。", "Local API key verification failed."));
     if (rotate) {
         QString replacement;
         do { replacement = randomKey(); } while (replacement == key);

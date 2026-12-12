@@ -8,6 +8,7 @@
 
 class QAction;
 class QCloseEvent;
+class QDialog;
 class QDragEnterEvent;
 class QDropEvent;
 class QKeyEvent;
@@ -132,6 +133,7 @@ private:
     bool suppressDialogs = false;
 };
 
+QDialog *createWineRuntimeDialog(QWidget *parent = nullptr);
 int runApplication(int argc, char **argv);
 
 } // namespace ExeHarborGui

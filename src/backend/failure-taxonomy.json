@@ -32,13 +32,15 @@
       "category": "startup",
       "owner": "unresolved",
       "retryable": true,
-      "message": "应用启动时只出现错误对话框。请查看对话导出中的启动日志。"
+      "message": "应用启动时只出现错误对话框。请查看对话导出中的启动日志。",
+      "message_en": "The application only showed an error dialog on startup. Check the launch log in the exported diagnostics."
     },
     "application_exited": {
       "category": "startup",
       "owner": "unresolved",
       "retryable": true,
-      "message": "程序在显示目标窗口前退出。请查看诊断记录中的启动退出码。"
+      "message": "程序在显示目标窗口前退出。请查看诊断记录中的启动退出码。",
+      "message_en": "The application exited before showing the target window. Check the launch exit code in the diagnostic record."
     },
     "application_license_expired": {
       "category": "license",
@@ -49,7 +51,8 @@
       "category": "startup",
       "owner": "application",
       "retryable": false,
-      "message": "产品启动时读取了尚未注册的应用状态。请保留异常和状态类型，供应用维护者复核。"
+      "message": "产品启动时读取了尚未注册的应用状态。请保留异常和状态类型，供应用维护者复核。",
+      "message_en": "The application attempted to read unregistered runtime state on startup. Keep the exception and state type for application maintainers."
     },
     "application_windows_entry_unverified": {
       "category": "acceptance",
@@ -70,61 +73,71 @@
       "category": "startup",
       "owner": "unresolved",
       "retryable": true,
-      "message": "程序窗口持续白屏，未通过启动验收。"
+      "message": "程序窗口持续白屏，未通过启动验收。",
+      "message_en": "The application window remained blank and did not pass startup verification."
     },
     "browser_listener_unverified": {
       "category": "acceptance",
       "owner": "exeharbor",
       "retryable": false,
-      "message": "未核实回环端口由本次安装的产品服务监听。"
+      "message": "未核实回环端口由本次安装的产品服务监听。",
+      "message_en": "Could not verify that the loopback port is served by the newly installed product service."
     },
     "browser_probe_unavailable": {
       "category": "environment",
       "owner": "exeharbor",
       "retryable": false,
-      "message": "缺少独立浏览器验收所需的 Firefox 或窗口探针。"
+      "message": "缺少独立浏览器验收所需的 Firefox 或窗口探针。",
+      "message_en": "Firefox or the window probe required for standalone browser verification is unavailable."
     },
     "browser_setup_unverified": {
       "category": "acceptance",
       "owner": "exeharbor",
       "retryable": false,
-      "message": "浏览器未呈现已审阅的产品设置界面。"
+      "message": "浏览器未呈现已审阅的产品设置界面。",
+      "message_en": "The browser did not render the reviewed product setup interface."
     },
     "bundled_helper_entry": {
       "category": "entry",
       "owner": "exeharbor",
       "retryable": false,
-      "message": "已启动随包工具，仍需验收目标程序本身。"
+      "message": "已启动随包工具，仍需验收目标程序本身。",
+      "message_en": "A bundled helper tool launched instead of the target application; the main product still requires verification."
     },
     "companion_service_not_running": {
       "category": "startup",
       "owner": "unresolved",
       "retryable": true,
-      "message": "登录启动项已运行，MSI 声明的随附服务仍未通过启动验收。"
+      "message": "登录启动项已运行，MSI 声明的随附服务仍未通过启动验收。",
+      "message_en": "The login startup entry ran, but the companion service declared by the MSI did not pass startup verification."
     },
     "component_evidence_missing": {
       "category": "startup",
       "owner": "unresolved",
       "retryable": false,
-      "message": "未核实原包的组件文件及对应的验收证据。"
+      "message": "未核实原包的组件文件及对应的验收证据。",
+      "message_en": "Could not verify the package component files and required acceptance evidence."
     },
     "console_bootstrap_unavailable": {
       "category": "artifact_access",
       "owner": "external_artifact",
       "retryable": false,
-      "message": "无法准备已核验的离线命令行引导。"
+      "message": "无法准备已核验的离线命令行引导。",
+      "message_en": "Unable to prepare the verified offline console bootstrap."
     },
     "console_bootstrap_unverified": {
       "category": "acceptance",
       "owner": "exeharbor",
       "retryable": false,
-      "message": "未核实同一份离线命令行引导回执。"
+      "message": "未核实同一份离线命令行引导回执。",
+      "message_en": "Could not verify the matching offline console bootstrap receipt."
     },
     "console_bootstrap_version_mismatch": {
       "category": "acceptance",
       "owner": "exeharbor",
       "retryable": false,
-      "message": "命令行版本与已审阅的发行记录不符。"
+      "message": "命令行版本与已审阅的发行记录不符。",
+      "message_en": "The console output version does not match the reviewed release record."
     },
     "container_dependency": {
       "category": "dependency",
@@ -140,7 +153,8 @@
       "category": "environment",
       "owner": "exeharbor",
       "retryable": false,
-      "message": "CoreCLR 垃圾回收器无法初始化操作系统接口。请核对容器的 CPU 和 NUMA 拓扑。"
+      "message": "CoreCLR 垃圾回收器无法初始化操作系统接口。请核对容器的 CPU 和 NUMA 拓扑。",
+      "message_en": "The CoreCLR garbage collector failed to initialize OS interfaces. Verify container CPU and NUMA topology."
     },
     "corrupted_or_truncated_installer": {
       "category": "package",
@@ -161,91 +175,106 @@
       "category": "environment",
       "owner": "exeharbor",
       "retryable": false,
-      "message": "试装的独立显示会话未能启动。"
+      "message": "试装的独立显示会话未能启动。",
+      "message_en": "The isolated display session for the pre-install trial failed to start."
     },
     "dotnet_host_missing": {
       "category": "dependency",
       "owner": "exeharbor",
       "retryable": true,
-      "message": "程序报告缺少新版 .NET 运行库。"
+      "message": "程序报告缺少新版 .NET 运行库。",
+      "message_en": "The application reported a missing modern .NET runtime."
     },
     "expected_state_unverified": {
       "category": "startup",
       "owner": "unresolved",
       "retryable": false,
-      "message": "现有证据未满足安装前选定的预期状态。"
+      "message": "现有证据未满足安装前选定的预期状态。",
+      "message_en": "Available evidence did not satisfy the expected installation state selected beforehand."
     },
     "first_run_executable_required": {
       "category": "dependency",
       "owner": "user_configuration",
       "retryable": false,
-      "message": "首次配置窗口要求提供外部程序路径，请核对所需程序及文件来源。"
+      "message": "首次配置窗口要求提供外部程序路径，请核对所需程序及文件来源。",
+      "message_en": "The first-run setup window requires an external executable path. Verify the required program and its source."
     },
     "first_run_input_required": {
       "category": "wizard",
       "owner": "user_configuration",
       "retryable": false,
-      "message": "程序首次运行需要填写本地设置。请由用户在产品界面填写，之后继续验证原目标。"
+      "message": "程序首次运行需要填写本地设置。请由用户在产品界面填写，之后继续验证原目标。",
+      "message_en": "First-run setup requires local user configuration. Complete it in the application UI and re-verify the original target."
     },
     "first_run_language": {
       "category": "wizard",
       "owner": "user_configuration",
       "retryable": false,
-      "message": "仅观察到首次语言选择，继续等待产品主窗口。"
+      "message": "仅观察到首次语言选择，继续等待产品主窗口。",
+      "message_en": "Only the first-run language picker was observed; still waiting for the main application window."
     },
     "first_run_review_required": {
       "category": "wizard",
       "owner": "user_configuration",
       "retryable": false,
-      "message": "已安装程序仍停在首启设置或确认页面，需要核对原验收目标。"
+      "message": "已安装程序仍停在首启设置或确认页面，需要核对原验收目标。",
+      "message_en": "The installed application stayed on a first-run setup or confirmation screen; check the acceptance target."
     },
     "first_run_trial_notice": {
       "category": "wizard",
       "owner": "user_configuration",
       "retryable": false,
-      "message": "产品仍停在试用提示窗口，主窗口尚未通过启动验收。"
+      "message": "产品仍停在试用提示窗口，主窗口尚未通过启动验收。",
+      "message_en": "The product remained on a trial notice dialog; the main window has not passed verification."
     },
     "first_run_vault_creation": {
       "category": "wizard",
       "owner": "user_configuration",
       "retryable": false,
-      "message": "首次运行需要用户创建本地密码库。请在产品界面设置凭据后重新验证。"
+      "message": "首次运行需要用户创建本地密码库。请在产品界面设置凭据后重新验证。",
+      "message_en": "First run requires the user to create a local password vault. Configure credentials in the app UI and re-verify."
     },
     "framework_sdk_unverified": {
       "category": "acceptance",
       "owner": "exeharbor",
       "retryable": false,
-      "message": "未核实开发包的 SDK 登记、参考程序集或实际编译与运行。"
+      "message": "未核实开发包的 SDK 登记、参考程序集或实际编译与运行。",
+      "message_en": "Could not verify the SDK registration, reference assemblies, or actual build and execution."
     },
     "information_window_only": {
       "category": "wizard",
       "owner": "user_configuration",
       "retryable": false,
-      "message": "只观察到通用提示对话框，未验证程序主窗口。"
+      "message": "只观察到通用提示对话框，未验证程序主窗口。",
+      "message_en": "Only a generic informational dialog was observed; the main application window was not verified."
     },
     "installer_archive_tool_unavailable": {
       "category": "environment",
       "owner": "exeharbor",
       "retryable": false,
-      "message": "本机缺少 unar，无法从原安装包提取已核验的内置 MSI。"
+      "message": "本机缺少 unar，无法从原安装包提取已核验的内置 MSI。",
+      "message_en": "unar is not installed on this host, so the verified embedded MSI could not be extracted."
     },
     "installer_cache_entry": {
       "category": "entry",
       "owner": "exeharbor",
       "retryable": false,
-      "message": "记录中的入口指向安装器缓存，需重新验收实际应用。"
+      "message": "记录中的入口指向安装器缓存，需重新验收实际应用。",
+      "message_en": "The recorded entry points to an installer cache rather than the installed product; re-verification is required."
     },
     "installer_dotnet_download_failed": {
       "category": "artifact_access",
       "owner": "external_artifact",
       "retryable": true,
-      "message": "安装器下载 .NET 桌面运行库时 DNS 解析失败，可核对所需制品和离线缓存。"
+      "message": "安装器下载 .NET 桌面运行库时 DNS 解析失败，可核对所需制品和离线缓存。",
+      "message_en": "DNS lookup failed while the installer attempted to download the .NET Desktop Runtime. Check the required artifact and offline cache."
     },
     "installer_error_log": {
       "category": "installer_execution",
       "owner": "unresolved",
       "retryable": true,
-      "message": "安装器虽返回成功，但 Wine 安装日志有明确错误。"
+      "message": "安装器虽返回成功，但 Wine 安装日志有明确错误。",
+      "message_en": "The installer returned exit code 0, but the Wine installation log recorded explicit errors."
     },
     "installer_exit_nonzero": {
       "category": "installer_execution",
@@ -256,61 +285,71 @@
       "category": "installer_execution",
       "owner": "unresolved",
       "retryable": true,
-      "message": "安装器执行失败。请查看诊断记录中的退出码。"
+      "message": "安装器执行失败。请查看诊断记录中的退出码。",
+      "message_en": "The installer failed to execute. Check the exit code in the diagnostic record."
     },
     "installer_framework_missing": {
       "category": "dependency",
       "owner": "exeharbor",
       "retryable": true,
-      "message": "安装器未找到所需的 .NET Framework。"
+      "message": "安装器未找到所需的 .NET Framework。",
+      "message_en": "The installer could not find the required .NET Framework."
     },
     "installer_host_application_required": {
       "category": "host_component",
       "owner": "external_host",
       "retryable": false,
-      "message": "安装包需要配套的宿主程序。请核对宿主名称、位宽和已安装路径。"
+      "message": "安装包需要配套的宿主程序。请核对宿主名称、位宽和已安装路径。",
+      "message_en": "This package requires a companion host application. Check the host name, architecture, and installed path."
     },
     "installer_license_required": {
       "category": "license",
       "owner": "user_configuration",
       "retryable": false,
-      "message": "原 MSI 要求确认许可条款，请在交互安装向导中查看并决定。"
+      "message": "原 MSI 要求确认许可条款，请在交互安装向导中查看并决定。",
+      "message_en": "The MSI requires accepting license terms. Review and confirm them in the interactive installation wizard."
     },
     "installer_msi_dependency_required": {
       "category": "dependency",
       "owner": "exeharbor",
       "retryable": true,
-      "message": "MSI 前置条件检查失败，安装包声明需要 Windows PowerShell 或 Visual C++ 运行库。"
+      "message": "MSI 前置条件检查失败，安装包声明需要 Windows PowerShell 或 Visual C++ 运行库。",
+      "message_en": "MSI launch condition failed: the package declares Windows PowerShell or a Visual C++ runtime as a prerequisite."
     },
     "installer_msi_framework_required": {
       "category": "dependency",
       "owner": "exeharbor",
       "retryable": true,
-      "message": "MSI 前置条件检查失败，安装包声明需要 .NET Framework。"
+      "message": "MSI 前置条件检查失败，安装包声明需要 .NET Framework。",
+      "message_en": "MSI launch condition failed: the package declares a .NET Framework prerequisite."
     },
     "installer_msi_summary_invalid": {
       "category": "package",
       "owner": "package",
       "retryable": false,
-      "message": "x64 MSI 声明的最低 Windows Installer 版本低于格式要求 200。"
+      "message": "x64 MSI 声明的最低 Windows Installer 版本低于格式要求 200。",
+      "message_en": "The x64 MSI declares a minimum Windows Installer version below the required format minimum (200)."
     },
     "installer_msi_windows_required": {
       "category": "environment",
       "owner": "exeharbor",
       "retryable": true,
-      "message": "MSI 声明需要比 Windows 7 更新的系统版本，可在 Windows 10 前缀复验。"
+      "message": "MSI 声明需要比 Windows 7 更新的系统版本，可在 Windows 10 前缀复验。",
+      "message_en": "The MSI requires a newer Windows version than Windows 7; retry in a Windows 10 prefix."
     },
     "installer_network_unresolved": {
       "category": "artifact_access",
       "owner": "external_artifact",
       "retryable": false,
-      "message": "安装器访问网络时无法解析服务器名称。请核对离线安装包或其依赖。"
+      "message": "安装器访问网络时无法解析服务器名称。请核对离线安装包或其依赖。",
+      "message_en": "The installer could not resolve the remote host name. Check for an offline installer or cached dependency."
     },
     "installer_or_environment_mismatch": {
       "category": "package",
       "owner": "package",
       "retryable": false,
-      "message": "安装包或试装环境与计划不一致。"
+      "message": "安装包或试装环境与计划不一致。",
+      "message_en": "The installer package or trial environment does not match the installation plan."
     },
     "installer_package_metadata": {
       "category": "package",
@@ -326,31 +365,36 @@
       "category": "artifact_access",
       "owner": "external_artifact",
       "retryable": false,
-      "message": "本机缺少安装器所需的已校验离线载荷。请准备来源和摘要均匹配的厂商制品后复试。"
+      "message": "本机缺少安装器所需的已校验离线载荷。请准备来源和摘要均匹配的厂商制品后复试。",
+      "message_en": "The verified offline payload required by this installer is missing locally. Provide a matching vendor artifact and retry."
     },
     "installer_payload_unverified": {
       "category": "package",
       "owner": "package",
       "retryable": false,
-      "message": "未能提取或核验当前安装包中的目标安装文件。"
+      "message": "未能提取或核验当前安装包中的目标安装文件。",
+      "message_en": "Failed to extract or verify the target installer payload from this package."
     },
     "installer_prerequisite_unidentified": {
       "category": "dependency",
       "owner": "exeharbor",
       "retryable": true,
-      "message": "安装器正在等待前置组件。请核对该安装包声明的组件和版本。"
+      "message": "安装器正在等待前置组件。请核对该安装包声明的组件和版本。",
+      "message_en": "The installer is waiting for an unidentified prerequisite component. Check the package prerequisites and versions."
     },
     "installer_restart_failed": {
       "category": "installer_execution",
       "owner": "unresolved",
       "retryable": true,
-      "message": "Windows Installer 已执行完毕，但 Wine 前缀未在时限内完成重启。"
+      "message": "Windows Installer 已执行完毕，但 Wine 前缀未在时限内完成重启。",
+      "message_en": "Windows Installer finished, but the Wine prefix did not complete restart within the timeout."
     },
     "installer_timeout": {
       "category": "timeout",
       "owner": "unresolved",
       "retryable": true,
-      "message": "安装器运行超时。请确认该包支持静默安装。"
+      "message": "安装器运行超时。请确认该包支持静默安装。",
+      "message_en": "The installer timed out. Verify whether this package supports silent installation."
     },
     "installer_user_input_required": {
       "category": "wizard",
@@ -361,19 +405,22 @@
       "category": "environment",
       "owner": "exeharbor",
       "retryable": true,
-      "message": "安装器明确拒绝当前 Windows 版本，可在新的 Windows 10 前缀复验。"
+      "message": "安装器明确拒绝当前 Windows 版本，可在新的 Windows 10 前缀复验。",
+      "message_en": "The installer explicitly rejected the current Windows version; retry in a clean Windows 10 prefix."
     },
     "interactive_installer_window": {
       "category": "wizard",
       "owner": "user_configuration",
       "retryable": true,
-      "message": "试装只观察到了安装向导，需要继续处理安装步骤。"
+      "message": "试装只观察到了安装向导，需要继续处理安装步骤。",
+      "message_en": "Only the installer wizard window was observed during trial; interactive installation steps are required."
     },
     "introductory_window_only": {
       "category": "wizard",
       "owner": "user_configuration",
       "retryable": false,
-      "message": "仅观察到欢迎、声明或等待页面。"
+      "message": "仅观察到欢迎、声明或等待页面。",
+      "message_en": "Only a welcome, splash, notice, or waiting screen was observed."
     },
     "invalid_frame": {
       "category": "workflow",
@@ -399,13 +446,15 @@
       "category": "startup",
       "owner": "unresolved",
       "retryable": true,
-      "message": "Windows 程序启动日志有明确错误。"
+      "message": "Windows 程序启动日志有明确错误。",
+      "message_en": "Explicit errors were recorded in the Windows application launch log."
     },
     "launch_unavailable": {
       "category": "entry",
       "owner": "unresolved",
       "retryable": false,
-      "message": "试装程序入口无法启动。"
+      "message": "试装程序入口无法启动。",
+      "message_en": "The trial application entrypoint could not be launched."
     },
     "launch_window_timeout": {
       "category": "timeout",
@@ -416,43 +465,50 @@
       "category": "environment",
       "owner": "exeharbor",
       "retryable": true,
-      "message": "应用枚举当前用户的 LocalAppData 下的 Packages 目录时失败。可在 Win10 前缀中补齐标准空目录后复验。"
+      "message": "应用枚举当前用户的 LocalAppData 下的 Packages 目录时失败。可在 Win10 前缀中补齐标准空目录后复验。",
+      "message_en": "The application failed while enumerating LocalAppData\\Packages. Provision the standard empty directory in a Windows 10 prefix and retry."
     },
     "login_controls_unverified": {
       "category": "acceptance",
       "owner": "unresolved",
       "retryable": false,
-      "message": "检测到登录提示，但未验证账号密码或服务器地址输入框。"
+      "message": "检测到登录提示，但未验证账号密码或服务器地址输入框。",
+      "message_en": "A login prompt was detected, but account, password, or server input fields were not verified."
     },
     "login_required_main_window": {
       "category": "acceptance",
       "owner": "user_configuration",
       "retryable": false,
-      "message": "程序已显示主窗口，但此任务要求验证登录输入框。如果应用无需登录，请取消勾选「必须验证登录输入框」后重试。"
+      "message": "程序已显示主窗口，但此任务要求验证登录输入框。如果应用无需登录，请取消勾选「必须验证登录输入框」后重试。",
+      "message_en": "The main window appeared, but this task requires verifying login input controls. Uncheck 'Require login controls' if login is not needed."
     },
     "managed_assembly_binding_failed": {
       "category": "dependency",
       "owner": "exeharbor",
       "retryable": true,
-      "message": "托管入口无法加载声明的程序集。"
+      "message": "托管入口无法加载声明的程序集。",
+      "message_en": "The managed entrypoint failed to load a declared assembly."
     },
     "managed_entry_framework_required": {
       "category": "dependency",
       "owner": "exeharbor",
       "retryable": true,
-      "message": "安装入口声明的 .NET Framework 版本高于该前缀已注册的版本。"
+      "message": "安装入口声明的 .NET Framework 版本高于该前缀已注册的版本。",
+      "message_en": "The installed managed entrypoint requires a newer .NET Framework version than registered in this prefix."
     },
     "managed_field_missing": {
       "category": "dependency",
       "owner": "exeharbor",
       "retryable": true,
-      "message": "托管工具无法解析所需字段。请核对实际加载的运行时及 SDK 版本。"
+      "message": "托管工具无法解析所需字段。请核对实际加载的运行时及 SDK 版本。",
+      "message_en": "The managed tool could not resolve a required field. Check the loaded runtime and SDK versions."
     },
     "managed_pipe_enumeration_failed": {
       "category": "dependency",
       "owner": "exeharbor",
       "retryable": true,
-      "message": "托管入口枚举命名管道时失败，可用离线原生 .NET 重新验收。"
+      "message": "托管入口枚举命名管道时失败，可用离线原生 .NET 重新验收。",
+      "message_en": "The managed entrypoint failed while enumerating named pipes; retry with an offline native .NET runtime."
     },
     "manual_input": {
       "category": "wizard",
@@ -468,13 +524,15 @@
       "category": "dependency",
       "owner": "exeharbor",
       "retryable": true,
-      "message": "程序启动时报告缺少字体。"
+      "message": "程序启动时报告缺少字体。",
+      "message_en": "The application reported a missing font family on startup."
     },
     "missing_runtime": {
       "category": "dependency",
       "owner": "exeharbor",
       "retryable": true,
-      "message": "Wine 报告缺少 DLL。请按诊断中列出的名称核对或补充受支持的运行库。"
+      "message": "Wine 报告缺少 DLL。请按诊断中列出的名称核对或补充受支持的运行库。",
+      "message_en": "Wine reported missing DLLs. Review or install the supported runtime libraries listed in the diagnostics."
     },
     "model_configuration": {
       "category": "workflow",
@@ -495,7 +553,8 @@
       "category": "acceptance",
       "owner": "exeharbor",
       "retryable": false,
-      "message": "未核实 Build Tools 的 MSI 登记、MSBuild 版本或实际构建结果。"
+      "message": "未核实 Build Tools 的 MSI 登记、MSBuild 版本或实际构建结果。",
+      "message_en": "Could not verify the Build Tools MSI registration, MSBuild version, or actual build result."
     },
     "msi_builtin_payload_conflict": {
       "category": "installer_execution",
@@ -551,7 +610,8 @@
       "category": "entry",
       "owner": "unresolved",
       "retryable": true,
-      "message": "安装器退出成功，但没有找到可启动的程序。请核对安装包是否包含完整应用。"
+      "message": "安装器退出成功，但没有找到可启动的程序。请核对安装包是否包含完整应用。",
+      "message_en": "The installer exited successfully, but no launchable program entry was found. Verify whether the package contains a full application."
     },
     "no_silent_arguments": {
       "category": "wizard",
@@ -562,19 +622,22 @@
       "category": "host_component",
       "owner": "external_host",
       "retryable": false,
-      "message": "仍需核实宿主加载插件并执行预期功能。"
+      "message": "仍需核实宿主加载插件并执行预期功能。",
+      "message_en": "Still need to verify that the host loads the plugin and executes its expected function."
     },
     "plugin_host_unavailable": {
       "category": "host_component",
       "owner": "external_host",
       "retryable": false,
-      "message": "缺少可校验的插件宿主，或现有宿主与制品不一致。"
+      "message": "缺少可校验的插件宿主，或现有宿主与制品不一致。",
+      "message_en": "No verifiable plugin host is available, or the existing host does not match the artifact."
     },
     "plugin_registration_unverified": {
       "category": "host_component",
       "owner": "external_host",
       "retryable": false,
-      "message": "已找到对应宿主，未核实原包组件在目标位宽下的注册。"
+      "message": "已找到对应宿主，未核实原包组件在目标位宽下的注册。",
+      "message_en": "The matching host was found, but component registration under the target architecture was not verified."
     },
     "powershell_engine_unavailable": {
       "category": "dependency",
@@ -585,13 +648,15 @@
       "category": "environment",
       "owner": "exeharbor",
       "retryable": false,
-      "message": "无法初始化试装 Wine 前缀。"
+      "message": "无法初始化试装 Wine 前缀。",
+      "message_en": "Failed to initialize the trial Wine prefix."
     },
     "product_activation_required": {
       "category": "license",
       "owner": "user_configuration",
       "retryable": false,
-      "message": "应用停在产品注册或许可激活页。"
+      "message": "应用停在产品注册或许可激活页。",
+      "message_en": "The application remained on a product registration or license activation screen."
     },
     "retry_limit": {
       "category": "workflow",
@@ -602,25 +667,29 @@
       "category": "manual_review",
       "owner": "user_configuration",
       "retryable": false,
-      "message": "试装发现需要人工复核的文件变化。"
+      "message": "试装发现需要人工复核的文件变化。",
+      "message_en": "The pre-install trial observed filesystem changes requiring manual review."
     },
     "runtime_setup": {
       "category": "dependency",
       "owner": "exeharbor",
       "retryable": true,
-      "message": "试装需要的运行库安装失败。"
+      "message": "试装需要的运行库安装失败。",
+      "message_en": "Failed to install the runtime libraries required for the pre-install trial."
     },
     "sandbox_unavailable": {
       "category": "environment",
       "owner": "exeharbor",
       "retryable": false,
-      "message": "隔离试装未能运行。请查看本机隔离环境日志。"
+      "message": "隔离试装未能运行。请查看本机隔离环境日志。",
+      "message_en": "The isolated pre-install trial failed to start. Check the local sandbox log."
     },
     "service_evidence_missing": {
       "category": "startup",
       "owner": "unresolved",
       "retryable": false,
-      "message": "未找到与安装入口对应的运行服务。"
+      "message": "未找到与安装入口对应的运行服务。",
+      "message_en": "No running service matching the installed entry was found."
     },
     "service_not_running": {
       "category": "startup",
@@ -631,13 +700,15 @@
       "category": "dependency",
       "owner": "exeharbor",
       "retryable": true,
-      "message": "FXC 编译 Shader Model 5.1 资源数组失败，可用已校验的离线 D3DCompiler 47 复试。"
+      "message": "FXC 编译 Shader Model 5.1 资源数组失败，可用已校验的离线 D3DCompiler 47 复试。",
+      "message_en": "FXC failed to compile a Shader Model 5.1 resource array; retry with a verified offline D3DCompiler 47 runtime."
     },
     "shell_handler_unverified": {
       "category": "startup",
       "owner": "unresolved",
       "retryable": false,
-      "message": "未验证文件关联、产品 DLL 或缩略图及文档属性。"
+      "message": "未验证文件关联、产品 DLL 或缩略图及文档属性。",
+      "message_en": "Could not verify file associations, product DLLs, thumbnails, or document property handlers."
     },
     "source_missing": {
       "category": "workflow",
@@ -648,13 +719,15 @@
       "category": "startup",
       "owner": "unresolved",
       "retryable": true,
-      "message": "启动时出现未处理的内存访问异常。检查应用和运行库的崩溃栈以确定归属。"
+      "message": "启动时出现未处理的内存访问异常。检查应用和运行库的崩溃栈以确定归属。",
+      "message_en": "An unhandled memory access violation occurred on startup. Inspect the crash stack to determine ownership."
     },
     "startup_account_login_required": {
       "category": "wizard",
       "owner": "user_configuration",
       "retryable": false,
-      "message": "产品首次启动要求登录。已看到产品窗口，登录输入控件尚未通过验证。"
+      "message": "产品首次启动要求登录。已看到产品窗口，登录输入控件尚未通过验证。",
+      "message_en": "First launch requires signing in. The product window appeared, but login input controls were not verified."
     },
     "startup_download_dns_failed": {
       "category": "artifact_access",
@@ -705,25 +778,29 @@
       "category": "startup",
       "owner": "unresolved",
       "retryable": false,
-      "message": "未验证厂商 Vulkan 加载器版本、实例或物理设备枚举。"
+      "message": "未验证厂商 Vulkan 加载器版本、实例或物理设备枚举。",
+      "message_en": "Could not verify the vendor Vulkan loader version, instance creation, or physical device enumeration."
     },
     "webview2_runtime_candidate": {
       "category": "dependency",
       "owner": "exeharbor",
       "retryable": true,
-      "message": "检测到 WebView2 初始化或安装引导失败，可在新前缀中使用已校验的离线运行库复验。"
+      "message": "检测到 WebView2 初始化或安装引导失败，可在新前缀中使用已校验的离线运行库复验。",
+      "message_en": "WebView2 initialization or bootstrapper failure detected; retry in a new prefix with a verified offline WebView2 Runtime."
     },
     "webview2_runtime_missing": {
       "category": "dependency",
       "owner": "exeharbor",
       "retryable": true,
-      "message": "应用错误对话框明确报告找不到 WebView2 Runtime。"
+      "message": "应用错误对话框明确报告找不到 WebView2 Runtime。",
+      "message_en": "The application error dialog explicitly reported that WebView2 Runtime is missing."
     },
     "window_probe_unavailable": {
       "category": "environment",
       "owner": "exeharbor",
       "retryable": false,
-      "message": "无法读取 Wine 中的窗口和控件。"
+      "message": "无法读取 Wine 中的窗口和控件。",
+      "message_en": "Unable to inspect windows and controls inside Wine."
     },
     "window_stability_unverified": {
       "category": "acceptance",
@@ -734,25 +811,29 @@
       "category": "timeout",
       "owner": "unresolved",
       "retryable": true,
-      "message": "程序在观察时限内未显示目标窗口。"
+      "message": "程序在观察时限内未显示目标窗口。",
+      "message_en": "The application did not display the target window within the observation timeout."
     },
     "window_title_mismatch": {
       "category": "acceptance",
       "owner": "exeharbor",
       "retryable": false,
-      "message": "找到了程序窗口，但标题与目标不一致。请核对实际的登录窗口标题。"
+      "message": "找到了程序窗口，但标题与目标不一致。请核对实际的登录窗口标题。",
+      "message_en": "An application window was found, but its title did not match the target. Verify the actual expected window title."
     },
     "windows_developer_mode_required": {
       "category": "environment",
       "owner": "exeharbor",
       "retryable": true,
-      "message": "应用报告开发者模式未启用，可在 Windows 10 前缀内启用后重新验证启动。"
+      "message": "应用报告开发者模式未启用，可在 Windows 10 前缀内启用后重新验证启动。",
+      "message_en": "The application reported that Windows Developer Mode is disabled. Enable it in a Windows 10 prefix and re-verify."
     },
     "windows_java_runtime_missing": {
       "category": "dependency",
       "owner": "exeharbor",
       "retryable": true,
-      "message": "产品启动脚本报告找不到 Windows Java 运行时。"
+      "message": "产品启动脚本报告找不到 Windows Java 运行时。",
+      "message_en": "The product launch script reported that no Windows Java runtime was found."
     },
     "wine_conpty_unsupported": {
       "category": "wine_implementation",
@@ -768,7 +849,8 @@
       "category": "wine_implementation",
       "owner": "wine_code",
       "retryable": false,
-      "message": "当前 Wine 运行时缺少程序调用的 Windows 接口。"
+      "message": "当前 Wine 运行时缺少程序调用的 Windows 接口。",
+      "message_en": "The current Wine runtime is missing a Windows API called by this application."
     }
   }
 }

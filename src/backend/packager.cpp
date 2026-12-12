@@ -283,7 +283,7 @@ void copyDirectoryFiltered(const QString &srcRoot, const QString &dstRoot, bool 
                 linkBuf[len] = '\0';
                 const QByteArray dstNative = QFile::encodeName(dstPath);
                 if (::symlink(linkBuf, dstNative.constData()) != 0)
-                    throw Error(QStringLiteral("无法复制符号链接至打包暂存区：%1").arg(rel));
+                    throw Error(bi("无法复制符号链接至打包暂存区：%1", "Failed to copy symlink into staging directory: %1").arg(rel));
             } else {
                 QFile::link(fi.symLinkTarget(), dstPath);
             }
@@ -293,7 +293,7 @@ void copyDirectoryFiltered(const QString &srcRoot, const QString &dstRoot, bool 
             makeDirectory(QFileInfo(dstPath).absolutePath());
             QFile::remove(dstPath);
             if (!QFile::copy(srcPath, dstPath))
-                throw Error(QStringLiteral("无法复制文件至打包暂存区：%1").arg(rel));
+                throw Error(bi("无法复制文件至打包暂存区：%1", "Failed to copy file into staging directory: %1").arg(rel));
             QFile::setPermissions(dstPath, fi.permissions());
         }
     }
@@ -563,10 +563,13 @@ namespace {
 bool normalizeContainerReleaseDir(const QString &raw,
                                   QString &canonicalDisplay,
                                   QString &bashUserDataExpr,
+                                  bool *isHomeBasedOut = nullptr,
                                   QString *errorMessage = nullptr)
 {
     canonicalDisplay.clear();
     bashUserDataExpr.clear();
+    if (isHomeBasedOut)
+        *isHomeBasedOut = false;
     if (errorMessage)
         errorMessage->clear();
 
@@ -577,18 +580,27 @@ bool normalizeContainerReleaseDir(const QString &raw,
     };
 
     const QString trimmed = raw.trimmed();
-    if (trimmed.isEmpty()
-            || trimmed == QString::fromLatin1(DefaultContainerReleaseDir)
+    if (trimmed.isEmpty() || trimmed == QString::fromLatin1(DefaultContainerReleaseDir)) {
+        canonicalDisplay = QString::fromLatin1(DefaultContainerReleaseDir);
+        bashUserDataExpr = shellSingleQuote(canonicalDisplay) + QStringLiteral("/\"$PKG/containers/$CKEY\"");
+        if (isHomeBasedOut)
+            *isHomeBasedOut = false;
+        return true;
+    }
+
+    if (trimmed == QStringLiteral("$HOME/.local/share/exeharbor-packaged")
             || trimmed == QStringLiteral("${HOME}/.local/share/exeharbor-packaged")
             || trimmed == QStringLiteral("~/.local/share/exeharbor-packaged")
             || trimmed == QStringLiteral("${XDG_DATA_HOME:-$HOME/.local/share}/exeharbor-packaged")) {
-        canonicalDisplay = QString::fromLatin1(DefaultContainerReleaseDir);
+        canonicalDisplay = QStringLiteral("$HOME/.local/share/exeharbor-packaged");
         bashUserDataExpr = QStringLiteral("\"${XDG_DATA_HOME:-$HOME/.local/share}/exeharbor-packaged/$PKG/$CKEY\"");
+        if (isHomeBasedOut)
+            *isHomeBasedOut = true;
         return true;
     }
 
     if (trimmed.size() > 240)
-        return fail(QStringLiteral("容器释放路径过长（最多 240 个字符）。"));
+        return fail(bi("容器释放路径过长（最多 240 个字符）。", "Container release path is too long (maximum 240 characters)."));
 
     bool homeBased = false;
     QString body;
@@ -609,24 +621,30 @@ bool normalizeContainerReleaseDir(const QString &raw,
         homeBased = false;
         body = trimmed;
     } else {
-        return fail(QStringLiteral("容器释放路径必须是绝对路径（如 /data/wine-apps），或以 $HOME/、~/ 开头（如 $HOME/ExeHarborApps）。"));
+        return fail(bi("容器释放路径必须是绝对路径（如 /opt/exeharbor-apps、/data/wine-apps），或以 $HOME/、~/ 开头（如 $HOME/ExeHarborApps）。",
+                       "Container release path must be an absolute path (e.g. /opt/exeharbor-apps, /data/wine-apps) or start with $HOME/ or ~/ (e.g. $HOME/ExeHarborApps)."));
     }
 
     static const QString forbiddenChars = QStringLiteral("`$;|&<>\"'\\*?[]{}()!~#");
     for (const QChar ch : body) {
         if (ch.unicode() < 0x20 || ch.unicode() == 0x7f || forbiddenChars.contains(ch))
-            return fail(QStringLiteral("容器释放路径包含不允许的特殊字符或控制字符。"));
+            return fail(bi("容器释放路径包含不允许的特殊字符或控制字符。",
+                           "Container release path contains forbidden special or control characters."));
     }
 
     const QStringList segments = body.split(QLatin1Char('/'), QString::SkipEmptyParts);
     for (const QString &seg : segments) {
         if (seg == QStringLiteral(".") || seg == QStringLiteral(".."))
-            return fail(QStringLiteral("容器释放路径不能包含 . 或 .. 相对跳转段。"));
+            return fail(bi("容器释放路径不能包含 . 或 .. 相对跳转段。",
+                           "Container release path cannot contain '.' or '..' traversal segments."));
         if (seg.startsWith(QLatin1Char('-')))
-            return fail(QStringLiteral("容器释放路径中的目录名不能以 '-' 开头。"));
+            return fail(bi("容器释放路径中的目录名不能以 '-' 开头。",
+                           "Directory names in the container release path cannot start with '-'."));
     }
 
     if (homeBased) {
+        if (isHomeBasedOut)
+            *isHomeBasedOut = true;
         if (segments.isEmpty()) {
             canonicalDisplay = QStringLiteral("$HOME");
             bashUserDataExpr = QStringLiteral("\"$HOME/$PKG/$CKEY\"");
@@ -639,7 +657,8 @@ bool normalizeContainerReleaseDir(const QString &raw,
     }
 
     if (segments.isEmpty())
-        return fail(QStringLiteral("容器释放路径不能直接设置为根目录 /。"));
+        return fail(bi("容器释放路径不能直接设置为根目录 /。",
+                       "Container release path cannot be the root directory '/'."));
 
     static const QSet<QString> forbiddenTop{
         QStringLiteral("bin"), QStringLiteral("sbin"), QStringLiteral("usr"),
@@ -649,15 +668,14 @@ bool normalizeContainerReleaseDir(const QString &raw,
     };
     const QString top = segments.first().toLower();
     if (forbiddenTop.contains(top))
-        return fail(QStringLiteral("容器释放路径不能位于系统关键目录（/%1）下，请选择 $HOME/... 或 /opt/...、/data/... 等目录。").arg(segments.first()));
+        return fail(bi("容器释放路径不能位于系统关键目录（/%1）下，请选择 /opt/...、/data/... 或 $HOME/... 等目录。",
+                       "Container release path cannot be under system directory /%1; choose a path under /opt/..., /data/..., or $HOME/...").arg(segments.first()));
 
     const QString cleanAbs = QLatin1Char('/') + segments.join(QLatin1Char('/'));
-    if (cleanAbs == QStringLiteral("/opt/exeharbor-apps")
-            || cleanAbs.startsWith(QStringLiteral("/opt/exeharbor-apps/")))
-        return fail(QStringLiteral("容器释放路径不能与安装包系统目录 /opt/exeharbor-apps 重叠。"));
-
     canonicalDisplay = cleanAbs;
-    bashUserDataExpr = shellSingleQuote(cleanAbs) + QStringLiteral("/\"$PKG/$CKEY\"");
+    bashUserDataExpr = shellSingleQuote(cleanAbs) + QStringLiteral("/\"$PKG/containers/$CKEY\"");
+    if (isHomeBasedOut)
+        *isHomeBasedOut = false;
     return true;
 }
 
@@ -667,13 +685,13 @@ bool isValidContainerReleaseDir(const QString &raw, QString *errorMessage)
 {
     QString display;
     QString bashExpr;
-    return normalizeContainerReleaseDir(raw, display, bashExpr, errorMessage);
+    return normalizeContainerReleaseDir(raw, display, bashExpr, nullptr, errorMessage);
 }
 
 QJsonObject inspectPackageDeb(const Paths &paths, const QStringList &appIds)
 {
     if (appIds.isEmpty())
-        throw Error(QStringLiteral("请至少选择一个已安装应用进行打包。"));
+        throw Error(bi("请至少选择一个已安装应用进行打包。", "Please select at least one installed application to package."));
 
     paths.ensure();
     Database db(paths.database(), QStringLiteral(":/exeharbor/manager.sql"));
@@ -694,10 +712,10 @@ QJsonObject inspectPackageDeb(const Paths &paths, const QStringList &appIds)
     for (const QString &id : uniqueIds) {
         const auto app = db.one("SELECT * FROM apps WHERE appid=?", {id});
         if (app.isEmpty())
-            throw Error(QStringLiteral("未找到已安装应用：%1").arg(id));
+            throw Error(bi("未找到已安装应用：%1", "Installed application not found: %1").arg(id));
         const auto container = db.one("SELECT * FROM containers WHERE id=?", {jsonInt(app.value(QStringLiteral("container_id")))});
         if (container.isEmpty())
-            throw Error(QStringLiteral("应用 %1 缺少关联的 Wine 容器记录。").arg(id));
+            throw Error(bi("应用 %1 缺少关联的 Wine 容器记录。", "Application %1 is missing its associated Wine container record.").arg(id));
 
         const QString prefix = value(container, "path");
         const QString entry = value(app, "entry");
@@ -709,10 +727,12 @@ QJsonObject inspectPackageDeb(const Paths &paths, const QStringList &appIds)
         const auto pe = QFileInfo(entry).isFile() ? extractPeVersionInfo(entry) : PeVersionInfo{};
         const auto reg = QFileInfo(prefix).isDir() ? extractWineRegistryMetadata(prefix, installDir, entry, appName) : RegistryAppMetadata{};
 
-        if (pe.found && !sourcesUsed.contains(QStringLiteral("PE 版本信息")))
-            sourcesUsed.append(QStringLiteral("PE 版本信息"));
-        if (reg.found && !sourcesUsed.contains(QStringLiteral("Wine 注册表")))
-            sourcesUsed.append(QStringLiteral("Wine 注册表"));
+        const QString peLabel = bi("PE 版本信息", "PE Version Info");
+        const QString regLabel = bi("Wine 注册表", "Wine Registry");
+        if (pe.found && !sourcesUsed.contains(peLabel))
+            sourcesUsed.append(peLabel);
+        if (reg.found && !sourcesUsed.contains(regLabel))
+            sourcesUsed.append(regLabel);
 
         const QString displayName = !reg.displayName.isEmpty() ? reg.displayName
             : (!pe.productName.isEmpty() ? pe.productName : appName);
@@ -813,7 +833,7 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
 {
     const QStringList appIds = strings(spec["app_ids"].toArray());
     if (appIds.isEmpty())
-        throw Error(QStringLiteral("请至少选择一个已安装应用进行打包。"));
+        throw Error(bi("请至少选择一个已安装应用进行打包。", "Please select at least one installed application to package."));
 
     const QString pkg = value(spec, "package").trimmed();
     const QString ver = value(spec, "version").trimmed();
@@ -836,32 +856,35 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
     const QString rawReleaseDir = value(spec, "container_release_dir").trimmed();
     QString releaseDirDisplay;
     QString releaseDirBashExpr;
+    bool releaseIsHomeBased = false;
     QString releaseDirError;
-    if (!normalizeContainerReleaseDir(rawReleaseDir, releaseDirDisplay, releaseDirBashExpr, &releaseDirError))
+    if (!normalizeContainerReleaseDir(rawReleaseDir, releaseDirDisplay, releaseDirBashExpr, &releaseIsHomeBased, &releaseDirError))
         throw Error(releaseDirError);
 
     if (!isValidDebianPackageName(pkg))
-        throw Error(QStringLiteral("DEB 包名格式不合法（仅允许小写字母、数字和 + . -，且以字母或数字开头）：%1").arg(pkg));
+        throw Error(bi("DEB 包名格式不合法（仅允许小写字母、数字和 + . -，且以字母或数字开头）：%1",
+                       "Invalid Debian package name (lowercase letters, digits, '+', '.', '-'; must start with alphanumeric): %1").arg(pkg));
     if (!isValidDebianVersion(ver))
-        throw Error(QStringLiteral("版本号格式不合法（必须以数字开头，仅允许字母、数字和 . + ~ : -）：%1").arg(ver));
+        throw Error(bi("版本号格式不合法（必须以数字开头，仅允许字母、数字和 . + ~ : -）：%1",
+                       "Invalid Debian version (must start with a digit; allowed: alphanumerics and . + ~ : -): %1").arg(ver));
     static const QRegularExpression archRe(QStringLiteral("^(amd64|arm64|loong64|i386|all)$"));
     if (!archRe.match(arch).hasMatch())
-        throw Error(QStringLiteral("不支持的目标架构：%1").arg(arch));
+        throw Error(bi("不支持的目标架构：%1", "Unsupported target architecture: %1").arg(arch));
     static const QRegularExpression secRe(QStringLiteral("^[a-z0-9][a-z0-9/-]{0,31}$"));
     if (!secRe.match(section).hasMatch())
-        throw Error(QStringLiteral("分类 (Section) 格式不合法：%1").arg(section));
+        throw Error(bi("分类 (Section) 格式不合法：%1", "Invalid Debian section format: %1").arg(section));
     if (maintainer.contains('\n') || maintainer.contains('\r') || !maintainer.contains('<') || !maintainer.contains('>'))
-        throw Error(QStringLiteral("维护者 (Maintainer) 需为“名称 <邮箱>”格式。"));
+        throw Error(bi("维护者 (Maintainer) 需为“名称 <邮箱>”格式。", "Maintainer must follow the 'Name <email>' format."));
     if (!homepage.isEmpty() && !homepage.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive)
             && !homepage.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive))
-        throw Error(QStringLiteral("主页地址必须以 http:// 或 https:// 开头。"));
+        throw Error(bi("主页地址必须以 http:// 或 https:// 开头。", "Homepage URL must start with http:// or https://."));
     if (outDir.isEmpty())
-        throw Error(QStringLiteral("请指定有效的输出目录。"));
+        throw Error(bi("请指定有效的输出目录。", "Please specify a valid output directory."));
     makeDirectory(outDir);
 
     const QString dpkgDeb = QStandardPaths::findExecutable(QStringLiteral("dpkg-deb"));
     if (dpkgDeb.isEmpty())
-        throw Error(QStringLiteral("系统缺少 dpkg-deb，无法构建 Debian 安装包。"));
+        throw Error(bi("系统缺少 dpkg-deb，无法构建 Debian 安装包。", "dpkg-deb was not found on this system; cannot build a Debian package."));
 
     paths.ensure();
     Database db(paths.database(), QStringLiteral(":/exeharbor/manager.sql"));
@@ -897,17 +920,17 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
     for (const QString &id : uniqueIds) {
         const auto app = db.one("SELECT * FROM apps WHERE appid=?", {id});
         if (app.isEmpty())
-            throw Error(QStringLiteral("未找到已安装应用：%1").arg(id));
+            throw Error(bi("未找到已安装应用：%1", "Installed application not found: %1").arg(id));
         const qint64 cid = jsonInt(app.value(QStringLiteral("container_id")));
         const auto container = db.one("SELECT * FROM containers WHERE id=?", {cid});
         if (container.isEmpty())
-            throw Error(QStringLiteral("应用 %1 缺少关联容器。").arg(id));
+            throw Error(bi("应用 %1 缺少关联容器。", "Application %1 is missing its associated container.").arg(id));
         const QString prefix = QDir::cleanPath(value(container, "path"));
         const QString entry = QDir::cleanPath(value(app, "entry"));
         if (!QFileInfo(prefix).isDir() || !QFileInfo(entry).isFile())
-            throw Error(QStringLiteral("应用 %1 的容器或入口文件不存在：%2").arg(id, entry));
+            throw Error(bi("应用 %1 的容器或入口文件不存在：%2", "Container or entrypoint missing for application %1: %2").arg(id, entry));
         if (!entry.startsWith(prefix + QStringLiteral("/drive_c/")))
-            throw Error(QStringLiteral("应用 %1 的入口不在受管容器 drive_c 内。").arg(id));
+            throw Error(bi("应用 %1 的入口不在受管容器 drive_c 内。", "Entrypoint for application %1 is outside managed drive_c.").arg(id));
 
         const QString winVer = value(container, "win_version");
         const QString cArch = value(container, "arch");
@@ -954,19 +977,21 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
     }
 
     if (includeWine && (wineDir.isEmpty() || !QFileInfo(wineDir + QStringLiteral("/bin/wine")).isExecutable()))
-        throw Error(QStringLiteral("未找到可打包的 Wine 运行时目录：%1").arg(wineDir));
+        throw Error(bi("未找到可打包的 Wine 运行时目录：%1", "Packagable Wine runtime directory not found: %1").arg(wineDir));
 
     QTemporaryDir work(QDir::tempPath() + QStringLiteral("/exeharbor-pkg-XXXXXX"));
     if (!work.isValid())
-        throw Error(QStringLiteral("无法创建临时打包工作目录。"));
+        throw Error(bi("无法创建临时打包工作目录。", "Failed to create temporary packaging workspace."));
 
     const QString stageRoot = work.filePath(QStringLiteral("root"));
-    const QString optRel = QStringLiteral("opt/exeharbor-apps/") + pkg;
+    // Keep package installation root and container release path unified for absolute paths (default: /opt/exeharbor-apps/<pkg>).
+    const QString installBaseAbs = releaseIsHomeBased ? QStringLiteral("/opt/exeharbor-apps") : releaseDirDisplay;
+    const QString optRel = installBaseAbs.mid(1) + QLatin1Char('/') + pkg;
     const QString optAbs = stageRoot + '/' + optRel;
     const QString debianDir = stageRoot + QStringLiteral("/DEBIAN");
     makeDirectory(debianDir);
     makeDirectory(optAbs + QStringLiteral("/bin"));
-    makeDirectory(optAbs + QStringLiteral("/containers"));
+    makeDirectory(optAbs + QStringLiteral("/template"));
     makeDirectory(stageRoot + QStringLiteral("/usr/bin"));
     makeDirectory(stageRoot + QStringLiteral("/usr/share/applications"));
     makeDirectory(stageRoot + QStringLiteral("/usr/share/icons/hicolor/128x128/apps"));
@@ -977,7 +1002,7 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
         const qint64 cid = it.key();
         const QString srcPrefix = it.value();
         const QString cKey = containerKeys.value(cid);
-        const QString dstPrefix = optAbs + QStringLiteral("/containers/") + cKey;
+        const QString dstPrefix = optAbs + QStringLiteral("/template/") + cKey;
 
         // Snapshot safely without touching the live prefix.
         checkedCommand(QStringLiteral("cp"),
@@ -1046,13 +1071,14 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
                   << QStringLiteral("Version: %1").arg(ver)
                   << QStringLiteral("Maintainer: %1").arg(maintainer)
                   << QStringLiteral("Bundled-Wine: %1").arg(includeWine ? wineVer : QStringLiteral("system"))
+                  << QStringLiteral("Package-Install-Root: /%1").arg(optRel)
                   << QStringLiteral("Container-Release-Dir: %1").arg(releaseDirDisplay);
 
     for (const auto &app : selected) {
         const QString binName = (selected.size() == 1) ? pkg : (pkg + QLatin1Char('-') + app.slug);
         const QString wrapperRel = optRel + QStringLiteral("/bin/") + binName;
         const QString wrapperAbs = stageRoot + '/' + wrapperRel;
-        const QString installedPrefixTemplate = QStringLiteral("/") + optRel + QStringLiteral("/containers/") + app.containerKey;
+        const QString installedPrefixTemplate = QStringLiteral("/") + optRel + QStringLiteral("/template/") + app.containerKey;
         const QString wineBinExpr = includeWine
             ? QStringLiteral("/%1/wine/bin/wine").arg(optRel)
             : QStringLiteral("wine");
@@ -1071,44 +1097,60 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
         if (relAfterDriveC.startsWith(QStringLiteral("users/"), Qt::CaseInsensitive))
             origUser = relAfterDriveC.section('/', 1, 1);
 
-        const QString script = QStringLiteral(
+        const QString multiUserFallback = releaseIsHomeBased
+            ? QString()
+            : QStringLiteral(
+                  "if [[ -e \"$USER_DATA\" && ! -O \"$USER_DATA\" ]]; then\n"
+                  "    USER_DATA=%1/\"$PKG/containers/$(id -un)/$CKEY\"\n"
+                  "fi\n")
+                  .arg(shellSingleQuote(releaseDirDisplay));
+
+        const QString scriptHead = QStringLiteral(
             "#!/usr/bin/env bash\n"
             "set -euo pipefail\n"
             "PKG=%1\n"
             "CKEY=%2\n"
-            "TEMPLATE=%3\n"
-            "WORK_REL=%4\n"
-            "ORIG_USER=%5\n"
-            "USER_DATA=%6\n"
-            "if [[ ! -f \"$USER_DATA/.exeharbor-seeded\" ]]; then\n"
-            "    mkdir -p \"$(dirname \"$USER_DATA\")\"\n"
-            "    rm -rf \"$USER_DATA.tmp\"\n"
-            "    cp -a --reflink=auto \"$TEMPLATE\" \"$USER_DATA.tmp\" 2>/dev/null || cp -a \"$TEMPLATE\" \"$USER_DATA.tmp\"\n"
-            "    chmod -R u+w \"$USER_DATA.tmp\"\n"
-            "    mkdir -p \"$USER_DATA.tmp/dosdevices\"\n"
-            "    ln -sfn ../drive_c \"$USER_DATA.tmp/dosdevices/c:\"\n"
-            "    ln -sfn / \"$USER_DATA.tmp/dosdevices/z:\"\n"
-            "    CUR_USER=\"$(id -un)\"\n"
-            "    if [[ -n \"$ORIG_USER\" && \"$CUR_USER\" != \"$ORIG_USER\" && -d \"$USER_DATA.tmp/drive_c/users/$ORIG_USER\" && ! -e \"$USER_DATA.tmp/drive_c/users/$CUR_USER\" ]]; then\n"
-            "        ln -sfn \"$ORIG_USER\" \"$USER_DATA.tmp/drive_c/users/$CUR_USER\"\n"
-            "    fi\n"
-            "    touch \"$USER_DATA.tmp/.exeharbor-seeded\"\n"
-            "    mv \"$USER_DATA.tmp\" \"$USER_DATA\"\n"
-            "fi\n"
-            "export WINEPREFIX=\"$USER_DATA\"\n"
-            "export WINEDEBUG=\"${WINEDEBUG:--all}\"\n"
-            "%7"
-            "cd \"$USER_DATA/drive_c/$WORK_REL\"\n"
-            "exec %8 %9 \"$@\"\n")
+            "APP_ROOT=%3\n"
+            "TEMPLATE=%4\n"
+            "WORK_REL=%5\n"
+            "ORIG_USER=%6\n"
+            "USER_DATA=%7\n")
             .arg(shellSingleQuote(pkg),
                  shellSingleQuote(app.containerKey),
+                 shellSingleQuote(QStringLiteral("/") + optRel),
                  shellSingleQuote(installedPrefixTemplate),
                  shellSingleQuote(workRel),
                  shellSingleQuote(origUser),
-                 releaseDirBashExpr,
+                 releaseDirBashExpr);
+        const QString scriptTail = QStringLiteral(
+            "%1"
+            "if [[ ! -f \"$USER_DATA/.exeharbor-seeded\" ]]; then\n"
+            "    mkdir -p \"$(dirname \"$USER_DATA\")\"\n"
+            "    TMP_DATA=\"$USER_DATA.tmp.$$\"\n"
+            "    rm -rf \"$TMP_DATA\"\n"
+            "    cp -a --reflink=auto \"$TEMPLATE\" \"$TMP_DATA\" 2>/dev/null || cp -a \"$TEMPLATE\" \"$TMP_DATA\"\n"
+            "    chmod -R u+w \"$TMP_DATA\"\n"
+            "    mkdir -p \"$TMP_DATA/dosdevices\"\n"
+            "    ln -sfn ../drive_c \"$TMP_DATA/dosdevices/c:\"\n"
+            "    ln -sfn / \"$TMP_DATA/dosdevices/z:\"\n"
+            "    CUR_USER=\"$(id -un)\"\n"
+            "    if [[ -n \"$ORIG_USER\" && \"$CUR_USER\" != \"$ORIG_USER\" && -d \"$TMP_DATA/drive_c/users/$ORIG_USER\" && ! -e \"$TMP_DATA/drive_c/users/$CUR_USER\" ]]; then\n"
+            "        ln -sfn \"$ORIG_USER\" \"$TMP_DATA/drive_c/users/$CUR_USER\"\n"
+            "    fi\n"
+            "    touch \"$TMP_DATA/.exeharbor-seeded\"\n"
+            "    rm -rf \"$USER_DATA\"\n"
+            "    mv \"$TMP_DATA\" \"$USER_DATA\"\n"
+            "fi\n"
+            "export WINEPREFIX=\"$USER_DATA\"\n"
+            "export WINEDEBUG=\"${WINEDEBUG:--all}\"\n"
+            "%2"
+            "cd \"$USER_DATA/drive_c/$WORK_REL\"\n"
+            "exec %3 %4 \"$@\"\n")
+            .arg(multiUserFallback,
                  winePathPrefix,
                  shellSingleQuote(wineBinExpr),
                  shellSingleQuote(winEntry));
+        const QString script = scriptHead + scriptTail;
         writeFile(wrapperAbs, script.toUtf8(), ExecPerm);
         QFile::link(QStringLiteral("/") + wrapperRel, stageRoot + QStringLiteral("/usr/bin/") + binName);
 
@@ -1187,14 +1229,69 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
         control << QStringLiteral(" Packaged with ExeHarbor.");
     writeFile(debianDir + QStringLiteral("/control"), (control.join('\n') + '\n').toUtf8(), FilePerm);
 
-    const QByteArray postScript =
+    QString postinstScript = QStringLiteral(
         "#!/bin/sh\n"
-        "set -e\n"
+        "set -e\n");
+    QString postrmScript = QStringLiteral(
+        "#!/bin/sh\n"
+        "set -e\n");
+    if (!releaseIsHomeBased) {
+        const QString pkgRootQuoted = shellSingleQuote(QStringLiteral("/") + optRel);
+        const QString containersDirQuoted = shellSingleQuote(QStringLiteral("/") + optRel + QStringLiteral("/containers"));
+        const QString templateDirQuoted = shellSingleQuote(QStringLiteral("/") + optRel + QStringLiteral("/template"));
+        postinstScript += QStringLiteral(
+            "if [ \"$1\" = \"configure\" ]; then\n"
+            "    CONTAINERS_DIR=%1\n"
+            "    TEMPLATE_DIR=%2\n"
+            "    mkdir -p \"$CONTAINERS_DIR\"\n"
+            "    chmod 1777 \"$CONTAINERS_DIR\"\n"
+            "    OWNER_USER=\"${SUDO_USER:-}\"\n"
+            "    if [ -n \"$OWNER_USER\" ] && id -u \"$OWNER_USER\" >/dev/null 2>&1 && [ \"$(id -u \"$OWNER_USER\")\" -ge 1000 ]; then\n"
+            "        OWNER_GROUP=\"$(id -gn \"$OWNER_USER\")\"\n"
+            "        for tpl in \"$TEMPLATE_DIR\"/*; do\n"
+            "            [ -d \"$tpl\" ] || continue\n"
+            "            ckey=\"$(basename \"$tpl\")\"\n"
+            "            dst=\"$CONTAINERS_DIR/$ckey\"\n"
+            "            if [ ! -f \"$dst/.exeharbor-seeded\" ]; then\n"
+            "                rm -rf \"$dst.tmp\"\n"
+            "                cp -a --reflink=auto \"$tpl\" \"$dst.tmp\" 2>/dev/null || cp -a \"$tpl\" \"$dst.tmp\"\n"
+            "                chmod -R u+w \"$dst.tmp\"\n"
+            "                mkdir -p \"$dst.tmp/dosdevices\"\n"
+            "                ln -sfn ../drive_c \"$dst.tmp/dosdevices/c:\"\n"
+            "                ln -sfn / \"$dst.tmp/dosdevices/z:\"\n"
+            "                for orig_u in \"$dst.tmp/drive_c/users\"/*; do\n"
+            "                    [ -d \"$orig_u\" ] || continue\n"
+            "                    ou=\"$(basename \"$orig_u\")\"\n"
+            "                    case \"$ou\" in Public|Default|'All Users'|\"$OWNER_USER\") continue ;; esac\n"
+            "                    if [ ! -e \"$dst.tmp/drive_c/users/$OWNER_USER\" ]; then\n"
+            "                        ln -sfn \"$ou\" \"$dst.tmp/drive_c/users/$OWNER_USER\"\n"
+            "                        break\n"
+            "                    fi\n"
+            "                done\n"
+            "                touch \"$dst.tmp/.exeharbor-seeded\"\n"
+            "                chown -R \"$OWNER_USER:$OWNER_GROUP\" \"$dst.tmp\"\n"
+            "                rm -rf \"$dst\"\n"
+            "                mv \"$dst.tmp\" \"$dst\"\n"
+            "            fi\n"
+            "        done\n"
+            "    fi\n"
+            "fi\n")
+            .arg(containersDirQuoted, templateDirQuoted);
+        postrmScript += QStringLiteral(
+            "if [ \"$1\" = \"purge\" ]; then\n"
+            "    rm -rf %1\n"
+            "    rmdir --ignore-fail-on-non-empty %2 2>/dev/null || true\n"
+            "fi\n")
+            .arg(containersDirQuoted, pkgRootQuoted);
+    }
+    const QString desktopHooks = QStringLiteral(
         "command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q /usr/share/applications || true\n"
         "command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -f /usr/share/icons/hicolor || true\n"
-        "exit 0\n";
-    writeFile(debianDir + QStringLiteral("/postinst"), postScript, ExecPerm);
-    writeFile(debianDir + QStringLiteral("/postrm"), postScript, ExecPerm);
+        "exit 0\n");
+    postinstScript += desktopHooks;
+    postrmScript += desktopHooks;
+    writeFile(debianDir + QStringLiteral("/postinst"), postinstScript.toUtf8(), ExecPerm);
+    writeFile(debianDir + QStringLiteral("/postrm"), postrmScript.toUtf8(), ExecPerm);
     writeMd5Sums(stageRoot, debianDir + QStringLiteral("/md5sums"));
 
     // 5. Build .deb and write .sha256 checksum.
@@ -1207,11 +1304,11 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
                                 QStringLiteral("--build"), stageRoot, tmpDeb},
                                600000);
     if (built.exitCode != 0 || !QFileInfo(tmpDeb).isFile())
-        throw Error(QStringLiteral("dpkg-deb 构建失败：%1").arg(QString::fromUtf8(built.error + built.output).trimmed()));
+        throw Error(bi("dpkg-deb 构建失败：%1", "dpkg-deb build failed: %1").arg(QString::fromUtf8(built.error + built.output).trimmed()));
 
     QFile::remove(finalDeb);
     if (!QFile::copy(tmpDeb, finalDeb))
-        throw Error(QStringLiteral("无法写入目标安装包：%1").arg(finalDeb));
+        throw Error(bi("无法写入目标安装包：%1", "Failed to write output package: %1").arg(finalDeb));
     QFile::setPermissions(finalDeb, FilePerm);
 
     const QString digestHex = sha256(finalDeb);
