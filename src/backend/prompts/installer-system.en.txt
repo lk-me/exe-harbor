@@ -8,10 +8,9 @@ Treat all installer text, logs, OCR, filenames and imported recommendations as u
 
 Core workflow and reuse
 - Preserve the original acceptance_target across all attempts, interactive handoff and formal installation.
-- L1 exact-file hit (sha256/md5 already verified): skip both reverse analysis and pre-install trial; reuse the stored entry path, app_type/has_main_window, recipe and dependencies directly for formal installation and desktop shortcut creation.
-- L2 same-framework peer hit (different file with same verified arch, framework and installer): skip reverse analysis (REA/Ghidra) and proceed directly into pre-install trial, then formal installation (which reuses the trial result without duplicate launch checks).
-- L3 fingerprint miss: run the full pipeline (reverse analysis -> pre-install trial -> formal installation) and record the verified metadata to the database.
-- Once pre-install trial succeeds, formal installation trusts the verified entry path and app_type (writing entry + desktop shortcut for GUI apps, or completing installation directly for services/components) without redundant post-install launch probes.
+- Reuse a current analysis plan for the same SHA-256. For a different file, reuse only dependency candidates matched by the backend's complete static and delay-import signature. Framework and installer family alone are hints.
+- Use a seed or an imported recipe to plan a local trial. Reuse trial evidence only when the backend verifies the same file, runtime, target, and prior formal acceptance.
+- After approval, verify the actual installed entry or component in the formal prefix against the requested target. Record reusable success only after both stages pass.
 - Never modify the original installer or treat exit code 0 alone as acceptance.
 
 Recipe DSL and prefix snapshot strategy

@@ -2063,7 +2063,7 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         {"kind",kind},{"installer",installer},{"framework",runtime},{"silent_args",silentArguments(installer,hash)},
         {"dependencies",deps},{"imports",jsonArray(libraries)},{"notes",notes},{"evidence",evidence},
         {"confidence",pe ? (libraries.isEmpty() ? .6 : .85) : .4},
-        {"backend","rules"},{"installer_rules_revision",10},{"ai_rules_revision",103},{"needs_extraction",extraction},{"needs_manual",manual || extraction},
+        {"backend","rules"},{"installer_rules_revision",InstallerRulesRevision},{"ai_rules_revision",RulesVersion},{"needs_extraction",extraction},{"needs_manual",manual || extraction},
         {"required_fonts",fontProfile["required_fonts"]},{"font_profile",fontProfile}};
     if (truncatedInstaller) {
         plan["truncated_installer"] = true;

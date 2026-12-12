@@ -201,23 +201,40 @@ def verify_compatibility_leads(work, cli, original):
         assert db.execute("SELECT count(*) FROM verified_installations").fetchone()[0] == 0
 
 
-def verify_cached_results(work, cli, app, sample):
-    home = work / "reuse-results"
+def verify_cached_trial_results(home, cli, sample):
     prepared = json.loads(subprocess.check_output([cli, "--home", home, "--json", "prepare", "--", sample], timeout=15))
-    plan = prepared["plan"]
     wine = json.loads(subprocess.check_output([cli, "--home", home, "wine-runtime", "status"], timeout=15))
-    environment = {"version": 5, "win_version": plan["win_version"], "arch": plan["arch"],
-                   "wine": wine["version"], "installer": plan["installer"], "args": plan["silent_args"].split(),
-                   "dependencies": [d["name"] for d in plan["dependencies"] if d["source"] == "winetricks"],
-                   "window": "<detect-window>"}
-    if wine.get("directory"):
-        environment["wine_runtime"] = wine["directory"]
-    key = sha256(json.dumps(environment, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     proof = {"status": "ok", "formal_launch_verified": True, "window_observed": True, "mode": "main",
              "window": {"stable_samples": 3, "stable_ms": 3200},
              "verified_entry": "drive_c/Program Files/Fixture.exe", "entry_sha256": "1" * 64}
-    with sqlite3.connect(home / "manager.db") as db:
-        db.execute("INSERT INTO verified_installations(sha256,environment,result_json,created_at) VALUES (?,?,?,?)", (prepared["sha256"], key, json.dumps(proof), time.time()))
+    def expect_fresh_trial(env=None):
+        with task(cli, sample, home, model="invalid-tool", env=env) as (_, until, events, process):
+            assert "不可用" in until("error")["message"]
+            assert any(event["stage"] == "trial" and event["type"] == "progress" for event in events)
+            assert not any(event["stage"] == "reuse_trial" for event in events)
+            task_id = events[0]["task_id"]
+            assert process.wait(timeout=5) == 1
+        with sqlite3.connect(home / "manager.db") as db:
+            key, = db.execute("SELECT environment FROM installation_failures WHERE task=?", (task_id,)).fetchone()
+            db.execute("DELETE FROM installation_failures WHERE task=?", (task_id,))
+            db.execute("DELETE FROM audit WHERE target=?", (task_id,))
+            return key
+
+    def cache(environment, report):
+        with sqlite3.connect(home / "manager.db") as db:
+            db.execute("INSERT OR REPLACE INTO verified_installations(sha256,environment,result_json,created_at) "
+                       "VALUES (?,?,?,?)", (prepared["sha256"], environment, json.dumps(report), time.time()))
+
+    # The static plan may come from an imported corpus. Its seed cannot prove a local trial.
+    cache("f" * 64, {**proof, "seed_verified": True})
+    key = expect_fresh_trial()
+    cache(key, {**proof, "seed_verified": True})
+    assert expect_fresh_trial() == key
+    cache(key, {**proof, "formal_verification_skipped": True})
+    assert expect_fresh_trial() == key
+    cache(key, proof)
+    changed_environment = {**os.environ, "WINEDLLOVERRIDES": "version=b"}
+    assert expect_fresh_trial(changed_environment) != key
     with task(cli, sample, home, model="invalid-tool") as (send, until, events, process):
         until("approval_required")
         assert any(event["type"] == "evidence" and event["payload"].get("report") == proof for event in events)
@@ -226,6 +243,13 @@ def verify_cached_results(work, cli, app, sample):
         assert until("result")["status"] == "cancelled"
         assert process.wait(timeout=5) == 0
 
+    return prepared, wine
+
+
+def verify_cached_results(work, cli, app, sample):
+    home = work / "reuse-results"
+    prepared, wine = verify_cached_trial_results(home, cli, sample)
+    plan = prepared["plan"]
     previous = "1" * 32
     with sqlite3.connect(home / "manager.db") as db:
         db.execute("DELETE FROM verified_installations")
@@ -275,10 +299,9 @@ def verify_cached_results(work, cli, app, sample):
         db.execute("INSERT INTO audit(action,target,detail_json,result,created_at) VALUES('app.window',?,?,'ok',?)",
                    (appid,json.dumps(detail),time.time()))
     with task(cli, sample, home, model="invalid-tool") as (_, until, events, process):
-        result = until("result")
-        assert result["status"] == "already-installed" and result["window_verified"] is True, result
-        assert not any(event["type"] == "progress" for event in events)
-        assert process.wait(timeout=5) == 0
+        assert until("error")["reason"] == "model_invalid_action"
+        assert any(event["type"] == "progress" and event["stage"] == "reuse_installed" for event in events)
+        assert process.wait(timeout=5) == 1
     print("AI cached results passed: trial proof, installed result, historic retry, and Qt decline.", flush=True)
 
 
@@ -508,6 +531,7 @@ esac
             assert exported["task_id"] != first_id and exported["rules_version"] == transcript["rules_version"]
             assert exported["messages"][0]["content"] == transcript["messages"][0]["content"]
             assert exported["events"][-1]["payload"]["window_verified"] is True
+            assert not exported["events"][-1]["payload"].get("formal_verification_skipped")
 
         profile = json.loads(subprocess.check_output([cli, "--home", home, "ai-profile", "status"], timeout=10))
         assert profile == {"provider": "ollama", "models": {"ollama": "task-model"}, "has_key": False}, profile
@@ -519,8 +543,14 @@ esac
             assert any(json.loads(result[0])["payload"].get("window_verified") is True for result in results)
         subprocess.run([cli, "--home", home, "stop", "--all", "--yes"], check=True, timeout=30)
 
+        with task(cli, sample, home, model="invalid-tool") as (_, until, events, process):
+            result = until("result")
+            assert result["status"] == "already-installed" and result["launch_verified"] is True, result
+            assert not any(event["type"] == "progress" for event in events)
+            assert process.wait(timeout=5) == 0
+
         with sqlite3.connect(home / "manager.db") as original, sqlite3.connect(wrong_entry / "manager.db") as altered:
-            [(sha, environment, raw, created)] = original.execute("SELECT * FROM verified_installations")
+            [(sha, environment, raw, created)] = original.execute("SELECT sha256,environment,result_json,created_at FROM verified_installations")
             evidence = json.loads(raw)
             assert evidence["formal_launch_verified"] is True
             evidence["entry_sha256"] = "0" * 64

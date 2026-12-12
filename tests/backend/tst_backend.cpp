@@ -106,6 +106,7 @@ private slots:
         {
             Database db(paths.database(),":/exeharbor/manager.sql");
             QCOMPARE(schemaVersion(db),managerSchemaVersion());
+            QVERIFY(!db.one("SELECT name FROM sqlite_master WHERE name='idx_plans_binary_id'").isEmpty());
             QVERIFY(columns(db,"verified_installations").contains("profile_entry"));
             QVERIFY(columns(db,"apps").contains("has_main_window"));
             QVERIFY(columns(db,"binaries").contains("ai_rules_revision"));
@@ -2437,10 +2438,98 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         QVERIFY_EXCEPTION_THROWN(saveWineRuntime(paths,temp.filePath("missing")),Error);
         loadWineRuntime(paths);
         QCOMPARE(wineTool("wineboot"),root+"/bin/wineboot");
-        const auto oldPrefix=temp.filePath("old32");
-        writeFile(oldPrefix+"/system.reg","#arch=win32\n");
+        const auto oldPrefix=paths.containers()+"/legacy/win7-x86";
+        QCOMPARE(winePrefixArchitecture(oldPrefix),QStringLiteral("win64"));
+        writeFile(oldPrefix+"/system.reg","WINE REGISTRY Version 2\n#arch=win32\n");
+        QCOMPARE(winePrefixArchitecture(oldPrefix),QStringLiteral("win32"));
         QVERIFY(!wineRuntimeWow64(oldPrefix));
         QCOMPARE(wineTool("wineserver",oldPrefix),QStringLiteral("wineserver"));
+
+        // Exercise the environment actually passed by a management operation.
+        makeDirectory(oldPrefix+"/drive_c");
+        writeFile(root+"/bin/wineserver","#!/bin/sh\nprintf '%s' \"$WINEARCH\" > \"$WINEPREFIX/observed.arch\"\n",
+                  QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner);
+        const auto originalPath=qgetenv("PATH");
+        const auto restorePath=makeScopeGuard([&] { qputenv("PATH",originalPath); });
+        qputenv("PATH",(root+"/bin:").toUtf8()+originalPath);
+        Lifecycle lifecycle(paths);
+        {
+            Database db(paths.database(),":/exeharbor/manager.sql");
+            db.query("INSERT INTO containers(appid,win_version,arch,path,created_at) VALUES('legacy','win7','x86',?,0)", {oldPrefix});
+        }
+        lifecycle.manage("stop-all",{});
+        QCOMPARE(readFile(oldPrefix+"/observed.arch"),QByteArray("win32"));
+
+        writeFile(oldPrefix+"/system.reg","WINE REGISTRY Version 2\n#arch=win64\n");
+        QCOMPARE(winePrefixArchitecture(oldPrefix),QStringLiteral("win64"));
+        QVERIFY(wineRuntimeWow64(oldPrefix));
+        QCOMPARE(wineTool("wineserver",oldPrefix),root+"/bin/wineserver");
+        lifecycle.manage("stop-all",{});
+        QCOMPARE(readFile(oldPrefix+"/observed.arch"),QByteArray("win64"));
+    }
+
+    void portableTrialRestoresEntryAndRegistryBaseline()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto paths = Paths::under(temp.filePath("state"));
+        paths.ensure();
+        const auto root = temp.filePath("wine");
+        makeDirectory(root + "/lib/wine/x86_64-unix");
+        makeDirectory(root + "/lib/wine/x86_64-windows");
+        const auto executable = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
+        writeFile(root + "/bin/wine", R"(#!/bin/sh
+case "$*" in
+    --version) echo wine-11.16 ;;
+    *--version) echo 'sample 1.2.3' ;;
+esac
+)", executable);
+        writeFile(root + "/bin/wineboot", R"(#!/bin/sh
+mkdir -p "$WINEPREFIX/drive_c/windows/temp"
+printf '#arch=win64\n' > "$WINEPREFIX/system.reg"
+touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
+)", executable);
+        writeFile(root + "/bin/wineserver", "#!/bin/sh\nexit 0\n", executable);
+        saveWineRuntime(paths, root);
+        loadWineRuntime(paths);
+        const auto restore = makeScopeGuard([&] { saveWineRuntime(paths,{}); loadWineRuntime(paths); });
+        auto console = minimalPe(241, 0x8664);
+        qToLittleEndian<quint16>(3, console.data()+156);
+        const auto sample = temp.filePath("sample.exe");
+        writeFile(sample, console);
+        const auto sha = sha256(sample);
+        const QJsonObject plan{{"kind","executable"},{"installer","none"},{"name","Sample"},{"arch","x64"},
+                               {"sha256",sha},{"win_version","win7"}};
+        TrialTimeouts limits{5,5,1000};
+        limits.snapshotPath = temp.filePath("snapshot/prefix");
+        const auto trial = [&] { return performTrial(paths,sample,plan,{},limits,nullptr,{},DetectWindow); };
+        const auto first = trial();
+        QVERIFY2(consoleProof(first),qPrintable(compact(first)));
+        QVERIFY(first["snapshot_saved"].toBool());
+        const auto entry = value(first,"verified_entry");
+        QVERIFY(!entry.isEmpty());
+        limits.reuseSnapshot = true;
+        const auto reused = trial();
+        QVERIFY2(consoleProof(reused),qPrintable(compact(reused)));
+        QVERIFY(reused["snapshot_reused"].toBool());
+        QCOMPARE(value(reused,"verified_entry"),entry);
+        QCOMPARE(value(reused,"entry_sha256"),sha);
+        const auto registryChanges = reused["diff"].toObject()["registry_changed"].toArray();
+        QVERIFY(registryChanges.isEmpty());
+
+        writeFile(QDir(limits.snapshotPath).filePath(entry),"wrong executable");
+        const auto repaired = trial();
+        QVERIFY2(consoleProof(repaired),qPrintable(compact(repaired)));
+        QVERIFY(!repaired["snapshot_reused"].toBool());
+        QCOMPARE(value(repaired,"entry_sha256"),sha);
+        QVERIFY(repaired["snapshot_saved"].toBool());
+
+        // Old snapshots have neither an installer identity nor a registry baseline.
+        writeFile(limits.snapshotPath + ".meta.json",R"({"before":{},"before_records":[]})");
+        const auto fresh = trial();
+        QVERIFY2(consoleProof(fresh),qPrintable(compact(fresh)));
+        QVERIFY(!fresh["snapshot_reused"].toBool());
+        QVERIFY(fresh["snapshot_saved"].toBool());
     }
 
     void savedAiProfileKeepsSecretsOutOfStatus()
@@ -3092,7 +3181,7 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         const auto analyzed = analyze(paths, samplePath, false, false);
         QCOMPARE(value(analyzed.plan, "md5"), fileMd5);
         QCOMPARE(value(analyzed.binary, "md5"), fileMd5);
-        QCOMPARE(analyzed.plan["ai_rules_revision"].toInt(), 103);
+        QCOMPARE(analyzed.plan["ai_rules_revision"].toInt(), RulesVersion);
 
         // prepare() must NOT write unverified plans to plan_signatures.
         {
@@ -3127,7 +3216,64 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
             QCOMPARE(value(plan, "md5"), fileMd5);
             QCOMPARE(value(plan["recipe"].toObject(), "renderer"), QStringLiteral("gdi"));
             QVERIFY(plan["recipe"].toObject()["virtual_desktop"].toBool());
+            PrepareOptions approved;
+            approved.expectedSha=hash;
+            approved.reviewedPlan=jsonInt(fast["plan_id"]);
+            const auto reviewed=lifecycle.prepare(samplePath,approved)["plan"].toObject();
+            QCOMPARE(reviewed["win_version"],plan["win_version"]);
+            QCOMPARE(reviewed["recipe"],plan["recipe"]);
+            QCOMPARE(reviewed["dependencies"],plan["dependencies"]);
+            QCOMPARE(jsonInt(lifecycle.prepare(samplePath)["plan_id"]),approved.reviewedPlan);
         }
+    }
+
+    void exactFingerprintRejectsMismatchedDigestAndIncompletePlan()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto paths = Paths::under(temp.filePath("state"));
+        saveProvider(paths,{{"provider","offline"},{"url",QString{}}});
+        const auto sample = temp.filePath("current.exe");
+        const auto other = temp.filePath("other.exe");
+        writeFile(sample,minimalPe(41)+"NullsoftInst");
+        writeFile(other,minimalPe(42)+"NullsoftInst");
+        const auto sha=sha256(sample);
+        Lifecycle lifecycle(paths);
+        const auto original=lifecycle.prepare(sample);
+        const auto id=jsonInt(original["plan_id"]);
+        Database db(paths.database(),QStringLiteral(":/exeharbor/manager.sql"));
+        // An incorrect imported MD5 must not make a different SHA-256 an exact hit.
+        db.query("INSERT INTO verified_installations(sha256,environment,md5,result_json,created_at) VALUES(?,?,?,?,?)",
+                 {sha,"other-env",md5(other),R"({"formal_launch_verified":true})",now()});
+        PrepareOptions lookup;
+        lookup.cacheOnly=true;
+        QCOMPARE(value(lifecycle.prepare(other,lookup),"hit"),QStringLiteral("miss"));
+
+        // A verified row may have a partial static summary or one left over from a different binary.
+        auto broken=original["plan"].toObject();
+        broken["sha256"]=sha256(other);
+        broken["appid"]="stale-identity";
+        db.query("UPDATE plans SET plan_json=? WHERE id=?",{compact(broken),id});
+        const auto repaired=lifecycle.prepare(sample,lookup);
+        const auto plan=repaired["plan"].toObject();
+        QCOMPARE(value(plan,"appid"),value(original["plan"].toObject(),"appid"));
+        QCOMPARE(value(plan,"sha256"),sha);
+        QVERIFY(jsonInt(repaired["plan_id"])>id);
+        const auto repairedId=jsonInt(repaired["plan_id"]);
+        db.query("UPDATE plans SET plan_json='{}' WHERE id=?",{repairedId});
+        const auto complete=lifecycle.prepare(sample,lookup);
+        QCOMPARE(value(complete["plan"].toObject(),"appid"),value(plan,"appid"));
+        QVERIFY(jsonInt(complete["plan_id"])>repairedId);
+        QCOMPARE(lifecycle.prepare(sample,lookup)["plan_id"],complete["plan_id"]);
+
+        // Old exports preserved this backend marker but omitted the peer_framework_hit flag.
+        auto legacy=plan;
+        legacy["backend"]="rules+peer_framework";
+        legacy["recipe"]=QJsonObject{{"renderer","gdi"}};
+        db.query("UPDATE plans SET plan_json=? WHERE id=?",{compact(legacy),jsonInt(complete["plan_id"])});
+        const auto refreshed=lifecycle.prepare(sample,lookup);
+        QVERIFY(!refreshed["plan"].toObject().contains("recipe"));
+        QVERIFY(jsonInt(refreshed["plan_id"])>jsonInt(complete["plan_id"]));
     }
 
     void innerPayloadFrameworkDetection()
@@ -3414,7 +3560,8 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         QCOMPARE(guiInstalled["status"].toString(), QStringLiteral("installed"));
         QCOMPARE(formalVerifyCalls, 0);
         QVERIFY(guiInstalled["formal_verification_skipped"].toBool());
-        QVERIFY(guiInstalled["launch_verified"].toBool());
+        QVERIFY(!guiInstalled["launch_verified"].toBool());
+        QVERIFY(!guiInstalled["window_verified"].toBool());
         QCOMPARE(value(guiInstalled, "app_type"), QStringLiteral("gui"));
         QVERIFY(guiInstalled["has_main_window"].toBool());
         QVERIFY(!value(guiInstalled, "entry").isEmpty());
@@ -3437,7 +3584,8 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         QCOMPARE(svcInstalled["status"].toString(), QStringLiteral("installed"));
         QCOMPARE(formalVerifyCalls, 0);
         QVERIFY(svcInstalled["formal_verification_skipped"].toBool());
-        QVERIFY(svcInstalled["launch_verified"].toBool());
+        QVERIFY(!svcInstalled["launch_verified"].toBool());
+        QVERIFY(!svcInstalled["window_verified"].toBool());
         QCOMPARE(value(svcInstalled, "app_type"), QStringLiteral("service"));
         QCOMPARE(svcInstalled["has_main_window"].toBool(), false);
         QVERIFY(value(svcInstalled, "desktop_file").isEmpty());
@@ -3519,7 +3667,7 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         QCOMPARE(value(rarRes.plan, "silent_args"), QStringLiteral("/S"));
     }
 
-    void peerFrameworkSkipsReverseAnalysis()
+    void unrelatedNsisWithSameFrameworkRequiresAnalysis()
     {
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
@@ -3545,7 +3693,7 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
                       "drive_c/Program Files/Peer/peer.exe", "", "gui", 1});
         }
 
-        // Different app, same (x86, Qt6, nsis) framework -> even with modelOperated=true and no REA, skips reverse analysis!
+        // The peer's renderer was verified for another binary with the same generic installer.
         const auto newExe = temp.filePath(QStringLiteral("new-qt6-app.exe"));
         QByteArray newBytes = minimalPe(502);
         newBytes.append("NullsoftInst Qt6Core.dll DifferentPayload");
@@ -3561,13 +3709,15 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         Lifecycle lifecycle(paths);
         PrepareOptions opts;
         opts.modelOperated = true;
-        const auto prep = lifecycle.prepare(newExe, opts);
-        const auto plan = prep["plan"].toObject();
-        QVERIFY(plan["peer_framework_hit"].toBool());
-        QCOMPARE(value(plan, "backend"), QStringLiteral("rules+peer_framework"));
-        QCOMPARE(value(plan["recipe"].toObject(), "renderer"), QStringLiteral("gdi"));
-        QVERIFY(plan["evidence"].toArray().contains(QStringLiteral("fingerprint:peer_framework_skip_rea")));
-        QVERIFY(!plan["verified_cache_hit"].toBool());
+        opts.cacheOnly = true;
+        QCOMPARE(value(lifecycle.prepare(newExe, opts), "hit"), QStringLiteral("miss"));
+        opts.cacheOnly = false;
+        QVERIFY_EXCEPTION_THROWN(lifecycle.prepare(newExe, opts), Error);
+        opts.noRea = true;
+        const auto plan=lifecycle.prepare(newExe, opts)["plan"].toObject();
+        QCOMPARE(plan["sha256"].toString(), sha256(newExe));
+        QVERIFY(!plan.contains("recipe"));
+        QVERIFY(!plan.contains("peer_framework_hit"));
     }
 
     void modernInstallerDetectionAndWin10AndDiagnostics()

@@ -5,6 +5,8 @@
 
 namespace ExeHarbor {
 
+constexpr int InstallerRulesRevision = 10;
+
 struct Analysis {
     QJsonObject plan;
     QJsonObject binary;

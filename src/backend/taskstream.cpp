@@ -344,8 +344,6 @@ public:
                 ? value(evidence,"app_type") : classifiedApp.first;
             const bool hasMainWindow=evidence.contains("has_main_window")
                 ? evidence["has_main_window"].toBool() : classifiedApp.second;
-            installation.trustPreinstalledVerification=
-                (qEnvironmentVariable("EXEHARBOR_STRICT_FORMAL_VERIFY")!=QLatin1String("1"));
             installation.verifiedWindow={{"title",detectsWindow(window)?value(evidence["window"].toObject(),"title"):window},
                 {"arch",arch.isEmpty() || arch=="unknown"?QStringLiteral("x64"):arch},
                 {"win_version",plan["win_version"]},{"verified_entry",evidence["verified_entry"]},
@@ -398,15 +396,13 @@ public:
                 }
                 installation.verifiedWindow["registry_install_records"]=evidence["registry_install_records"];
                 installation.verifiedWindow["console_probe"]=evidence["console_probe"];
-                if (!installation.trustPreinstalledVerification) {
-                    installation.verifyFormal=[this](const QJsonObject &proof) {
-                        try {
-                            verifyReadiness("verify_formal",proof);
-                        } catch (const Cancelled &) {
-                            throw Error(QStringLiteral("模型取消了正式验收，安装未登记。"));
-                        }
-                    };
-                }
+                installation.verifyFormal=[this](const QJsonObject &proof) {
+                    try {
+                        verifyReadiness("verify_formal",proof);
+                    } catch (const Cancelled &) {
+                        throw Error(QStringLiteral("模型取消了正式验收，安装未登记。"));
+                    }
+                };
             }
             installation.reportStage=[this](const QString &phase) {
                 publish("progress",phase,{{"status","running"}});
@@ -427,7 +423,8 @@ public:
                 }
                 throw;
             }
-            if (result["status"]=="installed" && result["launch_verified"]!=true) {
+            if (result["formal_verification_skipped"]==true
+                    || (result["status"]=="installed" && result["launch_verified"]!=true)) {
                 logAttempt(formalAttempt,"failed",QStringLiteral("startup_unverified"),result);
                 throw Error(QStringLiteral("正式安装未通过启动验证。"),1,{{"reason","startup_unverified"}});
             }
@@ -569,7 +566,7 @@ private:
         const auto installer=value(plan,"installer");
         const auto winVer=value(plan,"win_version");
         const auto recipe=plan["recipe"].isObject()?compact(plan["recipe"].toObject()):QString{};
-        const int rulesRev=plan["ai_rules_revision"].toInt(103);
+        const int rulesRev=RulesVersion;
         const auto verifiedEntry=!value(evidence,"verified_entry").isEmpty()
             ? value(evidence,"verified_entry") : value(plan,"verified_entry");
         const auto profileEntry=!value(evidence,"profile_entry").isEmpty()
@@ -668,17 +665,15 @@ private:
         constexpr int MaxTotalAttempts=6;
         const bool canTryX64=plan["arch"]=="x86" && plan["installer"]=="nsis"
             && QSysInfo::currentCpuArchitecture()=="x86_64";
+        const auto runtimeIdentity=wineProofRuntimeIdentity();
         const auto signatureFor=[&](const QJsonObject &attemptPlan) {
-            QJsonObject environment{{"version",detectsWindow(window)?5:3},{"win_version",attemptPlan["win_version"]},
+            QJsonObject environment{{"version",6},{"rules_version",RulesVersion},{"runtime_identity",runtimeIdentity},{"win_version",attemptPlan["win_version"]},
                 {"arch",attemptPlan["arch"]},{"wine",wine},{"installer",attemptPlan["installer"]},
                 {"args",jsonArray(installerArguments(attemptPlan))},
                 {"dependencies",jsonArray(runtimeVerbs(attemptPlan))},{"window",window}};
             const auto recipeFp=recipeFingerprint(attemptPlan["recipe"].toObject());
             if (!recipeFp.isEmpty())
                 environment["recipe"]=recipeFp;
-            const auto runtime=wineRuntimeDirectory();
-            if (!runtime.isEmpty())
-                environment["wine_runtime"]=runtime;
             return digest(environment);
         };
         const auto hydrateProofColumns=[](QJsonObject proof,const QJsonObject &row) {
@@ -693,13 +688,16 @@ private:
             return proof;
         };
         const auto findProof=[&](const QString &signature) {
+            if (runtimeIdentity.isEmpty())
+                return QJsonObject{};
             const auto row=audit->one("SELECT result_json,verified_entry,profile_entry,app_type,has_main_window FROM verified_installations WHERE sha256=? AND environment=?",
                                       {sha,signature});
             if (row.isEmpty())
                 return QJsonObject{};
             const auto proof=hydrateProofColumns(parseJson(value(row,"result_json").toUtf8()).toObject(),row);
             const auto hint=value(plan,"readiness_hint");
-            if ((hint=="framework_sdk" || hint=="msbuild_tools") && !proof.value(hint).isObject())
+            if (proof["seed_verified"]==true || proof["formal_verification_skipped"]==true
+                    || ((hint=="framework_sdk" || hint=="msbuild_tools") && !proof.value(hint).isObject()))
                 return QJsonObject{};
             return targetProof(window,proof) && trialFailure(proof,value(plan,"name")).isEmpty() && (proof["formal_launch_verified"]==true
                     || ((window==DetectWindow || window==DetectComponent) && componentProof(proof) && proof["formal_component_verified"]==true))
@@ -730,7 +728,7 @@ private:
                 }
             }
         }
-        if (cached.isEmpty()) {
+        if (cached.isEmpty() && !runtimeIdentity.isEmpty()) {
             const auto repairs=audit->all(
                 "SELECT environment,result_json FROM verified_installations WHERE sha256=? "
                 "AND json_extract(result_json,'$.requested_environment')=? "
@@ -743,7 +741,8 @@ private:
                 const auto arch=proof["verified_arch"];
                 const auto windows=proof["verified_windows"];
                 const auto hint=value(plan,"readiness_hint");
-                if (((hint=="framework_sdk" || hint=="msbuild_tools") && !proof.value(hint).isObject())
+                if (proof["seed_verified"]==true || proof["formal_verification_skipped"]==true
+                        || ((hint=="framework_sdk" || hint=="msbuild_tools") && !proof.value(hint).isObject())
                         || !targetProof(window,proof) || verbs.isEmpty() || verbs.size()!=proof["runtime_repairs"].toArray().size()
                         || std::any_of(verbs.cbegin(),verbs.cend(),[&](const auto &verb) { return !allowed.contains(verb); })
                         || (arch!=plan["arch"] && !(canTryX64 && arch=="x64"))
@@ -760,44 +759,6 @@ private:
                     resolved=alternative;
                     break;
                 }
-            }
-        }
-        // L1 fallback: reuse formally verified records (including recipe-fixed, md5-matched, or path-independent records).
-        if (cached.isEmpty()) {
-            const auto fileMd5=value(plan,"md5");
-            const auto rows=audit->all(
-                "SELECT sha256, md5, arch, framework, installer, win_version, recipe_json, result_json, "
-                "verified_entry, profile_entry, app_type, has_main_window "
-                "FROM verified_installations "
-                "WHERE (sha256=? OR (md5 IS NOT NULL AND md5<>'' AND md5=?)) "
-                "AND (json_extract(result_json,'$.formal_launch_verified')=1 "
-                "     OR json_extract(result_json,'$.formal_component_verified')=1 "
-                "     OR json_extract(result_json,'$.seed_verified')=1) "
-                "ORDER BY created_at DESC LIMIT 8",{sha,fileMd5});
-            const auto allowed=allowedRuntimes();
-            for (const auto &item : rows) {
-                const auto row=item.toObject();
-                const auto proof=hydrateProofColumns(parseJson(value(row,"result_json").toUtf8()).toObject(),row);
-                const bool seeded=proof["seed_verified"]==true;
-                if (!seeded && (!targetProof(window,proof) || !trialFailure(proof,value(plan,"name")).isEmpty()))
-                    continue;
-                auto alternative=plan;
-                if (!value(row,"win_version").isEmpty())
-                    alternative["win_version"]=value(row,"win_version");
-                if (!value(row,"arch").isEmpty())
-                    alternative["arch"]=value(row,"arch");
-                const auto verbs=strings(proof["runtime_repairs"].toArray());
-                if (!verbs.isEmpty() && std::all_of(verbs.cbegin(),verbs.cend(),[&](const auto &v){ return allowed.contains(v); }))
-                    addRuntimeRepairs(alternative,verbs);
-                const auto recipeText=value(row,"recipe_json");
-                if (!recipeText.isEmpty() && recipeText!="{}") {
-                    const auto checked=validateRecipe(parseJson(recipeText.toUtf8()).toObject(),allowed);
-                    if (checked.ok && !checked.recipe.isEmpty())
-                        alternative["recipe"]=checked.recipe;
-                }
-                cached=proof;
-                resolved=alternative;
-                break;
             }
         }
         const auto failed=previousFailure(sha,requested,plan,window,!cached.isEmpty());
@@ -819,11 +780,6 @@ private:
         if (!cached.isEmpty() && !retryTrial) {
             plan=resolved;
             return reuse(cached,0);
-        }
-        // L2 rule: different app sharing the same verified (arch, framework, installer) skips reverse analysis
-        // during prepare() and proceeds directly into isolated pre-install trial (then formal install).
-        if (plan["peer_framework_hit"]==true) {
-            publish("tool","peer_framework_trial",plan["peer_framework_match"].toObject());
         }
         auto extension=TrialExtension::None;
         QStringList appliedRepairs;
@@ -916,7 +872,8 @@ private:
                                  {"component_verified",componentProof(evidence)},{"background_verified",backgroundProof(evidence)},{"console_verified",consoleProof(evidence)},{"architecture",plan["arch"]}});
                 evidence["requested_environment"]=requested;
                 // Keep provisional proof in this task until the separate local installation is verified.
-                verifiedTrialEnvironment=signature;
+                if (!runtimeIdentity.isEmpty())
+                    verifiedTrialEnvironment=signature;
                 audit->query("DELETE FROM installation_failures WHERE sha256=? AND environment=? AND stage NOT LIKE 'formal_%'",
                              {sha,requested});
                 return evidence;

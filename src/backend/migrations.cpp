@@ -104,6 +104,9 @@ const QVector<Migration> &managerMigrations()
         {3, QStringLiteral("legacy_columns"), ensureLegacyColumns},
         {4, QStringLiteral("attempts"), createAttempts},
         {5, QStringLiteral("install_tasks"), createInstallTasks},
+        {6, QStringLiteral("plan_binary_lookup"), [](Database &db) {
+            db.query("CREATE INDEX IF NOT EXISTS idx_plans_binary_id ON plans(binary_id,id)");
+        }},
     };
     return steps;
 }

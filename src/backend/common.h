@@ -15,7 +15,7 @@
 
 namespace ExeHarbor {
 
-constexpr int RulesVersion = 100;
+constexpr int RulesVersion = 104;
 
 struct TaskCancelled {};
 

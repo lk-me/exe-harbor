@@ -8,6 +8,7 @@
 #include <QSet>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QSysInfo>
 #include <QTemporaryFile>
 
 namespace ExeHarbor {
@@ -63,14 +64,6 @@ Runtime selectedRuntime(const QJsonObject &configuration)
     if (configuration["system"]!=true && QFileInfo(QLatin1String(BundledWine)+QStringLiteral("/bin/wine")).isFile())
         return inspectRuntime(QLatin1String(BundledWine));
     return {};
-}
-
-bool legacyPrefix(const QString &prefix)
-{
-    if (prefix.isEmpty() || !activeRuntime.wow64)
-        return false;
-    QFile registry(prefix+"/system.reg");
-    return registry.open(QIODevice::ReadOnly) && registry.peek(1024).split('\n').contains("#arch=win32");
 }
 
 QString detectVersion(const Runtime &runtime)
@@ -135,21 +128,78 @@ void loadTrialWineRuntime()
         activeRuntime=inspectRuntime(QStringLiteral("/opt/exeharbor-wine"));
 }
 
+QString winePrefixArchitecture(const QString &prefix)
+{
+    if (!prefix.isEmpty()) {
+        QFile registry(prefix + "/system.reg");
+        if (registry.open(QIODevice::ReadOnly) && registry.peek(1024).split('\n').contains("#arch=win32"))
+            return QStringLiteral("win32");
+    }
+    return QStringLiteral("win64");
+}
+
 QString wineRuntimeDirectory(const QString &prefix)
 {
     if (!runtimeError.isEmpty())
         throw Error(runtimeError);
-    return legacyPrefix(prefix)?QString{}:activeRuntime.directory;
+    return activeRuntime.wow64 && winePrefixArchitecture(prefix) == "win32" ? QString{} : activeRuntime.directory;
 }
 
 QString wineRuntimeLibrary() { return activeRuntime.library; }
 
-bool wineRuntimeWow64(const QString &prefix) { return activeRuntime.wow64 && !legacyPrefix(prefix); }
+bool wineRuntimeWow64(const QString &prefix) { return activeRuntime.wow64 && winePrefixArchitecture(prefix) == "win64"; }
 
 QString wineTool(const QString &name, const QString &prefix)
 {
     const auto directory=wineRuntimeDirectory(prefix);
     return directory.isEmpty()?name:directory+"/bin/"+name;
+}
+
+QString wineProofRuntimeIdentity(const QString &prefix)
+{
+    const auto machine = QSysInfo::machineUniqueId();
+    const auto cpu = QSysInfo::currentCpuArchitecture();
+    const auto root = wineRuntimeDirectory(prefix);
+    const auto executable = root.isEmpty() ? QStandardPaths::findExecutable("wine") : root + "/bin/wine";
+    const auto loader = QFileInfo(executable).canonicalFilePath();
+    if (machine.isEmpty() || cpu.isEmpty() || !QFileInfo(loader).isFile())
+        return {};
+
+    QJsonObject runtime{{"host", digest(QByteArray("ExeHarbor proof host:") + machine)},
+                        {"cpu", cpu}, {"build_cpu", QSysInfo::buildCpuArchitecture()}, {"loader", loader}, {"directory", root}};
+    try {
+        runtime["loader_sha256"] = sha256(loader);
+        if (cpu != "x86_64" && cpu != "i386") {
+            // A Wine version alone cannot identify the cross-ISA backend. Only fingerprint
+            // translation modules in the selected Wine installation, not arbitrary PATH tools.
+            if (root.isEmpty() || activeRuntime.library.isEmpty())
+                return {};
+            const auto library = root + '/' + activeRuntime.library;
+            QJsonObject translators;
+            const auto machineName = cpu == "loong64" ? QStringLiteral("loongarch64") : cpu;
+            const auto platform = machineName + "-windows";
+            for (const auto *module : {"wow64cpu.dll", "xtajit.dll", "xtajit64.dll"}) {
+                const auto relative = platform + '/' + module;
+                const QFileInfo candidate(library + '/' + relative);
+                if (candidate.isFile() && containedPath(candidate.canonicalFilePath(), library))
+                    translators[relative] = sha256(candidate.canonicalFilePath());
+            }
+            if (translators.isEmpty())
+                return {};
+            runtime["translation_modules"] = translators;
+        }
+    } catch (const Error &) {
+        return {};
+    }
+    const auto environment = QProcessEnvironment::systemEnvironment();
+    QJsonObject settings;
+    for (const auto &key : environment.keys()) {
+        if (key.startsWith("BOX64_") || key.startsWith("BOX86_") || key.startsWith("LATX_")
+                || key == "WINEDLLOVERRIDES" || key == "WINEDLLPATH" || key == "WINELOADER" || key == "WINESERVER")
+            settings[key] = environment.value(key);
+    }
+    runtime["settings"] = settings;
+    return digest(runtime);
 }
 
 QString winetricksPath()

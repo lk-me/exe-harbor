@@ -8,8 +8,11 @@ QJsonObject wineRuntimeStatus(const Paths &paths);
 void saveWineRuntime(const Paths &paths, const QString &directory, bool system = false);
 void loadWineRuntime(const Paths &paths);
 void loadTrialWineRuntime();
+QString winePrefixArchitecture(const QString &prefix);
 QString wineRuntimeDirectory(const QString &prefix = {});
 QString wineRuntimeLibrary();
+// Empty when this host and its Wine execution environment cannot be identified for proof reuse.
+QString wineProofRuntimeIdentity(const QString &prefix = {});
 bool wineRuntimeWow64(const QString &prefix = {});
 QString wineTool(const QString &name, const QString &prefix = {});
 QString winetricksPath();

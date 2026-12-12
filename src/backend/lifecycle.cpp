@@ -140,10 +140,9 @@ QProcessEnvironment wineEnv(const QString &prefix, const QString &arch, bool tra
             overrides+=';';
         env.insert("WINEDLLOVERRIDES",overrides+"winemenubuilder.exe=");
     }
-    // 真实 64 位 Windows 上 32 位安装器同样看到 64 位系统；部分安装器会据此拒绝安装，
-    // 因此统一使用 win64 前缀，32 位程序由 Wine 的 32 位支持运行。
+    // New prefixes use win64 even for 32-bit installers. Wine requires existing prefixes to keep their architecture.
     Q_UNUSED(arch);
-    env.insert("WINEARCH",QStringLiteral("win64"));
+    env.insert("WINEARCH",winePrefixArchitecture(prefix));
     const auto directory=wineRuntimeDirectory(prefix);
     if (!directory.isEmpty()) {
         const auto loader=directory+"/bin/wine";
@@ -168,44 +167,83 @@ bool healthy(const QString &prefix)
 }
 
 bool savePrefixSnapshot(const QString &prefix, const QString &snapshotPath,
-                        const QMap<QString, QString> &before, const QStringList &beforeRecords)
+                        const QString &installerSha, const QMap<QString, QString> &before,
+                        const QMap<QString, QString> &beforeRegistry, const QStringList &beforeRecords)
 {
     if (snapshotPath.isEmpty() || !healthy(prefix))
         return false;
-    QDir(snapshotPath).removeRecursively();
+    const auto metaPath = snapshotPath + ".meta.json";
+    if (QFileInfo(metaPath).exists() && !QFile::remove(metaPath))
+        return false;
+    if (!QDir(snapshotPath).removeRecursively())
+        return false;
     makeDirectory(QFileInfo(snapshotPath).absolutePath());
     const auto copied = command("cp", {"-a", "--reflink=auto", prefix, snapshotPath}, 120000);
     if (copied.exitCode != 0 || !healthy(snapshotPath))
         return false;
-    QJsonObject beforeObj;
-    for (auto it = before.constBegin(); it != before.constEnd(); ++it)
-        beforeObj.insert(it.key(), it.value());
-    const QJsonObject meta{{"before", beforeObj}, {"before_records", jsonArray(beforeRecords)}};
-    QFile metaFile(snapshotPath + ".meta.json");
-    if (metaFile.open(QIODevice::WriteOnly | QIODevice::Truncate))
-        metaFile.write(compact(meta).toUtf8());
-    return true;
+    const auto encode = [](const QMap<QString, QString> &map) {
+        QJsonObject object;
+        for (auto it = map.cbegin(); it != map.cend(); ++it)
+            object.insert(it.key(), it.value());
+        return object;
+    };
+    const QJsonObject meta{{"sha256", installerSha}, {"before", encode(before)},
+                           {"before_registry", encode(beforeRegistry)}, {"before_records", jsonArray(beforeRecords)}};
+    const auto data = QJsonDocument(meta).toJson(QJsonDocument::Compact);
+    QSaveFile metaFile(metaPath);
+    return metaFile.open(QIODevice::WriteOnly) && metaFile.write(data) == data.size() && metaFile.commit();
 }
 
 bool restorePrefixSnapshot(const QString &snapshotPath, const QString &prefix,
-                           QMap<QString, QString> &before, QStringList &beforeRecords)
+                           const QString &installerSha, const QString &portableEntry,
+                           QMap<QString, QString> &before, QMap<QString, QString> &beforeRegistry,
+                           QStringList &beforeRecords)
 {
     if (snapshotPath.isEmpty() || !healthy(snapshotPath))
         return false;
-    QDir(prefix).removeRecursively();
-    makeDirectory(QFileInfo(prefix).absolutePath());
-    const auto copied = command("cp", {"-a", "--reflink=auto", snapshotPath, prefix}, 120000);
-    if (copied.exitCode != 0 || !healthy(prefix))
-        return false;
     QFile metaFile(snapshotPath + ".meta.json");
-    if (metaFile.open(QIODevice::ReadOnly)) {
-        const auto meta = parseJson(metaFile.readAll()).toObject();
-        const auto beforeObj = meta["before"].toObject();
-        before.clear();
-        for (auto it = beforeObj.constBegin(); it != beforeObj.constEnd(); ++it)
-            before.insert(it.key(), it.value().toString());
-        beforeRecords = strings(meta["before_records"].toArray());
+    if (!metaFile.open(QIODevice::ReadOnly))
+        return false;
+    const auto meta = QJsonDocument::fromJson(metaFile.readAll()).object();
+    if (!isSha(installerSha) || meta["sha256"] != installerSha || !meta["before"].isObject()
+            || !meta["before_registry"].isObject() || !meta["before_records"].isArray())
+        return false;
+    const auto registryBaseline = meta["before_registry"].toObject();
+    if (!isSha(value(registryBaseline,"system.reg")))
+        return false;
+    for (const auto &hash : registryBaseline)
+        if (!isSha(hash.toString()))
+            return false;
+    const auto files = meta["before"].toObject();
+    const auto records = meta["before_records"].toArray();
+    for (const auto &file : files)
+        if (!file.isString())
+            return false;
+    for (const auto &record : records)
+        if (!record.isString())
+            return false;
+    // Copy into the empty trial directory. A failed restore must not contaminate a fresh install.
+    const auto copied = command("cp", {"-a", "--reflink=auto", snapshotPath + "/.", prefix}, 120000);
+    bool restored = copied.exitCode == 0 && healthy(prefix);
+    if (restored && !portableEntry.isEmpty()) {
+        try {
+            const auto executable = drivePath(prefix, portableEntry);
+            restored = QFileInfo(executable).isFile() && sha256(executable) == installerSha;
+        } catch (const Error &) { restored = false; }
     }
+    if (!restored) {
+        if (!QDir(prefix).removeRecursively())
+            throw Error(QStringLiteral("无法清理未完整恢复的试装前缀。"));
+        makeDirectory(prefix);
+        return false;
+    }
+    const auto decode = [](const QJsonObject &object, QMap<QString, QString> &map) {
+        for (auto it = object.begin(); it != object.end(); ++it)
+            map.insert(it.key(), it.value().toString());
+    };
+    decode(files, before);
+    decode(registryBaseline, beforeRegistry);
+    beforeRecords = strings(records);
     return true;
 }
 
@@ -2917,7 +2955,6 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         QMap<QString,QString> before;
         QMap<QString,QString> beforeRegistry;
         QStringList beforeRecords;
-        QString copied;
         CommandResult execution;
         bool webViewDnsFailure=false;
         bool windowsRejected=false;
@@ -2925,8 +2962,10 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         QJsonObject childMsiFailure;
         QTemporaryFile installerLog(prefix+"/drive_c/windows/temp/exeharbor-XXXXXX.log");
         const bool portable=plan["kind"]=="executable" && (installer=="none" || installer=="pyinstaller");
+        const auto installerSha = value(plan,"sha256");
+        const auto copied = portable ? portableDestination(prefix,plan,file,true) : QString{};
         const bool snapshotReused = limits.reuseSnapshot && !limits.snapshotPath.isEmpty()
-            && restorePrefixSnapshot(limits.snapshotPath, prefix, before, beforeRecords);
+            && restorePrefixSnapshot(limits.snapshotPath, prefix, installerSha, copied, before, beforeRegistry, beforeRecords);
         if (snapshotReused) {
             result["snapshot_reused"] = true;
             result["runtime_verbs"] = jsonArray(required);
@@ -2967,7 +3006,6 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         const auto entries = custom.isEmpty() ? QMap<QString,QString>{} : snapshot(prefix);
         trialPhase="installer_failed";
         if (portable) {
-            copied=portableDestination(prefix,plan,file,true);
             verifiedCopy(file,copied,value(plan,"sha256"));
             execution.exitCode=0;
             result["installer_execution"]="not_applicable";
@@ -3007,9 +3045,9 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
             if (!entry.isEmpty())
                 applyDependencies(*db,paths,prefix,plan,custom,"trial",limits.runtimeSeconds,entry);
         }
-        if (installedNow && !limits.snapshotPath.isEmpty() && !healthy(limits.snapshotPath)) {
+        if (installedNow && !limits.snapshotPath.isEmpty() && (limits.reuseSnapshot || !healthy(limits.snapshotPath))) {
             command(wineTool("wineserver",prefix),{"-w"},30000,env);
-            if (savePrefixSnapshot(prefix,limits.snapshotPath,before,beforeRecords))
+            if (savePrefixSnapshot(prefix,limits.snapshotPath,installerSha,before,beforeRegistry,beforeRecords))
                 result["snapshot_saved"]=true;
         }
         }
@@ -3340,6 +3378,8 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
             return true;
         if (plan["installer"] != "none" && plan["installer"] != "7z-sfx")
             return false;
+        if (plan["installer_rules_revision"].toInt()==InstallerRulesRevision && binary["installer"]==plan["installer"])
+            return false;
         if (!sevenZip.has_value())
             sevenZip=isSevenZipInstaller(path);
         if (*sevenZip)
@@ -3349,18 +3389,37 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
             return true;
         return plan["installer"]=="7z-sfx" && (detected=="sfx-wrapper" || detected=="portable-python-sfx" || detected=="mozilla-sfx");
     };
-    const auto usable = [&](const QJsonObject &row,const QJsonObject &plan) {
-        if (outdated(plan))
-            return false;
-        if (row["source"]!="data_bundle")
-            return true;
-        const auto &local=localRules().plan;
-        if (!reviewedManagedInstaller(hash).isEmpty() && plan["managed_installer_framework"]!=local["managed_installer_framework"])
-            return false;
-        for (const auto *key : {"sha256","size","arch","kind","installer","framework","win_version","imports","delay_imports"})
-            if (plan.contains(key) && plan[key]!=local[key])
-                return false;
-        return true;
+    const auto legacyPeerPlan = [](const QJsonObject &plan) {
+        // Early export formats kept the backend and evidence but dropped the boolean flag.
+        return plan["peer_framework_hit"]==true || plan["backend"]=="rules+peer_framework"
+            || plan["evidence"].toArray().contains(QStringLiteral("fingerprint:peer_framework_skip_rea"));
+    };
+    const auto exactPlan = [&](const QJsonObject &row) -> QJsonObject {
+        if (row.isEmpty())
+            return {};
+        QJsonObject plan;
+        try {
+            plan=cachedPlan(row,path);
+        } catch (const Error &) {
+            return {};
+        }
+        if (plan["sha256"]!=hash || plan["schema_version"].toInt()!=1
+                || !safeComponent(value(plan,"appid")) || value(plan,"name").isEmpty()
+                || value(plan,"installer").isEmpty() || value(plan,"arch").isEmpty()
+                || value(plan,"kind").isEmpty() || value(plan,"win_version").isEmpty()
+                || !plan["dependencies"].isArray() || legacyPeerPlan(plan)
+                || (row["source"]=="signature" && !plan["dependency_reuse"].isObject())
+                || (plan["installer"]=="pyinstaller" && plan["kind"]=="archive") || outdated(plan))
+            return {};
+        if (row["source"]=="data_bundle") {
+            const auto &local=localRules().plan;
+            if (!reviewedManagedInstaller(hash).isEmpty() && plan["managed_installer_framework"]!=local["managed_installer_framework"])
+                return {};
+            for (const auto *key : {"sha256","size","arch","kind","installer","framework","win_version","imports","delay_imports"})
+                if (plan.contains(key) && plan[key]!=local[key])
+                    return {};
+        }
+        return plan;
     };
     if (options.reviewedPlan > 0) {
         auto stored = db.one("SELECT * FROM plans WHERE id=? AND binary_id=? AND windows_version=?",
@@ -3369,54 +3428,47 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
             stored = db.one("SELECT * FROM plans WHERE id=? AND binary_id=?", {options.reviewedPlan,id});
         if (stored.isEmpty())
             throw Error(QStringLiteral("已确认的安装计划不再可用，请重新打开向导。"));
-        const auto plan=cachedPlan(stored,path);
-        if (!usable(stored,plan))
+        const auto plan=exactPlan(stored);
+        if (plan.isEmpty())
             throw Error(QStringLiteral("已确认的安装计划不再可用，请重新打开向导。"));
         return prepared(plan,"sha256",options.reviewedPlan);
     }
-    // L1 fast path: formally verified installation record (matched by sha256 or md5) bypasses reverse analysis.
-    {
-        const auto fileMd5 = md5(path);
+    // A historical recipe can guide this file's trial only after exact binary identification.
+    if (id) {
         const auto verified = db.one(
-            "SELECT sha256, md5, arch, framework, installer, win_version, recipe_json, ai_rules_revision, result_json, "
+            "SELECT win_version, recipe_json, result_json, "
             "verified_entry, profile_entry, app_type, has_main_window "
             "FROM verified_installations "
-            "WHERE (sha256=? OR (md5 IS NOT NULL AND md5<>'' AND md5=?)) "
+            "WHERE sha256=? AND json_valid(result_json) "
             "AND (json_extract(result_json,'$.formal_launch_verified')=1 "
             "     OR json_extract(result_json,'$.formal_component_verified')=1 "
             "     OR json_extract(result_json,'$.seed_verified')=1) "
             "ORDER BY created_at DESC LIMIT 1",
-            {hash, fileMd5});
+            {hash});
         if (!verified.isEmpty()) {
-            const auto matchedSha = value(verified, "sha256");
-            const auto binRow = db.one("SELECT id FROM binaries WHERE sha256=?", {matchedSha});
-            const auto binId = identifier(binRow);
-            const auto planRow = binId
-                ? db.one("SELECT * FROM plans WHERE binary_id=? ORDER BY id DESC LIMIT 1", {binId})
-                : QJsonObject{};
-            auto plan = !planRow.isEmpty() ? cachedPlan(planRow, path) : localRules().plan;
-            plan["sha256"] = hash;
-            plan["md5"] = fileMd5;
-            if (!value(verified, "win_version").isEmpty())
-                plan["win_version"] = value(verified, "win_version");
-            if (!value(verified, "arch").isEmpty())
-                plan["arch"] = value(verified, "arch");
-            if (!value(verified, "framework").isEmpty())
-                plan["framework"] = value(verified, "framework");
-            if (!value(verified, "installer").isEmpty())
-                plan["installer"] = value(verified, "installer");
-            if (verified["ai_rules_revision"].toInt() > 0)
-                plan["ai_rules_revision"] = verified["ai_rules_revision"];
-            const auto recipeText = value(verified, "recipe_json");
-            if (!recipeText.isEmpty() && recipeText != "{}") {
-                const auto parsedRecipe = parseJson(recipeText.toUtf8()).toObject();
-                if (!parsedRecipe.isEmpty())
-                    plan["recipe"] = parsedRecipe;
+            const auto row = db.one("SELECT * FROM plans WHERE binary_id=? AND COALESCE(source,'') NOT LIKE 'remote:%' "
+                                    "AND COALESCE(source,'')<>'verified_recipe' ORDER BY id DESC LIMIT 1",{id});
+            auto plan=exactPlan(row);
+            if (plan.isEmpty()) {
+                plan=localRules().plan;
+                if (plan["sha256"]!=hash)
+                    throw Error(QStringLiteral("安装文件在分析后已发生变化，请关闭向导并重新打开。"));
+                db.query("INSERT INTO plans(binary_id,windows_version,arch,plan_json,source,created_at) "
+                    "VALUES(?,?,?,?,'local',?)",{id,field(plan,"win_version"),field(plan,"arch"),compact(plan),now()});
             }
-            const auto proof = parseJson(value(verified, "result_json").toUtf8()).toObject();
-            const auto repairs = strings(proof["runtime_repairs"].toArray());
-            if (!repairs.isEmpty())
-                addRuntimeRepairs(plan, repairs);
+            if (plan["win_version"]=="win7" && verified["win_version"]=="win10")
+                plan["win_version"]="win10";
+            const auto allowed=allowedRuntimes();
+            const auto recipe=QJsonDocument::fromJson(value(verified,"recipe_json").toUtf8()).object();
+            if (!recipe.isEmpty()) {
+                const auto checked=validateRecipe(recipe,allowed);
+                if (checked.ok && !checked.recipe.isEmpty())
+                    plan["recipe"]=checked.recipe;
+            }
+            const auto proof=parseJson(value(verified,"result_json").toUtf8()).toObject();
+            const auto repairs=strings(proof["runtime_repairs"].toArray());
+            if (std::all_of(repairs.cbegin(),repairs.cend(),[&](const auto &verb){return allowed.contains(verb);}))
+                addRuntimeRepairs(plan,repairs);
             const auto storedEntry = !value(verified, "verified_entry").isEmpty()
                 ? value(verified, "verified_entry") : value(proof, "verified_entry");
             const auto storedProfileEntry = !value(verified, "profile_entry").isEmpty()
@@ -3439,25 +3491,41 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
             plan["app_type"] = appType;
             plan["has_main_window"] = hasMainWindow;
             plan["verified_cache_hit"] = true;
-            return prepared(plan, "sha256", identifier(planRow));
+            // Approval refers to an immutable snapshot of the effective plan, including restored hints.
+            // Paths and row annotations are rebound by cachedPlan when the same bytes move.
+            auto snapshot=plan;
+            for (const auto *key : {"source_exe","_plan_id","_source","_created_at"})
+                snapshot.remove(key);
+            const auto serialized=compact(snapshot);
+            const QString matching=QStringLiteral("SELECT id FROM plans WHERE binary_id=? AND source='verified_recipe' "
+                                                  "AND plan_json=? ORDER BY id DESC LIMIT 1");
+            auto planId=identifier(db.one(matching,{id,serialized}));
+            if (!planId) {
+                // Serialize concurrent inserts through SQLite's single-writer statement.
+                db.query("INSERT INTO plans(binary_id,windows_version,arch,plan_json,source,created_at) "
+                         "SELECT ?,?,?,?,'verified_recipe',? WHERE NOT EXISTS ("+matching+")",
+                         {id,field(plan,"win_version"),field(plan,"arch"),serialized,now(),id,serialized});
+                planId=identifier(db.one(matching,{id,serialized}));
+            }
+            plan=snapshot;
+            plan["source_exe"]=path;
+            return prepared(plan,"sha256",planId);
         }
     }
     if (id) {
         if (!options.modelOperated && mode == "remote" && (options.offerRemote || approved)) {
             const auto stored = db.one("SELECT * FROM plans WHERE binary_id=? AND windows_version=? AND source=? "
                                        "ORDER BY id DESC LIMIT 1",{id,version,remoteSource});
-            if (!stored.isEmpty() && !outdated(cachedPlan(stored,path)))
-                return prepared(cachedPlan(stored,path),"sha256",identifier(stored));
+            const auto plan=exactPlan(stored);
+            if (!plan.isEmpty())
+                return prepared(plan,"sha256",identifier(stored));
         }
         const auto stored = db.all("SELECT * FROM plans WHERE binary_id=? AND windows_version=? "
-                                   "AND COALESCE(source,'') NOT LIKE 'remote:%' ORDER BY id DESC",{id,version});
+                                   "AND COALESCE(source,'') NOT LIKE 'remote:%' AND COALESCE(source,'')<>'verified_recipe' ORDER BY id DESC",{id,version});
         for (const auto &item : stored) {
             const auto row = item.toObject();
-            const auto plan = cachedPlan(row,path);
-            if (plan["sha256"] == hash && plan["schema_version"].toInt() == 1
-                && (row["source"] != "signature" || plan["dependency_reuse"].isObject())
-                && usable(row,plan)
-                && !(plan["installer"]=="pyinstaller" && plan["kind"]=="archive"))
+            const auto plan = exactPlan(row);
+            if (!plan.isEmpty())
                 return prepared(plan,"sha256",identifier(row));
         }
     }
@@ -3476,7 +3544,7 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
             "WHERE s.signature=? AND p.source IN ('local','key_hash','data_bundle')",{signature});
         if (!prior.isEmpty()) {
             const auto stored = cachedPlan(prior,path);
-            if (requirementSignature(stored) == signature && stored["dependencies"].isArray()) {
+            if (!legacyPeerPlan(stored) && requirementSignature(stored) == signature && stored["dependencies"].isArray()) {
                 auto &plan = analysis.plan;
                 auto dependencies = plan["dependencies"].toArray();
                 QSet<QString> names;
@@ -3502,59 +3570,15 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
             }
         }
     }
-    bool peerFrameworkSkippedRea = false;
-    if (!dependencyPlanId && !approved) {
-        const auto fw = value(quick.plan, "framework");
-        const auto arch = value(quick.plan, "arch");
-        const auto inst = value(quick.plan, "installer");
-        if (!fw.isEmpty() && fw != "unknown" && !arch.isEmpty() && arch != "unknown" && !inst.isEmpty()) {
-            const auto peer = db.one(
-                "SELECT sha256, md5, arch, framework, installer, win_version, recipe_json, result_json "
-                "FROM verified_installations "
-                "WHERE sha256<>? AND arch=? AND framework=? AND installer=? "
-                "AND (json_extract(result_json,'$.formal_launch_verified')=1 "
-                "     OR json_extract(result_json,'$.formal_component_verified')=1 "
-                "     OR json_extract(result_json,'$.seed_verified')=1) "
-                "ORDER BY created_at DESC LIMIT 1",
-                {hash, arch, fw, inst});
-            if (!peer.isEmpty()) {
-                auto &plan = analysis.plan;
-                const auto peerProof = parseJson(value(peer, "result_json").toUtf8()).toObject();
-                const auto allowed = allowedRuntimes();
-                const auto peerVerbs = strings(peerProof["runtime_repairs"].toArray());
-                if (!peerVerbs.isEmpty() && std::all_of(peerVerbs.cbegin(), peerVerbs.cend(),
-                                                        [&](const auto &v) { return allowed.contains(v); }))
-                    addRuntimeRepairs(plan, peerVerbs);
-                const auto peerRecipeText = value(peer, "recipe_json");
-                if (!peerRecipeText.isEmpty() && peerRecipeText != "{}") {
-                    const auto checked = validateRecipe(parseJson(peerRecipeText.toUtf8()).toObject(), allowed);
-                    if (checked.ok && !checked.recipe.isEmpty())
-                        plan["recipe"] = checked.recipe;
-                }
-                plan["peer_framework_hit"] = true;
-                plan["peer_framework_match"] = QJsonObject{
-                    {"peer_sha256", peer["sha256"]}, {"arch", arch}, {"framework", fw}, {"installer", inst},
-                    {"peer_win_version", peer["win_version"]}
-                };
-                auto ev = plan["evidence"].toArray();
-                ev.append(QStringLiteral("fingerprint:peer_framework_skip_rea"));
-                plan["evidence"] = ev;
-                auto notes = plan["notes"].toArray();
-                notes.append(QStringLiteral("命中同框架已验证指纹，已跳过逆向分析，将直接执行预安装与正式安装。"));
-                plan["notes"] = notes;
-                plan["backend"] = QStringLiteral("rules+peer_framework");
-                peerFrameworkSkippedRea = true;
-            }
-        }
-    }
-    if (!dependencyPlanId && !peerFrameworkSkippedRea) {
+    if (!dependencyPlanId) {
         if (options.cacheOnly)
             return decorate({{"hit","miss"}});
         const bool requireRea = !options.noRea && options.modelOperated
             && QFileInfo(path).suffix().compare("exe",Qt::CaseInsensitive) == 0;
         if (requireRea && findRea(paths).isEmpty())
             throw Error(QStringLiteral("此 EXE 没有可复用的分析证据。请先部署 REA 和 Ghidra，再重试 AI 安装。"),1,{{"reason","analysis_tool_unavailable"}});
-        analysis = analyze(paths,path,!options.noRea && !approved && (options.modelOperated || mode != "offline"),!options.modelOperated);
+        if (!options.noRea && !approved && (options.modelOperated || mode!="offline"))
+            analysis = analyze(paths,path,true,!options.modelOperated);
         const auto evidence = analysis.plan["evidence"].toArray();
         if (requireRea && !evidence.contains("rea:json") && !evidence.contains("rea:structure")
             && !evidence.contains("rea:pe-imports"))
@@ -3600,7 +3624,7 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
                                              {"installer",plan["installer"]},{"framework",plan["framework"]}});
     const auto similar = db.one("SELECT p.* FROM binaries b JOIN plans p ON p.binary_id=b.id "
         "WHERE b.id<>? AND b.key_hash=? AND b.file_type=? AND b.installer=? AND b.framework=? "
-        "AND p.windows_version=? AND p.arch=? ORDER BY p.id DESC LIMIT 1",
+        "AND p.windows_version=? AND p.arch=? AND COALESCE(p.source,'')<>'verified_recipe' ORDER BY p.id DESC LIMIT 1",
         {binaryId,field(record,"key_hash"),field(record,"file_type"),field(record,"installer"),
          field(record,"framework"),field(plan,"win_version"),field(plan,"arch")});
     if (!similar.isEmpty()) {
@@ -3674,6 +3698,7 @@ struct Lifecycle::InstallContext {
     QString resumedFromStage;
     QString origin;
     QString optionsFingerprint;
+    QString runtimeIdentity;
     QJsonObject earlyResult;
     bool earlyDone = false;
 
@@ -3951,11 +3976,12 @@ QString canonicalPlanHash(const QJsonObject &plan)
     return digest(clean);
 }
 
-QString computeInstallOptionsFingerprint(const InstallOptions &options, const QString &origin, const QString &wineVer)
+QString computeInstallOptionsFingerprint(const InstallOptions &options, const QString &origin, const QString &wineVer, const QString &runtimeIdentity)
 {
     return digest(QJsonObject{
         {QStringLiteral("origin"), origin},
         {QStringLiteral("wine_version"), wineVer},
+        {QStringLiteral("wine_runtime_identity"), runtimeIdentity},
         {QStringLiteral("rules_version"), RulesVersion},
         {QStringLiteral("dependencies"), options.dependencies},
         {QStringLiteral("trial"), options.trial},
@@ -4088,7 +4114,8 @@ void Lifecycle::stageResolve(InstallContext &ctx)
     if (options.requireLogin && !options.launch)
         throw Error(QStringLiteral("登录验收要求安装后启动程序。"));
     ctx.origin = options.reviewed.modelOperated ? QStringLiteral("ai") : QStringLiteral("cli");
-    ctx.optionsFingerprint = computeInstallOptionsFingerprint(options, ctx.origin, wine);
+    ctx.runtimeIdentity = wineProofRuntimeIdentity();
+    ctx.optionsFingerprint = computeInstallOptionsFingerprint(options, ctx.origin, wine, ctx.runtimeIdentity);
     ctx.info = prepare(ctx.source, options.reviewed);
     ctx.hash = value(ctx.info, "sha256");
     ctx.appid = value(ctx.info, "appid");
@@ -4420,7 +4447,7 @@ void Lifecycle::stagePlan(InstallContext &ctx)
         if (ctx.resumed && installStageOrder(ctx.resumeFrom) > installStageOrder(InstallStage::Trial)) {
             const bool hadTrial = ctx.loadedCheckpoint.state.value(QStringLiteral("trial_performed")).toBool();
             const QString savedSig = value(ctx.loadedCheckpoint.state, "trial_env_sig");
-            if (!hadTrial || savedSig != ctx.trialEnvSig) {
+            if (ctx.runtimeIdentity.isEmpty() || !hadTrial || savedSig != ctx.trialEnvSig) {
                 ctx.resumeFrom = InstallStage::Trial;
                 ctx.resumedFromStage = installStageName(InstallStage::Trial);
                 ctx.notes.append(QStringLiteral("检查点缺少匹配的隔离试装记录，已安全回退至 trial 阶段重新试装。"));
@@ -4493,7 +4520,7 @@ void Lifecycle::stageTrial(InstallContext &ctx)
     for (const auto &item : ctx.custom)
         interactiveDependency |= item.toObject()["interactive"].toBool();
     if (ctx.trial.isEmpty() && options.trial && options.runInstaller && !ctx.portable && !ctx.args.isEmpty() && !interactiveDependency) {
-        QJsonObject environment{{"version", 1}, {"wine", wine}, {"win_version", ctx.version}, {"arch", ctx.arch},
+        QJsonObject environment{{"version", 2}, {"wine", wine}, {"wine_runtime_identity", ctx.runtimeIdentity}, {"win_version", ctx.version}, {"arch", ctx.arch},
                                 {"verbs", jsonArray(ctx.verbs)}, {"installer", ctx.installer}, {"args", jsonArray(ctx.args)}};
         const auto runtime = wineRuntimeDirectory();
         if (!runtime.isEmpty())
@@ -4515,7 +4542,7 @@ void Lifecycle::stageTrial(InstallContext &ctx)
         const auto previous = db.one("SELECT * FROM preinstalls WHERE binary_id=? ORDER BY id DESC LIMIT 1",
                                      {field(binary, "id")});
         auto difference = previous.isEmpty() ? QJsonObject{} : parseJson(value(previous, "diff_json").toUtf8()).toObject();
-        if (ctx.strictTarget.isEmpty() && !wine.isEmpty() && value(previous, "result") == "ok" && value(difference, "environment") == cacheKey) {
+        if (!ctx.runtimeIdentity.isEmpty() && ctx.strictTarget.isEmpty() && !wine.isEmpty() && value(previous, "result") == "ok" && value(difference, "environment") == cacheKey) {
             difference.remove("environment");
             ctx.trial = {{"status", "reused"}, {"exit_code", previous["exit_code"]}, {"diff", difference},
                          {"runtime_verbs", difference["runtime_verbs"]}};
@@ -5110,7 +5137,7 @@ void Lifecycle::stageFormal(InstallContext &ctx)
             saveInstallCheckpointQuietly(&db, ctx.checkpoint);
             pruneInstallTasksQuietly(&db);
             ctx.earlyResult = {{"status", "installed-component"}, {"appid", appid}, {"plan", plan}, {"container_path", prefix},
-                               {"component_verified", true}, {"launch_verified", false},
+                               {"component_verified", false}, {"launch_verified", false},
                                {"formal_verification_skipped", true}, {"app_type", appType},
                                {"has_main_window", false}, {"readiness", component},
                                {"install_task_id", ctx.checkpoint.taskId}};
@@ -5490,7 +5517,7 @@ void Lifecycle::stageVerify(InstallContext &ctx)
         }
         db.audit("app.window", appid, {{"entry", entry}, {"title", handoff.isEmpty() ? options.verifiedWindow["title"] : QJsonValue(expectedTitle)},
                  {"container", prefix}, {"readiness", evidence}, {"entry_sha256", sha256(entry)},
-                 {"wine_runtime", wineRuntimeDirectory(prefix)}, {"recovery_task", options.recoveryTask}});
+                 {"wine_runtime_identity", wineProofRuntimeIdentity(prefix)}, {"wine_runtime", wineRuntimeDirectory(prefix)}, {"recovery_task", options.recoveryTask}});
     }
     ctx.reportStage("formal_shortcut");
     if (!entry.isEmpty() && (ctx.hasMainWindow || console || ctx.appType == "console"))
@@ -5603,8 +5630,8 @@ QJsonObject Lifecycle::stageRegister(InstallContext &ctx)
     if (!entry.isEmpty() && QFileInfo(entry).isFile())
         result["entry_sha256"] = sha256(entry);
     if (requiresWindow) {
-        result["launch_verified"] = true;
-        result["window_verified"] = hasMainWindow;
+        result["launch_verified"] = !skipFormalVerify;
+        result["window_verified"] = !skipFormalVerify && hasMainWindow;
         result["launch_mode"] = ctx.readinessMode;
         if (skipFormalVerify)
             result["formal_verification_skipped"] = true;
@@ -5640,13 +5667,11 @@ QJsonObject Lifecycle::installedProof(const QString &appid,bool requireLogin)
         const auto jar=javaGuiJar(path);
         if (jar.isEmpty() || sha256(jar)!=proof["java_jar_sha256"].toString()) return {};
     }
-    const auto hash=sha256(path);
-    if (detail.contains("entry_sha256"))
-        return detail["entry_sha256"]==hash && detail["wine_runtime"]==wineRuntimeDirectory(value(record,"path"))
-            ?proof:QJsonObject{};
-    const auto trial=db.one("SELECT sha256 FROM verified_installations WHERE sha256=? "
-                            "AND json_extract(result_json,'$.entry_sha256')=? AND json_extract(result_json,'$.formal_launch_verified')=1 LIMIT 1",{value(record,"exe_sha256"),hash});
-    return trial.isEmpty()?QJsonObject{}:proof;
+    const auto runtimeIdentity = wineProofRuntimeIdentity(value(record,"path"));
+    if (runtimeIdentity.isEmpty() || detail["wine_runtime_identity"] != runtimeIdentity
+            || detail["formal_verification_skipped"] == true || value(detail,"entry_sha256").isEmpty())
+        return {};
+    return detail["entry_sha256"] == sha256(path) ? proof : QJsonObject{};
 }
 
 QJsonObject Lifecycle::verifyLaunch(const QString &appid,bool requireLogin,bool serviceOnly,bool presentBrowser)
@@ -5741,6 +5766,10 @@ QJsonObject Lifecycle::verifyLaunch(const QString &appid,bool requireLogin,bool 
             }
         }
         db.audit("app.launch_verify",appid,evidence);
+        const auto runtimeIdentity = wineProofRuntimeIdentity(prefix);
+        if (!runtimeIdentity.isEmpty() && targetProof(login ? DetectLogin : serviceOnly ? DetectService : DetectWindow, evidence))
+            db.audit("app.window", appid, {{"entry", entry}, {"container", prefix}, {"entry_sha256", sha256(entry)},
+                     {"readiness", evidence}, {"wine_runtime", wineRuntimeDirectory(prefix)}, {"wine_runtime_identity", runtimeIdentity}});
         return evidence;
     } catch (const Error &error) {
         auto detail=error.evidence;
