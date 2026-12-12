@@ -167,13 +167,6 @@ private slots:
             QVERIFY2(cases.contains(value(entry,"category")),qPrintable(it.key()));
             QVERIFY2(entry["retryable"].isBool(),qPrintable(it.key()));
         }
-        // installer-cases.json and the taxonomy must agree on every category.
-        for (auto it=cases.begin();it!=cases.end();++it)
-            for (const auto &reason : it.value().toObject()["reasons"].toArray()) {
-                const auto info=failureInfo(reason.toString());
-                QVERIFY2(info.known,qPrintable(reason.toString()));
-                QVERIFY2(info.category==it.key(),qPrintable(reason.toString()));
-            }
         // Every reason literal emitted by the backend must be registered.
         const QList<QRegularExpression> patterns{
             QRegularExpression(QStringLiteral(R"re(\{"reason",\s*"([a-z0-9_]+)"\})re")),
@@ -593,19 +586,25 @@ private slots:
     {
         const auto cases=parseJson(readFile(":/exeharbor/prompts/installer-cases.json")).toObject();
         QVERIFY(cases.contains("unclassified"));
-        QSet<QString> reasons;
         for (auto it=cases.begin();it!=cases.end();++it) {
             const auto policy=it.value().toObject();
             QVERIFY(!policy["handling"].toString().isEmpty());
-            QVERIFY(!policy["reasons"].toArray().isEmpty());
-            for (const auto &item : policy["reasons"].toArray()) {
-                const auto reason=item.toString();
-                QVERIFY(!reason.isEmpty());
-                QVERIFY2(!reasons.contains(reason),qPrintable(reason));
-                reasons.insert(reason);
-                QCOMPARE(installationCase(reason)["category"].toString(),it.key());
-            }
+            // Reason codes are registered only in failure-taxonomy.json.
+            QVERIFY2(!policy.contains("reasons"),qPrintable(it.key()));
         }
+        const auto codes=failureTaxonomy().value("codes").toObject();
+        QSet<QString> reachable;
+        for (auto it=codes.begin();it!=codes.end();++it) {
+            const auto category=value(it.value().toObject(),"category");
+            QVERIFY2(cases.contains(category),qPrintable(it.key()));
+            QCOMPARE(installationCase(it.key())["category"].toString(),category);
+            reachable.insert(category);
+        }
+        for (auto it=cases.begin();it!=cases.end();++it)
+            QVERIFY2(reachable.contains(it.key()),qPrintable(it.key()));
+        // Codes that used to fall through to "unclassified" now reach their own policy.
+        QCOMPARE(installationCase("wine_conpty_unsupported")["category"].toString(),QStringLiteral("wine_implementation"));
+        QCOMPARE(installationCase("corrupted_or_truncated_installer")["category"].toString(),QStringLiteral("package"));
         QCOMPARE(installationCase("startup_verification")["category"].toString(),QStringLiteral("startup"));
         QCOMPARE(installationCase("windows_java_runtime_missing")["category"].toString(),QStringLiteral("dependency"));
         QCOMPARE(installationCase("first_run_vault_creation")["category"].toString(),QStringLiteral("wizard"));
@@ -3451,6 +3450,21 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         QCOMPARE(value(svcAppRow, "app_type"), QStringLiteral("service"));
         QCOMPARE(svcAppRow["has_main_window"].toInt(), 0);
         QVERIFY(value(svcAppRow, "desktop_file").isEmpty());
+
+        // Formal installs outside the AI task stream are recorded as CLI attempts.
+        const auto formalRows = verifyDb.all("SELECT sha256, source, outcome, failure_code, win_version, task_id "
+                                             "FROM attempts WHERE stage='formal' ORDER BY id");
+        QCOMPARE(formalRows.size(), 2);
+        QCOMPARE(value(formalRows[0].toObject(), "sha256"), guiSha);
+        QCOMPARE(value(formalRows[1].toObject(), "sha256"), svcSha);
+        for (const auto &item : formalRows) {
+            const auto row = item.toObject();
+            QCOMPARE(value(row, "source"), QStringLiteral("cli"));
+            QCOMPARE(value(row, "outcome"), QStringLiteral("passed"));
+            QVERIFY(value(row, "failure_code").isEmpty());
+            QCOMPARE(value(row, "task_id").size(), 32);
+        }
+        QVERIFY(value(formalRows[0].toObject(), "task_id") != value(formalRows[1].toObject(), "task_id"));
     }
 
     void mozillaAndSfxInstallerDetection()

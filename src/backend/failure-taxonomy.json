@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "revision": 1,
-  "description": "ExeHarbor 故障码唯一登记表。category 与 prompts/installer-cases.json 一致；owner 表示由谁修复；retryable 表示自动调整配方、运行库或 Windows 版本后重试有合理成功机会；message 为试装失败时展示给用户的中文说明。新增故障码必须先登记到这里，单元测试会扫描后端源码核对。",
+  "description": "ExeHarbor 故障码唯一登记表。category 决定 prompts/installer-cases.json 中采用哪一类处理策略（该文件只保存策略，不再登记故障码）；owner 表示由谁修复；retryable 表示自动调整配方、运行库或 Windows 版本后重试有合理成功机会；message 为试装失败时展示给用户的中文说明。新增故障码必须先登记到这里，单元测试会扫描后端源码核对。",
   "owners": {
     "exeharbor": "ExeHarbor 自身的流程、工具、验收逻辑或可由本机提供的运行库与配方可以修复",
     "wine_code": "已核实的 Wine 实现缺陷或未实现接口，需要更换或修补 Wine 运行时",

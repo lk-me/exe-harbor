@@ -3414,6 +3414,39 @@ static AttemptRecord cliTrialAttempt(const QString &sha,const QJsonObject &plan,
 
 QJsonObject Lifecycle::install(const QString &source, const InstallOptions &options)
 {
+    // The AI task stream records its own formal attempt with task context.
+    const bool record=!options.reviewed.modelOperated;
+    AttemptRecord formal;
+    formal.taskId=randomHex().left(32);
+    const auto finish=[&](const QString &outcome,const QString &code,const QJsonObject &evidence,const QString &owner) {
+        if (!record || formal.startedAt<=0)
+            return;
+        formal.outcome=outcome;
+        formal.failureCode=code;
+        formal.failureOwner=owner;
+        formal.evidence=evidence;
+        formal.finishedAt=now();
+        recordAttemptQuietly(&db,formal);
+    };
+    try {
+        auto result=installStages(source,options,formal);
+        const auto status=value(result,"status");
+        const bool passed=status=="installed" || (status=="installed-component" && result["component_verified"]==true);
+        finish(passed?QStringLiteral("passed"):QStringLiteral("failed"),passed?QString{}:value(result,"reason"),result,{});
+        return result;
+    } catch (const TaskCancelled &) {
+        finish(QStringLiteral("cancelled"),QStringLiteral("user_cancelled"),{},{});
+        throw;
+    } catch (const Error &error) {
+        auto evidence=error.evidence;
+        evidence["message"]=QString::fromUtf8(error.what()).left(800);
+        finish(QStringLiteral("failed"),value(error.evidence,"reason"),evidence,value(error.evidence,"failure_owner"));
+        throw;
+    }
+}
+
+QJsonObject Lifecycle::installStages(const QString &source, const InstallOptions &options, AttemptRecord &formal)
+{
     if (options.autoWizard && (!options.interactive || !options.forceInstaller || !options.runInstaller))
         throw Error(QStringLiteral("自动操作向导需要运行交互式安装器。"));
     if (options.requireLogin && !options.launch)
@@ -3649,12 +3682,15 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             trial = {{"status","reused"},{"exit_code",previous["exit_code"]},{"diff",difference},
                      {"runtime_verbs",difference["runtime_verbs"]}};
             db.audit("preinstall.cache",appid);
-            recordAttemptQuietly(&db,cliTrialAttempt(hash,plan,wine,version,arch,installer,verbs,cacheKey,0,
-                                                     QStringLiteral("reused"),{},now(),trial));
+            {
+                auto reused=cliTrialAttempt(hash,plan,wine,version,arch,installer,verbs,cacheKey,0,
+                                            QStringLiteral("reused"),{},now(),trial);
+                reused.taskId=formal.taskId;
+                recordAttemptQuietly(&db,reused);
+            }
         } else {
             const int trialTimeout=qMin(timeout,900);
             QSet<QString> attemptedFrameworks = QSet<QString>::fromList(verbs);
-            const auto attemptTask=randomHex().left(32);
             int trialNumber=0;
             for (;;) {
                 const double trialStarted=now();
@@ -3669,7 +3705,7 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
                     auto record=cliTrialAttempt(hash,plan,wine,version,arch,installer,verbs,cacheKey,++trialNumber,
                                                 passed?QStringLiteral("passed"):QStringLiteral("failed"),
                                                 failureCode,trialStarted,trial);
-                    record.taskId=attemptTask;
+                    record.taskId=formal.taskId;
                     record.failureOwner=value(trial,"failure_owner");
                     recordAttemptQuietly(&db,record);
                 }
@@ -3735,6 +3771,13 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
     if (sha256(path) != hash)
         throw Error(QStringLiteral("安装文件在确认后已发生变化。"));
 
+    // Formal stage begins: install() writes the outcome of this record.
+    {
+        const auto task=formal.taskId;
+        formal=cliTrialAttempt(hash,plan,wine,version,arch,installer,verbs,{},1,{},{},now(),{});
+        formal.stage=QStringLiteral("formal");
+        formal.taskId=task;
+    }
     const bool existed = QFileInfo::exists(prefix);
     const bool requiresWindow=!strictTarget.isEmpty() || options.requireLogin || !options.verifiedWindow.isEmpty() || (options.forceInstaller && options.launch);
     const bool skipFormalVerify = options.trustPreinstalledVerification

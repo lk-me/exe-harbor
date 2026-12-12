@@ -35,12 +35,12 @@ QJsonObject installationCase(const QString &reason)
             out["ownership_rules"]=policy["ownership_rules"];
         return out;
     };
-    for (auto it=cases.begin();it!=cases.end();++it) {
-        const auto policy=it.value().toObject();
-        if (policy["reasons"].toArray().contains(reason))
-            return build(it.key(),policy);
-    }
-    return build(QStringLiteral("unclassified"),cases["unclassified"].toObject());
+    // The category comes from failure-taxonomy.json, the single registry of reason codes;
+    // installer-cases.json only holds the handling policy of each category.
+    const auto category=failureInfo(reason).category;
+    if (cases.value(category).isObject())
+        return build(category,cases.value(category).toObject());
+    return build(QStringLiteral("unclassified"),cases.value(QStringLiteral("unclassified")).toObject());
 }
 
 QString msiDiagnosisCode(const QJsonObject &log)

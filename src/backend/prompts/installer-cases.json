@@ -1,80 +1,62 @@
 {
   "workflow": {
-    "handling": "Check the task input, model connection or invalid decision. Preserve the stage and retry only through the supported workflow.",
-    "reasons": ["model_invalid_action", "model_request_failed", "invalid_start", "source_missing", "unsupported_input", "approval_mismatch", "invalid_frame", "model_configuration", "task_reply_mismatch", "retry_limit"]
+    "handling": "Check the task input, model connection or invalid decision. Preserve the stage and retry only through the supported workflow."
   },
   "analysis": {
-    "handling": "Check availability of the analysis tools and the evidence returned for this package. Repeat analysis when available.",
-    "reasons": ["analysis_tool_unavailable", "analysis_evidence_missing"]
+    "handling": "Check availability of the analysis tools and the evidence returned for this package. Repeat analysis when available."
   },
   "environment": {
-    "handling": "Identify the unavailable Wine runtime, sandbox, display, probe, prefix or required Windows configuration. Use the minimum Windows version and payload architecture from a backend-reviewed exact-package profile, even when the bootstrapper is a different architecture. Attribute a silent-install stall to an OS requirement only when the original installer dialog or a controlled comparison supports it. Repeat the original task in a clean matching prefix and verify both installation and product startup.",
-    "reasons": ["wine_unavailable", "prefix_setup", "container_windows_version", "sandbox_unavailable", "isolated_trial_failed", "display_unavailable", "window_probe_unavailable", "installer_archive_tool_unavailable", "coreclr_gc_os_initialization_failed", "local_packages_directory_missing", "windows_developer_mode_required", "installer_msi_windows_required", "installer_windows_version_rejected"]
+    "handling": "Identify the unavailable Wine runtime, sandbox, display, probe, prefix or required Windows configuration. Use the minimum Windows version and payload architecture from a backend-reviewed exact-package profile, even when the bootstrapper is a different architecture. Attribute a silent-install stall to an OS requirement only when the original installer dialog or a controlled comparison supports it. Repeat the original task in a clean matching prefix and verify both installation and product startup."
   },
   "package": {
-    "handling": "Check original package identity, platform, MSI metadata and installed payload. Preserve package evidence and signature before proposing an alternative. If MSI metadata declares a host candidate, minimum version and executable, treat them as unverified declarations: verify a trusted matching host and its architecture, then check the component function. Never treat installer exit code or metadata edits as acceptance; do not silently modify the original installer.",
-    "reasons": ["installer_or_environment_mismatch", "installer_msi_summary_invalid", "installer_package_metadata", "installer_payload_unverified"]
+    "handling": "Check original package identity, platform, MSI metadata and installed payload. Preserve package evidence and signature before proposing an alternative. If MSI metadata declares a host candidate, minimum version and executable, treat them as unverified declarations: verify a trusted matching host and its architecture, then check the component function. Never treat installer exit code or metadata edits as acceptance; do not silently modify the original installer."
   },
   "dependency": {
-    "handling": "Identify the exact missing dependency, host, font or companion and its architecture. Use an offered verified repair and retest.",
-    "reasons": ["runtime_setup", "shader_compiler_resource_array", "missing_runtime", "missing_font_family", "windows_java_runtime_missing", "dotnet_host_missing", "managed_assembly_binding_failed", "managed_field_missing", "managed_pipe_enumeration_failed", "managed_entry_framework_required", "webview2_runtime_missing", "webview2_runtime_candidate", "installer_msi_dependency_required", "installer_msi_framework_required", "installer_framework_missing", "installer_prerequisite_unidentified", "powershell_engine_unavailable", "first_run_executable_required", "container_dependency"]
+    "handling": "Identify the exact missing dependency, host, font or companion and its architecture. Use an offered verified repair and retest."
   },
   "host_component": {
-    "handling": "Identify the required host, version and bitness from package evidence. When a verified host is available, compare its clean startup with its startup after installing the original package under the same configuration. Record an owned blocking dialog and its available choices. Use a documented continuation only if authorized and unambiguously identified. Associate a loader or driver error with the specific component and compare it with the baseline. Keep causation open when both runs stop at the same stage. For plug-ins, verify that the installed module initializes and exercise its advertised function. Record missing hardware or runtime prerequisites separately. A mapped library or a running host alone cannot establish acceptance. Repeat the functional check in the formal prefix before reuse.",
-    "reasons": ["installer_host_application_required", "plugin_host_unavailable", "plugin_registration_unverified", "plugin_function_unverified"]
+    "handling": "Identify the required host, version and bitness from package evidence. When a verified host is available, compare its clean startup with its startup after installing the original package under the same configuration. Record an owned blocking dialog and its available choices. Use a documented continuation only if authorized and unambiguously identified. Associate a loader or driver error with the specific component and compare it with the baseline. Keep causation open when both runs stop at the same stage. For plug-ins, verify that the installed module initializes and exercise its advertised function. Record missing hardware or runtime prerequisites separately. A mapped library or a running host alone cannot establish acceptance. Repeat the functional check in the formal prefix before reuse."
   },
   "native_windows_host": {
-    "handling": "The identified operation services the Windows operating system and requires a native Windows host. Record the operation and host requirement, then stop the Wine trial.",
-    "reasons": ["native_windows_host_required"]
+    "handling": "The identified operation services the Windows operating system and requires a native Windows host. Record the operation and host requirement, then stop the Wine trial."
   },
   "artifact_access": {
-    "handling": "Identify which artifact or service the failing stage needed. A small web installer or downloader plug-in alone does not diagnose a network failure. Confirm the requested payload and its architecture against publisher evidence. If the observed request is only a moving update manifest, use the verified original package's embedded version, filename, architecture and checksum to identify the exact archived payload. Use a backend-approved local payload only when the installer digest, target architecture and payload checksum match. When an exact web bootstrapper requires a verified payload in the isolated environment, report a missing cache before starting the installer. Use only the reviewed delivery method. When the original always fetches an online index before checking local archives, use a publisher full installer only after verifying the same version and payload. Require confirmation before formal installation and match the full installer receipt in both phases. Record matching installation and product startup evidence in both phases. For command-line SDKs, require the declared registration and the result of running the local sample program.",
-    "reasons": ["installer_network_unresolved", "installer_dotnet_download_failed", "startup_download_dns_failed", "network_name_resolution", "installer_payload_unavailable"]
+    "handling": "Identify which artifact or service the failing stage needed. A small web installer or downloader plug-in alone does not diagnose a network failure. Confirm the requested payload and its architecture against publisher evidence. If the observed request is only a moving update manifest, use the verified original package's embedded version, filename, architecture and checksum to identify the exact archived payload. Use a backend-approved local payload only when the installer digest, target architecture and payload checksum match. When an exact web bootstrapper requires a verified payload in the isolated environment, report a missing cache before starting the installer. Use only the reviewed delivery method. When the original always fetches an online index before checking local archives, use a publisher full installer only after verifying the same version and payload. Require confirmation before formal installation and match the full installer receipt in both phases. Record matching installation and product startup evidence in both phases. For command-line SDKs, require the declared registration and the result of running the local sample program."
   },
   "installer_execution": {
-    "handling": "Check the exact-hash installer plan and executed arguments, native exit status, installer log, last failed child action and restart completion. For a tagged Omaha installer, verify what the updater delivered. An embedded updater helper, updater registration or updater window does not verify product installation. For a Burn failure in a separate optional package, identify the failed package from the apply log. Use an approved embedded core MSI only with its declared prerequisites and retain omitted_optional_components in the receipt. Keep those components pending when verifying the core product. Select the supported intervention from that evidence.",
-    "reasons": ["installer_failed", "installer_exit_nonzero", "installer_error_log", "installer_restart_failed", "msi_launch_conditions_rejected", "msi_start_services_failed", "msi_custom_action_failed"]
+    "handling": "Check the exact-hash installer plan and executed arguments, native exit status, installer log, last failed child action and restart completion. For a tagged Omaha installer, verify what the updater delivered. An embedded updater helper, updater registration or updater window does not verify product installation. For a Burn failure in a separate optional package, identify the failed package from the apply log. Use an approved embedded core MSI only with its declared prerequisites and retain omitted_optional_components in the receipt. Keep those components pending when verifying the core product. Select the supported intervention from that evidence."
   },
   "timeout": {
     "handling": "Distinguish installer timeout from startup timeout. Check the last progress, actual window owner and installed architecture-specific entry. If the backend observes an installer-owned native framework extraction followed by a timeout with the prerequisite still unregistered, use its versioned offline repair evidence. Inspect stable rendered content for compact windows.",
     "candidate_recipes": ["installer_auto_wizard", "launch_virtual_desktop_software", "switch_win10"],
-    "acceptance": "Verify stable rendered window, console output, service or component proof matching the original acceptance_target.",
-    "reasons": ["installer_timeout", "window_timeout", "launch_window_timeout", "isolated_trial_timeout", "dependency_timeout", "timeout_unattributed"]
+    "acceptance": "Verify stable rendered window, console output, service or component proof matching the original acceptance_target."
   },
   "wizard": {
-    "handling": "Identify the blocking page or required user input. The wizard can confirm an already selected language in a recognized installer language dialog. For a custom-drawn wizard, use an existing backend-reviewed visual action for the exact installer digest when it is available. Unmatched windows need user interaction. A fixed welcome dialog with an explicit required-input notice, or a verified first-run name form, is a local input hold when owned by the installed product. Preserve the pending readiness target and leave configuration to the user in the product window. Do not collect or supply the value through the model, extend the timeout, change the Wine version, or restart the installer for this confirmed hold. For a startup prompt requesting a data file, use only a backend-reviewed file delivered next to the exact installed entry. Verify product readiness after the file picker closes. Check the next page independently and use supported interaction or handoff with the same acceptance target.",
-    "reasons": ["no_silent_arguments", "interactive_installer_window", "installer_user_input_required", "manual_input", "first_run_vault_creation", "first_run_language", "first_run_review_required", "first_run_input_required", "startup_account_login_required", "first_run_trial_notice", "introductory_window_only", "information_window_only"]
+    "handling": "Identify the blocking page or required user input. The wizard can confirm an already selected language in a recognized installer language dialog. For a custom-drawn wizard, use an existing backend-reviewed visual action for the exact installer digest when it is available. Unmatched windows need user interaction. A fixed welcome dialog with an explicit required-input notice, or a verified first-run name form, is a local input hold when owned by the installed product. Preserve the pending readiness target and leave configuration to the user in the product window. Do not collect or supply the value through the model, extend the timeout, change the Wine version, or restart the installer for this confirmed hold. For a startup prompt requesting a data file, use only a backend-reviewed file delivered next to the exact installed entry. Verify product readiness after the file picker closes. Check the next page independently and use supported interaction or handoff with the same acceptance target."
   },
   "license": {
-    "handling": "Separate installer consent, a product activation request and verified expiry. Preserve consent scope and request real vendor credentials when required.",
-    "reasons": ["installer_license_required", "product_activation_required", "application_license_expired"]
+    "handling": "Separate installer consent, a product activation request and verified expiry. Preserve consent scope and request real vendor credentials when required."
   },
   "entry": {
-    "handling": "Locate the installed product using shortcuts, registered entries and product metadata. If a bootstrapper exits successfully without an entry, inspect the child installer or observed artifact transfer. Require a publisher-verified offline payload for any offline alternative. For a reviewed codec package use the declared host and driver contract. Other host plug-ins need their own host acceptance.",
-    "reasons": ["no_program_entry", "no_installed_entry", "bundled_helper_entry", "installer_cache_entry", "launch_unavailable"]
+    "handling": "Locate the installed product using shortcuts, registered entries and product metadata. If a bootstrapper exits successfully without an entry, inspect the child installer or observed artifact transfer. Require a publisher-verified offline payload for any offline alternative. For a reviewed codec package use the declared host and driver contract. Other host plug-ins need their own host acceptance."
   },
   "startup": {
     "handling": "Inspect product logs, process, service, fault module/symbol/offset, fixme stubs and window observations. When snapshot_available is true and candidate_recipes are offered, prefer launch-only apply_recipe retries (software rendering, WebView2/Electron GPU/sandbox flags, virtual desktop) before reinstalling or stopping. Stop immediately when failure_owner is wine_code.",
     "candidate_recipes": ["webview2_software_nosandbox", "webview2_inprocess_virtual_desktop", "electron_software_nosandbox", "electron_swiftshader_desktop", "qt_software_opengl", "java2d_noddraw_software", "generic_software_renderer", "generic_virtual_desktop_gdi", "switch_win10"],
     "ownership_rules": "Attribute to wine_code only with direct unimplemented API or verified Wine fault signature (e.g. ole32!IDropTarget_Release). Keep ownership unresolved otherwise.",
-    "acceptance": "Formal installation must pass the same startup verification using the verified recipe.",
-    "reasons": ["application_state_uninitialized", "startup_verification", "application_exited", "startup_access_violation", "application_error_window", "launch_error_log", "blank_window", "service_not_running", "companion_service_not_running", "service_evidence_missing", "component_evidence_missing", "shell_handler_unverified", "vulkan_runtime_unverified", "expected_state_unverified"]
+    "acceptance": "Formal installation must pass the same startup verification using the verified recipe."
   },
   "acceptance": {
-    "handling": "Reinspect product identity and the required controls or receipt. Inherit the target across retries and handoff.",
-    "reasons": ["window_stability_unverified", "login_controls_unverified", "login_required_main_window", "window_title_mismatch", "acceptance_rejected", "startup_unverified", "matching_trial_required", "dependencies_not_trialed"]
+    "handling": "Reinspect product identity and the required controls or receipt. Inherit the target across retries and handoff."
   },
   "manual_review": {
-    "handling": "Preserve the observed changes and leave the decision to the user when review is required.",
-    "reasons": ["risk_review", "trial_risk_flags"]
+    "handling": "Preserve the observed changes and leave the decision to the user when review is required."
   },
   "wine_implementation": {
     "handling": "Preserve the verified failing operation, fault module/symbol and API implementation evidence. Stop automatic repairs for the verified Wine gap.",
-    "ownership_rules": "Record failure_owner=wine_code and do not retry unrelated container recipes.",
-    "reasons": ["wine_unimplemented_api"]
+    "ownership_rules": "Record failure_owner=wine_code and do not retry unrelated container recipes."
   },
   "unclassified": {
-    "handling": "Preserve the raw reason, stage, task and available evidence. Keep ownership unresolved. Use only an offered evidence-backed action or stop for review.",
-    "reasons": ["needs_diagnosis", "unverified"]
+    "handling": "Preserve the raw reason, stage, task and available evidence. Keep ownership unresolved. Use only an offered evidence-backed action or stop for review."
   }
 }

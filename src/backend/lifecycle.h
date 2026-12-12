@@ -6,6 +6,8 @@
 
 namespace ExeHarbor {
 
+struct AttemptRecord;
+
 struct PrepareOptions {
     bool offerRemote = false;
     QString remoteUrl;
@@ -58,6 +60,10 @@ public:
     QJsonObject doctor() const;
 
 private:
+    // Runs every install stage; sets formal.startedAt once the formal stage begins so that
+    // install() can record the formal attempt for callers without their own attempt log.
+    QJsonObject installStages(const QString &source, const InstallOptions &options, AttemptRecord &formal);
+
     Paths paths;
     Database db;
     QString wine;
