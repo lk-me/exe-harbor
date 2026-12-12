@@ -26,6 +26,7 @@ credentials.json
 *.sqlite3-shm
 *.sqlite3-wal
 !/tests/data/regression.sqlite3
+!/tests/data/knowledge-manager.sqlite3
 *.log
 /.exe-harbor/
 
