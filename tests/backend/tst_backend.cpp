@@ -1,5 +1,6 @@
 #include <QStandardPaths>
 #include "analysis.h"
+#include "packager.h"
 #include "aiprofile.h"
 #include "appdb.h"
 #include "appdbsync.h"
@@ -3523,6 +3524,260 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         const auto pePath = temp.filePath(QStringLiteral("minimal.exe"));
         writeFile(pePath, minimalPe(701));
         QVERIFY(executableImportLibraries(pePath).isEmpty());
+    }
+
+    void packageDebMetadataAndBuildAndPruning()
+    {
+        // 1. Debian policy normalizers & validators
+        QCOMPARE(normalizeDebianPackageName(QStringLiteral("7-Zip File Manager (x64)")), QStringLiteral("7-zip-file-manager-x64"));
+        QCOMPARE(normalizeDebianPackageName(QStringLiteral("___")), QStringLiteral("exeharbor-app"));
+        QCOMPARE(normalizeDebianVersion(QStringLiteral("v24.09 (x64)")), QStringLiteral("24.09"));
+        QCOMPARE(normalizeDebianVersion(QStringLiteral("Release 8.7.5-rc1")), QStringLiteral("8.7.5-rc1"));
+        QCOMPARE(formatDebianMaintainer(QStringLiteral("Igor Pavlov"), QStringLiteral("dev@7-zip.org")),
+                 QStringLiteral("Igor Pavlov <dev@7-zip.org>"));
+        QVERIFY(isValidDebianPackageName(QStringLiteral("notepad-plus-plus")));
+        QVERIFY(!isValidDebianPackageName(QStringLiteral("Invalid_Pkg")));
+        QVERIFY(isValidDebianVersion(QStringLiteral("24.09-1")));
+        QVERIFY(!isValidDebianVersion(QStringLiteral("v1.0")));
+
+        // 2. Pure C++ PE VS_VERSION_INFO extraction from synthetic PE with .rsrc RT_VERSION
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        auto buildVersionBlock = [](const QString &key, const QByteArray &val, quint16 wType, const QList<QByteArray> &children) {
+            QByteArray keyUtf16;
+            for (QChar ch : key) {
+                const quint16 u = ch.unicode();
+                keyUtf16.append(char(u & 0xff));
+                keyUtf16.append(char(u >> 8));
+            }
+            keyUtf16.append('\0');
+            keyUtf16.append('\0');
+            QByteArray body;
+            body.append(keyUtf16);
+            while ((6 + body.size()) % 4) body.append('\0');
+            body.append(val);
+            while ((6 + body.size()) % 4) body.append('\0');
+            for (const QByteArray &c : children) {
+                body.append(c);
+                while ((6 + body.size()) % 4) body.append('\0');
+            }
+            const quint16 wLen = quint16(6 + body.size());
+            const quint16 wValLen = quint16(wType == 1 ? (val.size() / 2) : val.size());
+            QByteArray hdr(6, '\0');
+            qToLittleEndian<quint16>(wLen, hdr.data());
+            qToLittleEndian<quint16>(wValLen, hdr.data() + 2);
+            qToLittleEndian<quint16>(wType, hdr.data() + 4);
+            return hdr + body;
+        };
+        auto utf16z = [](const QString &s) {
+            QByteArray out;
+            for (QChar ch : s) {
+                const quint16 u = ch.unicode();
+                out.append(char(u & 0xff));
+                out.append(char(u >> 8));
+            }
+            out.append('\0');
+            out.append('\0');
+            return out;
+        };
+        QByteArray fixed(52, '\0');
+        qToLittleEndian<quint32>(0xFEEF04BDu, fixed.data());
+        qToLittleEndian<quint32>((24u << 16) | 9u, fixed.data() + 8);
+        qToLittleEndian<quint32>(0u, fixed.data() + 12);
+        qToLittleEndian<quint32>((24u << 16) | 9u, fixed.data() + 16);
+        qToLittleEndian<quint32>(0u, fixed.data() + 20);
+        const QByteArray strTable = buildVersionBlock(QStringLiteral("040904b0"), {}, 1, {
+            buildVersionBlock(QStringLiteral("ProductName"), utf16z(QStringLiteral("Alpha Tool")), 1, {}),
+            buildVersionBlock(QStringLiteral("CompanyName"), utf16z(QStringLiteral("Acme Software")), 1, {}),
+            buildVersionBlock(QStringLiteral("ProductVersion"), utf16z(QStringLiteral("3.4.5")), 1, {}),
+            buildVersionBlock(QStringLiteral("FileDescription"), utf16z(QStringLiteral("Alpha Utility App")), 1, {}),
+        });
+        const QByteArray sfi = buildVersionBlock(QStringLiteral("StringFileInfo"), {}, 1, {strTable});
+        const QByteArray vsVer = buildVersionBlock(QStringLiteral("VS_VERSION_INFO"), fixed, 0, {sfi});
+
+        // Build minimal PE32 with a single .rsrc section at RVA 0x2000, file offset 0x200
+        QByteArray pe(0x200, '\0');
+        pe[0] = 'M'; pe[1] = 'Z';
+        qToLittleEndian<quint32>(0x80u, pe.data() + 0x3c);
+        pe.replace(0x80, 4, QByteArray("PE\0\0", 4));
+        qToLittleEndian<quint16>(0x014cu, pe.data() + 0x84); // x86
+        qToLittleEndian<quint16>(1u, pe.data() + 0x86);      // 1 section
+        qToLittleEndian<quint16>(0xe0u, pe.data() + 0x94);   // opt header size
+        qToLittleEndian<quint16>(0x010bu, pe.data() + 0x98); // PE32 magic
+        qToLittleEndian<quint32>(16u, pe.data() + 0x98 + 92); // NumberOfRvaAndSizes
+        // Build .rsrc: 3 directories (each 16+8=24 bytes) + 1 data entry (16 bytes) = 88 bytes, then vsVer
+        QByteArray rsrc(88, '\0');
+        // Dir 0 @ 0: 1 ID entry (id=16 RT_VERSION -> subdir @ 24)
+        qToLittleEndian<quint16>(1u, rsrc.data() + 14);
+        qToLittleEndian<quint32>(16u, rsrc.data() + 16);
+        qToLittleEndian<quint32>(0x80000000u | 24u, rsrc.data() + 20);
+        // Dir 1 @ 24: 1 ID entry (id=1 -> subdir @ 48)
+        qToLittleEndian<quint16>(1u, rsrc.data() + 24 + 14);
+        qToLittleEndian<quint32>(1u, rsrc.data() + 24 + 16);
+        qToLittleEndian<quint32>(0x80000000u | 48u, rsrc.data() + 24 + 20);
+        // Dir 2 @ 48: 1 ID entry (lang=1033 -> data entry @ 72)
+        qToLittleEndian<quint16>(1u, rsrc.data() + 48 + 14);
+        qToLittleEndian<quint32>(1033u, rsrc.data() + 48 + 16);
+        qToLittleEndian<quint32>(72u, rsrc.data() + 48 + 20);
+        // Data entry @ 72: RVA = 0x2000 + 88, size = vsVer.size()
+        qToLittleEndian<quint32>(0x2000u + 88u, rsrc.data() + 72);
+        qToLittleEndian<quint32>(quint32(vsVer.size()), rsrc.data() + 76);
+        rsrc.append(vsVer);
+        while (rsrc.size() % 512) rsrc.append('\0');
+
+        qToLittleEndian<quint32>(0x2000u, pe.data() + 0x98 + 96 + 16); // Resource Dir RVA
+        qToLittleEndian<quint32>(quint32(rsrc.size()), pe.data() + 0x98 + 96 + 20);
+        // Section header @ 0x98 + 0xe0 = 0x178
+        pe.replace(0x178, 5, ".rsrc");
+        qToLittleEndian<quint32>(quint32(rsrc.size()), pe.data() + 0x178 + 8);
+        qToLittleEndian<quint32>(0x2000u, pe.data() + 0x178 + 12);
+        qToLittleEndian<quint32>(quint32(rsrc.size()), pe.data() + 0x178 + 16);
+        qToLittleEndian<quint32>(0x200u, pe.data() + 0x178 + 20);
+        pe.append(rsrc);
+
+        // 3. Setup isolated ExeHarbor home with shared container holding 2 apps (Alpha + Beta) & fake Wine runtime
+        const Paths paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        paths.ensure();
+        const QString prefix = paths.root + QStringLiteral("/containers/shared-wow64/win10-x64");
+        const QString alphaDir = prefix + QStringLiteral("/drive_c/Program Files/Alpha");
+        const QString betaDir = prefix + QStringLiteral("/drive_c/Program Files/Beta");
+        makeDirectory(alphaDir);
+        makeDirectory(betaDir);
+        makeDirectory(prefix + QStringLiteral("/dosdevices"));
+        const QString alphaExe = alphaDir + QStringLiteral("/alpha.exe");
+        const QString betaExe = betaDir + QStringLiteral("/beta.exe");
+        writeFile(alphaExe, pe);
+        writeFile(betaExe, minimalPe(702));
+        writeFile(betaDir + QStringLiteral("/beta-only.dat"), QByteArray("BETA_SECRET_DATA"));
+
+        const QByteArray sysReg =
+            "WINE REGISTRY Version 2\n\n"
+            "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\AlphaApp]\n"
+            "\"DisplayName\"=\"Alpha Tool\"\n"
+            "\"DisplayVersion\"=\"3.4.5\"\n"
+            "\"Publisher\"=\"Acme Software\"\n"
+            "\"URLInfoAbout\"=\"https://acme.example/alpha\"\n"
+            "\"InstallLocation\"=\"C:\\\\Program Files\\\\Alpha\"\n"
+            "\"DisplayIcon\"=\"C:\\\\Program Files\\\\Alpha\\\\alpha.exe\"\n";
+        writeFile(prefix + QStringLiteral("/system.reg"), sysReg);
+
+        const auto peInfo = extractPeVersionInfo(alphaExe);
+        QVERIFY(peInfo.found);
+        QCOMPARE(peInfo.productName, QStringLiteral("Alpha Tool"));
+        QCOMPARE(peInfo.companyName, QStringLiteral("Acme Software"));
+        QCOMPARE(peInfo.productVersion, QStringLiteral("3.4.5"));
+        QCOMPARE(peInfo.fileDescription, QStringLiteral("Alpha Utility App"));
+
+        const auto regInfo = extractWineRegistryMetadata(prefix, alphaDir, alphaExe, QStringLiteral("Alpha"));
+        QVERIFY(regInfo.found);
+        QCOMPARE(regInfo.publisher, QStringLiteral("Acme Software"));
+        QCOMPARE(regInfo.urlInfoAbout, QStringLiteral("https://acme.example/alpha"));
+
+        // Fake Wine runtime dir
+        const QString fakeWine = temp.filePath(QStringLiteral("fake-wine"));
+        makeDirectory(fakeWine + QStringLiteral("/bin"));
+        makeDirectory(fakeWine + QStringLiteral("/lib/wine/x86_64-unix"));
+        makeDirectory(fakeWine + QStringLiteral("/lib/wine/x86_64-windows"));
+        makeDirectory(fakeWine + QStringLiteral("/share/wine/mono"));
+        const auto execPerm = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
+        writeFile(fakeWine + QStringLiteral("/bin/wine"), QByteArray("#!/bin/sh\necho wine-11.23\n"), execPerm);
+        writeFile(fakeWine + QStringLiteral("/bin/wineboot"), QByteArray("#!/bin/sh\nexit 0\n"), execPerm);
+        writeFile(fakeWine + QStringLiteral("/bin/wineserver"), QByteArray("#!/bin/sh\nexit 0\n"), execPerm);
+        QVERIFY(::symlink("wine", QFile::encodeName(fakeWine + QStringLiteral("/bin/winecfg")).constData()) == 0);
+        writeFile(fakeWine + QStringLiteral("/share/wine/mono/wine-mono-11.3.0-x86.msi"), QByteArray("SKIP_ME"));
+
+        // Register both apps in shared container
+        {
+            Database db(paths.database(), QStringLiteral(":/exeharbor/manager.sql"));
+            db.query("INSERT INTO containers(appid,win_version,arch,path,wine_version,status,created_at,reason) "
+                     "VALUES('shared-wow64','win10','x64',?,'wine-11.23','ready',1.0,'test')", {prefix});
+            const qint64 cid = db.one("SELECT id FROM containers LIMIT 1").value(QStringLiteral("id")).toInteger();
+            db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,source_exe,app_type,has_main_window) "
+                     "VALUES('alpha-1','Alpha Tool',?,?,?,?,'',1.0,'alpha.exe','gui',1)",
+                     {sha256(alphaExe), cid, alphaDir, alphaExe});
+            db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,source_exe,app_type,has_main_window) "
+                     "VALUES('beta-2','Beta App',?,?,?,?,'',1.0,'beta.exe','gui',1)",
+                     {sha256(betaExe), cid, betaDir, betaExe});
+        }
+
+        // Point wine runtime to our fakeWine dir for testing
+        const auto restoreWine = qScopeGuard([&] {
+            saveWineRuntime(paths, {});
+            loadWineRuntime(paths);
+        });
+        saveWineRuntime(paths, fakeWine);
+        loadWineRuntime(paths);
+
+        // 4. Inspect single app -> picks PE + Registry defaults
+        const auto inspected = inspectPackageDeb(paths, {QStringLiteral("alpha-1")});
+        QCOMPARE(value(inspected, "package"), QStringLiteral("alpha-tool"));
+        QCOMPARE(value(inspected, "version"), QStringLiteral("3.4.5"));
+        QCOMPARE(value(inspected, "publisher"), QStringLiteral("Acme Software"));
+        QCOMPARE(value(inspected, "homepage"), QStringLiteral("https://acme.example/alpha"));
+        QCOMPARE(inspected["include_wine"].toBool(), true);
+
+        // 5. Build single-app .deb with user-edited metadata and verify sibling Beta is PRUNED!
+        const QString outDir = temp.filePath(QStringLiteral("out"));
+        const QJsonObject spec1{
+            {"app_ids", QJsonArray{QStringLiteral("alpha-1")}},
+            {"package", QStringLiteral("custom-alpha")},
+            {"version", QStringLiteral("3.4.5-1")},
+            {"publisher", QStringLiteral("Custom Vendor")},
+            {"maintainer_email", QStringLiteral("rel@acme.example")},
+            {"architecture", QStringLiteral("amd64")},
+            {"section", QStringLiteral("editors")},
+            {"homepage", QStringLiteral("https://acme.example/alpha")},
+            {"summary", QStringLiteral("Custom Alpha Summary")},
+            {"description", QStringLiteral("Custom Alpha Description")},
+            {"include_wine", true},
+            {"output_dir", outDir},
+        };
+        const auto built1 = buildPackageDeb(paths, spec1);
+        const QString deb1 = value(built1, "deb_path");
+        QVERIFY(QFileInfo(deb1).isFile());
+        QVERIFY(QFileInfo(value(built1, "sha256_path")).isFile());
+        const auto info1 = command(QStringLiteral("dpkg-deb"), {QStringLiteral("-f"), deb1}, 10000);
+        QCOMPARE(info1.exitCode, 0);
+        QVERIFY(info1.output.contains("Package: custom-alpha"));
+        QVERIFY(info1.output.contains("Version: 3.4.5-1"));
+        QVERIFY(info1.output.contains("Maintainer: Custom Vendor <rel@acme.example>"));
+        QVERIFY(info1.output.contains("Section: editors"));
+        const auto list1 = command(QStringLiteral("dpkg-deb"), {QStringLiteral("-c"), deb1}, 10000);
+        QCOMPARE(list1.exitCode, 0);
+        QVERIFY(list1.output.contains("drive_c/Program Files/Alpha/alpha.exe"));
+        QVERIFY(!list1.output.contains("Program Files/Beta/")); // Non-selected app PRUNED!
+        QVERIFY(list1.output.contains("opt/exeharbor-apps/custom-alpha/wine/bin/wine"));
+        QVERIFY(list1.output.contains("opt/exeharbor-apps/custom-alpha/wine/bin/winecfg -> wine"));
+        QVERIFY(!list1.output.contains(fakeWine.toUtf8())); // Relative symlinks preserved, no host path leakage!
+        QVERIFY(!list1.output.contains("wine-mono-11.3.0-x86.msi")); // Redundant MSI skipped!
+        QVERIFY(list1.output.contains("usr/bin/custom-alpha"));
+        QVERIFY(list1.output.contains("usr/share/applications/custom-alpha.desktop"));
+        QVERIFY(list1.output.contains("-rw-r--r--") && !list1.output.contains("-rw-------")); // World-readable files!
+        // Verify original live prefix still has Beta untouched!
+        QVERIFY(QFileInfo(betaExe).isFile());
+
+        // 6. Build multi-app .deb (Alpha + Beta) and verify BOTH are included!
+        const QJsonObject spec2{
+            {"app_ids", QJsonArray{QStringLiteral("alpha-1"), QStringLiteral("beta-2")}},
+            {"package", QStringLiteral("alpha-beta-suite")},
+            {"version", QStringLiteral("2.0.0")},
+            {"publisher", QStringLiteral("Suite Publisher")},
+            {"architecture", QStringLiteral("amd64")},
+            {"section", QStringLiteral("utils")},
+            {"summary", QStringLiteral("Two-app Wine suite")},
+            {"description", QStringLiteral("Contains Alpha and Beta")},
+            {"include_wine", true},
+            {"output_dir", outDir},
+        };
+        const auto built2 = buildPackageDeb(paths, spec2);
+        const QString deb2 = value(built2, "deb_path");
+        QVERIFY(QFileInfo(deb2).isFile());
+        const auto list2 = command(QStringLiteral("dpkg-deb"), {QStringLiteral("-c"), deb2}, 10000);
+        QCOMPARE(list2.exitCode, 0);
+        QVERIFY(list2.output.contains("drive_c/Program Files/Alpha/alpha.exe"));
+        QVERIFY(list2.output.contains("drive_c/Program Files/Beta/beta.exe"));
+        QVERIFY(list2.output.contains("usr/share/applications/alpha-beta-suite-alpha-tool.desktop"));
+        QVERIFY(list2.output.contains("usr/share/applications/alpha-beta-suite-beta-app.desktop"));
     }
 };
 

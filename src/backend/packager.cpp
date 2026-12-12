@@ -1,0 +1,1120 @@
+#include "packager.h"
+#include "lifecycle.h"
+#include "wineruntime.h"
+
+#include <QDir>
+#include <QDirIterator>
+#include <QFile>
+#include <QFileInfo>
+#include <QHash>
+#include <QJsonArray>
+#include <QRegularExpression>
+#include <QSet>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+#include <QtEndian>
+
+#include <algorithm>
+#include <cstring>
+#include <unistd.h>
+
+namespace ExeHarbor {
+
+namespace {
+
+constexpr auto FilePerm = QFile::ReadOwner | QFile::WriteOwner | QFile::ReadGroup | QFile::ReadOther;
+constexpr auto ExecPerm = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner
+    | QFile::ReadGroup | QFile::ExeGroup | QFile::ReadOther | QFile::ExeOther;
+
+template <typename T>
+bool readLe(const QByteArray &data, quint64 offset, T &out)
+{
+    if (offset + sizeof(T) > quint64(data.size()))
+        return false;
+    T raw{};
+    std::memcpy(&raw, data.constData() + offset, sizeof(T));
+    out = qFromLittleEndian(raw);
+    return true;
+}
+
+quint64 align4(quint64 v) { return (v + 3u) & ~quint64(3u); }
+
+QString readUtf16Z(const QByteArray &data, quint64 offset, quint64 limit, quint64 *nextOffset = nullptr)
+{
+    QString out;
+    quint64 pos = offset;
+    while (pos + 2 <= limit && pos + 2 <= quint64(data.size())) {
+        quint16 ch = 0;
+        readLe(data, pos, ch);
+        pos += 2;
+        if (ch == 0)
+            break;
+        out.append(QChar(ch));
+        if (out.size() > 512)
+            break;
+    }
+    if (nextOffset)
+        *nextOffset = pos;
+    return out;
+}
+
+void parseVersionBlock(const QByteArray &blob, quint64 start, quint64 end, PeVersionInfo &info, int depth = 0)
+{
+    if (depth > 8 || start + 6 > end || end > quint64(blob.size()))
+        return;
+    quint16 wLength = 0, wValueLength = 0, wType = 0;
+    if (!readLe(blob, start, wLength) || !readLe(blob, start + 2, wValueLength) || !readLe(blob, start + 4, wType))
+        return;
+    if (wLength < 6)
+        return;
+    const quint64 blockEnd = std::min<quint64>(end, start + wLength);
+    quint64 pos = start + 6;
+    const QString key = readUtf16Z(blob, pos, blockEnd, &pos);
+    pos = align4(pos);
+
+    const quint64 valueBytes = (wType == 1) ? quint64(wValueLength) * 2u : quint64(wValueLength);
+    if (key == QStringLiteral("VS_VERSION_INFO") && valueBytes >= 52 && pos + 52 <= blockEnd) {
+        quint32 sig = 0;
+        if (readLe(blob, pos, sig) && sig == 0xFEEF04BDu) {
+            quint32 fileMs = 0, fileLs = 0, prodMs = 0, prodLs = 0;
+            readLe(blob, pos + 8, fileMs);
+            readLe(blob, pos + 12, fileLs);
+            readLe(blob, pos + 16, prodMs);
+            readLe(blob, pos + 20, prodLs);
+            auto fmtVer = [](quint32 ms, quint32 ls) -> QString {
+                const quint16 a = quint16(ms >> 16), b = quint16(ms & 0xffff);
+                const quint16 c = quint16(ls >> 16), d = quint16(ls & 0xffff);
+                if (a == 0 && b == 0 && c == 0 && d == 0)
+                    return {};
+                if (d != 0)
+                    return QStringLiteral("%1.%2.%3.%4").arg(a).arg(b).arg(c).arg(d);
+                if (c != 0)
+                    return QStringLiteral("%1.%2.%3").arg(a).arg(b).arg(c);
+                return QStringLiteral("%1.%2").arg(a).arg(b);
+            };
+            if (info.productVersion.isEmpty())
+                info.productVersion = fmtVer(prodMs, prodLs);
+            if (info.fileVersion.isEmpty())
+                info.fileVersion = fmtVer(fileMs, fileLs);
+            info.found = true;
+        }
+    } else if (wType == 1 && wValueLength > 0 && pos < blockEnd) {
+        const quint64 valEnd = std::min<quint64>(blockEnd, pos + valueBytes);
+        const QString val = readUtf16Z(blob, pos, valEnd).trimmed();
+        if (!val.isEmpty()) {
+            const auto assignIfEmpty = [&](QString &dst) {
+                if (dst.isEmpty()) {
+                    dst = val;
+                    info.found = true;
+                }
+            };
+            if (key.compare(QStringLiteral("ProductName"), Qt::CaseInsensitive) == 0)
+                assignIfEmpty(info.productName);
+            else if (key.compare(QStringLiteral("FileDescription"), Qt::CaseInsensitive) == 0)
+                assignIfEmpty(info.fileDescription);
+            else if (key.compare(QStringLiteral("CompanyName"), Qt::CaseInsensitive) == 0)
+                assignIfEmpty(info.companyName);
+            else if (key.compare(QStringLiteral("ProductVersion"), Qt::CaseInsensitive) == 0)
+                info.productVersion = val, info.found = true;
+            else if (key.compare(QStringLiteral("FileVersion"), Qt::CaseInsensitive) == 0)
+                info.fileVersion = val, info.found = true;
+            else if (key.compare(QStringLiteral("LegalCopyright"), Qt::CaseInsensitive) == 0)
+                assignIfEmpty(info.legalCopyright);
+            else if (key.compare(QStringLiteral("OriginalFilename"), Qt::CaseInsensitive) == 0)
+                assignIfEmpty(info.originalFilename);
+        }
+        return; // Leaf string entry has no children.
+    }
+
+    quint64 child = align4(std::min<quint64>(blockEnd, pos + valueBytes));
+    while (child + 6 <= blockEnd) {
+        quint16 childLen = 0;
+        if (!readLe(blob, child, childLen) || childLen < 6)
+            break;
+        parseVersionBlock(blob, child, blockEnd, info, depth + 1);
+        const quint64 next = align4(child + childLen);
+        if (next <= child)
+            break;
+        child = next;
+    }
+}
+
+QString unescapeWineRegString(const QString &raw)
+{
+    QString out;
+    out.reserve(raw.size());
+    for (int i = 0; i < raw.size(); ++i) {
+        if (raw[i] == '\\' && i + 1 < raw.size()) {
+            const QChar next = raw[++i];
+            if (next == 'n') out.append('\n');
+            else if (next == 'r') out.append('\r');
+            else if (next == 't') out.append('\t');
+            else out.append(next);
+        } else {
+            out.append(raw[i]);
+        }
+    }
+    return out;
+}
+
+QString normalizeWinPath(QString path)
+{
+    path = path.trimmed();
+    if (path.startsWith('"') && path.endsWith('"') && path.size() >= 2)
+        path = path.mid(1, path.size() - 2);
+    path.replace('\\', '/');
+    while (path.endsWith('/'))
+        path.chop(1);
+    return path.toLower();
+}
+
+QString toWindowsRelPath(const QString &prefix, const QString &absPath)
+{
+    const QString driveC = QDir::cleanPath(prefix + QStringLiteral("/drive_c"));
+    const QString clean = QDir::cleanPath(absPath);
+    if (!clean.startsWith(driveC + '/', Qt::CaseInsensitive))
+        return {};
+    return QStringLiteral("c:/") + clean.mid(driveC.size() + 1).toLower();
+}
+
+QString extractIconFromExeOrExisting(const QString &appIconPath, const QString &targetPng)
+{
+    if (!appIconPath.isEmpty() && QFileInfo(appIconPath).isFile()) {
+        if (QFile::copy(appIconPath, targetPng))
+            return targetPng;
+    }
+    const QString fallback = QStringLiteral(":/exeharbor/exeharbor.png");
+    if (QFile::exists(fallback) && QFile::copy(fallback, targetPng))
+        return targetPng;
+    return {};
+}
+
+QString slugifyComponent(const QString &raw)
+{
+    QString out = raw.toLower();
+    out.replace(QRegularExpression(QStringLiteral("[^a-z0-9]+")), QStringLiteral("-"));
+    out.remove(QRegularExpression(QStringLiteral("^-+|-+$")));
+    if (out.isEmpty())
+        out = QStringLiteral("app");
+    return out.left(48);
+}
+
+QString shellSingleQuote(const QString &text)
+{
+    QString quoted = text;
+    quoted.replace(QLatin1Char('\''), QStringLiteral("'\\''"));
+    return QLatin1Char('\'') + quoted + QLatin1Char('\'');
+}
+
+bool isProtectedDriveSubdir(const QString &relLower)
+{
+    static const QSet<QString> protectedPaths{
+        QStringLiteral(""),
+        QStringLiteral("program files"),
+        QStringLiteral("program files (x86)"),
+        QStringLiteral("programdata"),
+        QStringLiteral("windows"),
+        QStringLiteral("users"),
+        QStringLiteral("users/public"),
+    };
+    if (protectedPaths.contains(relLower))
+        return true;
+    // Never delete user root or top-level AppData folders.
+    static const QRegularExpression userBase(
+        QStringLiteral(R"(^users/[^/]+(?:/(?:appdata|appdata/local|appdata/roaming|desktop|documents))?$)"));
+    return userBase.match(relLower).hasMatch();
+}
+
+quint64 directorySizeBytes(const QString &root)
+{
+    quint64 total = 0;
+    QDirIterator it(root, QDir::Files | QDir::Hidden | QDir::NoSymLinks, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        it.next();
+        total += quint64(std::max<qint64>(0, it.fileInfo().size()));
+    }
+    return total;
+}
+
+void writeMd5Sums(const QString &stageRoot, const QString &md5Path)
+{
+    QStringList lines;
+    const QDir base(stageRoot);
+    QDirIterator it(stageRoot, QDir::Files | QDir::Hidden | QDir::NoSymLinks, QDirIterator::Subdirectories);
+    QStringList rels;
+    while (it.hasNext()) {
+        const QString full = it.next();
+        const QString rel = base.relativeFilePath(full);
+        if (rel.startsWith(QStringLiteral("DEBIAN/")))
+            continue;
+        rels.append(rel);
+    }
+    rels.sort();
+    for (const QString &rel : rels) {
+        const QString sum = md5(stageRoot + '/' + rel);
+        if (!sum.isEmpty())
+            lines.append(sum + QStringLiteral("  ") + rel);
+    }
+    writeFile(md5Path, (lines.join('\n') + '\n').toUtf8(), FilePerm);
+}
+
+void copyDirectoryFiltered(const QString &srcRoot, const QString &dstRoot, bool skipMonoMsi)
+{
+    makeDirectory(dstRoot);
+    const QDir srcDir(srcRoot);
+    QDirIterator it(srcRoot, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System,
+                    QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString srcPath = it.next();
+        const QString rel = srcDir.relativeFilePath(srcPath);
+        if (skipMonoMsi && rel.startsWith(QStringLiteral("share/wine/mono/"), Qt::CaseInsensitive)
+                && rel.endsWith(QStringLiteral(".msi"), Qt::CaseInsensitive))
+            continue;
+        const QString dstPath = dstRoot + '/' + rel;
+        const QFileInfo fi(srcPath);
+        if (fi.isSymLink()) {
+            makeDirectory(QFileInfo(dstPath).absolutePath());
+            QFile::remove(dstPath);
+            // Preserve the exact raw symlink target (e.g. relative "wine" instead of host "/usr/lib/exeharbor/wine/bin/wine").
+            const QByteArray srcNative = QFile::encodeName(srcPath);
+            char linkBuf[4096];
+            const ssize_t len = ::readlink(srcNative.constData(), linkBuf, sizeof(linkBuf) - 1);
+            if (len > 0) {
+                linkBuf[len] = '\0';
+                const QByteArray dstNative = QFile::encodeName(dstPath);
+                if (::symlink(linkBuf, dstNative.constData()) != 0)
+                    throw Error(QStringLiteral("无法复制符号链接至打包暂存区：%1").arg(rel));
+            } else {
+                QFile::link(fi.symLinkTarget(), dstPath);
+            }
+        } else if (fi.isDir()) {
+            makeDirectory(dstPath);
+        } else if (fi.isFile()) {
+            makeDirectory(QFileInfo(dstPath).absolutePath());
+            QFile::remove(dstPath);
+            if (!QFile::copy(srcPath, dstPath))
+                throw Error(QStringLiteral("无法复制文件至打包暂存区：%1").arg(rel));
+            QFile::setPermissions(dstPath, fi.permissions());
+        }
+    }
+}
+
+} // namespace
+
+PeVersionInfo extractPeVersionInfo(const QString &pePath)
+{
+    PeVersionInfo info;
+    QFile file(pePath);
+    if (!file.open(QIODevice::ReadOnly))
+        return info;
+    const quint64 fileSize = quint64(file.size());
+    if (fileSize < 128)
+        return info;
+    const QByteArray head = file.read(std::min<quint64>(fileSize, 65536));
+    if (head.size() < 64 || head[0] != 'M' || head[1] != 'Z')
+        return info;
+    quint32 peOff = 0;
+    if (!readLe(head, 0x3c, peOff) || quint64(peOff) + 24 > quint64(head.size()))
+        return info;
+    if (head.mid(int(peOff), 4) != QByteArray("PE\0\0", 4))
+        return info;
+
+    quint16 secCount = 0, optSize = 0, magic = 0;
+    if (!readLe(head, peOff + 6, secCount) || !readLe(head, peOff + 20, optSize))
+        return info;
+    const quint64 optOff = quint64(peOff) + 24;
+    if (!readLe(head, optOff, magic) || (magic != 0x10bu && magic != 0x20bu))
+        return info;
+    const bool plus = (magic == 0x20bu);
+    const quint64 ddOff = optOff + (plus ? 112u : 96u);
+    quint32 numRva = 0;
+    if (!readLe(head, ddOff - 4, numRva) || numRva < 3)
+        return info;
+    quint32 rsrcRva = 0, rsrcSize = 0;
+    if (!readLe(head, ddOff + 2u * 8u, rsrcRva) || !readLe(head, ddOff + 2u * 8u + 4u, rsrcSize) || rsrcRva == 0)
+        return info;
+
+    struct Sec { quint32 va, rawSize, rawOff; };
+    QList<Sec> sections;
+    const quint64 secTable = optOff + optSize;
+    for (int i = 0; i < secCount && i < 128; ++i) {
+        const quint64 off = secTable + quint64(i) * 40u;
+        quint32 va = 0, rawSize = 0, rawOff = 0;
+        if (!readLe(head, off + 12, va) || !readLe(head, off + 16, rawSize) || !readLe(head, off + 20, rawOff))
+            break;
+        sections.append({va, rawSize, rawOff});
+    }
+    auto locate = [&](quint32 rva) -> quint64 {
+        for (const auto &s : sections) {
+            if (rva >= s.va && rva - s.va < s.rawSize)
+                return quint64(s.rawOff) + quint64(rva - s.va);
+        }
+        return 0;
+    };
+    const quint64 rsrcFileOff = locate(rsrcRva);
+    if (rsrcFileOff == 0 || rsrcFileOff >= fileSize)
+        return info;
+
+    const quint64 readCap = std::min<quint64>(fileSize - rsrcFileOff, std::max<quint64>(rsrcSize, 64u * 1024u));
+    const quint64 bounded = std::min<quint64>(readCap, 16u * 1024u * 1024u);
+    if (!file.seek(qint64(rsrcFileOff)))
+        return info;
+    const QByteArray rsrc = file.read(qint64(bounded));
+    if (rsrc.size() < 16)
+        return info;
+
+    // Walk 3-level PE Resource Directory: Type=16 (RT_VERSION) -> first Name/ID -> first Language -> DataEntry
+    auto findEntry = [&](quint64 dirOff, bool matchId, quint32 wantedId, bool &isSubdir, quint32 &targetOff) -> bool {
+        if (dirOff + 16 > quint64(rsrc.size()))
+            return false;
+        quint16 namedCount = 0, idCount = 0;
+        if (!readLe(rsrc, dirOff + 12, namedCount) || !readLe(rsrc, dirOff + 14, idCount))
+            return false;
+        const quint32 total = quint32(namedCount) + quint32(idCount);
+        for (quint32 i = 0; i < total && i < 1024; ++i) {
+            const quint64 eOff = dirOff + 16 + quint64(i) * 8u;
+            quint32 nameOrId = 0, dataOrDir = 0;
+            if (!readLe(rsrc, eOff, nameOrId) || !readLe(rsrc, eOff + 4, dataOrDir))
+                return false;
+            if (matchId && ((nameOrId & 0x80000000u) != 0 || nameOrId != wantedId))
+                continue;
+            isSubdir = (dataOrDir & 0x80000000u) != 0;
+            targetOff = dataOrDir & 0x7fffffffu;
+            return true;
+        }
+        return false;
+    };
+
+    bool sub1 = false, sub2 = false, sub3 = false;
+    quint32 off1 = 0, off2 = 0, off3 = 0;
+    if (!findEntry(0, true, 16u, sub1, off1) || !sub1)
+        return info;
+    if (!findEntry(off1, false, 0, sub2, off2) || !sub2)
+        return info;
+    if (!findEntry(off2, false, 0, sub3, off3) || sub3)
+        return info;
+    if (quint64(off3) + 16 > quint64(rsrc.size()))
+        return info;
+
+    quint32 dataRva = 0, dataSize = 0;
+    if (!readLe(rsrc, off3, dataRva) || !readLe(rsrc, off3 + 4, dataSize) || dataSize < 6 || dataSize > 512 * 1024)
+        return info;
+    const quint64 dataFileOff = locate(dataRva);
+    if (dataFileOff == 0 || dataFileOff + dataSize > fileSize)
+        return info;
+    if (!file.seek(qint64(dataFileOff)))
+        return info;
+    const QByteArray verBlob = file.read(qint64(dataSize));
+    parseVersionBlock(verBlob, 0, quint64(verBlob.size()), info);
+    return info;
+}
+
+RegistryAppMetadata extractWineRegistryMetadata(const QString &prefix,
+                                                const QString &installDir,
+                                                const QString &entry,
+                                                const QString &appName)
+{
+    RegistryAppMetadata best;
+    int bestScore = 0;
+    const QString winInstall = normalizeWinPath(toWindowsRelPath(prefix, installDir));
+    const QString winEntry = normalizeWinPath(toWindowsRelPath(prefix, entry));
+    const QString exeFile = QFileInfo(entry).fileName().toLower();
+    const QString wantedName = appName.trimmed().toLower();
+
+    static const QRegularExpression keyHeader(
+        QStringLiteral(R"(^\[Software\\\\(?:Wow6432Node\\\\)?Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\([^\]]+)\])"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression strVal(QStringLiteral(R"rx(^"([^"]+)"="(.*)"\s*$)rx"));
+
+    for (const QString &regFile : {prefix + QStringLiteral("/system.reg"), prefix + QStringLiteral("/user.reg")}) {
+        QFile f(regFile);
+        if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+            continue;
+        bool inUninstall = false;
+        RegistryAppMetadata cur;
+        auto finishSection = [&] {
+            if (!inUninstall || cur.displayName.isEmpty())
+                return;
+            int score = 0;
+            const QString loc = normalizeWinPath(cur.installLocation);
+            const QString icon = normalizeWinPath(cur.displayIcon.section(',', 0, 0));
+            if (!winEntry.isEmpty() && !icon.isEmpty() && icon == winEntry)
+                score += 100;
+            if (!winInstall.isEmpty() && !loc.isEmpty()) {
+                if (loc == winInstall)
+                    score += 90;
+                else if (winEntry.startsWith(loc + '/') || loc.startsWith(winInstall + '/'))
+                    score += 65;
+            }
+            if (!exeFile.isEmpty() && icon.endsWith('/' + exeFile))
+                score += 40;
+            if (!wantedName.isEmpty()) {
+                const QString dn = cur.displayName.toLower();
+                if (dn == wantedName)
+                    score += 50;
+                else if (dn.contains(wantedName) || wantedName.contains(dn))
+                    score += 25;
+            }
+            if (score > bestScore && score >= 40) {
+                bestScore = score;
+                best = cur;
+                best.found = true;
+            }
+        };
+
+        while (!f.atEnd()) {
+            const QString line = QString::fromUtf8(f.readLine()).trimmed();
+            if (line.startsWith('[')) {
+                finishSection();
+                cur = RegistryAppMetadata{};
+                inUninstall = keyHeader.match(line).hasMatch();
+                continue;
+            }
+            if (!inUninstall)
+                continue;
+            const auto m = strVal.match(line);
+            if (!m.hasMatch())
+                continue;
+            const QString k = m.captured(1);
+            const QString v = unescapeWineRegString(m.captured(2)).trimmed();
+            if (k.compare(QStringLiteral("DisplayName"), Qt::CaseInsensitive) == 0)
+                cur.displayName = v;
+            else if (k.compare(QStringLiteral("DisplayVersion"), Qt::CaseInsensitive) == 0)
+                cur.displayVersion = v;
+            else if (k.compare(QStringLiteral("Publisher"), Qt::CaseInsensitive) == 0)
+                cur.publisher = v;
+            else if (k.compare(QStringLiteral("URLInfoAbout"), Qt::CaseInsensitive) == 0)
+                cur.urlInfoAbout = v;
+            else if (k.compare(QStringLiteral("HelpLink"), Qt::CaseInsensitive) == 0 && cur.urlInfoAbout.isEmpty())
+                cur.urlInfoAbout = v;
+            else if (k.compare(QStringLiteral("Comments"), Qt::CaseInsensitive) == 0)
+                cur.comments = v;
+            else if (k.compare(QStringLiteral("InstallLocation"), Qt::CaseInsensitive) == 0)
+                cur.installLocation = v;
+            else if (k.compare(QStringLiteral("DisplayIcon"), Qt::CaseInsensitive) == 0)
+                cur.displayIcon = v;
+        }
+        finishSection();
+    }
+    return best;
+}
+
+QString normalizeDebianPackageName(const QString &raw)
+{
+    QString s = raw.trimmed().toLower();
+    s.replace(QRegularExpression(QStringLiteral("[^a-z0-9+.-]+")), QStringLiteral("-"));
+    s.replace(QRegularExpression(QStringLiteral("-{2,}")), QStringLiteral("-"));
+    s.remove(QRegularExpression(QStringLiteral("^[^a-z0-9]+")));
+    s.remove(QRegularExpression(QStringLiteral("[-.+]+$")));
+    if (s.size() < 2)
+        s = QStringLiteral("exeharbor-app");
+    if (s.size() > 64)
+        s = s.left(64).remove(QRegularExpression(QStringLiteral("[-.+]+$")));
+    if (!isValidDebianPackageName(s))
+        return QStringLiteral("exeharbor-app");
+    return s;
+}
+
+QString normalizeDebianVersion(const QString &raw)
+{
+    QString s = raw.trimmed();
+    // Extract first version-like token if string has prefixes/spaces like "v24.09 (x64)" or "Version 1.2.3".
+    static const QRegularExpression verToken(QStringLiteral(R"(([0-9][0-9A-Za-z.+~:-]{0,31}))"));
+    const auto m = verToken.match(s);
+    if (m.hasMatch())
+        s = m.captured(1);
+    else
+        s = QStringLiteral("1.0.0");
+    s.remove(QRegularExpression(QStringLiteral("[^0-9A-Za-z.+~:-]")));
+    s.remove(QRegularExpression(QStringLiteral("[.+~:-]+$")));
+    if (!isValidDebianVersion(s))
+        return QStringLiteral("1.0.0");
+    return s;
+}
+
+QString formatDebianMaintainer(const QString &publisher, const QString &email)
+{
+    QString cleanPub = publisher.trimmed();
+    cleanPub.replace(QRegularExpression(QStringLiteral("[<>\\r\\n]")), QStringLiteral(" "));
+    cleanPub = cleanPub.simplified();
+    if (cleanPub.isEmpty())
+        cleanPub = QStringLiteral("ExeHarbor Packager");
+    QString cleanEmail = email.trimmed();
+    cleanEmail.remove(QRegularExpression(QStringLiteral("[<>\\s\\r\\n]")));
+    if (cleanEmail.isEmpty() || !cleanEmail.contains('@'))
+        cleanEmail = QStringLiteral("packager@exeharbor.local");
+    return QStringLiteral("%1 <%2>").arg(cleanPub, cleanEmail);
+}
+
+bool isValidDebianPackageName(const QString &name)
+{
+    static const QRegularExpression re(QStringLiteral("^[a-z0-9][a-z0-9+.-]{1,63}$"));
+    return re.match(name).hasMatch();
+}
+
+bool isValidDebianVersion(const QString &version)
+{
+    static const QRegularExpression re(QStringLiteral("^[0-9][0-9A-Za-z.+~:-]{0,47}$"));
+    return re.match(version).hasMatch();
+}
+
+QJsonObject inspectPackageDeb(const Paths &paths, const QStringList &appIds)
+{
+    if (appIds.isEmpty())
+        throw Error(QStringLiteral("请至少选择一个已安装应用进行打包。"));
+
+    paths.ensure();
+    Database db(paths.database(), QStringLiteral(":/exeharbor/manager.sql"));
+
+    QJsonArray appsOut;
+    QSet<QString> containerKeys;
+    QStringList names;
+    QStringList publishers;
+    QStringList versions;
+    QStringList homepages;
+    QStringList summaries;
+    QStringList sourcesUsed;
+    QString wineDir;
+    QString wineVer;
+
+    QStringList uniqueIds = appIds;
+    uniqueIds.removeDuplicates();
+    for (const QString &id : uniqueIds) {
+        const auto app = db.one("SELECT * FROM apps WHERE appid=?", {id});
+        if (app.isEmpty())
+            throw Error(QStringLiteral("未找到已安装应用：%1").arg(id));
+        const auto container = db.one("SELECT * FROM containers WHERE id=?", {app.value(QStringLiteral("container_id")).toInteger()});
+        if (container.isEmpty())
+            throw Error(QStringLiteral("应用 %1 缺少关联的 Wine 容器记录。").arg(id));
+
+        const QString prefix = value(container, "path");
+        const QString entry = value(app, "entry");
+        const QString installDir = value(app, "install_dir");
+        const QString appName = value(app, "name");
+        const QString winVer = value(container, "win_version");
+        const QString arch = value(container, "arch");
+
+        const auto pe = QFileInfo(entry).isFile() ? extractPeVersionInfo(entry) : PeVersionInfo{};
+        const auto reg = QFileInfo(prefix).isDir() ? extractWineRegistryMetadata(prefix, installDir, entry, appName) : RegistryAppMetadata{};
+
+        if (pe.found && !sourcesUsed.contains(QStringLiteral("PE 版本信息")))
+            sourcesUsed.append(QStringLiteral("PE 版本信息"));
+        if (reg.found && !sourcesUsed.contains(QStringLiteral("Wine 注册表")))
+            sourcesUsed.append(QStringLiteral("Wine 注册表"));
+
+        const QString displayName = !reg.displayName.isEmpty() ? reg.displayName
+            : (!pe.productName.isEmpty() ? pe.productName : appName);
+        const QString rawVersion = !pe.productVersion.isEmpty() ? pe.productVersion
+            : (!reg.displayVersion.isEmpty() ? reg.displayVersion : pe.fileVersion);
+        const QString publisher = !pe.companyName.isEmpty() ? pe.companyName : reg.publisher;
+        const QString desc = !pe.fileDescription.isEmpty() ? pe.fileDescription
+            : (!reg.comments.isEmpty() ? reg.comments : displayName);
+
+        if (!displayName.isEmpty()) names.append(displayName);
+        if (!publisher.isEmpty() && !publishers.contains(publisher)) publishers.append(publisher);
+        if (!rawVersion.isEmpty()) versions.append(rawVersion);
+        if (!reg.urlInfoAbout.isEmpty() && reg.urlInfoAbout.startsWith(QStringLiteral("http"), Qt::CaseInsensitive)
+                && !homepages.contains(reg.urlInfoAbout))
+            homepages.append(reg.urlInfoAbout);
+        if (!desc.isEmpty()) summaries.append(desc);
+
+        containerKeys.insert(QStringLiteral("%1-%2").arg(winVer, arch));
+        if (wineDir.isEmpty()) {
+            wineDir = wineRuntimeDirectory(prefix);
+            if (wineDir.isEmpty()) {
+                const auto st = wineRuntimeStatus(paths);
+                wineDir = value(st, "directory");
+                wineVer = value(st, "version");
+            }
+        }
+        if (wineVer.isEmpty())
+            wineVer = value(container, "wine_version");
+
+        appsOut.append(QJsonObject{
+            {"appid", id},
+            {"name", appName},
+            {"display_name", displayName},
+            {"entry", entry},
+            {"install_dir", installDir},
+            {"container_id", container.value(QStringLiteral("id"))},
+            {"container_path", prefix},
+            {"win_version", winVer},
+            {"arch", arch},
+            {"app_type", value(app, "app_type")},
+            {"pe_product_name", pe.productName},
+            {"pe_file_description", pe.fileDescription},
+            {"pe_company_name", pe.companyName},
+            {"pe_product_version", pe.productVersion},
+            {"pe_file_version", pe.fileVersion},
+            {"registry_display_name", reg.displayName},
+            {"registry_display_version", reg.displayVersion},
+            {"registry_publisher", reg.publisher},
+            {"registry_homepage", reg.urlInfoAbout},
+        });
+    }
+
+    const bool multi = uniqueIds.size() > 1;
+    const QString primaryName = names.isEmpty() ? uniqueIds.first() : names.first();
+    QString defaultPkg = multi
+        ? normalizeDebianPackageName(QStringLiteral("exeharbor-bundle-") + slugifyComponent(primaryName))
+        : normalizeDebianPackageName(primaryName);
+    if (defaultPkg == QStringLiteral("exeharbor-app"))
+        defaultPkg = normalizeDebianPackageName(QStringLiteral("exeharbor-") + slugifyComponent(uniqueIds.first()));
+
+    const QString defaultVer = multi
+        ? QStringLiteral("1.0.0")
+        : normalizeDebianVersion(versions.isEmpty() ? QStringLiteral("1.0.0") : versions.first());
+    const QString defaultPub = publishers.size() == 1
+        ? publishers.first()
+        : (publishers.isEmpty() ? QStringLiteral("ExeHarbor Packager") : QStringLiteral("ExeHarbor Bundle"));
+    const QString defaultSummary = multi
+        ? QStringLiteral("Windows application bundle (%1 apps) packaged with Wine").arg(uniqueIds.size())
+        : (summaries.isEmpty() ? primaryName : summaries.first()).simplified().left(120);
+    QStringList descLines;
+    descLines << QStringLiteral("Packaged by ExeHarbor with isolated Wine container and runtime.");
+    descLines << QStringLiteral("Included applications: %1").arg(names.join(QStringLiteral(", ")));
+    if (!wineVer.isEmpty())
+        descLines << QStringLiteral("Bundled Wine runtime: %1").arg(wineVer);
+
+    return QJsonObject{
+        {"package", defaultPkg},
+        {"version", defaultVer},
+        {"publisher", defaultPub},
+        {"maintainer_email", QStringLiteral("packager@exeharbor.local")},
+        {"maintainer", formatDebianMaintainer(defaultPub)},
+        {"architecture", QStringLiteral("amd64")},
+        {"section", QStringLiteral("utils")},
+        {"homepage", homepages.isEmpty() ? QString() : homepages.first()},
+        {"summary", defaultSummary},
+        {"description", descLines.join('\n')},
+        {"include_wine", !wineDir.isEmpty() && QFileInfo(wineDir).isDir()},
+        {"wine_directory", wineDir},
+        {"wine_version", wineVer},
+        {"container_count", int(containerKeys.size())},
+        {"metadata_sources", jsonArray(sourcesUsed)},
+        {"apps", appsOut},
+    };
+}
+
+QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
+{
+    const QStringList appIds = strings(spec["app_ids"].toArray());
+    if (appIds.isEmpty())
+        throw Error(QStringLiteral("请至少选择一个已安装应用进行打包。"));
+
+    const QString pkg = value(spec, "package").trimmed();
+    const QString ver = value(spec, "version").trimmed();
+    const QString arch = value(spec, "architecture").trimmed().isEmpty()
+        ? QStringLiteral("amd64") : value(spec, "architecture").trimmed();
+    const QString section = value(spec, "section").trimmed().isEmpty()
+        ? QStringLiteral("utils") : value(spec, "section").trimmed();
+    const QString publisher = value(spec, "publisher").trimmed();
+    const QString email = value(spec, "maintainer_email").trimmed();
+    const QString maintainer = !value(spec, "maintainer").trimmed().isEmpty()
+        ? value(spec, "maintainer").trimmed()
+        : formatDebianMaintainer(publisher, email);
+    const QString homepage = value(spec, "homepage").trimmed();
+    QString summary = value(spec, "summary").simplified();
+    if (summary.isEmpty())
+        summary = QStringLiteral("Windows application packaged by ExeHarbor");
+    const QString description = value(spec, "description").trimmed();
+    const bool includeWine = !spec.contains(QStringLiteral("include_wine")) || spec["include_wine"].toBool(true);
+    const QString outDir = absolutePath(value(spec, "output_dir").trimmed());
+
+    if (!isValidDebianPackageName(pkg))
+        throw Error(QStringLiteral("DEB 包名格式不合法（仅允许小写字母、数字和 + . -，且以字母或数字开头）：%1").arg(pkg));
+    if (!isValidDebianVersion(ver))
+        throw Error(QStringLiteral("版本号格式不合法（必须以数字开头，仅允许字母、数字和 . + ~ : -）：%1").arg(ver));
+    static const QRegularExpression archRe(QStringLiteral("^(amd64|arm64|loong64|i386|all)$"));
+    if (!archRe.match(arch).hasMatch())
+        throw Error(QStringLiteral("不支持的目标架构：%1").arg(arch));
+    static const QRegularExpression secRe(QStringLiteral("^[a-z0-9][a-z0-9/-]{0,31}$"));
+    if (!secRe.match(section).hasMatch())
+        throw Error(QStringLiteral("分类 (Section) 格式不合法：%1").arg(section));
+    if (maintainer.contains('\n') || maintainer.contains('\r') || !maintainer.contains('<') || !maintainer.contains('>'))
+        throw Error(QStringLiteral("维护者 (Maintainer) 需为“名称 <邮箱>”格式。"));
+    if (!homepage.isEmpty() && !homepage.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive)
+            && !homepage.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive))
+        throw Error(QStringLiteral("主页地址必须以 http:// 或 https:// 开头。"));
+    if (outDir.isEmpty())
+        throw Error(QStringLiteral("请指定有效的输出目录。"));
+    makeDirectory(outDir);
+
+    const QString dpkgDeb = QStandardPaths::findExecutable(QStringLiteral("dpkg-deb"));
+    if (dpkgDeb.isEmpty())
+        throw Error(QStringLiteral("系统缺少 dpkg-deb，无法构建 Debian 安装包。"));
+
+    paths.ensure();
+    Database db(paths.database(), QStringLiteral(":/exeharbor/manager.sql"));
+
+    struct SelectedApp {
+        QString appid;
+        QString name;
+        QString slug;
+        QString entry;
+        QString installDir;
+        QString entryRel;
+        QString desktopFile;
+        qint64 containerId = 0;
+        QString containerKey;
+        QString prefix;
+        QString winVersion;
+        QString arch;
+        bool terminal = false;
+    };
+
+    QList<SelectedApp> selected;
+    QSet<QString> selectedIdSet;
+    QMap<qint64, QString> containerPrefixes;
+    QMap<qint64, QString> containerKeys;
+    QMap<qint64, QString> containerWinVersions;
+    QMap<qint64, QString> containerArchs;
+    QString wineDir;
+    QString wineVer;
+    QSet<QString> usedSlugs;
+
+    QStringList uniqueIds = appIds;
+    uniqueIds.removeDuplicates();
+    for (const QString &id : uniqueIds) {
+        const auto app = db.one("SELECT * FROM apps WHERE appid=?", {id});
+        if (app.isEmpty())
+            throw Error(QStringLiteral("未找到已安装应用：%1").arg(id));
+        const qint64 cid = app.value(QStringLiteral("container_id")).toInteger();
+        const auto container = db.one("SELECT * FROM containers WHERE id=?", {cid});
+        if (container.isEmpty())
+            throw Error(QStringLiteral("应用 %1 缺少关联容器。").arg(id));
+        const QString prefix = QDir::cleanPath(value(container, "path"));
+        const QString entry = QDir::cleanPath(value(app, "entry"));
+        if (!QFileInfo(prefix).isDir() || !QFileInfo(entry).isFile())
+            throw Error(QStringLiteral("应用 %1 的容器或入口文件不存在：%2").arg(id, entry));
+        if (!entry.startsWith(prefix + QStringLiteral("/drive_c/")))
+            throw Error(QStringLiteral("应用 %1 的入口不在受管容器 drive_c 内。").arg(id));
+
+        const QString winVer = value(container, "win_version");
+        const QString cArch = value(container, "arch");
+        const QString cKey = QStringLiteral("c%1-%2-%3").arg(cid).arg(winVer, cArch);
+
+        QString slug = slugifyComponent(value(app, "name"));
+        if (slug == QStringLiteral("app") || usedSlugs.contains(slug))
+            slug = slugifyComponent(id);
+        int suffix = 2;
+        QString uniqueSlug = slug;
+        while (usedSlugs.contains(uniqueSlug))
+            uniqueSlug = QStringLiteral("%1-%2").arg(slug).arg(suffix++);
+        usedSlugs.insert(uniqueSlug);
+
+        SelectedApp item;
+        item.appid = id;
+        item.name = value(app, "name");
+        item.slug = uniqueSlug;
+        item.entry = entry;
+        item.installDir = QDir::cleanPath(value(app, "install_dir"));
+        item.entryRel = QDir(prefix).relativeFilePath(entry);
+        item.desktopFile = value(app, "desktop_file");
+        item.containerId = cid;
+        item.containerKey = cKey;
+        item.prefix = prefix;
+        item.winVersion = winVer;
+        item.arch = cArch;
+        item.terminal = value(app, "app_type") == QStringLiteral("console");
+
+        selected.append(item);
+        selectedIdSet.insert(id);
+        containerPrefixes.insert(cid, prefix);
+        containerKeys.insert(cid, cKey);
+        containerWinVersions.insert(cid, winVer);
+        containerArchs.insert(cid, cArch);
+
+        if (wineDir.isEmpty()) {
+            wineDir = wineRuntimeDirectory(prefix);
+            if (wineDir.isEmpty())
+                wineDir = value(wineRuntimeStatus(paths), "directory");
+        }
+        if (wineVer.isEmpty())
+            wineVer = value(container, "wine_version");
+    }
+
+    if (includeWine && (wineDir.isEmpty() || !QFileInfo(wineDir + QStringLiteral("/bin/wine")).isExecutable()))
+        throw Error(QStringLiteral("未找到可打包的 Wine 运行时目录：%1").arg(wineDir));
+
+    QTemporaryDir work(QDir::tempPath() + QStringLiteral("/exeharbor-pkg-XXXXXX"));
+    if (!work.isValid())
+        throw Error(QStringLiteral("无法创建临时打包工作目录。"));
+
+    const QString stageRoot = work.filePath(QStringLiteral("root"));
+    const QString optRel = QStringLiteral("opt/exeharbor-apps/") + pkg;
+    const QString optAbs = stageRoot + '/' + optRel;
+    const QString debianDir = stageRoot + QStringLiteral("/DEBIAN");
+    makeDirectory(debianDir);
+    makeDirectory(optAbs + QStringLiteral("/bin"));
+    makeDirectory(optAbs + QStringLiteral("/containers"));
+    makeDirectory(stageRoot + QStringLiteral("/usr/bin"));
+    makeDirectory(stageRoot + QStringLiteral("/usr/share/applications"));
+    makeDirectory(stageRoot + QStringLiteral("/usr/share/icons/hicolor/128x128/apps"));
+
+    // 1. Copy each required container snapshot & prune non-selected sibling apps cleanly.
+    QJsonArray prunedDirs;
+    for (auto it = containerPrefixes.constBegin(); it != containerPrefixes.constEnd(); ++it) {
+        const qint64 cid = it.key();
+        const QString srcPrefix = it.value();
+        const QString cKey = containerKeys.value(cid);
+        const QString dstPrefix = optAbs + QStringLiteral("/containers/") + cKey;
+
+        // Snapshot safely without touching the live prefix.
+        checkedCommand(QStringLiteral("cp"),
+                       {QStringLiteral("-a"), QStringLiteral("--reflink=auto"), QStringLiteral("--"), srcPrefix, dstPrefix},
+                       300000);
+
+        // Collect protected install_dirs of selected apps in this container.
+        QStringList keepRelDirs;
+        for (const auto &app : selected) {
+            if (app.containerId == cid && app.installDir.startsWith(srcPrefix + QStringLiteral("/drive_c/")))
+                keepRelDirs.append(QDir(srcPrefix + QStringLiteral("/drive_c")).relativeFilePath(app.installDir).toLower());
+        }
+
+        // Prune non-selected sibling apps registered in the same container.
+        const auto siblings = db.all("SELECT appid, install_dir, entry FROM apps WHERE container_id=?", {cid});
+        for (const auto &rowVal : siblings) {
+            const auto row = rowVal.toObject();
+            const QString sibId = value(row, "appid");
+            if (selectedIdSet.contains(sibId))
+                continue;
+            const QString sibInstall = QDir::cleanPath(value(row, "install_dir"));
+            const QString srcDriveC = srcPrefix + QStringLiteral("/drive_c");
+            if (!sibInstall.startsWith(srcDriveC + '/'))
+                continue;
+            const QString rel = QDir(srcDriveC).relativeFilePath(sibInstall);
+            const QString relLower = rel.toLower();
+            if (isProtectedDriveSubdir(relLower))
+                continue;
+            bool conflictsWithSelected = false;
+            for (const QString &keep : keepRelDirs) {
+                if (keep == relLower || keep.startsWith(relLower + '/') || relLower.startsWith(keep + '/')) {
+                    conflictsWithSelected = true;
+                    break;
+                }
+            }
+            if (conflictsWithSelected)
+                continue;
+            const QString targetDir = dstPrefix + QStringLiteral("/drive_c/") + rel;
+            if (containedPath(targetDir, dstPrefix + QStringLiteral("/drive_c")) && QFileInfo(targetDir).isDir()) {
+                QDir(targetDir).removeRecursively();
+                prunedDirs.append(cKey + QStringLiteral("/drive_c/") + rel);
+            }
+        }
+
+        // Remove machine-specific dosdevices & temporary files from snapshot.
+        QFile::remove(dstPrefix + QStringLiteral("/dosdevices/z:"));
+        QDir(dstPrefix + QStringLiteral("/drive_c/windows/temp")).removeRecursively();
+        makeDirectory(dstPrefix + QStringLiteral("/drive_c/windows/temp"));
+        const QDir usersDir(dstPrefix + QStringLiteral("/drive_c/users"));
+        for (const QString &u : usersDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+            QDir(usersDir.filePath(u + QStringLiteral("/Temp"))).removeRecursively();
+            QDir(usersDir.filePath(u + QStringLiteral("/AppData/Local/Temp"))).removeRecursively();
+        }
+    }
+
+    // 2. Bundle the matching Wine runtime (omitting redundant unextracted mono MSI archives).
+    if (includeWine) {
+        const QString dstWine = optAbs + QStringLiteral("/wine");
+        copyDirectoryFiltered(wineDir, dstWine, true);
+    }
+
+    // 3. Create per-app launchers, icons, and .desktop files.
+    QJsonArray packagedEntries;
+    QStringList manifestLines;
+    manifestLines << QStringLiteral("Package: %1").arg(pkg)
+                  << QStringLiteral("Version: %1").arg(ver)
+                  << QStringLiteral("Maintainer: %1").arg(maintainer)
+                  << QStringLiteral("Bundled-Wine: %1").arg(includeWine ? wineVer : QStringLiteral("system"));
+
+    for (const auto &app : selected) {
+        const QString binName = (selected.size() == 1) ? pkg : (pkg + QLatin1Char('-') + app.slug);
+        const QString wrapperRel = optRel + QStringLiteral("/bin/") + binName;
+        const QString wrapperAbs = stageRoot + '/' + wrapperRel;
+        const QString installedPrefixTemplate = QStringLiteral("/") + optRel + QStringLiteral("/containers/") + app.containerKey;
+        const QString wineBinExpr = includeWine
+            ? QStringLiteral("/%1/wine/bin/wine").arg(optRel)
+            : QStringLiteral("wine");
+        const QString winePathPrefix = includeWine
+            ? QStringLiteral("export PATH=\"/%1/wine/bin:$PATH\"\n").arg(optRel)
+            : QString();
+
+        QString relAfterDriveC = app.entryRel;
+        if (relAfterDriveC.startsWith(QStringLiteral("drive_c/")))
+            relAfterDriveC = relAfterDriveC.mid(QStringLiteral("drive_c/").size());
+        QString winEntry = QStringLiteral("C:\\") + QString(relAfterDriveC).replace('/', '\\');
+        QString workRel = QFileInfo(relAfterDriveC).path();
+        if (workRel == QStringLiteral("."))
+            workRel.clear();
+        QString origUser;
+        if (relAfterDriveC.startsWith(QStringLiteral("users/"), Qt::CaseInsensitive))
+            origUser = relAfterDriveC.section('/', 1, 1);
+
+        const QString script = QStringLiteral(
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            "PKG=%1\n"
+            "CKEY=%2\n"
+            "TEMPLATE=%3\n"
+            "WORK_REL=%4\n"
+            "ORIG_USER=%5\n"
+            "USER_DATA=\"${XDG_DATA_HOME:-$HOME/.local/share}/exeharbor-packaged/$PKG/$CKEY\"\n"
+            "if [[ ! -f \"$USER_DATA/.exeharbor-seeded\" ]]; then\n"
+            "    mkdir -p \"$(dirname \"$USER_DATA\")\"\n"
+            "    rm -rf \"$USER_DATA.tmp\"\n"
+            "    cp -a --reflink=auto \"$TEMPLATE\" \"$USER_DATA.tmp\" 2>/dev/null || cp -a \"$TEMPLATE\" \"$USER_DATA.tmp\"\n"
+            "    chmod -R u+w \"$USER_DATA.tmp\"\n"
+            "    mkdir -p \"$USER_DATA.tmp/dosdevices\"\n"
+            "    ln -sfn ../drive_c \"$USER_DATA.tmp/dosdevices/c:\"\n"
+            "    ln -sfn / \"$USER_DATA.tmp/dosdevices/z:\"\n"
+            "    CUR_USER=\"$(id -un)\"\n"
+            "    if [[ -n \"$ORIG_USER\" && \"$CUR_USER\" != \"$ORIG_USER\" && -d \"$USER_DATA.tmp/drive_c/users/$ORIG_USER\" && ! -e \"$USER_DATA.tmp/drive_c/users/$CUR_USER\" ]]; then\n"
+            "        ln -sfn \"$ORIG_USER\" \"$USER_DATA.tmp/drive_c/users/$CUR_USER\"\n"
+            "    fi\n"
+            "    touch \"$USER_DATA.tmp/.exeharbor-seeded\"\n"
+            "    mv \"$USER_DATA.tmp\" \"$USER_DATA\"\n"
+            "fi\n"
+            "export WINEPREFIX=\"$USER_DATA\"\n"
+            "export WINEDEBUG=\"${WINEDEBUG:--all}\"\n"
+            "%6"
+            "cd \"$USER_DATA/drive_c/$WORK_REL\"\n"
+            "exec %7 %8 \"$@\"\n")
+            .arg(shellSingleQuote(pkg),
+                 shellSingleQuote(app.containerKey),
+                 shellSingleQuote(installedPrefixTemplate),
+                 shellSingleQuote(workRel),
+                 shellSingleQuote(origUser),
+                 winePathPrefix,
+                 shellSingleQuote(wineBinExpr),
+                 shellSingleQuote(winEntry));
+        writeFile(wrapperAbs, script.toUtf8(), ExecPerm);
+        QFile::link(QStringLiteral("/") + wrapperRel, stageRoot + QStringLiteral("/usr/bin/") + binName);
+
+        // Locate existing extracted app icon from paths.root/apps/<appid>/icon.png or .desktop, else fallback.
+        QString existingIcon;
+        const QString storedIcon = paths.root + QStringLiteral("/apps/") + app.appid + QStringLiteral("/icon.png");
+        if (QFileInfo(storedIcon).isFile())
+            existingIcon = storedIcon;
+        if (existingIcon.isEmpty() && !app.desktopFile.isEmpty() && QFileInfo(app.desktopFile).isFile()) {
+            const QString dfContent = QString::fromUtf8(readFile(app.desktopFile));
+            static const QRegularExpression iconRe(QStringLiteral(R"((?m)^Icon=(.+)$)"));
+            const auto im = iconRe.match(dfContent);
+            if (im.hasMatch())
+                existingIcon = im.captured(1).trimmed();
+        }
+        const QString iconName = pkg + QLatin1Char('-') + app.slug;
+        const QString iconDst = stageRoot + QStringLiteral("/usr/share/icons/hicolor/128x128/apps/") + iconName + QStringLiteral(".png");
+        const QString installedIcon = extractIconFromExeOrExisting(existingIcon, iconDst);
+        if (!installedIcon.isEmpty())
+            QFile::setPermissions(iconDst, FilePerm);
+        const QString desktopIcon = installedIcon.isEmpty() ? QStringLiteral("application-x-executable") : iconName;
+
+        const auto peMeta = extractPeVersionInfo(app.entry);
+        QString cleanAppName = !peMeta.productName.isEmpty() ? peMeta.productName : app.name;
+        cleanAppName.replace('\n', ' ').replace('\r', ' ');
+        const QString desktopContent = QStringLiteral(
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            "Name=%1\n"
+            "Exec=/usr/bin/%2 %F\n"
+            "TryExec=/usr/bin/%2\n"
+            "Icon=%3\n"
+            "Terminal=%4\n"
+            "StartupNotify=true\n"
+            "Categories=Utility;\n")
+            .arg(cleanAppName, binName, desktopIcon, app.terminal ? QStringLiteral("true") : QStringLiteral("false"));
+        const QString desktopPath = stageRoot + QStringLiteral("/usr/share/applications/") + binName + QStringLiteral(".desktop");
+        writeFile(desktopPath, desktopContent.toUtf8(), FilePerm);
+
+        packagedEntries.append(QJsonObject{
+            {"appid", app.appid},
+            {"name", cleanAppName},
+            {"launcher", QStringLiteral("/usr/bin/") + binName},
+            {"desktop", QStringLiteral("/usr/share/applications/") + binName + QStringLiteral(".desktop")},
+            {"container_key", app.containerKey},
+        });
+        manifestLines << QStringLiteral("App: %1 -> /usr/bin/%2 (%3)").arg(cleanAppName, binName, app.entryRel);
+    }
+
+    writeFile(optAbs + QStringLiteral("/install-manifest.txt"), (manifestLines.join('\n') + '\n').toUtf8(), FilePerm);
+
+    // Ensure all packaged directories and files are world-readable/traversable for non-root target users.
+    checkedCommand(QStringLiteral("chmod"), {QStringLiteral("-R"), QStringLiteral("a+rX"), QStringLiteral("--"), stageRoot}, 60000);
+    checkedCommand(QStringLiteral("chmod"), {QStringLiteral("0755"), QStringLiteral("--"), debianDir}, 10000);
+
+    // 4. Write DEBIAN/control, postinst, postrm, md5sums.
+    const quint64 installedKb = std::max<quint64>(1, (directorySizeBytes(stageRoot) + 1023u) / 1024u);
+    QStringList control;
+    control << QStringLiteral("Package: %1").arg(pkg)
+            << QStringLiteral("Version: %1").arg(ver)
+            << QStringLiteral("Section: %1").arg(section)
+            << QStringLiteral("Priority: optional")
+            << QStringLiteral("Architecture: %1").arg(arch)
+            << QStringLiteral("Maintainer: %1").arg(maintainer)
+            << QStringLiteral("Installed-Size: %1").arg(installedKb)
+            << QStringLiteral("Depends: bash, coreutils, desktop-file-utils");
+    if (!homepage.isEmpty())
+        control << QStringLiteral("Homepage: %1").arg(homepage);
+    control << QStringLiteral("Description: %1").arg(summary);
+    const QStringList descLines = description.split('\n');
+    for (QString line : descLines) {
+        line = line.trimmed();
+        control << (line.isEmpty() ? QStringLiteral(" .") : QStringLiteral(" ") + line);
+    }
+    if (descLines.isEmpty() || (descLines.size() == 1 && descLines.first().trimmed().isEmpty()))
+        control << QStringLiteral(" Packaged with ExeHarbor.");
+    writeFile(debianDir + QStringLiteral("/control"), (control.join('\n') + '\n').toUtf8(), FilePerm);
+
+    const QByteArray postScript =
+        "#!/bin/sh\n"
+        "set -e\n"
+        "command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q /usr/share/applications || true\n"
+        "command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -f /usr/share/icons/hicolor || true\n"
+        "exit 0\n";
+    writeFile(debianDir + QStringLiteral("/postinst"), postScript, ExecPerm);
+    writeFile(debianDir + QStringLiteral("/postrm"), postScript, ExecPerm);
+    writeMd5Sums(stageRoot, debianDir + QStringLiteral("/md5sums"));
+
+    // 5. Build .deb and write .sha256 checksum.
+    const QString debName = QStringLiteral("%1_%2_%3.deb").arg(pkg, ver, arch);
+    const QString tmpDeb = work.filePath(debName);
+    const QString finalDeb = QDir(outDir).filePath(debName);
+    const auto built = command(dpkgDeb,
+                               {QStringLiteral("--root-owner-group"), QStringLiteral("-Zxz"),
+                                QStringLiteral("-z1"), QStringLiteral("--threads-max=4"),
+                                QStringLiteral("--build"), stageRoot, tmpDeb},
+                               600000);
+    if (built.exitCode != 0 || !QFileInfo(tmpDeb).isFile())
+        throw Error(QStringLiteral("dpkg-deb 构建失败：%1").arg(QString::fromUtf8(built.error + built.output).trimmed()));
+
+    QFile::remove(finalDeb);
+    if (!QFile::copy(tmpDeb, finalDeb))
+        throw Error(QStringLiteral("无法写入目标安装包：%1").arg(finalDeb));
+    QFile::setPermissions(finalDeb, FilePerm);
+
+    const QString digestHex = sha256(finalDeb);
+    const QString shaFile = finalDeb + QStringLiteral(".sha256");
+    writeFile(shaFile, QStringLiteral("%1  %2\n").arg(digestHex, debName).toUtf8(), FilePerm);
+
+    const QJsonObject result{
+        {"status", QStringLiteral("packaged")},
+        {"deb_path", finalDeb},
+        {"sha256_path", shaFile},
+        {"sha256", digestHex},
+        {"size_bytes", double(QFileInfo(finalDeb).size())},
+        {"installed_size_kb", double(installedKb)},
+        {"package", pkg},
+        {"version", ver},
+        {"architecture", arch},
+        {"maintainer", maintainer},
+        {"include_wine", includeWine},
+        {"wine_version", wineVer},
+        {"apps", packagedEntries},
+        {"pruned_dirs", prunedDirs},
+    };
+    db.audit("package.deb", pkg, result);
+    return result;
+}
+
+} // namespace ExeHarbor

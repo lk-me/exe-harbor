@@ -1,4 +1,5 @@
 #include "aitaskdialog.h"
+#include "packagedialog.h"
 #include "singleinstance.h"
 #include "windowutils.h"
 
@@ -1492,6 +1493,8 @@ public:
         drive = addButton(QStringLiteral("打开 C 盘"));
         processes = addButton(QStringLiteral("查看进程"));
         stop = addButton(QStringLiteral("关闭容器"));
+        packageDeb = addButton(QStringLiteral("打包 DEB…"));
+        packageDeb->setToolTip(QStringLiteral("将选中的单个或多个应用与对应 Wine 打包为独立 .deb 安装包（支持 Ctrl/Shift 多选）"));
         remove = addButton(QStringLiteral("卸载"));
         buttons->addStretch();
         searchBox = new QLineEdit(central);
@@ -1507,7 +1510,7 @@ public:
         table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
         table->horizontalHeader()->setStretchLastSection(true);
         table->setSelectionBehavior(QAbstractItemView::SelectRows);
-        table->setSelectionMode(QAbstractItemView::SingleSelection);
+        table->setSelectionMode(QAbstractItemView::ExtendedSelection);
         table->setEditTriggers(QAbstractItemView::NoEditTriggers);
         table->setAlternatingRowColors(true);
         table->setSortingEnabled(true);
@@ -1532,6 +1535,7 @@ public:
                     == QMessageBox::Yes)
                 stopContainers({QStringLiteral("stop"), appId(), QStringLiteral("--yes")});
         });
+        connect(packageDeb, &QPushButton::clicked, this, [this] { openPackageDebDialog(); });
         connect(remove, &QPushButton::clicked, this, [this] { uninstall(); });
         connect(searchBox, &QLineEdit::textChanged, this, [this](const QString &text) { applyFilter(text); });
         connect(table, &QTableWidget::itemSelectionChanged, this, [this] { updateActions(); });
@@ -1577,6 +1581,8 @@ public:
         connect(repairIcons,&QAction::triggered,this,[this] {
             operate({QStringLiteral("repair-shortcuts")});
         });
+        packageDebAction = tools->addAction(QStringLiteral("打包应用为 DEB…"));
+        connect(packageDebAction, &QAction::triggered, this, [this] { openPackageDebDialog(); });
         audit = tools->addAction(QStringLiteral("审计与日志…"));
         connect(audit, &QAction::triggered, this, [this] {
             AuditDialog dialog(this);
@@ -1734,10 +1740,10 @@ public:
     {
         if (busy)
             return;
-        const QString selected = appId();
+        const QStringList previouslySelected = selectedAppIds();
         setBusy(true, QStringLiteral("正在读取已安装应用…"));
         runBackend({QStringLiteral("--json"), QStringLiteral("list"), QStringLiteral("--status")},
-                   this, [this, selected](const ProcessResult &result) {
+                   this, [this, previouslySelected](const ProcessResult &result) {
             const QJsonDocument data = result.json();
             if (!result.error.isEmpty() || !data.isArray()) {
                 setBusy(false, QStringLiteral("无法读取应用列表"));
@@ -1746,10 +1752,11 @@ public:
                 return;
             }
             const QJsonArray apps = data.array();
+            installedApps = apps;
             table->setSortingEnabled(false);
             table->clearContents();
             table->setRowCount(apps.size());
-            int selectedRow = -1;
+            QList<int> rowsToSelect;
             for (int row = 0; row < apps.size(); ++row) {
                 const QJsonObject app = apps.at(row).toObject();
                 auto *name = new QTableWidgetItem(value(app, "name"));
@@ -1764,20 +1771,24 @@ public:
                 table->setItem(row, 2, new QTableWidgetItem(!state.isBool() ? QStringLiteral("不可用")
                     : state.toBool() ? QStringLiteral("运行中") : QStringLiteral("已关闭")));
                 table->setItem(row, 3, new QTableWidgetItem(value(app, "entry")));
-                if (value(app, "appid") == selected)
-                    selectedRow = row;
+                if (previouslySelected.contains(value(app, "appid")))
+                    rowsToSelect.append(row);
             }
             table->setSortingEnabled(true);
-            if (selectedRow >= 0)
-                table->selectRow(selectedRow);
-            else {
+            table->clearSelection();
+            if (!rowsToSelect.isEmpty()) {
+                for (int row : rowsToSelect) {
+                    const QModelIndex idx = table->model()->index(row, 0);
+                    table->selectionModel()->select(idx, QItemSelectionModel::Select | QItemSelectionModel::Rows);
+                }
+                table->setCurrentCell(rowsToSelect.first(), 0);
+            } else {
                 table->setCurrentItem(nullptr);
-                table->clearSelection();
             }
             applyFilter(searchBox->text());
             setBusy(false, apps.isEmpty()
                 ? QStringLiteral("尚未安装应用。可将 .exe / .msi 拖入窗口或点击“安装 EXE…”。")
-                : QStringLiteral("共 %1 个已安装应用").arg(apps.size()));
+                : QStringLiteral("共 %1 个已安装应用（可 Ctrl/Shift 多选后点击“打包 DEB…”）").arg(apps.size()));
         });
     }
 
@@ -1886,7 +1897,9 @@ private:
         const QModelIndex idx = table->indexAt(pos);
         if (!idx.isValid())
             return;
-        table->selectRow(idx.row());
+        if (!table->selectionModel()->isRowSelected(idx.row(), QModelIndex()))
+            table->selectRow(idx.row());
+        const int selCount = selectedAppIds().size();
         QMenu menu(this);
         auto *aRun = menu.addAction(QStringLiteral("启动"));
         aRun->setEnabled(run->isEnabled());
@@ -1900,6 +1913,12 @@ private:
         auto *aProc = menu.addAction(QStringLiteral("查看容器进程…"));
         aProc->setEnabled(processes->isEnabled());
         connect(aProc, &QAction::triggered, processes, &QPushButton::click);
+        menu.addSeparator();
+        auto *aPkg = menu.addAction(selCount > 1
+            ? QStringLiteral("打包选中的 %1 个应用为 DEB…").arg(selCount)
+            : QStringLiteral("打包为 DEB…"));
+        aPkg->setEnabled(packageDeb->isEnabled());
+        connect(aPkg, &QAction::triggered, this, [this] { openPackageDebDialog(); });
         menu.addSeparator();
         auto *aStop = menu.addAction(QStringLiteral("关闭容器"));
         aStop->setEnabled(stop->isEnabled());
@@ -1985,19 +2004,55 @@ private:
         const QString next = pendingFiles.takeFirst();
         QTimer::singleShot(0, this, [this, next] { openExternalFile(next); });
     }
+    QStringList selectedAppIds() const
+    {
+        QStringList ids;
+        if (!table || !table->selectionModel())
+            return ids;
+        const auto rows = table->selectionModel()->selectedRows(0);
+        for (const QModelIndex &idx : rows) {
+            if (const auto *item = table->item(idx.row(), 0)) {
+                const QString id = value(item->data(Qt::UserRole).toJsonObject(), "appid");
+                if (!id.isEmpty() && !ids.contains(id))
+                    ids.append(id);
+            }
+        }
+        return ids;
+    }
+
     QJsonObject selectedApp() const
     {
-        const QTableWidgetItem *item = table->item(table->currentRow(), 0);
-        return item && item->isSelected() ? item->data(Qt::UserRole).toJsonObject() : QJsonObject();
+        if (!table || !table->selectionModel())
+            return {};
+        const auto rows = table->selectionModel()->selectedRows(0);
+        if (rows.size() != 1)
+            return {};
+        const QTableWidgetItem *item = table->item(rows.first().row(), 0);
+        return item ? item->data(Qt::UserRole).toJsonObject() : QJsonObject();
     }
 
     QString appId() const { return value(selectedApp(), "appid"); }
+
+    void openPackageDebDialog()
+    {
+        if (installedApps.isEmpty()) {
+            QMessageBox::information(this, QStringLiteral("暂无可打包应用"),
+                                     QStringLiteral("请先安装至少一个 Windows 应用后再打包 DEB。"));
+            return;
+        }
+        installingDialogOpen = true;
+        PackageDebDialog dialog(installedApps, selectedAppIds(), backendPath(), this);
+        dialog.exec();
+        installingDialogOpen = false;
+        drainPendingFiles();
+    }
 
     void updateActions()
     {
         const QJsonObject app = selectedApp();
         const bool selected = !busy && !app.isEmpty();
         const bool hasContainer = selected && !value(app, "container_path").isEmpty();
+        const bool canPackage = !busy && !installedApps.isEmpty();
         table->setEnabled(!busy);
         open->setEnabled(!busy);
         run->setEnabled(hasContainer && !value(app, "entry").isEmpty());
@@ -2005,6 +2060,9 @@ private:
         drive->setEnabled(hasContainer);
         processes->setEnabled(hasContainer);
         stop->setEnabled(!stopping && !value(app,"container_path").isEmpty());
+        packageDeb->setEnabled(canPackage);
+        if (packageDebAction)
+            packageDebAction->setEnabled(canPackage);
         remove->setEnabled(selected);
         closeAll->setEnabled(!stopping);
         reload->setEnabled(!busy);
@@ -2104,15 +2162,18 @@ private:
     QPushButton *drive = nullptr;
     QPushButton *processes = nullptr;
     QPushButton *stop = nullptr;
+    QPushButton *packageDeb = nullptr;
     QPushButton *remove = nullptr;
     QAction *closeAll = nullptr;
     QAction *reload = nullptr;
+    QAction *packageDebAction = nullptr;
     QAction *audit = nullptr;
     QAction *analysisProvider = nullptr;
     QAction *wineRuntime = nullptr;
     QAction *rotateKey = nullptr;
     QAction *minimizeToTrayAction = nullptr;
     QSystemTrayIcon *trayIcon = nullptr;
+    QJsonArray installedApps;
     QStringList pendingFiles;
     bool busy = false;
     bool stopping = false;

@@ -105,6 +105,8 @@ add_library(exeharbor_backend STATIC
     recipe.h
     browserreadiness.cpp
     browserreadiness.h
+    packager.cpp
+    packager.h
     ${backend_resources}
 )
 add_dependencies(exeharbor_backend exeharbor_window_probes exeharbor_bundled_winetricks)

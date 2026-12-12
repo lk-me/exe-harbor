@@ -3,6 +3,7 @@
 #include "appdbsync.h"
 #include "aiprofile.h"
 #include "lifecycle.h"
+#include "packager.h"
 #include "remote.h"
 #include "taskstream.h"
 #include "wineruntime.h"
@@ -126,11 +127,11 @@ void setupParser(QCommandLineParser &parser)
     parser.addPositionalArgument("command", "analyze, prepare, inspect-dependencies, install, list, run, uninstall, processes, terminate, stop, "
         "open, key, mime, gui, audit, export-logs, setup-analysis, doctor, analysis-provider, serve-analysis, "
         "remote-artifact, publish-fingerprint, ai-profile, wine-runtime, task-stream, export-task, export-data, import-data, "
-        "import-appdb, export-appdb, appdb-match, appdb-bind, appdb-sync, appdb-classify, appdb-status, repair-shortcuts");
+        "import-appdb, export-appdb, appdb-match, appdb-bind, appdb-sync, appdb-classify, appdb-status, repair-shortcuts, package-deb");
     parser.addPositionalArgument("arguments",QStringLiteral("命令的文件、应用 ID 或其他位置参数。"),"[arguments...]");
     const QStringList switches{"json","no-rea","offer-remote","no-deps","local-dependencies-stdin","retry-offline-stdin",
         "no-run-installer","interactive","force-installer","auto-wizard","accept-installer-license","require-login","preinstall","no-launch","status","exact","purge","all",
-        "overwrite","for-trial","app","verify-window","console"};
+        "overwrite","for-trial","app","verify-window","console","spec-stdin"};
     for (const auto &name : switches)
         parser.addOption(QCommandLineOption(name,name));
     parser.addOption(QCommandLineOption(QStringList{"y","yes"},QStringLiteral("确认执行命令")));
@@ -184,6 +185,25 @@ int dispatch(const QCommandLineParser &parser)
             throw Error(QStringLiteral("未知的 AI 模型设置操作。"),2);
         print(aiProfileStatus(paths),true);
         return 0;
+    }
+
+    if (operation=="package-deb") {
+        if (target=="inspect") {
+            const auto appIds = args.mid(1);
+            if (appIds.isEmpty())
+                throw Error(QStringLiteral("用法为 package-deb inspect <appid> [appid...]"),2);
+            print(inspectPackageDeb(paths, appIds), true);
+            return 0;
+        }
+        if (target=="build") {
+            if (!parser.isSet("spec-stdin"))
+                throw Error(QStringLiteral("用法为 package-deb build --spec-stdin"),2);
+            const auto spec = parseJson(input(256*1024, false)).toObject();
+            const auto result = buildPackageDeb(paths, spec);
+            print(result, json, value(result, "deb_path"));
+            return 0;
+        }
+        throw Error(QStringLiteral("用法为 package-deb inspect <appid...> 或 package-deb build --spec-stdin。"),2);
     }
 
     if (operation=="export-task") {
