@@ -103,6 +103,40 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
                           "ExeHarbor will inspect the installer, prepare a Wine container, and verify it in a sandbox before formal installation."));
     layout->addWidget(progress);
 
+    retryCard = new QFrame(this);
+    retryCard->setObjectName(QStringLiteral("aiRetryBanner"));
+    retryCard->setStyleSheet(QStringLiteral(
+        "QFrame#aiRetryBanner { background: #FFF8EC; border: 1px solid #F5C26B; border-radius: 10px; }"));
+    auto *retryLayout = new QVBoxLayout(retryCard);
+    retryLayout->setContentsMargins(12, 10, 12, 10);
+    retryLayout->setSpacing(8);
+    retryMessage = new QLabel(retryCard);
+    retryMessage->setWordWrap(true);
+    retryMessage->setStyleSheet(QStringLiteral("color: #7A4400; font-size: 13px;"));
+    retryLayout->addWidget(retryMessage);
+    auto *retryBtns = new QHBoxLayout;
+    retryBtns->addStretch();
+    retryCancelBtn = new QPushButton(bi("取消", "Cancel"), retryCard);
+    retryCancelBtn->setObjectName(QStringLiteral("aiCancelRetryButton"));
+    retryConfirmBtn = new QPushButton(bi("重新尝试安装", "Retry Installation"), retryCard);
+    retryConfirmBtn->setObjectName(QStringLiteral("aiRetryButton"));
+    ExeHarborTheme::setRole(retryConfirmBtn, "primary");
+    retryBtns->addWidget(retryCancelBtn);
+    retryBtns->addWidget(retryConfirmBtn);
+    retryLayout->addLayout(retryBtns);
+    retryCard->hide();
+    layout->addWidget(retryCard);
+    connect(retryConfirmBtn, &QPushButton::clicked, this, [this] {
+        retryCard->hide();
+        progress->setStage(InstallProgressWidget::Analyzing,
+                           bi("已确认重新尝试，正在继续安装流程…", "Retry confirmed; continuing installation…"));
+        writeFrame("input", {{"retry", true}});
+    });
+    connect(retryCancelBtn, &QPushButton::clicked, this, [this] {
+        retryCard->hide();
+        writeFrame("input", {{"retry", false}});
+    });
+
     wineNotice = new QLabel(bi(
         "未检测到可用的 Wine。可以先进行本机分析，试装前请在「设置 → Wine 运行时」中选用自带 Wine 或指定路径。",
         "No usable Wine runtime detected. Local analysis can still run; before trial, choose Bundled Wine or a custom path in Settings → Wine Runtime."), this);
@@ -622,16 +656,26 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
             : bi("已选择 ExeHarbor 推荐方案。", "Selected ExeHarbor recommended plan."));
     } else if (type == "input_required" && payload["field"] == "retry") {
         const auto previous = payload["previous"].toObject();
-        QMessageBox retry(QMessageBox::Question, bi("是否重试安装", "Retry Installation?"),
-            bi("上一次安装任务失败。\n%1\n任务编号 %2\n\n是否重试？",
-               "The previous installation task failed.\n%1\nTask ID: %2\n\nRetry now?")
-                .arg(previous["message"].toString(), previous["task"].toString()),
-            QMessageBox::Yes | QMessageBox::No, this);
-        if (auto *y = retry.button(QMessageBox::Yes)) y->setText(bi("是", "Yes"));
-        if (auto *n = retry.button(QMessageBox::No)) n->setText(bi("否", "No"));
-        retry.setTextFormat(Qt::PlainText);
-        retry.setDefaultButton(QMessageBox::No);
-        writeFrame("input", {{"retry", retry.exec() == QMessageBox::Yes}});
+        const bool earlySkip = payload["early_skip"].toBool();
+        const QString reasonMsg = previous["message"].toString();
+        const QString prevTask = previous["task"].toString();
+        QString bannerText = earlySkip
+            ? bi("检测到相同文件上次安装失败，已跳过文件分析与静默试装。",
+                 "A previous installation for this exact file failed. File analysis and silent trial were skipped.")
+            : bi("上一次安装任务失败。", "The previous installation task failed.");
+        if (!reasonMsg.isEmpty())
+            bannerText += QStringLiteral("\n") + bi("上次原因：", "Previous reason: ") + reasonMsg;
+        if (!prevTask.isEmpty())
+            bannerText += QStringLiteral("\n") + bi("任务编号：", "Task ID: ") + prevTask;
+        bannerText += QStringLiteral("\n") + bi("是否重新尝试安装？", "Would you like to retry installation?");
+        conversation->appendPlainText(bannerText);
+        retryMessage->setText(bannerText);
+        retryCard->show();
+        progress->pauseWaiting(
+            bi("上次失败", "Prev Failed"),
+            bi("相同文件上次安装失败，请选择是否重来", "Previous install for this file failed; choose whether to retry"),
+            reasonMsg.isEmpty() ? bi("点击下方“重新尝试安装”或“取消”", "Click 'Retry Installation' or 'Cancel' below") : reasonMsg,
+            15, 0);
     } else if (type == "input_required" && payload["field"] == "ready_window") {
         QStringList titles;
         for (const auto &title : payload["observed_window_titles"].toArray())

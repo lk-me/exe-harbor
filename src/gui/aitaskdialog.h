@@ -8,6 +8,7 @@
 
 class QCheckBox;
 class QComboBox;
+class QFrame;
 class QGroupBox;
 class QLabel;
 class QLineEdit;
@@ -48,6 +49,10 @@ private:
     QByteArray pending;
     QProcess process;
     InstallProgressWidget *progress = nullptr;
+    QFrame *retryCard = nullptr;
+    QLabel *retryMessage = nullptr;
+    QPushButton *retryConfirmBtn = nullptr;
+    QPushButton *retryCancelBtn = nullptr;
     QGroupBox *configCard = nullptr;
     QPushButton *toggleLogBtn = nullptr;
     QComboBox *provider;

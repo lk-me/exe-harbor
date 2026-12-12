@@ -547,6 +547,31 @@ public:
         layout->setSpacing(12);
         progress = new InstallProgressWidget(QFileInfo(file).fileName(), this);
         layout->addWidget(progress);
+        previousFailureCard = new QFrame(this);
+        previousFailureCard->setObjectName(QStringLiteral("previousFailureBanner"));
+        previousFailureCard->setStyleSheet(QStringLiteral(
+            "QFrame#previousFailureBanner { background: #FFF8EC; border: 1px solid #F5C26B; border-radius: 10px; }"));
+        auto *pfLayout = new QVBoxLayout(previousFailureCard);
+        pfLayout->setContentsMargins(12, 10, 12, 10);
+        pfLayout->setSpacing(8);
+        previousFailureLabel = new QLabel(previousFailureCard);
+        previousFailureLabel->setWordWrap(true);
+        previousFailureLabel->setStyleSheet(QStringLiteral("color: #7A4400; font-size: 13px;"));
+        pfLayout->addWidget(previousFailureLabel);
+        auto *pfButtons = new QHBoxLayout;
+        pfButtons->addStretch();
+        cancelFailedBtn = new QPushButton(bi("取消", "Cancel"), previousFailureCard);
+        cancelFailedBtn->setObjectName(QStringLiteral("cancelFailedInstallButton"));
+        retryFailedBtn = new QPushButton(bi("重新尝试安装", "Retry Installation"), previousFailureCard);
+        retryFailedBtn->setObjectName(QStringLiteral("retryFailedInstallButton"));
+        ExeHarborTheme::setRole(retryFailedBtn, "primary");
+        pfButtons->addWidget(cancelFailedBtn);
+        pfButtons->addWidget(retryFailedBtn);
+        pfLayout->addLayout(pfButtons);
+        previousFailureCard->hide();
+        layout->addWidget(previousFailureCard);
+        connect(retryFailedBtn, &QPushButton::clicked, this, [this] { retryAfterPreviousFailure(); });
+        connect(cancelFailedBtn, &QPushButton::clicked, this, &InstallDialog::reject);
         status = new QLabel(this);
         status->setTextFormat(Qt::PlainText);
         status->setWordWrap(true);
@@ -660,7 +685,9 @@ public:
                 remoteTrial->setChecked(false);
         });
         connect(action, &QPushButton::clicked, this, [this] {
-            if (prepared.isEmpty())
+            if (hasPreviousFailure)
+                retryAfterPreviousFailure();
+            else if (prepared.isEmpty())
                 prepare();
             else
                 install();
@@ -981,8 +1008,18 @@ private:
         }
     }
 
+    void retryAfterPreviousFailure()
+    {
+        hasPreviousFailure = false;
+        previousFailureCard->hide();
+        optionsCard->show();
+        prepare({QStringLiteral("--force-retry"), QStringLiteral("--offer-remote")});
+    }
+
     void prepare(const QStringList &options = {QStringLiteral("--offer-remote")})
     {
+        hasPreviousFailure = false;
+        previousFailureCard->hide();
         setBusy(true, bi("正在分析安装文件…", "Analyzing installer…"));
         progress->setStage(InstallProgressWidget::Analyzing,
                            bi("正在分析安装程序、检测框架与匹配本地指纹库…",
@@ -1022,6 +1059,9 @@ private:
                 return;
             }
             const QJsonObject plan = prepared.value(QStringLiteral("plan")).toObject();
+            const QJsonObject prevFailure = prepared.value(QStringLiteral("previous_failure")).toObject();
+            const bool verifiedFastHit = plan.value(QStringLiteral("verified_cache_hit")).toBool()
+                || prepared.value(QStringLiteral("skip_trial")).toBool();
             QStringList notes;
             for (const QJsonValue &dep : plan.value(QStringLiteral("dependencies")).toArray()) {
                 const QJsonObject item = dep.toObject();
@@ -1032,7 +1072,8 @@ private:
             }
             const QString silent = value(plan, "silent_args");
             trialAvailable = value(plan, "kind") == QStringLiteral("installer") && !silent.isEmpty();
-            trial->setChecked(trialAvailable);
+            // Same file previously succeeded or failed: do not run silent trial automatically.
+            trial->setChecked(trialAvailable && !verifiedFastHit && !prevFailure.value(QStringLiteral("found")).toBool());
             const QString dependencyNames = notes.isEmpty() ? bi("无需额外运行库", "None") : notes.join(", ");
             const QString mode = value(plan, "backend");
             const auto environment = recoveryContext.isEmpty() ? plan : recoveryContext;
@@ -1052,15 +1093,45 @@ private:
             for (const QJsonValue &note : plan.value(QStringLiteral("notes")).toArray())
                 text += QStringLiteral("\n") + note.toString();
             details->setPlainText(text);
+
+            if (prevFailure.value(QStringLiteral("found")).toBool()) {
+                hasPreviousFailure = true;
+                const QString failMsg = value(prevFailure, "message");
+                const QString failStage = value(prevFailure, "stage");
+                QString banner = bi("检测到相同文件上次安装失败，已跳过文件分析与静默试装。",
+                                    "A previous installation for this exact file failed. File analysis and silent trial were skipped.");
+                if (!failStage.isEmpty())
+                    banner += QStringLiteral("\n") + bi("失败阶段：", "Failed stage: ") + failStage;
+                if (!failMsg.isEmpty())
+                    banner += QStringLiteral("\n") + bi("失败原因：", "Failure reason: ") + failMsg;
+                banner += QStringLiteral("\n") + bi("是否重新尝试安装？", "Would you like to retry installation?");
+                previousFailureLabel->setText(banner);
+                previousFailureCard->show();
+                optionsCard->hide();
+                setBusy(false, bi("相同文件上次安装失败，等待选择是否重来",
+                                  "Previous installation for this file failed; choose whether to retry"));
+                progress->pauseWaiting(bi("上次失败", "Prev Failed"),
+                                       bi("相同文件上次安装失败，已跳过分析与试装",
+                                          "Exact file failed previously; skipped analysis and trial"),
+                                       failMsg.isEmpty() ? bi("可点击“重新尝试安装”重新开始", "Click 'Retry Installation' to try again") : failMsg,
+                                       15, 0);
+                action->setText(bi("重新尝试", "Retry"));
+                return;
+            }
+
+            optionsCard->show();
             const QString notice = value(response, "analysis_notice");
             const QString envSummary = bi("目标环境：%1-%2 · 安装器：%3 · 依赖：%4",
                                           "Target: %1-%2 · Installer: %3 · Dependencies: %4")
                 .arg(value(environment, "win_version"), value(environment, "arch"),
                      value(plan, "installer"), dependencyNames);
-            setBusy(false, notice.isEmpty() ? bi("分析完成，请确认安装计划", "Analysis complete; review and confirm plan") : notice);
-            progress->pauseWaiting(bi("分析完成", "Analyzed"),
-                                   notice.isEmpty() ? bi("分析完成，点击“开始安装”继续", "Analysis complete; click 'Install' to continue") : notice,
-                                   envSummary, 24, 1);
+            const QString fastHeadline = verifiedFastHit
+                ? bi("相同文件命中历史成功记录，已跳过文件分析与静默试装",
+                     "Exact file matched prior verified record; skipped analysis and silent trial")
+                : (notice.isEmpty() ? bi("分析完成，点击“开始安装”继续", "Analysis complete; click 'Install' to continue") : notice);
+            setBusy(false, notice.isEmpty() ? fastHeadline : notice);
+            progress->pauseWaiting(verifiedFastHit ? bi("指纹复用", "Cached") : bi("分析完成", "Analyzed"),
+                                   fastHeadline, envSummary, verifiedFastHit ? 50 : 24, verifiedFastHit ? 2 : 1);
             action->setText(bi("开始安装", "Install"));
         });
     }
@@ -1249,11 +1320,16 @@ private:
     QJsonArray custom;
     bool busy = false;
     bool trialAvailable = false;
+    bool hasPreviousFailure = false;
     bool cancelling = false;
     bool installUsesPreinstall = false;
     int installPhaseTick = 0;
     QProcess *active = nullptr;
     InstallProgressWidget *progress = nullptr;
+    QFrame *previousFailureCard = nullptr;
+    QLabel *previousFailureLabel = nullptr;
+    QPushButton *retryFailedBtn = nullptr;
+    QPushButton *cancelFailedBtn = nullptr;
     QGroupBox *optionsCard = nullptr;
     QPushButton *toggleDetailsBtn = nullptr;
     QTimer *stageTimer = nullptr;
@@ -1750,6 +1826,20 @@ MainWindow::MainWindow()
         };
         run = addButton(bi("启动", "Launch"));
         ExeHarborTheme::setRole(run, "primary");
+        stopApp = addButton(bi("关闭应用", "Close App"));
+        stopApp->setObjectName(QStringLiteral("stopAppButton"));
+        stopApp->setToolTip(bi("仅关闭当前选中的运行程序，不影响同一共享容器内其他正在运行的应用",
+                               "Close only the selected running app without stopping other apps in the same shared container"));
+        sendDesktop = addButton(bi("发送到桌面", "Send to Desktop"));
+        sendDesktop->setObjectName(QStringLiteral("sendDesktopButton"));
+        sendDesktop->setToolTip(bi("在当前用户桌面创建或刷新该应用的快捷方式图标",
+                                   "Create or update a desktop shortcut icon for this application"));
+        autoStartService = addButton(bi("容器自启动：已关闭", "Container Auto-start: OFF"));
+        autoStartService->setObjectName(QStringLiteral("autoStartServiceButton"));
+        autoStartService->setCheckable(true);
+        autoStartService->setToolTip(bi("切换该服务应用在所属 Wine 容器启动时是否自动启动",
+                                        "Toggle whether this service automatically starts when its Wine container starts"));
+        autoStartService->hide();
         folder = addButton(bi("程序目录", "App Folder"));
         drive = addButton(bi("C 盘", "Drive C"));
         processes = addButton(bi("进程", "Processes"));
@@ -1859,6 +1949,11 @@ MainWindow::MainWindow()
         });
         connect(open, &QPushButton::clicked, this, [this] { chooseInstallerFile(); });
         connect(run, &QPushButton::clicked, this, [this] { launchApp(selectedApp()); });
+        connect(stopApp, &QPushButton::clicked, this, [this] { stopRunningApp(selectedApp()); });
+        connect(sendDesktop, &QPushButton::clicked, this, [this] { sendAppToDesktop(selectedApp()); });
+        connect(autoStartService, &QPushButton::clicked, this, [this](bool checked) {
+            toggleServiceAutostart(selectedApp(), checked);
+        });
         connect(folder, &QPushButton::clicked, this, [this] { openFolder(true); });
         connect(drive, &QPushButton::clicked, this, [this] { openFolder(false); });
         connect(processes, &QPushButton::clicked, this, [this] {
@@ -1867,10 +1962,18 @@ MainWindow::MainWindow()
             refresh();
         });
         connect(stop, &QPushButton::clicked, this, [this] {
-            const QString name = value(selectedApp(), "name");
-            if (QMessageBox::question(this, bi("关闭容器", "Stop Container"),
-                    bi("关闭 %1 所在的容器？该容器的安装任务和正在运行的应用也会停止。",
-                       "Stop the container hosting %1? Any active installer or running apps in that container will also stop.").arg(name))
+            const QJsonObject app = selectedApp();
+            const QString name = value(app, "name");
+            QStringList siblingNames;
+            for (const QJsonValue &s : app.value(QStringLiteral("container_siblings")).toArray())
+                siblingNames << s.toString();
+            const QString prompt = siblingNames.isEmpty()
+                ? bi("关闭 %1 所在的容器？该容器的安装任务和正在运行的应用也会停止。",
+                     "Stop the container hosting %1? Any active installer or running apps in that container will also stop.").arg(name)
+                : bi("关闭 %1 所在的共享容器？这会同时停止共享该容器的其他应用（%2）。\n\n如果只想关闭单个运行中的程序，请点击工具栏的“关闭应用”。",
+                     "Stop the shared container hosting %1? This will also stop sibling apps (%2) in the same container.\n\nTo close only one running app, use 'Close App' instead.")
+                      .arg(name, siblingNames.join(bi("、", ", ")));
+            if (QMessageBox::question(this, bi("关闭容器", "Stop Container"), prompt)
                     == QMessageBox::Yes)
                 stopContainers({QStringLiteral("stop"), appId(), QStringLiteral("--yes")});
         });
@@ -1975,6 +2078,7 @@ MainWindow::MainWindow()
 MainWindow::~MainWindow()
 {
     launchingApps.clear();
+    stoppingApps.clear();
     for (QProcess *proc : findChildren<QProcess *>()) {
         proc->disconnect(this);
         if (proc->state() != QProcess::NotRunning) {
@@ -2034,6 +2138,7 @@ void MainWindow::handleExternalShutdown()
     forceQuit = true;
     pendingFiles.clear();
     launchingApps.clear();
+    stoppingApps.clear();
     saveWindowGeometry();
     if (trayIcon)
         trayIcon->hide();
@@ -2147,12 +2252,20 @@ void MainWindow::refresh()
             const bool isRunning = isAppRunning(app);
             const bool containerActive = app.value(QStringLiteral("container_running")).toBool();
             const bool isLaunching = launchingApps.contains(id);
+            const bool isStopping = stoppingApps.contains(id);
+            const bool isServiceApp = value(app, "app_type") == QStringLiteral("service");
+            const bool serviceAutostart = isServiceApp && app.value(QStringLiteral("autostart_with_container")).toBool();
 
-            table->setItem(row, 1, new QTableWidgetItem(
-                version.isEmpty() ? QStringLiteral("—") : version + QLatin1Char('-') + value(app, "arch")));
+            QString containerText = version.isEmpty() ? QStringLiteral("—") : version + QLatin1Char('-') + value(app, "arch");
+            if (serviceAutostart)
+                containerText += bi(" · 自启动", " · Auto-start");
+            table->setItem(row, 1, new QTableWidgetItem(containerText));
 
             QTableWidgetItem *stateItem = nullptr;
-            if (isLaunching) {
+            if (isStopping) {
+                stateItem = new QTableWidgetItem(bi("● 正在关闭…", "● Closing…"));
+                stateItem->setForeground(QColor(QStringLiteral("#B86500")));
+            } else if (isLaunching) {
                 stateItem = new QTableWidgetItem(bi("● 启动中…", "● Launching…"));
                 stateItem->setForeground(QColor(QStringLiteral("#007AFF")));
             } else if (!hasContainer || !entryExists) {
@@ -2299,9 +2412,180 @@ void MainWindow::launchApp(const QJsonObject &app)
     updateActions();
 }
 
+void MainWindow::stopRunningApp(const QJsonObject &app)
+{
+    if (app.isEmpty() || forceQuit)
+        return;
+    const QString id = value(app, "appid");
+    if (id.isEmpty() || stoppingApps.contains(id) || launchingApps.contains(id))
+        return;
+    const QString name = value(app, "name").isEmpty() ? id : value(app, "name");
+
+    if (const int row = findRowByAppId(id); row >= 0) {
+        if (auto *stateItem = table->item(row, 2)) {
+            stateItem->setText(bi("● 正在关闭…", "● Closing…"));
+            stateItem->setForeground(QColor(QStringLiteral("#B86500")));
+        }
+    }
+    statusBar()->showMessage(bi("正在关闭 %1（不影响同容器内其他程序）…",
+                                "Closing %1 (keeping other apps in the same container running)…").arg(name), 4000);
+
+    // Independent per-app stop: NEVER closes the whole container or refreshes other rows.
+    QProcess *proc = runBackend({QStringLiteral("--json"), QStringLiteral("stop-app"), id, QStringLiteral("--yes")},
+                                this, [this, id, name](const ProcessResult &result) {
+        stoppingApps.remove(id);
+        const int row = findRowByAppId(id);
+        if (result.error.isEmpty()) {
+            const QJsonObject rep = result.json().object();
+            const bool stillRunning = rep.value(QStringLiteral("app_running")).toBool(false);
+            const bool containerActive = rep.contains(QStringLiteral("container_running"))
+                ? rep.value(QStringLiteral("container_running")).toBool() : true;
+            if (row >= 0) {
+                if (auto *nameItem = table->item(row, 0)) {
+                    QJsonObject updated = nameItem->data(Qt::UserRole).toJsonObject();
+                    updated.insert(QStringLiteral("app_running"), stillRunning);
+                    updated.insert(QStringLiteral("container_running"), containerActive);
+                    nameItem->setData(Qt::UserRole, updated);
+                }
+                if (auto *stateItem = table->item(row, 2)) {
+                    stateItem->setText(stillRunning ? bi("● 运行中", "● Running") : bi("○ 已关闭", "○ Stopped"));
+                    stateItem->setForeground(stillRunning ? QColor(QStringLiteral("#1F8A3D")) : QColor(QStringLiteral("#8E8E93")));
+                    if (!stillRunning && containerActive)
+                        stateItem->setToolTip(bi(
+                            "当前应用未运行（其所属共享 Wine 容器中有其他进程正在运行）",
+                            "This app is not running (other processes are active in its shared Wine container)."));
+                    else
+                        stateItem->setToolTip(QString());
+                }
+            }
+            for (int i = 0; i < installedApps.size(); ++i) {
+                QJsonObject entry = installedApps.at(i).toObject();
+                if (value(entry, "appid") == id) {
+                    entry.insert(QStringLiteral("app_running"), stillRunning);
+                    entry.insert(QStringLiteral("container_running"), containerActive);
+                    installedApps[i] = entry;
+                    break;
+                }
+            }
+            updateSidebarCounts();
+            applyFilter(searchBox->text());
+            statusBar()->showMessage(stillRunning
+                ? bi("%1 仍在运行，可在“进程”中进一步处理。", "%1 is still running; check Processes for details.").arg(name)
+                : bi("已关闭 %1", "Closed %1").arg(name), 4000);
+        } else {
+            if (row >= 0) {
+                const QJsonObject cur = table->item(row, 0)
+                    ? table->item(row, 0)->data(Qt::UserRole).toJsonObject() : QJsonObject();
+                const bool wasRunning = isAppRunning(cur);
+                if (auto *stateItem = table->item(row, 2)) {
+                    stateItem->setText(wasRunning ? bi("● 运行中", "● Running") : bi("○ 已关闭", "○ Stopped"));
+                    stateItem->setForeground(wasRunning ? QColor(QStringLiteral("#1F8A3D")) : QColor(QStringLiteral("#8E8E93")));
+                }
+            }
+            statusBar()->showMessage(bi("关闭 %1 失败：%2", "Failed to close %1: %2").arg(name, result.error), 6000);
+            if (!suppressDialogs)
+                QMessageBox::warning(this, bi("关闭应用失败", "Close App Failed"),
+                                     bi("无法关闭 %1：\n%2", "Unable to close %1:\n%2").arg(name, result.error));
+        }
+        updateActions();
+    });
+    stoppingApps.insert(id, proc);
+    updateActions();
+}
+
+void MainWindow::sendAppToDesktop(const QJsonObject &app)
+{
+    if (app.isEmpty() || forceQuit)
+        return;
+    const QString id = value(app, "appid");
+    if (id.isEmpty())
+        return;
+    const QString name = value(app, "name").isEmpty() ? id : value(app, "name");
+    statusBar()->showMessage(bi("正在发送 %1 桌面图标…", "Sending desktop icon for %1…").arg(name), 3000);
+    runBackend({QStringLiteral("--json"), QStringLiteral("send-to-desktop"), id},
+               this, [this, id, name](const ProcessResult &result) {
+        if (!result.error.isEmpty()) {
+            statusBar()->showMessage(bi("发送桌面图标失败：%1", "Failed to send desktop icon: %1").arg(result.error), 6000);
+            if (!suppressDialogs)
+                QMessageBox::warning(this, bi("发送桌面图标失败", "Send to Desktop Failed"), result.error);
+            return;
+        }
+        const QString desktopPath = value(result.json().object(), "desktop_path");
+        if (const int row = findRowByAppId(id); row >= 0) {
+            if (auto *nameItem = table->item(row, 0)) {
+                QJsonObject updated = nameItem->data(Qt::UserRole).toJsonObject();
+                updated.insert(QStringLiteral("desktop_shortcut_exists"), true);
+                nameItem->setData(Qt::UserRole, updated);
+            }
+        }
+        for (int i = 0; i < installedApps.size(); ++i) {
+            QJsonObject entry = installedApps.at(i).toObject();
+            if (value(entry, "appid") == id) {
+                entry.insert(QStringLiteral("desktop_shortcut_exists"), true);
+                installedApps[i] = entry;
+                break;
+            }
+        }
+        statusBar()->showMessage(desktopPath.isEmpty()
+            ? bi("已发送 %1 到桌面", "Sent %1 icon to Desktop").arg(name)
+            : bi("已发送 %1 到桌面：%2", "Sent %1 icon to Desktop: %2").arg(name, desktopPath), 5000);
+        updateActions();
+    });
+}
+
+void MainWindow::toggleServiceAutostart(const QJsonObject &app, bool enable)
+{
+    if (app.isEmpty() || forceQuit)
+        return;
+    const QString id = value(app, "appid");
+    if (id.isEmpty())
+        return;
+    const QString name = value(app, "name").isEmpty() ? id : value(app, "name");
+    statusBar()->showMessage(enable
+        ? bi("正在为 %1 开启容器自启动…", "Enabling container auto-start for %1…").arg(name)
+        : bi("正在为 %1 关闭容器自启动…", "Disabling container auto-start for %1…").arg(name), 3000);
+    runBackend({QStringLiteral("--json"), QStringLiteral("set-autostart"), id,
+                enable ? QStringLiteral("on") : QStringLiteral("off")},
+               this, [this, id, name, enable](const ProcessResult &result) {
+        if (!result.error.isEmpty()) {
+            statusBar()->showMessage(bi("设置容器自启动失败：%1", "Failed to update container auto-start: %1").arg(result.error), 6000);
+            if (!suppressDialogs)
+                QMessageBox::warning(this, bi("设置失败", "Update Failed"), result.error);
+            updateActions();
+            return;
+        }
+        const bool active = result.json().object().value(QStringLiteral("autostart_with_container")).toBool(enable);
+        if (const int row = findRowByAppId(id); row >= 0) {
+            if (auto *nameItem = table->item(row, 0)) {
+                QJsonObject updated = nameItem->data(Qt::UserRole).toJsonObject();
+                updated.insert(QStringLiteral("autostart_with_container"), active);
+                nameItem->setData(Qt::UserRole, updated);
+                const QString ver = value(updated, "win_version");
+                QString colText = ver.isEmpty() ? QStringLiteral("—") : ver + QLatin1Char('-') + value(updated, "arch");
+                if (active)
+                    colText += bi(" · 自启动", " · Auto-start");
+                if (auto *cfgItem = table->item(row, 1))
+                    cfgItem->setText(colText);
+            }
+        }
+        for (int i = 0; i < installedApps.size(); ++i) {
+            QJsonObject entry = installedApps.at(i).toObject();
+            if (value(entry, "appid") == id) {
+                entry.insert(QStringLiteral("autostart_with_container"), active);
+                installedApps[i] = entry;
+                break;
+            }
+        }
+        statusBar()->showMessage(active
+            ? bi("已开启 %1 的容器自启动", "Enabled container auto-start for %1").arg(name)
+            : bi("已关闭 %1 的容器自启动", "Disabled container auto-start for %1").arg(name), 4000);
+        updateActions();
+    });
+}
+
 void MainWindow::uninstallApp(const QString &appid, bool purge)
 {
-    if (appid.isEmpty() || forceQuit || launchingApps.contains(appid))
+    if (appid.isEmpty() || forceQuit || launchingApps.contains(appid) || stoppingApps.contains(appid))
         return;
     QStringList args{QStringLiteral("--json"), QStringLiteral("uninstall"), appid, QStringLiteral("--yes")};
     if (purge)
@@ -2446,10 +2730,28 @@ void MainWindow::showTableContextMenu(const QPoint &pos)
     if (!table->selectionModel()->isRowSelected(idx.row(), QModelIndex()))
         table->selectRow(idx.row());
     const int selCount = selectedAppIds().size();
+    const QJsonObject selApp = selectedApp();
+    const bool selIsService = value(selApp, "app_type") == QStringLiteral("service");
     QMenu menu(this);
     auto *aRun = menu.addAction(bi("启动", "Launch"));
     aRun->setEnabled(run->isEnabled());
     connect(aRun, &QAction::triggered, run, &QPushButton::click);
+    auto *aStopApp = menu.addAction(bi("关闭应用", "Close App"));
+    aStopApp->setEnabled(stopApp->isEnabled());
+    connect(aStopApp, &QAction::triggered, stopApp, &QPushButton::click);
+    if (selIsService) {
+        auto *aAutoStart = menu.addAction(bi("容器开启时自启动", "Auto-start with Container"));
+        aAutoStart->setCheckable(true);
+        aAutoStart->setChecked(selApp.value(QStringLiteral("autostart_with_container")).toBool());
+        aAutoStart->setEnabled(autoStartService->isEnabled());
+        connect(aAutoStart, &QAction::triggered, this, [this, selApp](bool checked) {
+            toggleServiceAutostart(selApp, checked);
+        });
+    } else {
+        auto *aSendDesktop = menu.addAction(bi("发送到桌面", "Send to Desktop"));
+        aSendDesktop->setEnabled(sendDesktop->isEnabled());
+        connect(aSendDesktop, &QAction::triggered, sendDesktop, &QPushButton::click);
+    }
     auto *aFolder = menu.addAction(bi("打开程序目录", "Open App Folder"));
     aFolder->setEnabled(folder->isEnabled());
     connect(aFolder, &QAction::triggered, folder, &QPushButton::click);
@@ -2654,12 +2956,30 @@ void MainWindow::updateActions()
     const bool entryExists = selected
         && (!app.contains(QStringLiteral("entry_exists")) || app.value(QStringLiteral("entry_exists")).toBool());
     const bool appLaunching = selected && launchingApps.contains(id);
+    const bool appStopping = selected && stoppingApps.contains(id);
+    const bool appRunningNow = selected && isAppRunning(app);
+    const QString appType = value(app, "app_type");
+    const bool isServiceApp = selected && appType == QStringLiteral("service");
+    const bool isDesktopApp = selected && appType != QStringLiteral("service") && appType != QStringLiteral("component");
     const bool canPackage = !busy && !installedApps.isEmpty();
     table->setEnabled(!busy);
     open->setEnabled(!busy);
     if (emptyInstallBtn) emptyInstallBtn->setEnabled(!busy);
-    run->setEnabled(hasContainer && entryExists && !value(app, "entry").isEmpty() && !appLaunching);
+    run->setEnabled(hasContainer && entryExists && !value(app, "entry").isEmpty() && !appLaunching && !appStopping);
     run->setText(appLaunching ? bi("启动中…", "Launching…") : bi("启动", "Launch"));
+    stopApp->setEnabled(hasContainer && appRunningNow && !appLaunching && !appStopping);
+    stopApp->setText(appStopping ? bi("关闭中…", "Closing…") : bi("关闭应用", "Close App"));
+    sendDesktop->setVisible(!isServiceApp);
+    sendDesktop->setEnabled(isDesktopApp && hasContainer && entryExists && !value(app, "entry").isEmpty() && !appStopping);
+    autoStartService->setVisible(isServiceApp);
+    autoStartService->setEnabled(isServiceApp && !busy);
+    if (isServiceApp) {
+        const bool enabled = app.value(QStringLiteral("autostart_with_container")).toBool();
+        autoStartService->setChecked(enabled);
+        autoStartService->setText(enabled
+            ? bi("容器自启动：已开启", "Container Auto-start: ON")
+            : bi("容器自启动：已关闭", "Container Auto-start: OFF"));
+    }
     folder->setEnabled(hasContainer && !value(app, "install_dir").isEmpty());
     drive->setEnabled(hasContainer);
     processes->setEnabled(hasContainer);
@@ -2675,7 +2995,7 @@ void MainWindow::updateActions()
     if (sideAudit) sideAudit->setEnabled(!busy);
     if (packageDebAction)
         packageDebAction->setEnabled(canPackage);
-    remove->setEnabled(selected && !appLaunching);
+    remove->setEnabled(selected && !appLaunching && !appStopping);
     closeAll->setEnabled(!stopping);
     reload->setEnabled(!busy);
     audit->setEnabled(!busy);
@@ -2771,6 +3091,11 @@ void MainWindow::operate(const QStringList &args, bool showRemoval)
 QDialog *createWineRuntimeDialog(QWidget *parent)
 {
     return new WineRuntimeDialog(parent);
+}
+
+QDialog *createInstallDialog(const QString &file, QWidget *parent)
+{
+    return new InstallDialog(file, parent);
 }
 
 int runApplication(int argc, char **argv)

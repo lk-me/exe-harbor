@@ -39,6 +39,9 @@ public:
     void refresh();
     void launchAppAtRow(int row);
     void launchApp(const QJsonObject &app);
+    void stopRunningApp(const QJsonObject &app);
+    void sendAppToDesktop(const QJsonObject &app);
+    void toggleServiceAutostart(const QJsonObject &app, bool enable);
     void uninstallApp(const QString &appid, bool purge = false);
     void setSidebarFilter(int mode);
     void setSuppressDialogs(bool suppress) { suppressDialogs = suppress; }
@@ -47,6 +50,9 @@ public:
     QTableWidget *appTable() const { return table; }
     QLineEdit *searchInput() const { return searchBox; }
     QPushButton *launchButton() const { return run; }
+    QPushButton *stopAppButton() const { return stopApp; }
+    QPushButton *sendDesktopButton() const { return sendDesktop; }
+    QPushButton *autoStartServiceButton() const { return autoStartService; }
     QPushButton *folderButton() const { return folder; }
     QPushButton *driveButton() const { return drive; }
     QPushButton *processesButton() const { return processes; }
@@ -107,6 +113,9 @@ private:
     QLineEdit *searchBox = nullptr;
     QPushButton *open = nullptr;
     QPushButton *run = nullptr;
+    QPushButton *stopApp = nullptr;
+    QPushButton *sendDesktop = nullptr;
+    QPushButton *autoStartService = nullptr;
     QPushButton *folder = nullptr;
     QPushButton *drive = nullptr;
     QPushButton *processes = nullptr;
@@ -124,6 +133,7 @@ private:
     QSystemTrayIcon *trayIcon = nullptr;
     QJsonArray installedApps;
     QHash<QString, QProcess *> launchingApps;
+    QHash<QString, QProcess *> stoppingApps;
     QStringList pendingFiles;
     int refreshCalls = 0;
     bool busy = false;
@@ -134,6 +144,7 @@ private:
 };
 
 QDialog *createWineRuntimeDialog(QWidget *parent = nullptr);
+QDialog *createInstallDialog(const QString &file, QWidget *parent = nullptr);
 int runApplication(int argc, char **argv);
 
 } // namespace ExeHarborGui

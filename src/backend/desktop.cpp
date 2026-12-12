@@ -106,12 +106,32 @@ QString executableIcon(const Paths &paths,const QString &id,const QString &entry
     }
 }
 
+QString buildDesktopEntryContent(const Paths &paths, const QString &id, const QString &name, const QString &entry, bool terminal)
+{
+    const auto launcher = qEnvironmentVariable("EXE_MANAGER_CMD");
+    QStringList process = launcher.isEmpty() ? QStringList{QCoreApplication::applicationFilePath()}
+                                            : splitCommandLine(launcher);
+    const auto executable=process.isEmpty()?QString{}:process.first();
+    if (executable.isEmpty())
+        throw Error(bi("找不到应用快捷方式的启动入口。", "Cannot locate launcher executable for application shortcut."));
+    if (!qEnvironmentVariableIsEmpty("EXE_MANAGER_HOME"))
+        process << "--home" << paths.root;
+    process << "run" << "--exact" << (terminal?QStringLiteral("--console"):QStringLiteral("--verify-window")) << "--" << id;
+    for (auto &part : process)
+        part = argument(part);
+    return QString("[Desktop Entry]\nType=Application\nName=%1\nExec=%2\nTryExec=%4\n"
+                   "Terminal=%5\nIcon=%6\nCategories=Utility;\n"
+                   "X-EXE-Manager-AppId=%3\n").arg(entryString(name),process.join(' '),id,entryString(executable),
+                                                   terminal?QStringLiteral("true"):QStringLiteral("false"),
+                                                   entryString(executableIcon(paths,id,entry)));
+}
+
 }
 
 QString registerMime(const Paths &paths, const QString &gui)
 {
     if (!QFileInfo(gui).isExecutable())
-        throw Error(QStringLiteral("找不到 ExeHarbor 桌面程序，请先用 CMake 构建。"), 2);
+        throw Error(bi("找不到 ExeHarbor 桌面程序，请先用 CMake 构建。", "ExeHarbor desktop application not found; build it with CMake first."), 2);
     const auto executable=absolutePath(gui);
     auto content=QString::fromUtf8(readFile(":/exeharbor/exe-manager.desktop"));
     const auto types=content.section("\nMimeType=",1,1).section('\n',0,0).split(';',QString::SkipEmptyParts);
@@ -159,22 +179,7 @@ QString registerMime(const Paths &paths, const QString &gui)
 QString appShortcut(const Paths &paths, const QString &id, const QString &name,const QString &entry,bool terminal)
 {
     const auto filename = "exe-manager-" + id + ".desktop";
-    const auto launcher = qEnvironmentVariable("EXE_MANAGER_CMD");
-    QStringList process = launcher.isEmpty() ? QStringList{QCoreApplication::applicationFilePath()}
-                                            : splitCommandLine(launcher);
-    const auto executable=process.isEmpty()?QString{}:process.first();
-    if (executable.isEmpty())
-        throw Error(QStringLiteral("找不到应用快捷方式的启动入口。"));
-    if (!qEnvironmentVariableIsEmpty("EXE_MANAGER_HOME"))
-        process << "--home" << paths.root;
-    process << "run" << "--exact" << (terminal?QStringLiteral("--console"):QStringLiteral("--verify-window")) << "--" << id;
-    for (auto &part : process)
-        part = argument(part);
-    const auto content = QString("[Desktop Entry]\nType=Application\nName=%1\nExec=%2\nTryExec=%4\n"
-                                 "Terminal=%5\nIcon=%6\nCategories=Utility;\n"
-                                 "X-EXE-Manager-AppId=%3\n").arg(entryString(name),process.join(' '),id,entryString(executable),
-                                                                 terminal?QStringLiteral("true"):QStringLiteral("false"),
-                                                                 entryString(executableIcon(paths,id,entry)));
+    const auto content = buildDesktopEntryContent(paths, id, name, entry, terminal);
     const auto path = paths.applications() + '/' + filename;
     writeFile(path, content.toUtf8(), Executable);
     try {
@@ -184,6 +189,23 @@ QString appShortcut(const Paths &paths, const QString &id, const QString &name,c
             command("gio",{"set","--type=string",desktop,"metadata::trusted","true"},2000);
     } catch (const Error &) {}
     return path;
+}
+
+QString sendAppToDesktop(const Paths &paths, const QString &id, const QString &name, const QString &entry, bool terminal)
+{
+    const auto filename = "exe-manager-" + id + ".desktop";
+    const auto content = buildDesktopEntryContent(paths, id, name, entry, terminal);
+    // Keep applications menu entry updated in sync too.
+    try {
+        writeFile(paths.applications() + '/' + filename, content.toUtf8(), Executable);
+    } catch (const Error &) {}
+    const auto desktopDir = paths.desktop();
+    makeDirectory(desktopDir);
+    const auto desktop = desktopDir + '/' + filename;
+    writeFile(desktop, content.toUtf8(), Executable);
+    if (qEnvironmentVariableIsSet("DBUS_SESSION_BUS_ADDRESS"))
+        command("gio", {"set", "--type=string", desktop, "metadata::trusted", "true"}, 2000);
+    return desktop;
 }
 
 }

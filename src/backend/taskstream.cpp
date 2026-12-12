@@ -242,11 +242,13 @@ public:
             scan.cacheOnly=true;
             scan.modelOperated=true;
             const auto probe=backend.prepare(file,scan);
-            if (probe["hit"]=="miss")
+            scan.expectedSha=value(probe,"sha256");
+            failureSha=scan.expectedSha;
+            const auto priorFailure = probe["hit"]=="installed" ? QJsonObject{} : latestFileFailure(*audit,scan.expectedSha);
+            if (probe["hit"]=="miss" && priorFailure.isEmpty())
                 choose("fingerprint");
             else
                 publish("tool","fingerprint",{{"hit",probe["hit"]}});
-            scan.expectedSha=value(probe,"sha256");
             const bool publisherLogin=window==DetectWindow && installerRequiresStartupLogin(scan.expectedSha);
             if (publisherLogin) {
                 window=QLatin1String(DetectLogin);
@@ -275,10 +277,23 @@ public:
                 return 0;
             }
 
+            // Same file previously failed: skip redundant file analysis, LLM calls, and silent trial,
+            // and let the user decide right away whether to retry or cancel.
+            bool retryConfirmedEarly=false;
+            if (!priorFailure.isEmpty()) {
+                publish("input_required","retry",{{"field","retry"},{"previous",priorFailure},{"early_skip",true}});
+                const auto decision=receive("input")["payload"].toObject()["retry"].toBool();
+                publish("input_received","retry",{{"retry",decision}});
+                if (!decision)
+                    throw Cancelled{};
+                retryConfirmedEarly=true;
+            }
+
             auto prepared=probe;
             if (probe["hit"]=="miss") {
                 choose("analyze",{{"plan_cache",false}});
                 scan.cacheOnly=false;
+                scan.forceRetry=retryConfirmedEarly;
                 prepared=backend.prepare(file,scan);
             }
             const bool reused=prepared["hit"]=="sha256" || prepared["hit"]=="signature";
@@ -329,7 +344,7 @@ public:
             }
 
             const auto evidence=verifyTrial(file,scan.expectedSha,plan,wine,window,
-                                            reused?compatibility:QJsonObject{},appDbOption);
+                                            reused?compatibility:QJsonObject{},appDbOption,retryConfirmedEarly);
             const auto token=randomHex();
             const auto offlinePayload=evidence["installer_payload"].toObject();
             publish("approval_required","review",{{"plan",plan},{"plan_token",token},
@@ -672,7 +687,8 @@ private:
     }
 
     QJsonObject verifyTrial(const QString &file,const QString &sha,QJsonObject &plan,const QString &wine,
-                            QString &window,const QJsonObject &compatibility,const QJsonObject &appDbOption)
+                            QString &window,const QJsonObject &compatibility,const QJsonObject &appDbOption,
+                            bool retryConfirmedEarly=false)
     {
         constexpr int MaxInstallAttempts=3;
         constexpr int MaxTotalAttempts=6;
@@ -776,8 +792,8 @@ private:
         }
         const auto failed=previousFailure(sha,requested,plan,window,!cached.isEmpty());
         const auto previousStage=value(failed,"stage");
-        const bool retryTrial=!failed.isEmpty() && previousStage!="install" && !previousStage.startsWith("formal_");
-        if (!failed.isEmpty()) {
+        const bool retryTrial=retryConfirmedEarly || (!failed.isEmpty() && previousStage!="install" && !previousStage.startsWith("formal_"));
+        if (!retryConfirmedEarly && !failed.isEmpty()) {
             publish("input_required","retry",{{"field","retry"},{"previous",failed}});
             const auto decision=receive("input")["payload"].toObject()["retry"].toBool();
             publish("input_received","retry",{{"retry",decision}});

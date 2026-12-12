@@ -5696,6 +5696,354 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
         QVERIFY(gateEn.contains(QStringLiteral("Regression Gate Result")));
         QVERIFY(!gateEn.contains(cjkRe));
     }
+
+    void stopSingleRunningAppInSharedContainerLeavesSiblingAlive()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const Paths paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        paths.ensure();
+
+        const QString fakeWine = temp.filePath(QStringLiteral("fake-wine"));
+        makeDirectory(fakeWine + QStringLiteral("/bin"));
+        makeDirectory(fakeWine + QStringLiteral("/lib/wine/x86_64-unix"));
+        makeDirectory(fakeWine + QStringLiteral("/lib/wine/x86_64-windows"));
+        const auto execPerm = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
+        writeFile(fakeWine + QStringLiteral("/bin/wine"), QByteArray("#!/bin/sh\necho wine-11.23\n"), execPerm);
+        writeFile(fakeWine + QStringLiteral("/bin/wineboot"), QByteArray("#!/bin/sh\nexit 0\n"), execPerm);
+        writeFile(fakeWine + QStringLiteral("/bin/wineserver"), QByteArray("#!/bin/sh\nexit 0\n"), execPerm);
+
+        const auto restoreRuntime = makeScopeGuard([&] {
+            saveWineRuntime(paths, {});
+            loadWineRuntime(paths);
+        });
+        saveWineRuntime(paths, fakeWine);
+        loadWineRuntime(paths);
+
+        const QString prefix = paths.root + QStringLiteral("/containers/shared-wow64/win10-x64");
+        const QString alphaDir = prefix + QStringLiteral("/drive_c/Program Files/Alpha");
+        const QString betaDir = prefix + QStringLiteral("/drive_c/Program Files/Beta");
+        makeDirectory(alphaDir);
+        makeDirectory(betaDir);
+        makeDirectory(prefix + QStringLiteral("/drive_c/windows"));
+        makeDirectory(prefix + QStringLiteral("/dosdevices"));
+        const QString alphaExe = alphaDir + QStringLiteral("/alpha.exe");
+        const QString betaExe = betaDir + QStringLiteral("/beta.exe");
+        writeFile(alphaExe, minimalPe(811));
+        writeFile(betaExe, minimalPe(812));
+        writeFile(prefix + QStringLiteral("/system.reg"), QByteArray("WINE REGISTRY Version 2\n"));
+        writeFile(prefix + QStringLiteral("/user.reg"), QByteArray("WINE REGISTRY Version 2\n"));
+
+        {
+            Database db(paths.database(), QStringLiteral(":/exeharbor/manager.sql"));
+            db.query("INSERT INTO containers(appid,win_version,arch,path,wine_version,status,created_at,reason) "
+                     "VALUES('shared-wow64','win10','x64',?,'wine-11.23','ready',1.0,'test')", {prefix});
+            const qint64 cid = jsonInt(db.one("SELECT id FROM containers LIMIT 1").value(QStringLiteral("id")));
+            db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,source_exe,app_type,has_main_window) "
+                     "VALUES('alpha-1','Alpha',?,?,?,?,'',1.0,'alpha.exe','gui',1)",
+                     {sha256(alphaExe), cid, alphaDir, alphaExe});
+            db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,source_exe,app_type,has_main_window) "
+                     "VALUES('beta-2','Beta',?,?,?,?,'',1.0,'beta.exe','gui',1)",
+                     {sha256(betaExe), cid, betaDir, betaExe});
+        }
+
+        // Spawn two real OS processes with WINEPREFIX=<prefix> and argv[0] matching real Wine /proc/<pid>/cmdline!
+        QProcess procAlpha, procBeta;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("WINEPREFIX"), prefix);
+        procAlpha.setProcessEnvironment(env);
+        procBeta.setProcessEnvironment(env);
+        const auto cleanupProcs = makeScopeGuard([&] {
+            for (QProcess *p : {&procAlpha, &procBeta}) {
+                if (p->state() != QProcess::NotRunning) {
+                    p->kill();
+                    p->waitForFinished(2000);
+                }
+            }
+        });
+        procAlpha.start(QStringLiteral("bash"), {QStringLiteral("-c"), QStringLiteral(R"(exec -a 'C:\Program Files\Alpha\alpha.exe' sleep 30)")});
+        procBeta.start(QStringLiteral("bash"), {QStringLiteral("-c"), QStringLiteral(R"(exec -a 'C:\Program Files\Beta\beta.exe' sleep 30)")});
+        QVERIFY(procAlpha.waitForStarted(3000));
+        QVERIFY(procBeta.waitForStarted(3000));
+
+        Lifecycle lifecycle(paths);
+        auto findAppRow = [&](const QString &id) -> QJsonObject {
+            for (const auto &item : lifecycle.list(true)) {
+                const auto obj = item.toObject();
+                if (value(obj, "appid") == id)
+                    return obj;
+            }
+            return {};
+        };
+
+        // Wait briefly for bash -> exec sleep to replace argv[0] in /proc/<pid>/cmdline
+        QTRY_VERIFY_WITH_TIMEOUT(findAppRow(QStringLiteral("alpha-1"))["app_running"].toBool()
+                                 && findAppRow(QStringLiteral("beta-2"))["app_running"].toBool(), 4000);
+
+        // Close ONLY alpha-1 -> alpha terminates, beta MUST stay alive!
+        const QJsonObject stopRes = lifecycle.manage(QStringLiteral("stop-app"), QStringLiteral("alpha-1"));
+        QVERIFY(stopRes["stopped"].toInt() >= 1);
+        QCOMPARE(stopRes["app_running"].toBool(), false);
+        QCOMPARE(stopRes["already_stopped"].toBool(), false);
+        QVERIFY(procAlpha.waitForFinished(3000));
+        QCOMPARE(procBeta.state(), QProcess::Running);
+
+        QCOMPARE(findAppRow(QStringLiteral("alpha-1"))["app_running"].toBool(), false);
+        QCOMPARE(findAppRow(QStringLiteral("beta-2"))["app_running"].toBool(), true);
+
+        // Calling stop-app again on already-stopped alpha returns already_stopped=true cleanly
+        const QJsonObject stopAgain = lifecycle.manage(QStringLiteral("stop-app"), QStringLiteral("alpha-1"));
+        QCOMPARE(stopAgain["already_stopped"].toBool(), true);
+        QCOMPARE(stopAgain["stopped"].toInt(), 0);
+        QCOMPARE(procBeta.state(), QProcess::Running);
+
+        // Close beta-2 cleanly as well
+        const QJsonObject stopBeta = lifecycle.manage(QStringLiteral("stop-app"), QStringLiteral("beta-2"));
+        QVERIFY(stopBeta["stopped"].toInt() >= 1);
+        QCOMPARE(stopBeta["app_running"].toBool(), false);
+        QVERIFY(procBeta.waitForFinished(3000));
+    }
+
+    void sameFileFastPathAndPreviousFailureRetrySemantics()
+    {
+        const QByteArray prevLang = qgetenv("EXEHARBOR_LANG");
+        const QByteArray prevRea = qgetenv("EXE_MANAGER_REA");
+        const auto restoreEnv = makeScopeGuard([&] {
+            if (prevLang.isEmpty()) qunsetenv("EXEHARBOR_LANG");
+            else qputenv("EXEHARBOR_LANG", prevLang);
+            if (prevRea.isEmpty()) qunsetenv("EXE_MANAGER_REA");
+            else qputenv("EXE_MANAGER_REA", prevRea);
+        });
+        // Disable REA completely to prove exact-same-file failure/success skips file analysis!
+        qputenv("EXE_MANAGER_REA", "/nonexistent/rea");
+
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const Paths paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        paths.ensure();
+
+        const QString sampleExe = temp.filePath(QStringLiteral("sample-setup.exe"));
+        writeFile(sampleExe, minimalPe(822));
+        const QString sha = sha256(sampleExe);
+
+        // 1. Seed a failed attempt for sample-setup.exe (no plans row yet!)
+        {
+            Database db(paths.database(), QStringLiteral(":/exeharbor/manager.sql"));
+            AttemptRecord rec;
+            rec.taskId = QStringLiteral("task-fail-1");
+            rec.source = QStringLiteral("cli");
+            rec.sha256 = sha;
+            rec.stage = QStringLiteral("trial");
+            rec.outcome = QStringLiteral("failed");
+            rec.failureCode = QStringLiteral("launch_window_timeout");
+            rec.startedAt = 100.0;
+            rec.finishedAt = 110.0;
+            QVERIFY(recordAttempt(db, rec) > 0);
+
+            qputenv("EXEHARBOR_LANG", "zh_CN");
+            const auto failZh = latestFileFailure(db, sha);
+            QCOMPARE(failZh["found"].toBool(), true);
+            QCOMPARE(value(failZh, "reason"), QStringLiteral("launch_window_timeout"));
+            QVERIFY(!value(failZh, "message").isEmpty());
+
+            qputenv("EXEHARBOR_LANG", "en_US");
+            const auto failEn = latestFileFailure(db, sha);
+            QCOMPARE(failEn["found"].toBool(), true);
+            QVERIFY(!value(failEn, "message").isEmpty());
+            QVERIFY(!value(failEn, "message").contains(QRegularExpression(QStringLiteral("[\\x{4e00}-\\x{9fff}]"))));
+        }
+
+        // 2. Lifecycle::prepare() detects prior failure, skips analysis & trial, and exposes previous_failure!
+        Lifecycle lifecycle(paths);
+        const QJsonObject prepFail = lifecycle.prepare(sampleExe);
+        QCOMPARE(prepFail["skip_analysis"].toBool(), true);
+        QCOMPARE(prepFail["skip_trial"].toBool(), true);
+        QCOMPARE(prepFail["previous_failure"].toObject()["found"].toBool(), true);
+        QCOMPARE(value(prepFail["previous_failure"].toObject(), "reason"), QStringLiteral("launch_window_timeout"));
+
+        // With forceRetry=true, prepare clears previous_failure so user retry proceeds cleanly!
+        PrepareOptions retryOpts;
+        retryOpts.forceRetry = true;
+        retryOpts.noRea = true;
+        const QJsonObject prepRetry = lifecycle.prepare(sampleExe, retryOpts);
+        QVERIFY(!prepRetry["previous_failure"].toObject()["found"].toBool());
+
+        // 3. AI task-stream early failure prompt: right after fingerprint, skips LLM/analyze/trial and emits retry!
+        {
+            QBuffer inBuf, outBuf;
+            const QJsonObject startFrame{
+                {"schema_version", 1},
+                {"type", "start"},
+                {"operation", "install"},
+                {"payload", QJsonObject{
+                    {"file", sampleExe},
+                    {"model", QJsonObject{{"provider", "ollama"}, {"model", "qwen2.5:7b"}}},
+                    {"ui_language", "en-US"}
+                }}
+            };
+            // EOF after start cancels cleanly once input_required(retry) awaits user decision.
+            inBuf.setData(QJsonDocument(startFrame).toJson(QJsonDocument::Compact) + '\n');
+            QVERIFY(inBuf.open(QIODevice::ReadOnly));
+            QVERIFY(outBuf.open(QIODevice::WriteOnly));
+
+            const int rc = runTaskStream(paths, inBuf, outBuf);
+            QCOMPARE(rc, 0);
+
+            bool sawEarlyRetry = false;
+            bool sawAnalyzeOrTrial = false;
+            bool sawCancelled = false;
+            for (const QByteArray &line : outBuf.data().split('\n')) {
+                if (line.trimmed().isEmpty())
+                    continue;
+                const QJsonObject ev = QJsonDocument::fromJson(line).object();
+                const QString evType = value(ev, "type");
+                const QString evStage = value(ev, "stage");
+                if (evType == QStringLiteral("input_required") && evStage == QStringLiteral("retry")
+                        && ev["payload"].toObject()["early_skip"].toBool()) {
+                    sawEarlyRetry = true;
+                }
+                if (evStage == QStringLiteral("analyze") || evStage == QStringLiteral("trial")
+                        || evStage == QStringLiteral("review_dependencies")) {
+                    sawAnalyzeOrTrial = true;
+                }
+                if (evType == QStringLiteral("result") && value(ev["payload"].toObject(), "status") == QStringLiteral("cancelled")) {
+                    sawCancelled = true;
+                }
+            }
+            QVERIFY(sawEarlyRetry);
+            QVERIFY(!sawAnalyzeOrTrial);
+            QVERIFY(sawCancelled);
+        }
+
+        // 4. Newer verified success supersedes previous failure -> skips analysis & trial cleanly with NO previous_failure!
+        {
+            Database db(paths.database(), QStringLiteral(":/exeharbor/manager.sql"));
+            db.query("INSERT INTO verified_installations(sha256,environment,win_version,result_json,verified_entry,app_type,has_main_window,created_at) "
+                     "VALUES(?,'env-1','win10','{\"formal_launch_verified\":true,\"mode\":\"main\"}','drive_c/App/app.exe','gui',1,200.0)",
+                     {sha});
+            QVERIFY(latestFileFailure(db, sha).isEmpty());
+        }
+        const QJsonObject prepPass = lifecycle.prepare(sampleExe);
+        QVERIFY(!prepPass["previous_failure"].toObject()["found"].toBool());
+        QCOMPARE(prepPass["skip_analysis"].toBool(), true);
+        QCOMPARE(prepPass["skip_trial"].toBool(), true);
+        QCOMPARE(prepPass["plan"].toObject()["verified_cache_hit"].toBool(), true);
+    }
+
+    void sendToDesktopAndServiceContainerAutostart()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString fakeDesktop = temp.filePath(QStringLiteral("Desktop"));
+        const QString fakeDataHome = temp.filePath(QStringLiteral("xdg-data"));
+        makeDirectory(fakeDesktop);
+        makeDirectory(fakeDataHome);
+        const QByteArray prevDesktopDir = qgetenv("XDG_DESKTOP_DIR");
+        const QByteArray prevDataHome = qgetenv("XDG_DATA_HOME");
+        const auto restoreXdg = makeScopeGuard([&] {
+            if (prevDesktopDir.isEmpty()) qunsetenv("XDG_DESKTOP_DIR");
+            else qputenv("XDG_DESKTOP_DIR", prevDesktopDir);
+            if (prevDataHome.isEmpty()) qunsetenv("XDG_DATA_HOME");
+            else qputenv("XDG_DATA_HOME", prevDataHome);
+        });
+        qputenv("XDG_DESKTOP_DIR", fakeDesktop.toUtf8());
+        qputenv("XDG_DATA_HOME", fakeDataHome.toUtf8());
+
+        const Paths paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        paths.ensure();
+
+        const QString fakeWine = temp.filePath(QStringLiteral("fake-wine"));
+        const QString wineLog = temp.filePath(QStringLiteral("wine-launches.log"));
+        makeDirectory(fakeWine + QStringLiteral("/bin"));
+        makeDirectory(fakeWine + QStringLiteral("/lib/wine/x86_64-unix"));
+        makeDirectory(fakeWine + QStringLiteral("/lib/wine/x86_64-windows"));
+        const auto execPerm = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
+        writeFile(fakeWine + QStringLiteral("/bin/wine"),
+                  QStringLiteral("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo wine-11.23; exit 0; fi\n"
+                                 "printf '%s\\n' \"$*\" >> '%1'\nexit 0\n").arg(wineLog).toUtf8(), execPerm);
+        writeFile(fakeWine + QStringLiteral("/bin/wineboot"), QByteArray("#!/bin/sh\nexit 0\n"), execPerm);
+        writeFile(fakeWine + QStringLiteral("/bin/wineserver"), QByteArray("#!/bin/sh\nexit 0\n"), execPerm);
+
+        const auto restoreRuntime = makeScopeGuard([&] {
+            saveWineRuntime(paths, {});
+            loadWineRuntime(paths);
+        });
+        saveWineRuntime(paths, fakeWine);
+        loadWineRuntime(paths);
+
+        const QString prefix = paths.root + QStringLiteral("/containers/shared-wow64/win10-x64");
+        const QString guiDir = prefix + QStringLiteral("/drive_c/Program Files/DesktopApp");
+        const QString svcDir = prefix + QStringLiteral("/drive_c/Program Files/BgService");
+        makeDirectory(guiDir);
+        makeDirectory(svcDir);
+        makeDirectory(prefix + QStringLiteral("/dosdevices"));
+        const QString guiExe = guiDir + QStringLiteral("/app.exe");
+        const QString svcExe = svcDir + QStringLiteral("/svc.exe");
+        writeFile(guiExe, minimalPe(831));
+        writeFile(svcExe, minimalPe(832));
+        writeFile(prefix + QStringLiteral("/system.reg"), QByteArray("WINE REGISTRY Version 2\n"));
+        writeFile(prefix + QStringLiteral("/user.reg"), QByteArray("WINE REGISTRY Version 2\n"));
+
+        {
+            Database db(paths.database(), QStringLiteral(":/exeharbor/manager.sql"));
+            QVERIFY(schemaVersion(db) >= 7);
+            db.query("INSERT INTO containers(appid,win_version,arch,path,wine_version,status,created_at,reason) "
+                     "VALUES('shared-wow64','win10','x64',?,'wine-11.23','ready',1.0,'test')", {prefix});
+            const qint64 cid = jsonInt(db.one("SELECT id FROM containers LIMIT 1").value(QStringLiteral("id")));
+            db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,source_exe,app_type,has_main_window) "
+                     "VALUES('gui-1','Desktop App',?,?,?,?,'',1.0,'app.exe','gui',1)",
+                     {sha256(guiExe), cid, guiDir, guiExe});
+            db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,source_exe,app_type,has_main_window) "
+                     "VALUES('svc-1','Background Service',?,?,?,?,'',1.0,'svc.exe','service',0)",
+                     {sha256(svcExe), cid, svcDir, svcExe});
+        }
+
+        Lifecycle lifecycle(paths);
+        auto findAppRow = [&](const QString &id) -> QJsonObject {
+            for (const auto &item : lifecycle.list(true)) {
+                const auto obj = item.toObject();
+                if (value(obj, "appid") == id)
+                    return obj;
+            }
+            return {};
+        };
+
+        // 1. Send desktop icon for desktop app works; service app is rejected
+        QCOMPARE(findAppRow(QStringLiteral("gui-1"))["desktop_shortcut_exists"].toBool(), false);
+        const QJsonObject sent = lifecycle.manage(QStringLiteral("send-to-desktop"), QStringLiteral("gui-1"));
+        const QString desktopPath = value(sent, "desktop_path");
+        QVERIFY(!desktopPath.isEmpty());
+        QVERIFY(QFileInfo(desktopPath).isFile());
+        QVERIFY(QFileInfo(desktopPath).isExecutable());
+        QVERIFY(readFile(desktopPath).contains("X-EXE-Manager-AppId=gui-1"));
+        QCOMPARE(findAppRow(QStringLiteral("gui-1"))["desktop_shortcut_exists"].toBool(), true);
+        QVERIFY_EXCEPTION_THROWN(lifecycle.manage(QStringLiteral("send-to-desktop"), QStringLiteral("svc-1")), Error);
+
+        // 2. Service container autostart toggle: rejected on GUI app, toggles cleanly on service app
+        QVERIFY_EXCEPTION_THROWN(lifecycle.manage(QStringLiteral("set-autostart"), QStringLiteral("gui-1"), true), Error);
+        QCOMPARE(findAppRow(QStringLiteral("svc-1"))["autostart_with_container"].toBool(), false);
+
+        const QJsonObject enabledRes = lifecycle.manage(QStringLiteral("set-autostart"), QStringLiteral("svc-1"), true);
+        QCOMPARE(enabledRes["autostart_with_container"].toBool(), true);
+        QCOMPARE(findAppRow(QStringLiteral("svc-1"))["autostart_with_container"].toBool(), true);
+
+        // Launching gui-1 in the same container MUST auto-start svc-1 alongside gui-1!
+        QFile::remove(wineLog);
+        lifecycle.manage(QStringLiteral("run"), QStringLiteral("gui-1"), true);
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(wineLog).isFile() && readFile(wineLog).contains("svc.exe")
+                                 && readFile(wineLog).contains("app.exe"), 4000);
+
+        // Disabling autostart stops launching svc-1 when container starts!
+        const QJsonObject disabledRes = lifecycle.manage(QStringLiteral("set-autostart"), QStringLiteral("svc-1"), false);
+        QCOMPARE(disabledRes["autostart_with_container"].toBool(), false);
+        QCOMPARE(findAppRow(QStringLiteral("svc-1"))["autostart_with_container"].toBool(), false);
+
+        QFile::remove(wineLog);
+        lifecycle.manage(QStringLiteral("run"), QStringLiteral("gui-1"), true);
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(wineLog).isFile() && readFile(wineLog).contains("app.exe"), 4000);
+        QTest::qWait(200);
+        QVERIFY(!readFile(wineLog).contains("svc.exe"));
+    }
 };
 
 QTEST_GUILESS_MAIN(BackendTest)

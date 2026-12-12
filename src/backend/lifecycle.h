@@ -16,6 +16,7 @@ struct PrepareOptions {
     bool cacheOnly = false;
     bool modelOperated = false;
     bool noRea = false;
+    bool forceRetry = false;
 };
 
 struct InstallOptions {
@@ -101,6 +102,8 @@ QJsonObject performTrial(const Paths &paths, const QString &source, const QJsonO
                          const QStringList &verbs, const TrialTimeouts &limits, Database *db = nullptr,
                          const QJsonArray &custom = {}, const QString &expectedWindow = {}, bool acceptInstallerLicense = false);
 QString registerMime(const Paths &paths, const QString &gui);
+QString sendAppToDesktop(const Paths &paths, const QString &id, const QString &name, const QString &entry, bool terminal);
+QJsonObject latestFileFailure(Database &db, const QString &sha);
 QJsonArray readAudit(const Paths &paths, int limit);
 void exportLogs(const Paths &paths, const QString &destination, bool overwrite);
 void exportAiTask(const Paths &paths, const QString &task, const QString &destination, bool overwrite);

@@ -228,7 +228,8 @@ CREATE TABLE IF NOT EXISTS apps (
   installed_at REAL NOT NULL,
   source_exe TEXT,
   app_type TEXT,
-  has_main_window INTEGER
+  has_main_window INTEGER,
+  autostart_with_container INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS audit (

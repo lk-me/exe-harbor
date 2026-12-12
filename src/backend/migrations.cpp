@@ -107,6 +107,9 @@ const QVector<Migration> &managerMigrations()
         {6, QStringLiteral("plan_binary_lookup"), [](Database &db) {
             db.query("CREATE INDEX IF NOT EXISTS idx_plans_binary_id ON plans(binary_id,id)");
         }},
+        {7, QStringLiteral("service_autostart"), [](Database &db) {
+            ensureColumn(db, "apps", "autostart_with_container", "INTEGER NOT NULL DEFAULT 0");
+        }},
     };
     return steps;
 }

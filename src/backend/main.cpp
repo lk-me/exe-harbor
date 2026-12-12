@@ -129,13 +129,13 @@ void setupParser(QCommandLineParser &parser)
                                         "ExeHarbor native Wine installer, container manager, and self-hosted service"));
     parser.addHelpOption();
     parser.addVersionOption();
-    parser.addPositionalArgument("command", "analyze, prepare, inspect-dependencies, install, list, run, uninstall, processes, terminate, stop, "
+    parser.addPositionalArgument("command", "analyze, prepare, inspect-dependencies, install, list, run, stop-app, send-to-desktop, set-autostart, uninstall, processes, terminate, stop, "
         "open, key, mime, gui, audit, export-logs, setup-analysis, doctor, analysis-provider, serve-analysis, "
         "remote-artifact, publish-fingerprint, ai-profile, wine-runtime, task-stream, export-task, export-data, import-data, "
         "import-appdb, export-appdb, appdb-match, appdb-bind, appdb-sync, appdb-classify, appdb-status, repair-shortcuts, package-deb, "
         "export-evidence, replay, replay-gate, report-attempts, install-tasks");
     parser.addPositionalArgument("arguments",bi("命令的文件、应用 ID 或其他位置参数。", "File path, app ID, or positional command arguments."),"[arguments...]");
-    const QStringList switches{"json","no-rea","offer-remote","no-deps","local-dependencies-stdin","retry-offline-stdin",
+    const QStringList switches{"json","no-rea","offer-remote","force-retry","no-deps","local-dependencies-stdin","retry-offline-stdin",
         "no-run-installer","interactive","force-installer","auto-wizard","accept-installer-license","require-login","preinstall","no-launch","status","exact","purge","all",
         "overwrite","for-trial","app","verify-window","console","spec-stdin","stdin","resume-latest",
         "no-ratchet","allow-action-changes","include-synthesized"};
@@ -560,7 +560,7 @@ int dispatch(const QCommandLineParser &parser)
     Lifecycle lifecycle(paths);
     if (operation=="prepare") {
         require(1);
-        PrepareOptions options{parser.isSet("offer-remote"),parser.value("remote-url"),parser.value("expected-sha"),0,false,false,parser.isSet("no-rea")};
+        PrepareOptions options{parser.isSet("offer-remote"),parser.value("remote-url"),parser.value("expected-sha"),0,false,false,parser.isSet("no-rea"),parser.isSet("force-retry")};
         if (!options.remoteUrl.isEmpty() && (options.expectedSha.isEmpty() || options.offerRemote))
             throw Error(QStringLiteral("远程分析须指定已确认的 SHA-256。"),2);
         const auto result=lifecycle.prepare(target,options);
@@ -698,6 +698,28 @@ int dispatch(const QCommandLineParser &parser)
             throw Error(bi("进程编号无效。", "Invalid process ID."),2);
         confirm(parser,bi("确认结束进程？", "Terminate this process?"));
         print(lifecycle.manage(operation,target,false,pid,args[2]),json,bi("已结束进程。", "Process terminated."));
+    } else if (operation=="stop-app") {
+        require(1);
+        confirm(parser,bi("确认关闭该运行中的程序？", "Close this running application?"));
+        print(lifecycle.manage(operation,target),json,bi("已关闭程序 ", "Closed application ")+target);
+    } else if (operation=="send-to-desktop") {
+        require(1);
+        const auto res=lifecycle.manage(operation,target);
+        print(res,json,bi("已发送桌面图标：", "Sent desktop shortcut: ")+value(res,"desktop_path"));
+    } else if (operation=="set-autostart") {
+        require(2);
+        const QString mode=args[1].trimmed().toLower();
+        bool enable=false;
+        if (mode=="on" || mode=="true" || mode=="1" || mode=="enable")
+            enable=true;
+        else if (mode=="off" || mode=="false" || mode=="0" || mode=="disable")
+            enable=false;
+        else
+            throw Error(bi("用法为 set-autostart <appid> <on|off>。", "Usage: set-autostart <appid> <on|off>."),2);
+        const auto res=lifecycle.manage(operation,target,enable);
+        print(res,json,enable
+            ? bi("已开启容器自启动：", "Enabled container auto-start: ")+target
+            : bi("已关闭容器自启动：", "Disabled container auto-start: ")+target);
     } else if (operation=="stop") {
         require(parser.isSet("all")?0:1);
         confirm(parser,bi("确认关闭容器？", "Stop container?"));

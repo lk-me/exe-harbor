@@ -143,6 +143,52 @@ QString writeMockBackend(const QTemporaryDir &dir, const QString &stateFile, con
         QStringLiteral("if cmd == 'ai-profile':"),
         QStringLiteral("    print(json.dumps({'provider': 'deepseek', 'models': {'deepseek': 'deepseek-chat', 'ollama': 'qwen2.5:7b'}, 'has_key': False}, ensure_ascii=False))"),
         QStringLiteral("    sys.exit(0)"),
+        QStringLiteral("if cmd == 'stop-app':"),
+        QStringLiteral("    target = args[1] if len(args) > 1 else ''"),
+        QStringLiteral("    with open(lock_path, 'a+') as lf:"),
+        QStringLiteral("        fcntl.flock(lf, fcntl.LOCK_EX)"),
+        QStringLiteral("        apps = load_apps()"),
+        QStringLiteral("        target_prefix = ''"),
+        QStringLiteral("        for app in apps:"),
+        QStringLiteral("            if app.get('appid') == target:"),
+        QStringLiteral("                app['app_running'] = False"),
+        QStringLiteral("                target_prefix = app.get('container_path', '')"),
+        QStringLiteral("        any_other_running = any(a.get('app_running') for a in apps if target_prefix and a.get('container_path') == target_prefix)"),
+        QStringLiteral("        save_apps(apps)"),
+        QStringLiteral("    print(json.dumps({'appid': target, 'stopped': 1, 'app_running': False, 'container_running': any_other_running, 'already_stopped': False}, ensure_ascii=False))"),
+        QStringLiteral("    sys.exit(0)"),
+        QStringLiteral("if cmd == 'send-to-desktop':"),
+        QStringLiteral("    target = args[1] if len(args) > 1 else ''"),
+        QStringLiteral("    print(json.dumps({'appid': target, 'desktop_path': '/tmp/Desktop/exe-manager-' + target + '.desktop'}, ensure_ascii=False))"),
+        QStringLiteral("    sys.exit(0)"),
+        QStringLiteral("if cmd == 'set-autostart':"),
+        QStringLiteral("    target = args[1] if len(args) > 1 else ''"),
+        QStringLiteral("    enable = (args[2] == 'on') if len(args) > 2 else False"),
+        QStringLiteral("    with open(lock_path, 'a+') as lf:"),
+        QStringLiteral("        fcntl.flock(lf, fcntl.LOCK_EX)"),
+        QStringLiteral("        apps = load_apps()"),
+        QStringLiteral("        for app in apps:"),
+        QStringLiteral("            if app.get('appid') == target:"),
+        QStringLiteral("                app['autostart_with_container'] = enable"),
+        QStringLiteral("        save_apps(apps)"),
+        QStringLiteral("    print(json.dumps({'appid': target, 'autostart_with_container': enable}, ensure_ascii=False))"),
+        QStringLiteral("    sys.exit(0)"),
+        QStringLiteral("if cmd == 'prepare':"),
+        QStringLiteral("    force_retry = '--force-retry' in args"),
+        QStringLiteral("    target_file = args[-1] if args else ''"),
+        QStringLiteral("    plan = {'appid': 'demo-app', 'name': 'Demo App', 'win_version': 'win10', 'arch': 'x64', 'installer': 'nsis', 'silent_args': '/S', 'kind': 'installer', 'backend': 'rules', 'dependencies': []}"),
+        QStringLiteral("    resp = {'sha256': 'a'*64, 'appid': 'demo-app', 'name': 'Demo App', 'hit': 'sha256', 'plan_id': 1, 'plan': plan, 'analysis_provider': 'local'}"),
+        QStringLiteral("    if 'prevfail' in target_file and not force_retry:"),
+        QStringLiteral("        resp['hit'] = 'previous_failure'"),
+        QStringLiteral("        resp['skip_analysis'] = True"),
+        QStringLiteral("        resp['skip_trial'] = True"),
+        QStringLiteral("        resp['previous_failure'] = {'found': True, 'stage': 'trial', 'reason': 'launch_window_timeout', 'message': 'Previous trial timed out'}"),
+        QStringLiteral("    elif 'verifiedhit' in target_file:"),
+        QStringLiteral("        plan['verified_cache_hit'] = True"),
+        QStringLiteral("        resp['skip_analysis'] = True"),
+        QStringLiteral("        resp['skip_trial'] = True"),
+        QStringLiteral("    print(json.dumps(resp, ensure_ascii=False))"),
+        QStringLiteral("    sys.exit(0)"),
         QStringLiteral("if cmd == 'open':"),
         QStringLiteral("    print(json.dumps({'opened': args[1] if len(args) > 1 else ''}, ensure_ascii=False))"),
         QStringLiteral("    sys.exit(0)"),
@@ -258,6 +304,9 @@ private slots:
     void packageDebDialogContainerReleasePathSelectionAndValidation();
     void wineRuntimeDialogUsesBundledButtonAndHidesSystemButton();
     void englishLocaleSwitchesAllGuiAndAiDialogsWithoutChineseResidue();
+    void sharedContainerCloseSingleRunningAppKeepsSiblingRunning();
+    void desktopSendToDesktopAndServiceAutostartButtons();
+    void installDialogSameFileFastSkipAndPreviousFailureRetryBanner();
 };
 
 void GuiTest::init()
@@ -1245,6 +1294,230 @@ void GuiTest::englishLocaleSwitchesAllGuiAndAiDialogsWithoutChineseResidue()
         AiTaskDialog aiDlg(dummyExe, backend, nullptr, [](QWidget *) {});
         QTest::qWait(150);
         assertNoChineseInWidgetTree(&aiDlg, "AiTaskDialog(en_US)");
+    }
+}
+
+void GuiTest::sharedContainerCloseSingleRunningAppKeepsSiblingRunning()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString stateFile = tmp.filePath(QStringLiteral("apps.json"));
+    const QString logFile = tmp.filePath(QStringLiteral("calls.log"));
+    const QString backend = writeMockBackend(tmp, stateFile, logFile, 0);
+    QVERIFY(!backend.isEmpty());
+    qputenv("EXEHARBOR_BACKEND", backend.toUtf8());
+
+    const QJsonArray apps{
+        QJsonObject{
+            {QStringLiteral("appid"), QStringLiteral("alpha")},
+            {QStringLiteral("name"), QStringLiteral("Alpha App")},
+            {QStringLiteral("win_version"), QStringLiteral("win10")},
+            {QStringLiteral("arch"), QStringLiteral("x64")},
+            {QStringLiteral("container_path"), QStringLiteral("/tmp/shared-c1")},
+            {QStringLiteral("entry"), QStringLiteral("/tmp/shared-c1/drive_c/Alpha/alpha.exe")},
+            {QStringLiteral("install_dir"), QStringLiteral("/tmp/shared-c1/drive_c/Alpha")},
+            {QStringLiteral("entry_exists"), true},
+            {QStringLiteral("app_running"), true},
+            {QStringLiteral("container_running"), true},
+            {QStringLiteral("container_siblings"), QJsonArray{QStringLiteral("Beta App")}}
+        },
+        QJsonObject{
+            {QStringLiteral("appid"), QStringLiteral("beta")},
+            {QStringLiteral("name"), QStringLiteral("Beta App")},
+            {QStringLiteral("win_version"), QStringLiteral("win10")},
+            {QStringLiteral("arch"), QStringLiteral("x64")},
+            {QStringLiteral("container_path"), QStringLiteral("/tmp/shared-c1")},
+            {QStringLiteral("entry"), QStringLiteral("/tmp/shared-c1/drive_c/Beta/beta.exe")},
+            {QStringLiteral("install_dir"), QStringLiteral("/tmp/shared-c1/drive_c/Beta")},
+            {QStringLiteral("entry_exists"), true},
+            {QStringLiteral("app_running"), true},
+            {QStringLiteral("container_running"), true},
+            {QStringLiteral("container_siblings"), QJsonArray{QStringLiteral("Alpha App")}}
+        }
+    };
+    writeAppsState(stateFile, apps);
+
+    ExeHarborGui::MainWindow window;
+    window.setSuppressDialogs(true);
+    window.refresh();
+    QTRY_VERIFY(!window.isBusy());
+    const int initialRefreshes = window.refreshCount();
+
+    const int rowA = findRow(window.appTable(), QStringLiteral("alpha"));
+    const int rowB = findRow(window.appTable(), QStringLiteral("beta"));
+    QVERIFY(rowA >= 0 && rowB >= 0);
+
+    window.appTable()->selectRow(rowA);
+    QVERIFY(window.stopAppButton()->isEnabled());
+    QCOMPARE(window.stopAppButton()->text(), QStringLiteral("关闭应用"));
+
+    // Click "关闭应用" -> stops ONLY Alpha, Beta MUST remain Running, zero full refresh!
+    window.stopAppButton()->click();
+    QTRY_VERIFY_WITH_TIMEOUT(window.appTable()->item(rowA, 2)->text().contains(QStringLiteral("已关闭")), 4000);
+    QVERIFY(window.appTable()->item(rowB, 2)->text().contains(QStringLiteral("运行中")));
+    QCOMPARE(window.refreshCount(), initialRefreshes);
+    QVERIFY(!window.stopAppButton()->isEnabled());
+
+    // Selecting Beta still allows closing Beta independently
+    window.appTable()->selectRow(rowB);
+    QVERIFY(window.stopAppButton()->isEnabled());
+}
+
+void GuiTest::desktopSendToDesktopAndServiceAutostartButtons()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString stateFile = tmp.filePath(QStringLiteral("apps.json"));
+    const QString logFile = tmp.filePath(QStringLiteral("calls.log"));
+    const QString backend = writeMockBackend(tmp, stateFile, logFile, 0);
+    QVERIFY(!backend.isEmpty());
+    qputenv("EXEHARBOR_BACKEND", backend.toUtf8());
+
+    const QJsonArray apps{
+        QJsonObject{
+            {QStringLiteral("appid"), QStringLiteral("firefox")},
+            {QStringLiteral("name"), QStringLiteral("Firefox")},
+            {QStringLiteral("app_type"), QStringLiteral("gui")},
+            {QStringLiteral("win_version"), QStringLiteral("win10")},
+            {QStringLiteral("arch"), QStringLiteral("x64")},
+            {QStringLiteral("container_path"), QStringLiteral("/tmp/c1")},
+            {QStringLiteral("entry"), QStringLiteral("/tmp/c1/drive_c/firefox.exe")},
+            {QStringLiteral("install_dir"), QStringLiteral("/tmp/c1/drive_c")},
+            {QStringLiteral("entry_exists"), true},
+            {QStringLiteral("app_running"), false},
+            {QStringLiteral("container_running"), false}
+        },
+        QJsonObject{
+            {QStringLiteral("appid"), QStringLiteral("bgsvc")},
+            {QStringLiteral("name"), QStringLiteral("Background Agent")},
+            {QStringLiteral("app_type"), QStringLiteral("service")},
+            {QStringLiteral("autostart_with_container"), false},
+            {QStringLiteral("win_version"), QStringLiteral("win10")},
+            {QStringLiteral("arch"), QStringLiteral("x64")},
+            {QStringLiteral("container_path"), QStringLiteral("/tmp/c1")},
+            {QStringLiteral("entry"), QStringLiteral("/tmp/c1/drive_c/agent.exe")},
+            {QStringLiteral("install_dir"), QStringLiteral("/tmp/c1/drive_c")},
+            {QStringLiteral("entry_exists"), true},
+            {QStringLiteral("app_running"), false},
+            {QStringLiteral("container_running"), false}
+        }
+    };
+    writeAppsState(stateFile, apps);
+
+    ExeHarborGui::MainWindow window;
+    window.setSuppressDialogs(true);
+    window.refresh();
+    QTRY_VERIFY(!window.isBusy());
+
+    const int rowGui = findRow(window.appTable(), QStringLiteral("firefox"));
+    const int rowSvc = findRow(window.appTable(), QStringLiteral("bgsvc"));
+    QVERIFY(rowGui >= 0 && rowSvc >= 0);
+
+    // 1. Desktop app selected -> Send to Desktop visible & enabled, Service Autostart hidden
+    window.appTable()->selectRow(rowGui);
+    QVERIFY(!window.sendDesktopButton()->isHidden());
+    QVERIFY(window.sendDesktopButton()->isEnabled());
+    QVERIFY(window.autoStartServiceButton()->isHidden());
+    window.sendDesktopButton()->click();
+    QTRY_VERIFY_WITH_TIMEOUT(([&logFile] {
+        QFile fh(logFile);
+        return fh.open(QIODevice::ReadOnly)
+            && QString::fromUtf8(fh.readAll()).contains(QStringLiteral("send-to-desktop firefox"));
+    }()), 4000);
+
+    // 2. Service app selected -> Service Autostart visible & toggleable, Send to Desktop hidden
+    window.appTable()->selectRow(rowSvc);
+    QVERIFY(window.sendDesktopButton()->isHidden());
+    QVERIFY(!window.autoStartServiceButton()->isHidden());
+    QVERIFY(window.autoStartServiceButton()->isEnabled());
+    QVERIFY(!window.autoStartServiceButton()->isChecked());
+
+    window.autoStartServiceButton()->click();
+    QTRY_VERIFY_WITH_TIMEOUT(window.autoStartServiceButton()->text().contains(QStringLiteral("已开启")), 4000);
+    QVERIFY(window.autoStartServiceButton()->isChecked());
+    QVERIFY(window.appTable()->item(rowSvc, 1)->text().contains(QStringLiteral("自启动")));
+
+    window.autoStartServiceButton()->click();
+    QTRY_VERIFY_WITH_TIMEOUT(window.autoStartServiceButton()->text().contains(QStringLiteral("已关闭")), 4000);
+    QVERIFY(!window.autoStartServiceButton()->isChecked());
+
+    // 3. Verify English mode zero CJK residue for service autostart & close-app buttons
+    qputenv("EXEHARBOR_LANG", "en_US");
+    ExeHarborGui::MainWindow enWin;
+    enWin.setSuppressDialogs(true);
+    enWin.refresh();
+    QTRY_VERIFY(!enWin.isBusy());
+    enWin.appTable()->selectRow(findRow(enWin.appTable(), QStringLiteral("bgsvc")));
+    assertNoChineseInWidgetTree(&enWin, "MainWindow(service, en_US)");
+}
+
+void GuiTest::installDialogSameFileFastSkipAndPreviousFailureRetryBanner()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString stateFile = tmp.filePath(QStringLiteral("apps.json"));
+    const QString logFile = tmp.filePath(QStringLiteral("calls.log"));
+    const QString backend = writeMockBackend(tmp, stateFile, logFile, 0);
+    QVERIFY(!backend.isEmpty());
+    qputenv("EXEHARBOR_BACKEND", backend.toUtf8());
+
+    // 1. Previous failure -> shows retry banner, skips silent trial (checkbox unchecked), clicking retry runs --force-retry
+    const QString failFile = tmp.filePath(QStringLiteral("prevfail-setup.exe"));
+    { QFile f(failFile); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("MZ"); }
+    {
+        qputenv("EXEHARBOR_LANG", "zh_CN");
+        std::unique_ptr<QDialog> dlg(ExeHarborGui::createInstallDialog(failFile));
+        auto *banner = dlg->findChild<QFrame *>(QStringLiteral("previousFailureBanner"));
+        auto *retryBtn = dlg->findChild<QPushButton *>(QStringLiteral("retryFailedInstallButton"));
+        QVERIFY(banner != nullptr && retryBtn != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(!banner->isHidden(), 4000);
+
+        // Silent trial checkbox must NOT be auto-checked on prior failure
+        for (const auto *cb : dlg->findChildren<QCheckBox *>()) {
+            if (cb->text().contains(QStringLiteral("沙箱")) || cb->text().contains(QStringLiteral("sandbox")))
+                QVERIFY(!cb->isChecked());
+        }
+
+        // Clicking Retry sends --force-retry and hides the failure banner
+        retryBtn->click();
+        QTRY_VERIFY_WITH_TIMEOUT(banner->isHidden(), 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(([&logFile] {
+            QFile fh(logFile);
+            return fh.open(QIODevice::ReadOnly)
+                && QString::fromUtf8(fh.readAll()).contains(QStringLiteral("--force-retry"));
+        }()), 4000);
+    }
+
+    // 2. Previous verified success -> skips silent trial cleanly and zero Chinese in en_US
+    const QString okFile = tmp.filePath(QStringLiteral("verifiedhit-setup.exe"));
+    { QFile f(okFile); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("MZ"); }
+    {
+        qputenv("EXEHARBOR_LANG", "en_US");
+        std::unique_ptr<QDialog> dlg(ExeHarborGui::createInstallDialog(okFile));
+        auto *banner = dlg->findChild<QFrame *>(QStringLiteral("previousFailureBanner"));
+        QVERIFY(banner != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(([&dlg] {
+            for (const auto *btn : dlg->findChildren<QPushButton *>()) {
+                if (btn->text() == QStringLiteral("Install") && btn->isEnabled())
+                    return true;
+            }
+            return false;
+        }()), 4000);
+        QVERIFY(banner->isHidden());
+        for (const auto *cb : dlg->findChildren<QCheckBox *>()) {
+            if (cb->text().contains(QStringLiteral("sandbox"), Qt::CaseInsensitive))
+                QVERIFY(!cb->isChecked());
+        }
+        assertNoChineseInWidgetTree(dlg.get(), "InstallDialog(verified, en_US)");
+    }
+
+    // 3. Previous failure in en_US -> zero Chinese residue in retry banner!
+    {
+        qputenv("EXEHARBOR_LANG", "en_US");
+        std::unique_ptr<QDialog> dlg(ExeHarborGui::createInstallDialog(failFile));
+        auto *banner = dlg->findChild<QFrame *>(QStringLiteral("previousFailureBanner"));
+        QTRY_VERIFY_WITH_TIMEOUT(!banner->isHidden(), 4000);
+        assertNoChineseInWidgetTree(dlg.get(), "InstallDialog(prevFail, en_US)");
     }
 }
 

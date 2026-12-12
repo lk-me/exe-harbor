@@ -1,5 +1,6 @@
 #include "lifecycle.h"
 #include "attempts.h"
+#include "failuretaxonomy.h"
 #include "installpipeline.h"
 #include "remote.h"
 #include "readiness.h"
@@ -29,6 +30,7 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
+#include <signal.h>
 #include <unistd.h>
 
 namespace ExeHarbor {
@@ -269,6 +271,8 @@ bool running(const QString &prefix, const QString &arch)
 }
 
 struct PrefixProcess {
+    qint64 pid = 0;
+    qint64 ppid = 0;
     QString exeNameLower;
     QString driveCRelLower;
 };
@@ -401,6 +405,7 @@ QList<PrefixProcess> runningProcessesInPrefix(const QString &prefix)
         if (procPrefix.isEmpty() || normalizePrefixPath(procPrefix) != targetPrefix)
             continue;
 
+        qint64 ppid = 0;
         QFile statFile(QStringLiteral("/proc/%1/stat").arg(pidStr));
         if (statFile.open(QIODevice::ReadOnly)) {
             const QByteArray statBytes = statFile.read(512);
@@ -409,6 +414,13 @@ QList<PrefixProcess> runningProcessesInPrefix(const QString &prefix)
                 const char state = statBytes.at(rparen + 2);
                 if (state == 'Z' || state == 'X' || state == 'x')
                     continue;
+                const QList<QByteArray> tailFields = statBytes.mid(rparen + 2).trimmed().split(' ');
+                if (tailFields.size() >= 2) {
+                    bool ppidOk = false;
+                    const qint64 parsedPpid = tailFields.at(1).toLongLong(&ppidOk);
+                    if (ppidOk && parsedPpid > 0)
+                        ppid = parsedPpid;
+                }
             }
         }
 
@@ -449,6 +461,8 @@ QList<PrefixProcess> runningProcessesInPrefix(const QString &prefix)
             continue;
 
         PrefixProcess proc;
+        proc.pid = pid;
+        proc.ppid = ppid;
         proc.exeNameLower = baseLower;
         proc.driveCRelLower = extractDriveCRelLower(candidate, targetPrefix);
         result.append(proc);
@@ -471,17 +485,8 @@ QString driveCRelativeLower(const QString &prefix, const QString &path)
     return {};
 }
 
-bool isAppRunningInPrefix(const QList<PrefixProcess> &procs, const QString &prefix,
-                          const QString &entry, const QString &installDir,
-                          const QSet<QString> &peerEntryRels = {})
+QString specificAppDirRelLower(const QString &prefix, const QString &installDir)
 {
-    if (procs.isEmpty() || entry.isEmpty())
-        return false;
-    const QString entryBase = QFileInfo(entry).fileName().toLower();
-    if (entryBase.isEmpty() || isWineInfrastructureExe(entryBase))
-        return false;
-
-    const QString entryRel = driveCRelativeLower(prefix, entry);
     QString dirRel = driveCRelativeLower(prefix, installDir);
     if (dirRel.isEmpty() || dirRel == QStringLiteral(".")
             || dirRel == QStringLiteral("program files")
@@ -490,30 +495,98 @@ bool isAppRunningInPrefix(const QList<PrefixProcess> &procs, const QString &pref
             || dirRel == QStringLiteral("programdata")
             || dirRel == QStringLiteral("windows")
             || dirRel == QStringLiteral("windows/system32")) {
-        dirRel.clear();
-    } else if (dirRel.startsWith(QStringLiteral("users/"))) {
+        return {};
+    }
+    if (dirRel.startsWith(QStringLiteral("users/"))) {
         const QStringList segs = dirRel.split(QLatin1Char('/'), QString::SkipEmptyParts);
         if (segs.size() <= 4 || segs.last() == QStringLiteral("programs")
                 || segs.last() == QStringLiteral("desktop")
                 || segs.last() == QStringLiteral("local")
                 || segs.last() == QStringLiteral("roaming")) {
-            dirRel.clear();
+            return {};
         }
     }
+    return dirRel;
+}
+
+QSet<qint64> matchingAppPidsInPrefix(const QList<PrefixProcess> &procs, const QString &prefix,
+                                     const QString &entry, const QString &installDir,
+                                     const QSet<QString> &peerEntryRels = {},
+                                     const QSet<QString> &peerDirRels = {},
+                                     const QSet<QString> &peerExeBases = {})
+{
+    QSet<qint64> matched;
+    if (procs.isEmpty() || entry.isEmpty())
+        return matched;
+    const QString entryBase = QFileInfo(entry).fileName().toLower();
+    if (entryBase.isEmpty() || isWineInfrastructureExe(entryBase))
+        return matched;
+
+    const QString entryRel = driveCRelativeLower(prefix, entry);
+    const QString dirRel = specificAppDirRelLower(prefix, installDir);
+    auto belongsToPeerDir = [&](const QString &relPath) {
+        if (relPath.isEmpty())
+            return false;
+        if (peerEntryRels.contains(relPath))
+            return true;
+        for (const QString &peerDir : peerDirRels) {
+            if (peerDir.isEmpty())
+                continue;
+            // If peerDir is disjoint from dirRel or more specific than dirRel, protect it.
+            if ((dirRel.isEmpty() || peerDir != dirRel)
+                    && (relPath == peerDir || relPath.startsWith(peerDir + QLatin1Char('/')))) {
+                if (dirRel.isEmpty() || peerDir.size() > dirRel.size() || !dirRel.startsWith(peerDir + QLatin1Char('/')))
+                    return true;
+            }
+        }
+        return false;
+    };
 
     for (const auto &p : procs) {
+        if (p.pid <= 0)
+            continue;
         if (!p.driveCRelLower.isEmpty() && !entryRel.isEmpty()) {
-            if (p.driveCRelLower == entryRel)
-                return true;
-            if (!dirRel.isEmpty() && !peerEntryRels.contains(p.driveCRelLower)
-                    && p.driveCRelLower.startsWith(dirRel + QLatin1Char('/')))
-                return true;
+            if (p.driveCRelLower == entryRel) {
+                matched.insert(p.pid);
+                continue;
+            }
+            if (!dirRel.isEmpty() && !belongsToPeerDir(p.driveCRelLower)
+                    && p.driveCRelLower.startsWith(dirRel + QLatin1Char('/'))) {
+                matched.insert(p.pid);
+            }
             continue;
         }
-        if (p.exeNameLower == entryBase)
-            return true;
+        if (p.exeNameLower == entryBase && !peerExeBases.contains(entryBase))
+            matched.insert(p.pid);
     }
-    return false;
+
+    // Include descendant helper processes spawned by matched PIDs inside the same prefix,
+    // while strictly excluding sibling apps.
+    bool grew = !matched.isEmpty();
+    for (int iter = 0; grew && iter < procs.size(); ++iter) {
+        grew = false;
+        for (const auto &p : procs) {
+            if (p.pid <= 0 || matched.contains(p.pid) || p.ppid <= 0 || !matched.contains(p.ppid))
+                continue;
+            if (!p.driveCRelLower.isEmpty() && belongsToPeerDir(p.driveCRelLower))
+                continue;
+            if (p.driveCRelLower.isEmpty() && peerExeBases.contains(p.exeNameLower))
+                continue;
+            matched.insert(p.pid);
+            grew = true;
+        }
+    }
+    return matched;
+}
+
+bool isAppRunningInPrefix(const QList<PrefixProcess> &procs, const QString &prefix,
+                          const QString &entry, const QString &installDir,
+                          const QSet<QString> &peerEntryRels = {},
+                          const QSet<QString> &peerDirRels = {})
+{
+    if (procs.isEmpty() || entry.isEmpty())
+        return false;
+    return !matchingAppPidsInPrefix(procs, prefix, entry, installDir, peerEntryRels, peerDirRels).isEmpty();
 }
 
 void stop(const QString &prefix, const QString &arch)
@@ -3509,25 +3582,52 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
             }
             plan=snapshot;
             plan["source_exe"]=path;
-            return prepared(plan,"sha256",planId);
+            auto res = prepared(plan,"sha256",planId);
+            res["skip_analysis"] = true;
+            res["skip_trial"] = true;
+            return res;
         }
     }
+    const QJsonObject priorFailure = (options.forceRetry || options.cacheOnly) ? QJsonObject{} : latestFileFailure(db, hash);
     if (id) {
         if (!options.modelOperated && mode == "remote" && (options.offerRemote || approved)) {
             const auto stored = db.one("SELECT * FROM plans WHERE binary_id=? AND windows_version=? AND source=? "
                                        "ORDER BY id DESC LIMIT 1",{id,version,remoteSource});
             const auto plan=exactPlan(stored);
-            if (!plan.isEmpty())
-                return prepared(plan,"sha256",identifier(stored));
+            if (!plan.isEmpty()) {
+                auto res = prepared(plan,"sha256",identifier(stored));
+                res["skip_analysis"] = true;
+                if (!priorFailure.isEmpty()) {
+                    res["previous_failure"] = priorFailure;
+                    res["skip_trial"] = true;
+                }
+                return res;
+            }
         }
         const auto stored = db.all("SELECT * FROM plans WHERE binary_id=? AND windows_version=? "
                                    "AND COALESCE(source,'') NOT LIKE 'remote:%' AND COALESCE(source,'')<>'verified_recipe' ORDER BY id DESC",{id,version});
         for (const auto &item : stored) {
             const auto row = item.toObject();
             const auto plan = exactPlan(row);
-            if (!plan.isEmpty())
-                return prepared(plan,"sha256",identifier(row));
+            if (!plan.isEmpty()) {
+                auto res = prepared(plan,"sha256",identifier(row));
+                res["skip_analysis"] = true;
+                if (!priorFailure.isEmpty()) {
+                    res["previous_failure"] = priorFailure;
+                    res["skip_trial"] = true;
+                }
+                return res;
+            }
         }
+    }
+    if (!priorFailure.isEmpty()) {
+        // Exact same file previously failed: skip heavy file analysis & silent trial until user confirms retry.
+        auto fastPlan = localRules().plan;
+        auto res = prepared(fastPlan, QStringLiteral("previous_failure"), 0);
+        res["previous_failure"] = priorFailure;
+        res["skip_analysis"] = true;
+        res["skip_trial"] = true;
+        return res;
     }
     if (mode == "remote" && options.offerRemote)
         return decorate({{"hit","remote_offer"},{"remote_offer",QJsonObject{{"url",url},
@@ -5806,6 +5906,44 @@ int Lifecycle::runConsole(const QString &appid,const QStringList &arguments)
         process.setWorkingDirectory(QFileInfo(entry).absolutePath());
         process.setInputChannelMode(QProcess::ForwardedInputChannel);
         process.setProcessChannelMode(QProcess::ForwardedChannels);
+        // Trigger container auto-start services before launching this app inside the container.
+        {
+            const auto autoServices = db.all(
+                "SELECT * FROM apps WHERE container_id=? AND app_type='service' AND COALESCE(autostart_with_container,0)=1 AND appid<>?",
+                {field(container, "id"), appid});
+            if (!autoServices.isEmpty()) {
+                const auto activeProcs = runningProcessesInPrefix(prefix);
+                for (const auto &svcVal : autoServices) {
+                    const auto svc = svcVal.toObject();
+                    const auto svcId = value(svc, "appid");
+                    const auto svcEntry = relocateDriveSubpath(prefix, value(svc, "entry"));
+                    const auto svcDir = relocateDriveSubpath(prefix, value(svc, "install_dir"));
+                    if (isAppRunningInPrefix(activeProcs, prefix, svcEntry, svcDir))
+                        continue;
+                    try {
+                        const auto prevProof = db.one("SELECT detail_json FROM audit WHERE target=? AND result='ok' "
+                                                      "AND action IN ('app.window','app.launch_verify') ORDER BY id DESC LIMIT 1", {svcId});
+                        auto svcProof = QJsonDocument::fromJson(value(prevProof, "detail_json").toUtf8()).object();
+                        if (svcProof["readiness"].isObject())
+                            svcProof = svcProof["readiness"].toObject();
+                        const QString svcName = value(svcProof, "service").trimmed();
+                        if (backgroundProof(svcProof) && svcProof["registration"] == "service" && !svcName.isEmpty()) {
+                            detached(paths, wineTool("wine", prefix),
+                                     {QStringLiteral(R"(C:\windows\system32\net.exe)"), QStringLiteral("start"), svcName},
+                                     "service-autostart.log", environment);
+                        } else if (!svcEntry.isEmpty() && QFileInfo(drivePath(prefix, svcEntry)).isFile()) {
+                            const auto svcProgram = drivePath(prefix, svcEntry);
+                            detached(paths, wineTool("wine", prefix), entryArguments(prefix, svcProgram),
+                                     "service-autostart.log", environment, QFileInfo(svcProgram).absolutePath());
+                        }
+                        db.audit("service.autostart", svcId, {{"container", prefix}, {"triggered_by", appid}});
+                    } catch (const Error &e) {
+                        db.audit("service.autostart", svcId, {{"container", prefix}, {"triggered_by", appid},
+                                                            {"error", QString::fromUtf8(e.what())}}, "failed");
+                    }
+                }
+            }
+        }
         process.start(wineTool("wine",prefix),entryArguments(prefix,entry,arguments));
         if (!process.waitForStarted(5000))
             throw Error(QStringLiteral("无法启动命令行程序。%1").arg(process.errorString()));
@@ -5851,6 +5989,9 @@ QJsonArray Lifecycle::list(bool status)
         app["container_path"] = QString{};
         const auto icon=paths.root+"/apps/"+value(app,"appid")+"/icon.png";
         if (safeComponent(value(app,"appid")) && QFileInfo(icon).isFile()) app["icon"]=icon;
+        app["desktop_shortcut_exists"] = safeComponent(value(app, "appid"))
+            && QFileInfo(paths.desktop() + QStringLiteral("/exe-manager-") + value(app, "appid") + QStringLiteral(".desktop")).isFile();
+        app["autostart_with_container"] = app.value(QStringLiteral("autostart_with_container")).toInt() != 0;
         app["container_running"] = QJsonValue::Null;
         app["app_running"] = QJsonValue::Null;
         app["can_purge"] = false;
@@ -5885,9 +6026,10 @@ QJsonArray Lifecycle::list(bool status)
             app["arch"] = container["arch"];
             app["entry_exists"] = !healedEntry.isEmpty() && QFileInfo(healedEntry).isFile();
 
-            const auto containerApps = db.all("SELECT appid, name, entry FROM apps WHERE container_id=?",{field(container,"id")});
+            const auto containerApps = db.all("SELECT appid, name, entry, install_dir FROM apps WHERE container_id=?",{field(container,"id")});
             QJsonArray siblings;
             QSet<QString> peerEntryRels;
+            QSet<QString> peerDirRels;
             for (const auto &ca : containerApps) {
                 const auto obj = ca.toObject();
                 if (value(obj, "appid") != value(app, "appid")) {
@@ -5896,6 +6038,9 @@ QJsonArray Lifecycle::list(bool status)
                     const QString peerRel = driveCRelativeLower(prefix, peerEntry);
                     if (!peerRel.isEmpty())
                         peerEntryRels.insert(peerRel);
+                    const QString peerDir = specificAppDirRelLower(prefix, relocateDriveSubpath(prefix, value(obj, "install_dir")));
+                    if (!peerDir.isEmpty())
+                        peerDirRels.insert(peerDir);
                 }
             }
 
@@ -5908,7 +6053,7 @@ QJsonArray Lifecycle::list(bool status)
                     prefixProcsCache.insert(prefix, runningProcessesInPrefix(prefix));
                 app["container_running"] = prefixRunningCache.value(prefix);
                 app["app_running"] = isAppRunningInPrefix(prefixProcsCache.value(prefix), prefix,
-                                                          healedEntry, healedDir, peerEntryRels);
+                                                          healedEntry, healedDir, peerEntryRels, peerDirRels);
             }
             const bool hasComponents = !db.one(
                 "SELECT 1 FROM local_components WHERE container_id=? LIMIT 1",{field(container,"id")}).isEmpty();
@@ -5974,6 +6119,14 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
     const auto app = db.one("SELECT * FROM apps WHERE appid=?",{appId});
     if (app.isEmpty() || app["id"]!=found["id"] || app["container_id"]!=found["container_id"])
         throw Error(bi("程序记录发生变化，请刷新列表。", "Application record changed; please refresh the list."));
+    if (operation == "set-autostart") {
+        if (value(app, "app_type") != QStringLiteral("service"))
+            throw Error(bi("只有服务类应用支持设置容器开启自启动。",
+                           "Only service applications support container auto-start."));
+        db.query("UPDATE apps SET autostart_with_container=? WHERE appid=?", {option ? 1 : 0, appId});
+        db.audit("app.autostart", appId, {{"enabled", option}, {"container_id", container["id"]}});
+        return {{"appid", appId}, {"name", value(app, "name")}, {"autostart_with_container", option}};
+    }
     QString prefix;
     if (!container.isEmpty()) {
         if (operation == "uninstall") {
@@ -6001,6 +6154,113 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
             return QFileInfo(value(peer.toObject(),"entry")).fileName().compare(name,Qt::CaseInsensitive)==0;
         });
     };
+    if (operation == "send-to-desktop") {
+        if (prefix.isEmpty())
+            throw Error(bi("容器记录缺失。", "Container record is missing."));
+        const QString appType = value(app, "app_type");
+        if (appType == QStringLiteral("service") || appType == QStringLiteral("component"))
+            throw Error(bi("服务或组件类条目不支持发送桌面图标。",
+                           "Service and component entries do not support desktop shortcuts."));
+        const auto program = drivePath(prefix, entry);
+        if (!QFileInfo(program).isFile())
+            throw Error(bi("程序入口已丢失或无效。", "Application entrypoint is missing or invalid."));
+        const bool isConsole = appType == QStringLiteral("console") || consoleProof(installedProof(appId, false));
+        const QString desktopPath = sendAppToDesktop(paths, appId, value(app, "name"), program, isConsole);
+        if (value(app, "desktop_file").isEmpty()) {
+            const QString appDesktop = paths.applications() + QStringLiteral("/exe-manager-") + appId + QStringLiteral(".desktop");
+            try { db.query("UPDATE apps SET desktop_file=? WHERE appid=?", {appDesktop, appId}); } catch (const Error &) {}
+        }
+        db.audit("app.send_desktop", appId, {{"desktop_path", desktopPath}});
+        return {{"appid", appId}, {"name", value(app, "name")}, {"desktop_path", desktopPath}};
+    }
+    if (operation == "stop-app") {
+        if (prefix.isEmpty())
+            throw Error(bi("容器记录缺失。", "Container record is missing."));
+        if (entry.isEmpty())
+            throw Error(bi("程序入口已丢失或无效。", "Application entrypoint is missing or invalid."));
+        QSet<QString> peerEntryRels;
+        QSet<QString> peerDirRels;
+        QSet<QString> peerExeBases;
+        for (const auto &peerItem : peers) {
+            const auto po = peerItem.toObject();
+            const QString peerEntry = relocateDriveSubpath(prefix, value(po, "entry"));
+            const QString peerRel = driveCRelativeLower(prefix, peerEntry);
+            if (!peerRel.isEmpty())
+                peerEntryRels.insert(peerRel);
+            const QString peerDir = specificAppDirRelLower(prefix, relocateDriveSubpath(prefix, value(po, "install_dir")));
+            if (!peerDir.isEmpty())
+                peerDirRels.insert(peerDir);
+            const QString peerBase = QFileInfo(peerEntry).fileName().toLower();
+            if (!peerBase.isEmpty())
+                peerExeBases.insert(peerBase);
+        }
+        const auto initialPids = matchingAppPidsInPrefix(runningProcessesInPrefix(prefix), prefix, entry, installDir,
+                                                         peerEntryRels, peerDirRels, peerExeBases);
+        QJsonArray stoppedPidArray;
+        int stoppedCount = 0;
+        bool stillRunning = false;
+        if (!initialPids.isEmpty()) {
+            for (const qint64 targetPid : initialPids) {
+                if (::kill(static_cast<pid_t>(targetPid), SIGTERM) == 0) {
+                    stoppedPidArray.append(double(targetPid));
+                    ++stoppedCount;
+                }
+            }
+            QElapsedTimer wait;
+            wait.start();
+            QSet<qint64> remaining = initialPids;
+            while (wait.elapsed() < 2500 && !remaining.isEmpty()) {
+                QThread::msleep(100);
+                const auto currentMatched = matchingAppPidsInPrefix(runningProcessesInPrefix(prefix), prefix, entry, installDir,
+                                                                    peerEntryRels, peerDirRels, peerExeBases);
+                remaining.intersect(currentMatched);
+            }
+            if (!remaining.isEmpty()) {
+                // Re-verify matched PIDs right before SIGKILL to prevent PID-reuse hazards.
+                const auto currentMatched = matchingAppPidsInPrefix(runningProcessesInPrefix(prefix), prefix, entry, installDir,
+                                                                    peerEntryRels, peerDirRels, peerExeBases);
+                remaining.intersect(currentMatched);
+                for (const qint64 targetPid : remaining)
+                    ::kill(static_cast<pid_t>(targetPid), SIGKILL);
+                QElapsedTimer killWait;
+                killWait.start();
+                while (killWait.elapsed() < 1000 && !remaining.isEmpty()) {
+                    QThread::msleep(80);
+                    remaining.intersect(matchingAppPidsInPrefix(runningProcessesInPrefix(prefix), prefix, entry, installDir,
+                                                                peerEntryRels, peerDirRels, peerExeBases));
+                }
+            }
+            stillRunning = !matchingAppPidsInPrefix(runningProcessesInPrefix(prefix), prefix, entry, installDir,
+                                                    peerEntryRels, peerDirRels, peerExeBases).isEmpty();
+        } else if (running(prefix, arch) && terminable(QFileInfo(entry).fileName())) {
+            const QString targetExeName = QFileInfo(entry).fileName();
+            for (const auto &rowVal : processes(prefix, arch)) {
+                const auto row = rowVal.toObject();
+                const int wpid = row["pid"].toInt();
+                if (wpid > 0 && value(row, "name").compare(targetExeName, Qt::CaseInsensitive) == 0) {
+                    try {
+                        checkedCommand(wineTool("wine", prefix),
+                                       {R"(C:\windows\system32\taskkill.exe)", "/PID", QString::number(wpid), "/F"},
+                                       10000, wineEnv(prefix, arch));
+                        stoppedPidArray.append(wpid);
+                        ++stoppedCount;
+                    } catch (const Error &) {}
+                }
+            }
+        }
+        const bool containerStillRunning = running(prefix, arch);
+        const QJsonObject report{
+            {"appid", appId},
+            {"name", value(app, "name")},
+            {"stopped", stoppedCount},
+            {"pids", stoppedPidArray},
+            {"already_stopped", stoppedCount == 0 && !stillRunning},
+            {"app_running", stillRunning},
+            {"container_running", containerStillRunning}
+        };
+        db.audit("app.stop", appId, report, stillRunning ? "failed" : "ok");
+        return report;
+    }
     if (operation == "run" || operation == "open") {
         if (prefix.isEmpty())
             throw Error(bi("容器记录缺失。", "Container record is missing."));
@@ -6013,13 +6273,52 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
             auto proof=QJsonDocument::fromJson(value(previous,"detail_json").toUtf8()).object();
             if (proof["readiness"].isObject())
                 proof=proof["readiness"].toObject();
+            const auto launchEnv = wineEnv(prefix, arch);
+            // Trigger any service apps marked autostart_with_container=1 inside this container.
+            {
+                const auto autoServices = db.all(
+                    "SELECT * FROM apps WHERE container_id=? AND app_type='service' AND COALESCE(autostart_with_container,0)=1 AND appid<>?",
+                    {field(container, "id"), appId});
+                if (!autoServices.isEmpty()) {
+                    const auto activeProcs = runningProcessesInPrefix(prefix);
+                    for (const auto &svcVal : autoServices) {
+                        const auto svc = svcVal.toObject();
+                        const auto svcId = value(svc, "appid");
+                        const auto svcEntry = relocateDriveSubpath(prefix, value(svc, "entry"));
+                        const auto svcDir = relocateDriveSubpath(prefix, value(svc, "install_dir"));
+                        if (isAppRunningInPrefix(activeProcs, prefix, svcEntry, svcDir))
+                            continue;
+                        try {
+                            const auto prevSvc = db.one("SELECT detail_json FROM audit WHERE target=? AND result='ok' "
+                                                        "AND action IN ('app.window','app.launch_verify') ORDER BY id DESC LIMIT 1", {svcId});
+                            auto svcProof = QJsonDocument::fromJson(value(prevSvc, "detail_json").toUtf8()).object();
+                            if (svcProof["readiness"].isObject())
+                                svcProof = svcProof["readiness"].toObject();
+                            const QString svcName = value(svcProof, "service").trimmed();
+                            if (backgroundProof(svcProof) && svcProof["registration"] == "service" && !svcName.isEmpty()) {
+                                detached(paths, wineTool("wine", prefix),
+                                         {QStringLiteral(R"(C:\windows\system32\net.exe)"), QStringLiteral("start"), svcName},
+                                         "service-autostart.log", launchEnv);
+                            } else if (!svcEntry.isEmpty() && QFileInfo(drivePath(prefix, svcEntry)).isFile()) {
+                                const auto svcProgram = drivePath(prefix, svcEntry);
+                                detached(paths, wineTool("wine", prefix), entryArguments(prefix, svcProgram),
+                                         "service-autostart.log", launchEnv, QFileInfo(svcProgram).absolutePath());
+                            }
+                            db.audit("service.autostart", svcId, {{"container", prefix}, {"triggered_by", appId}});
+                        } catch (const Error &e) {
+                            db.audit("service.autostart", svcId, {{"container", prefix}, {"triggered_by", appId},
+                                                                {"error", QString::fromUtf8(e.what())}}, "failed");
+                        }
+                    }
+                }
+            }
             try {
                 if (backgroundProof(proof) && proof["registration"]=="service") {
-                    const auto current=inspectBackground(program,arch,wineEnv(prefix,arch));
+                    const auto current=inspectBackground(program,arch,launchEnv);
                     if (!backgroundProof(current) || current["registration"]!="service" || current["service"]!=proof["service"])
                         throw Error(bi("已安装的 Windows 服务未通过启动验证。", "Installed Windows service failed startup verification."));
                 } else {
-                    detached(paths,wineTool("wine",prefix),entryArguments(prefix,program),"launch.log",wineEnv(prefix,arch),QFileInfo(program).absolutePath());
+                    detached(paths,wineTool("wine",prefix),entryArguments(prefix,program),"launch.log",launchEnv,QFileInfo(program).absolutePath());
                 }
             } catch (const Error &error) {
                 db.audit("app.launch",program,{{"error",QString::fromUtf8(error.what())}},"failed");
@@ -6693,6 +6992,110 @@ QJsonObject seedPrefixFonts(const QString &prefix, const QString &arch, bool app
     }
     report["seeded"] = !existingLower.isEmpty();
     return report;
+}
+
+QJsonObject latestFileFailure(Database &db, const QString &sha)
+{
+    if (!isSha(sha))
+        return {};
+
+    double latestPassTs = 0.0;
+    try {
+        const auto v = db.one(
+            "SELECT MAX(created_at) AS ts FROM verified_installations "
+            "WHERE sha256=? AND json_valid(result_json) "
+            "AND (json_extract(result_json,'$.formal_launch_verified')=1 "
+            "     OR json_extract(result_json,'$.formal_component_verified')=1)",
+            {sha});
+        latestPassTs = qMax(latestPassTs, v.value(QStringLiteral("ts")).toDouble());
+    } catch (const Error &) {}
+    try {
+        const auto a = db.one("SELECT MAX(finished_at) AS ts FROM attempts WHERE sha256=? AND outcome='passed'", {sha});
+        latestPassTs = qMax(latestPassTs, a.value(QStringLiteral("ts")).toDouble());
+    } catch (const Error &) {}
+
+    double bestTs = 0.0;
+    QString bestTask, bestStage, bestReason, bestSource, bestMessage;
+
+    try {
+        const auto row = db.one(
+            "SELECT task, stage, message, created_at FROM installation_failures "
+            "WHERE sha256=? ORDER BY created_at DESC LIMIT 1", {sha});
+        const double ts = row.value(QStringLiteral("created_at")).toDouble();
+        if (!row.isEmpty() && ts > bestTs) {
+            bestTs = ts;
+            bestTask = value(row, "task");
+            bestStage = value(row, "stage");
+            bestReason.clear();
+            bestSource = QStringLiteral("ai");
+            bestMessage = value(row, "message");
+        }
+    } catch (const Error &) {}
+
+    try {
+        const auto row = db.one(
+            "SELECT task_id, source, stage, failure_code, evidence_json, finished_at FROM attempts "
+            "WHERE sha256=? AND outcome='failed' AND COALESCE(failure_code,'')<>'user_cancelled' "
+            "ORDER BY finished_at DESC LIMIT 1", {sha});
+        const double ts = row.value(QStringLiteral("finished_at")).toDouble();
+        if (!row.isEmpty() && ts > bestTs) {
+            bestTs = ts;
+            bestTask = value(row, "task_id");
+            bestStage = value(row, "stage");
+            bestReason = value(row, "failure_code");
+            bestSource = value(row, "source");
+            QString msg = !bestReason.isEmpty() ? failureInfo(bestReason).localizedMessage() : QString{};
+            if (msg.isEmpty()) {
+                const auto ev = QJsonDocument::fromJson(value(row, "evidence_json").toUtf8()).object();
+                msg = value(ev, "message");
+                if (msg.isEmpty())
+                    msg = value(ev, "error");
+            }
+            if (msg.isEmpty()) {
+                msg = bestReason.isEmpty()
+                    ? bi("上一次安装尝试失败。", "The previous installation attempt failed.")
+                    : bi("上一次安装尝试失败（%1）。", "The previous installation attempt failed (%1).").arg(bestReason);
+            }
+            bestMessage = msg;
+        }
+    } catch (const Error &) {}
+
+    try {
+        const auto row = db.one(
+            "SELECT p.result, p.exit_code, p.diff_json, p.created_at FROM preinstalls p "
+            "JOIN binaries b ON b.id=p.binary_id WHERE b.sha256=? AND p.result<>'ok' "
+            "ORDER BY p.created_at DESC LIMIT 1", {sha});
+        const double ts = row.value(QStringLiteral("created_at")).toDouble();
+        if (!row.isEmpty() && ts > bestTs) {
+            bestTs = ts;
+            bestTask.clear();
+            bestStage = QStringLiteral("trial");
+            const auto diff = QJsonDocument::fromJson(value(row, "diff_json").toUtf8()).object();
+            bestReason = value(diff, "reason");
+            bestSource = QStringLiteral("preinstall");
+            QString msg = !bestReason.isEmpty() ? failureInfo(bestReason).localizedMessage() : QString{};
+            if (msg.isEmpty()) {
+                msg = bi("上一次隔离试装失败（退出码 %1）。", "The previous isolated trial failed (exit code %1).")
+                    .arg(row.value(QStringLiteral("exit_code")).toInt());
+            }
+            bestMessage = msg;
+        }
+    } catch (const Error &) {}
+
+    if (bestTs <= 0.0 || (latestPassTs > 0.0 && latestPassTs >= bestTs))
+        return {};
+
+    if (bestMessage.isEmpty())
+        bestMessage = bi("上一次安装任务失败。", "The previous installation task failed.");
+    return QJsonObject{
+        {"found", true},
+        {"task", bestTask},
+        {"stage", bestStage},
+        {"reason", bestReason},
+        {"source", bestSource},
+        {"message", bestMessage},
+        {"created_at", bestTs}
+    };
 }
 
 }
