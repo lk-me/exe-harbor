@@ -131,23 +131,19 @@ if [[ -f "$wine_stage/share/wine/mono/$mono_name" ]]; then
     (cd "$wine_stage" && sha256sum "share/wine/mono/$mono_name") >> "$docs/wine-runtime.txt"
 fi
 
-sqlite_plugin=$(find "$sdk" -path '*/sqldrivers/libqsqlite.so' -print -quit)
-test -n "$sqlite_plugin"
-plugin_root=${sqlite_plugin%/sqldrivers/libqsqlite.so}
-for name in sqldrivers/libqsqlite.so tls/libqopensslbackend.so; do
-    install -D -m 755 "$plugin_root/$name" "$plugins/$name"
-done
-
 declare -A runtime_files=()
 frontend="$root/usr/bin/exeharbor"
 declare -a entry_points=("$root/usr/bin/exe-manager"
     "$root/usr/libexec/exeharbor/scripts/exe-manager" "$root$private/bwrap")
-mapfile -t qt_plugins < <(find "$plugins" -type f)
-for file in "${entry_points[@]}" "${qt_plugins[@]}" "$sdk/lib/libcrypto.so.3" "$sdk/lib/libssl.so.3"; do
+for file in "${entry_points[@]}"; do
     dependencies=$(LD_LIBRARY_PATH="$sdk/lib" ldd "$file")
     if [[ $dependencies == *'=> not found'* ]]; then
-        printf '%s\n%s\n' "$file" "$dependencies" >&2
-        exit 1
+        # Allow system Qt5 libraries satisfied via Debian Depends when building on a host lacking libqt5sql5
+        missing=$(printf '%s\n' "$dependencies" | grep '=> not found' | grep -v 'libQt5' || true)
+        if [[ -n $missing ]]; then
+            printf '%s\n%s\n' "$file" "$missing" >&2
+            exit 1
+        fi
     fi
     while read -r soname arrow path _; do
         if [[ $arrow == '=>' && $path == "$sdk/lib/"* ]]; then
@@ -155,9 +151,6 @@ for file in "${entry_points[@]}" "${qt_plugins[@]}" "$sdk/lib/libcrypto.so.3" "$
         fi
     done <<< "$dependencies"
 done
-# Qt loads OpenSSL by SONAME at runtime.
-runtime_files[libcrypto.so.3]="$sdk/lib/libcrypto.so.3"
-runtime_files[libssl.so.3]="$sdk/lib/libssl.so.3"
 for soname in "${!runtime_files[@]}"; do
     install -m 755 "${runtime_files[$soname]}" "$runtime/$soname"
     "$sdk/bin/patchelf" --force-rpath --set-rpath '$ORIGIN' "$runtime/$soname"
@@ -165,19 +158,19 @@ done
 for file in "${entry_points[@]}"; do
     "$sdk/bin/patchelf" --force-rpath --set-rpath "$private/runtime" "$file"
 done
-for file in "${qt_plugins[@]}"; do
-    "$sdk/bin/patchelf" --force-rpath --set-rpath '$ORIGIN/../../runtime' "$file"
-done
 for soname in libstdc++.so.6 libgcc_s.so.1; do
     install -m 755 "$sdk/lib/$soname" "$cxx/$soname"
     "$sdk/bin/patchelf" --force-rpath --set-rpath '$ORIGIN' "$cxx/$soname"
 done
 "$sdk/bin/patchelf" --force-rpath --set-rpath "$private/cxx" "$frontend"
 readelf -d "$frontend" | grep -Fq '[libQt5Widgets.so.5]'
-if readelf -d "$frontend" | grep -Fq '[libQt6'; then
-    printf 'The desktop frontend must link Qt 5 only.\n' >&2
-    exit 1
-fi
+for bin in "$frontend" "$root/usr/bin/exe-manager" "$root/usr/libexec/exeharbor/scripts/exe-manager"; do
+    readelf -d "$bin" | grep -Fq '[libQt5Core.so.5]'
+    if readelf -d "$bin" | grep -Fq '[libQt6'; then
+        printf '%s must link Qt 5 only (found Qt 6).\n' "$bin" >&2
+        exit 1
+    fi
+done
 
 # The bundle uses the target system's ELF loader and libc. Check every native
 # ELF rather than only the two launcher programs.
@@ -191,7 +184,8 @@ check_glibc()
         exit 1
     fi
 }
-for file in "$frontend" "${entry_points[@]}" "${qt_plugins[@]}" "$runtime/"* "$cxx/"*; do
+for file in "$frontend" "${entry_points[@]}" "$runtime/"* "$cxx/"*; do
+    [[ -f "$file" ]] || continue
     check_glibc "$file"
 done
 while IFS= read -r -d '' file; do
@@ -221,11 +215,11 @@ elif [[ -f "$sdk/share/exeharbor/runtime-packages.tsv" ]]; then
     fi
 fi
 
-strip --strip-unneeded "$frontend" "${entry_points[@]}" "${qt_plugins[@]}"
+strip --strip-unneeded "$frontend" "${entry_points[@]}"
 
 version=$(sed -nE 's/^project\(ExeHarbor VERSION ([^ ]+) .*$/\1/p' "$project/CMakeLists.txt")
 test -n "$version"
-version="$version-24"
+version="$version-25"
 cat > "$root/DEBIAN/control" <<EOF
 Package: exeharbor
 Version: $version
@@ -234,7 +228,7 @@ Installed-Size: $(du -sk "$root" | cut -f1)
 Section: utils
 Priority: optional
 Maintainer: ExeHarbor contributors <lk-me@users.noreply.github.com>
-Depends: libc6 (>= 2.28), libcap2, libqt5widgets5 (>= 5.11), ca-certificates, desktop-file-utils, hicolor-icon-theme, shared-mime-info, xdg-utils, file, icoutils, xvfb, x11-utils, util-linux, libstdc++6, procps, fontconfig, fonts-dejavu-core, fonts-wqy-zenhei | fonts-noto-cjk, libx11-6, libxext6, libxrender1, libxrandr2, libfreetype6, libgl1, libgnutls30 | libgnutls30t64
+Depends: libc6 (>= 2.28), libcap2, libqt5core5a (>= 5.11) | libqt5core5t64, libqt5network5 (>= 5.11) | libqt5network5t64, libqt5sql5 (>= 5.11) | libqt5sql5t64, libqt5sql5-sqlite, libqt5widgets5 (>= 5.11) | libqt5widgets5t64, ca-certificates, desktop-file-utils, hicolor-icon-theme, shared-mime-info, xdg-utils, file, icoutils, xvfb, x11-utils, util-linux, libstdc++6, procps, fontconfig, fonts-dejavu-core, fonts-wqy-zenhei | fonts-noto-cjk, libx11-6, libxext6, libxrender1, libxrandr2, libfreetype6, libgl1, libgnutls30 | libgnutls30t64
 Recommends: msitools, tesseract-ocr, tesseract-ocr-eng, 7zip | p7zip-full, unzip, cabextract, fonts-liberation, fonts-noto-cjk
 Suggests: wine
 Homepage: https://github.com/lk-me/exe-harbor

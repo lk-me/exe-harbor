@@ -1,5 +1,7 @@
 #pragma once
 
+#include "qt5compat.h"
+
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>

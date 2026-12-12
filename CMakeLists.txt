@@ -11,7 +11,7 @@ set(EXEHARBOR_BUNDLED_WINETRICKS "" CACHE FILEPATH "Optional installed path to t
 set(EXEHARBOR_BUNDLED_FONTS "" CACHE PATH "Optional installed directory for bundled Wine container fonts")
 option(EXEHARBOR_BUILD_GUI "Build the Qt 5 desktop frontend" ON)
 set(EXEHARBOR_PREBUILT_GUI "" CACHE FILEPATH "Optional prebuilt Qt 5 desktop frontend executable")
-find_package(Qt6 REQUIRED COMPONENTS Core Network Sql)
+find_package(Qt5 5.11 REQUIRED COMPONENTS Core Network Sql)
 find_package(ZLIB REQUIRED)
 
 add_subdirectory(src/backend)
@@ -27,10 +27,11 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-    find_package(Qt6 REQUIRED COMPONENTS Test)
+    find_package(Qt5 5.11 REQUIRED COMPONENTS Test)
     add_subdirectory(tests/backend)
     add_test(NAME exe_manager_version COMMAND exe-manager --version)
     if(EXEHARBOR_BUILD_GUI)
+        add_subdirectory(tests/gui)
         add_test(NAME exeharbor_version COMMAND exeharbor --version)
         set_tests_properties(exeharbor_version PROPERTIES
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen"

@@ -114,7 +114,7 @@ QString registerMime(const Paths &paths, const QString &gui)
         throw Error(QStringLiteral("找不到 ExeHarbor 桌面程序，请先用 CMake 构建。"), 2);
     const auto executable=absolutePath(gui);
     auto content=QString::fromUtf8(readFile(":/exeharbor/exe-manager.desktop"));
-    const auto types=content.section("\nMimeType=",1,1).section('\n',0,0).split(';',Qt::SkipEmptyParts);
+    const auto types=content.section("\nMimeType=",1,1).section('\n',0,0).split(';',QString::SkipEmptyParts);
     content.replace("\nExec=exeharbor ","\nExec="+argument(executable)+' ');
     content.replace("\nTryExec=exeharbor\n","\nTryExec="+entryString(executable)+'\n');
 
@@ -141,7 +141,7 @@ QString registerMime(const Paths &paths, const QString &gui)
                 const auto key = lines[index].section('=', 0, 0).trimmed();
                 if (key != type)
                     continue;
-                auto previous = lines[index].section('=', 1).trimmed().split(';', Qt::SkipEmptyParts);
+                auto previous = lines[index].section('=', 1).trimmed().split(';', QString::SkipEmptyParts);
                 previous.removeAll("exe-manager.desktop");
                 previous.prepend("exe-manager.desktop");
                 lines[index] = type + '=' + previous.join(';') + ';';
@@ -161,7 +161,7 @@ QString appShortcut(const Paths &paths, const QString &id, const QString &name,c
     const auto filename = "exe-manager-" + id + ".desktop";
     const auto launcher = qEnvironmentVariable("EXE_MANAGER_CMD");
     QStringList process = launcher.isEmpty() ? QStringList{QCoreApplication::applicationFilePath()}
-                                            : QProcess::splitCommand(launcher);
+                                            : splitCommandLine(launcher);
     const auto executable=process.isEmpty()?QString{}:process.first();
     if (executable.isEmpty())
         throw Error(QStringLiteral("找不到应用快捷方式的启动入口。"));

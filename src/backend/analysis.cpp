@@ -175,7 +175,8 @@ bool taggedOmahaInstaller(const Image &image)
     static const QRegularExpression appId(QStringLiteral(
         R"((?:\A|&)appguid=\{[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\}(?:&|\z))"),
         QRegularExpression::CaseInsensitiveOption);
-    return appId.match(QString::fromLatin1(certificate.mid(lengthAt+2,length))).hasMatch();
+    const auto certSlice = certificate.mid(lengthAt+2,length);
+    return appId.match(QString::fromLatin1(certSlice.constData(), certSlice.size())).hasMatch();
 }
 
 bool squirrelZipDirectory(const Image &image,quint64 begin,quint64 end)
@@ -376,11 +377,11 @@ QJsonObject portablePythonArchive(const QString &source,const Image &image,quint
 QString featureStrings(const Image &image)
 {
     const auto raw = image.slice(0, std::min<quint64>(image.size(), 4 * 1024 * 1024));
-    QString result = QString::fromLatin1(raw).toLower();
+    QString result = QString::fromLatin1(raw.constData(), raw.size()).toLower();
     QString wide;
     for (int parity : {0, 1}) {
         wide.clear();
-        for (qsizetype offset = parity; offset + 1 < raw.size(); offset += 2) {
+        for (int offset = parity; offset + 1 < raw.size(); offset += 2) {
             const char ch = raw[offset];
             wide.append(raw[offset + 1] == '\0' && ch >= 32 && ch <= 126
                         ? QLatin1Char(ch) : QLatin1Char('\n'));
@@ -579,7 +580,7 @@ void enrich(const Paths &paths, const QString &path, Analysis &result, bool useM
     const QString rea = findRea(paths);
     if (!rea.isEmpty()) {
         const auto env = reaCommandEnvironment(paths,rea);
-        QStringList arguments = QProcess::splitCommand(qEnvironmentVariable(
+        QStringList arguments = splitCommandLine(qEnvironmentVariable(
             "EXE_MANAGER_REA_ARGS", QStringLiteral("analyze {file} --json")));
         for (auto &argument : arguments)
             argument.replace("{file}", path);
@@ -821,8 +822,8 @@ QString installerFrameworkPrerequisite(const QString &sha256)
 QStringList installerArguments(const QJsonObject &plan)
 {
     if (plan["installer"]=="manifest-exe")
-        return QProcess::splitCommand(silentArguments("manifest-exe",value(plan,"sha256")));
-    return value(plan, "silent_args").split(' ', Qt::SkipEmptyParts);
+        return splitCommandLine(silentArguments("manifest-exe",value(plan,"sha256")));
+    return value(plan, "silent_args").split(' ', QString::SkipEmptyParts);
 }
 
 QSet<QString> allowedRuntimes()
@@ -859,7 +860,7 @@ QStringList offlineStartupRepairs(const QJsonObject &failure,const QString &arch
         const auto &catalog=offlineRuntimeCatalog();
         for (auto it=catalog.begin();it!=catalog.end();++it) {
             const auto profile=it.value().toObject();
-            if (file==profile["filename"] && strings(profile["frameworks"].toArray()).contains("Microsoft.WindowsDesktop.App")
+            if (file==profile["filename"].toString() && strings(profile["frameworks"].toArray()).contains("Microsoft.WindowsDesktop.App")
                     && (profile["arch"]=="x86" || (profile["arch"]=="x64" && (arch=="x64" || wineRuntimeWow64())))
                     && !cachedOfflineRuntime(it.key()).isEmpty())
                 return {it.key()};
@@ -1095,12 +1096,12 @@ QByteArray readPeResourceSection(const Image &image, quint64 maxBytes = 8 * 1024
 
 QString extractAsciiAndUtf16LatinLower(const QByteArray &raw)
 {
-    QString result = QString::fromLatin1(raw).toLower();
+    QString result = QString::fromLatin1(raw.constData(), raw.size()).toLower();
     QString wide;
     wide.reserve(raw.size() / 2);
     for (int parity : {0, 1}) {
         wide.clear();
-        for (qsizetype offset = parity; offset + 1 < raw.size(); offset += 2) {
+        for (int offset = parity; offset + 1 < raw.size(); offset += 2) {
             const char ch = raw[offset];
             wide.append(raw[offset + 1] == '\0' && ch >= 32 && ch <= 126
                         ? QLatin1Char(ch) : QLatin1Char('\n'));
@@ -1202,7 +1203,7 @@ QJsonObject detectRequiredFonts(const QString &path, const QString &installer, c
                     matched = true;
             }
             if (!matched && desc.utf8Aliases) {
-                const auto aliases = QString::fromUtf8(desc.utf8Aliases).split(QLatin1Char('|'), Qt::SkipEmptyParts);
+                const auto aliases = QString::fromUtf8(desc.utf8Aliases).split(QLatin1Char('|'), QString::SkipEmptyParts);
                 for (const auto &alias : aliases) {
                     const auto utf8 = alias.toUtf8();
                     const auto utf16 = utf16LeBytes(alias);
@@ -1303,8 +1304,8 @@ void addRuntimeRepairs(QJsonObject &plan, const QStringList &verbs)
     const int mono=verbs.lastIndexOf("wine-mono");
     const int native=qMax(verbs.lastIndexOf("dotnet40"),verbs.lastIndexOf("dotnet48"));
     QStringList replaced;
-    if (mono>native) replaced={"dotnet40","dotnet48"};
-    else if (native>mono) replaced={"wine-mono"};
+    if (mono>native) replaced=QStringList{"dotnet40","dotnet48"};
+    else if (native>mono) replaced=QStringList{"wine-mono"};
     for (const auto &verb : replaced) {
         selected.removeAll(verb);
         present.removeAll(verb);
@@ -1593,8 +1594,8 @@ static InnerPayloadInfo inspectInnerPayload(const QString &path, const QString &
         u16Stripped.append(rawHead.at(i));
 
     const QString full = listing + '\n'
-        + QString::fromLatin1(rawHead).toLower() + '\n'
-        + QString::fromLatin1(u16Stripped).toLower();
+        + QString::fromLatin1(rawHead.constData(), rawHead.size()).toLower() + '\n'
+        + QString::fromLatin1(u16Stripped.constData(), u16Stripped.size()).toLower();
 
     // MSI/WiX architecture detection when PE header is absent.
     if ((installer == "msi" || installer == "wix" || path.endsWith(".msi", Qt::CaseInsensitive))
@@ -2198,7 +2199,7 @@ QJsonObject inspectDependency(const QString &source, qint64 maximum)
     if (kind == "msi") {
         if (image.slice(0, 8) != Ole)
             throw Error(QStringLiteral("文件没有 Windows Installer 所需的复合文档头。"));
-        args = {"/qn","/norestart"};
+        args = QStringList{"/qn","/norestart"};
     } else {
         const auto header = image.header();
         arch = machine(image.number<quint16>(header + 4));

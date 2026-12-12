@@ -11,7 +11,6 @@
 #include <QSaveFile>
 #include <algorithm>
 #include <QRegularExpression>
-#include <QStringConverter>
 #include <QTemporaryFile>
 #include <QTemporaryDir>
 #include <QXmlStreamReader>
@@ -51,7 +50,8 @@ bool javaConsoleLauncher(const QString &entry)
         return false;
     QFile file(entry);
     if (!file.open(QIODevice::ReadOnly)) return false;
-    const auto text=QString::fromLatin1(file.read(128*1024));
+    const auto rawBytes = file.read(128*1024);
+    const auto text=QString::fromLatin1(rawBytes.constData(), rawBytes.size());
     static const QRegularExpression mainClass(QStringLiteral(R"re(^set "APP_MAIN_CLASS=[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+"\r?$)re"),
                                                QRegularExpression::MultilineOption);
     static const QRegularExpression classPath(QStringLiteral(R"re(^set "APP_CLASSPATH=([^"\r\n]+)"\r?$)re"),
@@ -162,7 +162,8 @@ static QString javaGuiJar(const QString &entry,JavaClassLauncher &recipe)
     if (!name.match(script.fileName()).hasMatch() || script.isSymLink() || script.size()>128*1024) return {};
     QFile source(entry);
     if (!source.open(QIODevice::ReadOnly)) return {};
-    const auto text=QString::fromLatin1(source.read(128*1024));
+    const auto rawBytes = source.read(128*1024);
+    const auto text=QString::fromLatin1(rawBytes.constData(), rawBytes.size());
     static const QRegularExpression gui(QStringLiteral(R"re(^if "%1"=="" set ([A-Za-z_][A-Za-z0-9_]*)=javaw\s*$)re"),
                                         QRegularExpression::MultilineOption|QRegularExpression::CaseInsensitiveOption);
     const auto var=gui.match(text).captured(1);
@@ -717,7 +718,7 @@ static QJsonObject inspectMsbuildTools(const QJsonObject &bundle,const QString &
         if (registry.exitCode!=0 || registry.timedOut || folder.isEmpty())
             return unverified("msbuild_registry_"+arch);
         auto file=drive;
-        const auto parts=(folder+"/MSBuild.exe").split('/',Qt::SkipEmptyParts);
+        const auto parts=(folder+"/MSBuild.exe").split('/',QString::SkipEmptyParts);
         for (const auto &part : parts) {
             QString match;
             for (const auto &candidate : QDir(file).entryList(QDir::AllEntries|QDir::NoDotAndDotDot|QDir::NoSymLinks)) {
@@ -785,7 +786,7 @@ QJsonObject repairBundledRuntimeFile(const QString &installerSha,const QString &
             || !QFileInfo(cabinet).isFile() || QFileInfo(cabinet).size()>128*1024*1024
             || sha256(cabinet)!=value(profile,"cabinet_sha256"))
         throw Error(QStringLiteral("运行库已登记，但原安装器缓存的 CAB 缺失或摘要不符。"));
-    const auto bytes=profile["bytes"].toInteger();
+    const auto bytes=jsonInt(profile["bytes"]);
     QTemporaryFile extracted;
     if (bytes<=0 || bytes>32*1024*1024 || !readCabinet({"-q","-p","-F",value(profile,"member"),cabinet},extracted,bytes)
             || extracted.size()!=bytes || sha256(extracted.fileName())!=value(profile,"sha256") || !extracted.seek(0))
@@ -803,9 +804,7 @@ QJsonObject repairBundledRuntimeFile(const QString &installerSha,const QString &
 // Burn stores its chain manifest as file 0 in its first cabinet. Never execute the bundle to read it.
 QJsonObject burnComponentChain(QIODevice &manifest,const QString &processor,const QByteArray &bundleLog)
 {
-    const auto encoding=QStringConverter::encodingForData(bundleLog).value_or(QStringConverter::Utf8);
-    QStringDecoder decoder(encoding);
-    const QString log=decoder(bundleLog);
+    const QString log=decodeAutoText(bundleLog);
     static const QRegularExpression omittedPackage(
         R"(\bi201: Planned package: ([A-Za-z0-9_.-]{1,128}), state: Absent, default requested: Absent, ba requested: Absent, execute: None,)");
     QSet<QString> omitted;
@@ -1062,8 +1061,8 @@ static QString startupText(const QByteArray &bytes)
         return QString::fromUtf8(bytes);
     QByteArray normalized;
     const auto ascii=[](char c) { return (c>=' ' && c<='~') || c=='\r' || c=='\n' || c=='\t'; };
-    for (qsizetype i=0;i<bytes.size();) {
-        auto end=i;
+    for (int i=0;i<bytes.size();) {
+        int end=i;
         while (end+1<bytes.size() && ascii(bytes[end]) && bytes[end+1]=='\0')
             end+=2;
         if (end-i>=8) {
@@ -1147,7 +1146,7 @@ bool stableWindowProof(const QJsonObject &proof)
     const auto window=proof["window"].toObject();
     const bool login=proof["mode"]=="login";
     return (login || proof["mode"]=="main") && window["stable_samples"].toInt()>=2
-        && window["stable_ms"].toInteger()>=(login?1000:2500);
+        && jsonInt(window["stable_ms"])>=(login?1000:2500);
 }
 
 bool loginProof(const QJsonObject &proof)
@@ -1533,25 +1532,24 @@ QJsonObject inspectReadiness(const QString &entry,const QString &arch,const QPro
 
 bool webViewBootstrapDnsFailure(const QByteArray &log)
 {
-    QStringDecoder decoder(QStringConverter::encodingForData(log).value_or(QStringConverter::Utf8));
-    const QString text=decoder(log);
+    const QString text=decodeAutoText(log);
     static const QRegularExpression event(
         R"(^\[[^\]\r\n]+\]\[MicrosoftEdgeUpdate:msedgeupdate\]\[([0-9]+):[0-9]+\](.*)$)",
         QRegularExpression::CaseInsensitiveOption);
     QSet<QString> downloading;
-    for (const auto &line : QStringView(text).split(u'\n')) {
-        const auto match=event.matchView(line.trimmed());
+    for (const auto &line : text.split(QLatin1Char('\n'))) {
+        const auto match=event.match(line.trimmed());
         if (!match.hasMatch()) continue;
         const auto pid=match.captured(1);
-        const auto message=match.capturedView(2);
-        if (message.startsWith(u"[CheckForUpdate]")) {
-            if (message.contains(u"[app_id {F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}]",Qt::CaseInsensitive)
-                    && message.contains(u"[version ]"))
+        const QString message=match.captured(2);
+        if (message.startsWith(QStringLiteral("[CheckForUpdate]"))) {
+            if (message.contains(QStringLiteral("[app_id {F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}]"),Qt::CaseInsensitive)
+                    && message.contains(QStringLiteral("[version ]")))
                 downloading.insert(pid);
             else
                 downloading.remove(pid);
-        } else if (downloading.contains(pid) && message.startsWith(u"[WinHttp status callback]")
-                   && message.contains(u"[request error][API: 5, Error: 0x2ee7]",Qt::CaseInsensitive))
+        } else if (downloading.contains(pid) && message.startsWith(QStringLiteral("[WinHttp status callback]"))
+                   && message.contains(QStringLiteral("[request error][API: 5, Error: 0x2ee7]"),Qt::CaseInsensitive))
             return true;
     }
     return false;
@@ -1572,8 +1570,7 @@ QString squirrelMachineRun(const QString &value)
 
 QJsonObject burnApplyFailure(const QByteArray &log)
 {
-    QStringDecoder decode(QStringConverter::encodingForData(log).value_or(QStringConverter::Utf8));
-    const auto text=decode(log);
+    const auto text=decodeAutoText(log);
     static const QRegularExpression apply(
         R"(^\[[0-9a-f]{1,8}:[0-9a-f]{1,8}\]\[[0-9TZ:+.-]{10,35}\]i399: Apply complete, result: 0x([0-9a-f]{1,8}), restart: (?:None|Required|Initiated), ba requested restart:[^\r\n]{0,80}\r?$)",
         QRegularExpression::MultilineOption|QRegularExpression::CaseInsensitiveOption);
@@ -1598,8 +1595,7 @@ QJsonObject installShieldPrerequisiteFailure(const QByteArray &log)
 {
     // Reject a sampled log: another prerequisite or a later handoff could be missing.
     if (log.isEmpty() || log.size()>=256*1024) return {};
-    QStringDecoder decode(QStringConverter::encodingForData(log).value_or(QStringConverter::Utf8));
-    const QString text=decode(log);
+    const QString text=decodeAutoText(log);
     const QString name=QStringLiteral("Microsoft .NET Framework 4.8 Full.prq");
     if (text.count("]: Checking setup prerequisite '")!=1
             || !text.contains("]: Checking setup prerequisite '"+name+"'")
@@ -1646,12 +1642,12 @@ static bool burnEmptyInstallPlan(const QString &log)
     if (!finish.hasMatch() || !apply.match(primary,finish.capturedEnd()).hasMatch()
             || executed.match(primary,start.capturedEnd()).hasMatch())
         return false;
-    const auto plan=QStringView(primary).mid(start.capturedEnd(),finish.capturedStart()-start.capturedEnd());
+    const QString plan=primary.mid(start.capturedEnd(),finish.capturedStart()-start.capturedEnd());
     QSet<QString> unselected;
-    for (auto packages=packageLine.globalMatchView(plan);packages.hasNext();) {
+    for (auto packages=packageLine.globalMatch(plan);packages.hasNext();) {
         const auto line=packages.next();
-        const auto item=unselectedPackage.matchView(plan,line.capturedStart(),QRegularExpression::NormalMatch,
-                                                   QRegularExpression::AnchorAtOffsetMatchOption);
+        const auto item=unselectedPackage.match(plan,line.capturedStart(),QRegularExpression::NormalMatch,
+                                                QRegularExpression::AnchoredMatchOption);
         if (!item.hasMatch() || unselected.contains(item.captured(1)))
             return false;
         unselected.insert(item.captured(1));
@@ -1661,9 +1657,7 @@ static bool burnEmptyInstallPlan(const QString &log)
 
 QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnostics,bool timedOut,const QString &installerSha)
 {
-    const auto encoding=QStringConverter::encodingForData(log).value_or(QStringConverter::Utf8);
-    QStringDecoder decoder(encoding);
-    const QString text=decoder(log);
+    const QString text=decodeAutoText(log);
     static const QRegularExpression msiResult(R"(\bMainEngineThread is returning (\d{1,5})\b)",
                                              QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression errors(R"(\b(?:error|result\s*:)\s+(0x[0-9a-f]{8}|\d{3,5})\b)",
@@ -1784,8 +1778,8 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
             QRegularExpression::MultilineOption);
         // The first reported installation halt bounds this evidence. Rollback can invoke
         // another export and raise a second exception after the installation has failed.
-        const auto beforeHalt=QStringView(trace).left(action.capturedStart());
-        auto exceptions=customActionException.globalMatchView(beforeHalt);
+        const QString beforeHalt=trace.left(action.capturedStart());
+        auto exceptions=customActionException.globalMatch(beforeHalt);
         if (exceptions.hasNext()) {
             const auto first=exceptions.next();
             if (!exceptions.hasNext()) {
@@ -1810,17 +1804,17 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
         QRegularExpressionMatch failure;
         bool ambiguous=false;
         const auto nativeResult=action.captured(2).toInt();
-        for (const auto part : QStringView(text).split(u'\f')) {
+        for (const auto &part : text.split(QLatin1Char('\f'))) {
             int msiExit=0;
-            for (auto results=msiResult.globalMatchView(part);results.hasNext();)
+            for (auto results=msiResult.globalMatch(part);results.hasNext();)
                 msiExit=results.next().captured(1).toInt();
             // Wine's child MSI log can omit MainEngineThread. Correlate its failed
             // INSTALL action with the actual native failure in the same attempt.
             const bool wineFailure=!msiExit && (nativeResult==1603 || nativeResult==1627)
-                && failedInstall.matchView(part).hasMatch();
+                && failedInstall.match(part).hasMatch();
             if (msiExit!=1603 && msiExit!=1627 && !wineFailure)
                 continue;
-            for (auto matches=customAction.globalMatchView(part);matches.hasNext();) {
+            for (auto matches=customAction.globalMatch(part);matches.hasNext();) {
                 const auto candidate=matches.next();
                 if (failure.hasMatch() && (failure.captured(1)!=candidate.captured(1)
                         || failure.captured(2).compare(candidate.captured(2),Qt::CaseInsensitive)!=0)) {
@@ -1930,9 +1924,9 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
                 && (monoStore.match(trace).hasMatch() || monoStore.match(text).hasMatch()))
             evidence["msi_mono_certificate_store_unimplemented"]=true;
         if (action.captured(1)=="StartServices") {
-            const auto producer=[&trace](qsizetype position) {
-                const auto start=trace.lastIndexOf(u'\n',position)+1;
-                return QStringView(trace).sliced(start,position-start);
+            const auto producer=[&trace](int position) {
+                const int start=trace.lastIndexOf(QLatin1Char('\n'),position)+1;
+                return trace.mid(start,position-start);
             };
             const auto source=producer(action.capturedStart());
             QRegularExpressionMatch named;
@@ -2108,36 +2102,36 @@ QJsonObject directWriteFontFailure(const QString &text)
     struct ThreadEvidence {
         QString family;
         QString failedFamily;
-        qsizetype lastLookup=-1;
+        int lastLookup=-1;
         bool delphiException=false;
     };
     QHash<QString,ThreadEvidence> threads;
-    const auto lines=QStringView(text).split(u'\n');
-    for (qsizetype i=0;i<lines.size();++i) {
-        const auto line=lines[i];
-        if (line==u"[...]") {
+    const auto lines=text.split(QLatin1Char('\n'));
+    for (int i=0;i<lines.size();++i) {
+        const auto &line=lines[i];
+        if (line==QStringLiteral("[...]")) {
             threads.clear();
             continue;
         }
-        const auto match=diagnostic.matchView(line);
+        const auto match=diagnostic.match(line);
         if (match.hasMatch()) {
             auto &state=threads[match.captured(1).toLower()];
-            if (match.hasCaptured(2)) {
+            if (!match.captured(2).isNull()) {
                 state.family=match.captured(2).trimmed();
                 state.lastLookup=i;
-            } else if (match.hasCaptured(3)) {
-                const bool delphi=match.capturedView(3).toUInt(nullptr,16)==0x0eedfade;
+            } else if (!match.captured(3).isNull()) {
+                const bool delphi=match.captured(3).toUInt(nullptr,16)==0x0eedfade;
                 if (delphi)
                     state.failedFamily.clear();
                 // Looking up a family can log hundreds of font enumeration lines.
                 state.delphiException=delphi && state.lastLookup>=0 && i-state.lastLookup<=1024;
             } else if (state.delphiException) {
-                if (match.capturedView(4).toULongLong(nullptr,16)==0x88985002)
+                if (match.captured(4).toULongLong(nullptr,16)==0x88985002)
                     state.failedFamily=state.family;
                 state.delphiException=false;
             }
-        } else if (line.startsWith(u"wine: Unhandled exception ")) {
-            const auto fatal=terminal.matchView(line);
+        } else if (line.startsWith(QStringLiteral("wine: Unhandled exception "))) {
+            const auto fatal=terminal.match(line);
             const auto family=threads.value(fatal.captured(1).toLower()).failedFamily;
             if (fatal.hasMatch() && !family.isEmpty())
                 return {{"reason","missing_font_family"},{"font_evidence","directwrite_no_font"},{"font_family",family},
@@ -2595,7 +2589,7 @@ QJsonObject installerExecutionFailure(bool timedOut,int exitCode,const QJsonObje
 static QString decodeWineRegistryString(const QString &input)
 {
     QString decoded;
-    for (qsizetype i=0;i<input.size();++i) {
+    for (int i=0;i<input.size();++i) {
         if (input[i]=='\\' && i+1<input.size()) {
             const auto next=input[i+1];
             if (next=='\\' || next=='"') { decoded+=next; ++i; continue; }

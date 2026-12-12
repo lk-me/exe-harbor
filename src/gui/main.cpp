@@ -1,8 +1,10 @@
 #include "aitaskdialog.h"
 #include "installprogress.h"
+#include "mainwindow.h"
 #include "packagedialog.h"
 #include "singleinstance.h"
 #include "theme.h"
+#include "uninstalldialog.h"
 #include "windowutils.h"
 
 #include <QAction>
@@ -1558,12 +1560,13 @@ private:
     QPlainTextEdit *output = nullptr;
 };
 
-class MainWindow final : public QMainWindow
+} // namespace
+
+namespace ExeHarborGui {
+
+MainWindow::MainWindow()
 {
-public:
-    MainWindow()
-    {
-        setWindowTitle(QStringLiteral("ExeHarbor"));
+    setWindowTitle(QStringLiteral("ExeHarbor"));
         setMinimumSize(860, 520);
         resize(1040, 640);
         setAcceptDrops(true);
@@ -1791,9 +1794,7 @@ public:
             dialog.exec();
         });
         connect(open, &QPushButton::clicked, this, [this] { chooseInstallerFile(); });
-        connect(run, &QPushButton::clicked, this, [this] {
-            operate({QStringLiteral("run"), appId(), QStringLiteral("--exact")});
-        });
+        connect(run, &QPushButton::clicked, this, [this] { launchApp(selectedApp()); });
         connect(folder, &QPushButton::clicked, this, [this] { openFolder(true); });
         connect(drive, &QPushButton::clicked, this, [this] { openFolder(false); });
         connect(processes, &QPushButton::clicked, this, [this] {
@@ -1812,9 +1813,8 @@ public:
         connect(remove, &QPushButton::clicked, this, [this] { uninstall(); });
         connect(searchBox, &QLineEdit::textChanged, this, [this](const QString &text) { applyFilter(text); });
         connect(table, &QTableWidget::itemSelectionChanged, this, [this] { updateActions(); });
-        connect(table, &QTableWidget::cellDoubleClicked, this, [this](int, int) {
-            if (run->isEnabled())
-                run->click();
+        connect(table, &QTableWidget::cellDoubleClicked, this, [this](int row, int) {
+            launchAppAtRow(row);
         });
         connect(table, &QTableWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
             showTableContextMenu(pos);
@@ -1906,660 +1906,774 @@ public:
         updateActions();
     }
 
-    ~MainWindow() override
-    {
-        for (QProcess *proc : findChildren<QProcess *>()) {
-            proc->disconnect(this);
-            if (proc->state() != QProcess::NotRunning) {
-                proc->terminate();
-                if (!proc->waitForFinished(800))
-                    proc->kill();
-            }
+MainWindow::~MainWindow()
+{
+    launchingApps.clear();
+    for (QProcess *proc : findChildren<QProcess *>()) {
+        proc->disconnect(this);
+        if (proc->state() != QProcess::NotRunning) {
+            proc->terminate();
+            if (!proc->waitForFinished(800))
+                proc->kill();
         }
     }
+}
 
-    void bringToFront()
-    {
-        if (isMinimized())
-            setWindowState((windowState() & ~Qt::WindowMinimized) | Qt::WindowActive);
-        if (!isVisible())
-            show();
-        raise();
-        activateWindow();
+void MainWindow::bringToFront()
+{
+    if (isMinimized())
+        setWindowState((windowState() & ~Qt::WindowMinimized) | Qt::WindowActive);
+    if (!isVisible())
+        show();
+    raise();
+    activateWindow();
+}
+
+void MainWindow::openExternalFile(const QString &filePath)
+{
+    bringToFront();
+    if (filePath.isEmpty())
+        return;
+    const QString abs = QFileInfo(filePath).absoluteFilePath();
+    if (!QFileInfo(abs).isFile()) {
+        statusBar()->showMessage(QStringLiteral("找不到文件：%1").arg(abs), 5000);
+        return;
     }
-
-    void openExternalFile(const QString &filePath)
-    {
-        bringToFront();
-        if (filePath.isEmpty())
-            return;
-        const QString abs = QFileInfo(filePath).absoluteFilePath();
-        if (!QFileInfo(abs).isFile()) {
-            statusBar()->showMessage(QStringLiteral("找不到文件：%1").arg(abs), 5000);
-            return;
-        }
-        if (installingDialogOpen) {
-            pendingFiles.append(abs);
-            statusBar()->showMessage(QStringLiteral("已加入待安装队列：%1").arg(QFileInfo(abs).fileName()), 5000);
-            return;
-        }
-        installFile(abs);
+    if (installingDialogOpen) {
+        pendingFiles.append(abs);
+        statusBar()->showMessage(QStringLiteral("已加入待安装队列：%1").arg(QFileInfo(abs).fileName()), 5000);
+        return;
     }
+    installFile(abs);
+}
 
-    void requestQuit()
-    {
-        if (busy || installingDialogOpen) {
+void MainWindow::requestQuit()
+{
+    if (busy || installingDialogOpen) {
+        if (!suppressDialogs)
             QMessageBox::information(this, QStringLiteral("正在处理任务"),
                                      QStringLiteral("当前有正在执行的安装或容器操作，请先等待完成或取消后再退出。"));
-            return;
-        }
-        forceQuit = true;
-        saveWindowGeometry();
-        if (trayIcon)
-            trayIcon->hide();
-        QCoreApplication::quit();
+        return;
     }
+    forceQuit = true;
+    saveWindowGeometry();
+    if (trayIcon)
+        trayIcon->hide();
+    QCoreApplication::quit();
+}
 
-    void handleExternalShutdown()
-    {
-        forceQuit = true;
-        pendingFiles.clear();
-        saveWindowGeometry();
-        if (trayIcon)
-            trayIcon->hide();
-        if (QWidget *modal = QApplication::activeModalWidget()) {
-            if (auto *dlg = qobject_cast<QDialog *>(modal))
-                dlg->done(QDialog::Rejected);
-            else
-                modal->close();
-        }
-        for (QProcess *proc : findChildren<QProcess *>()) {
-            proc->disconnect(this);
-            if (proc->state() != QProcess::NotRunning) {
-                proc->terminate();
-                if (!proc->waitForFinished(800))
-                    proc->kill();
-            }
-        }
-        QTimer::singleShot(0, qApp, &QCoreApplication::quit);
+void MainWindow::handleExternalShutdown()
+{
+    forceQuit = true;
+    pendingFiles.clear();
+    launchingApps.clear();
+    saveWindowGeometry();
+    if (trayIcon)
+        trayIcon->hide();
+    if (QWidget *modal = QApplication::activeModalWidget()) {
+        if (auto *dlg = qobject_cast<QDialog *>(modal))
+            dlg->done(QDialog::Rejected);
+        else
+            modal->close();
     }
+    for (QProcess *proc : findChildren<QProcess *>()) {
+        proc->disconnect(this);
+        if (proc->state() != QProcess::NotRunning) {
+            proc->terminate();
+            if (!proc->waitForFinished(800))
+                proc->kill();
+        }
+    }
+    QTimer::singleShot(0, qApp, &QCoreApplication::quit);
+}
 
-    void installFile(const QString &file)
-    {
-        if (qEnvironmentVariable("EXEHARBOR_AI_TASKS") != QStringLiteral("0")) {
-            runBackend({QStringLiteral("--json"),QStringLiteral("analysis-provider"),QStringLiteral("status")},
-                       this,[this,file](const ProcessResult &result) {
-                if (!result.error.isEmpty()) {
+void MainWindow::installFile(const QString &file)
+{
+    if (qEnvironmentVariable("EXEHARBOR_AI_TASKS") != QStringLiteral("0")) {
+        runBackend({QStringLiteral("--json"),QStringLiteral("analysis-provider"),QStringLiteral("status")},
+                   this,[this,file](const ProcessResult &result) {
+            if (!result.error.isEmpty()) {
+                if (!suppressDialogs)
                     QMessageBox::warning(this,QStringLiteral("分析设置读取失败"),result.error);
+                drainPendingFiles();
+                return;
+            }
+            if (value(result.json().object(),"provider") == QStringLiteral("local")) {
+                installingDialogOpen = true;
+                AiTaskDialog dialog(file,backendPath(),this,[](QWidget *parent) {
+                    WineRuntimeDialog settings(parent);
+                    settings.exec();
+                });
+                dialog.exec();
+                installingDialogOpen = false;
+                if (forceQuit)
+                    return;
+                if (!dialog.useRules()) {
+                    refresh();
                     drainPendingFiles();
                     return;
                 }
-                if (value(result.json().object(),"provider") == QStringLiteral("local")) {
-                    installingDialogOpen = true;
-                    AiTaskDialog dialog(file,backendPath(),this,[](QWidget *parent) {
-                        WineRuntimeDialog settings(parent);
-                        settings.exec();
-                    });
-                    dialog.exec();
-                    installingDialogOpen = false;
-                    if (forceQuit)
-                        return;
-                    if (!dialog.useRules()) {
-                        refresh();
-                        drainPendingFiles();
-                        return;
-                    }
-                    installWithRules(file,dialog.needsInteractiveInstaller(),dialog.requiresLoginAfterHandoff(),
-                                     dialog.recoveryTask(),dialog.recoveryContext());
-                    return;
-                }
-                installWithRules(file);
-            });
-            return;
-        }
-        installWithRules(file);
+                installWithRules(file,dialog.needsInteractiveInstaller(),dialog.requiresLoginAfterHandoff(),
+                                 dialog.recoveryTask(),dialog.recoveryContext());
+                return;
+            }
+            installWithRules(file);
+        });
+        return;
     }
+    installWithRules(file);
+}
 
-    void installWithRules(const QString &file,bool interactive=false,bool requireLogin=false,
-                          const QString &task={},const QJsonObject &recovery={})
-    {
-        installingDialogOpen = true;
-        InstallDialog dialog(file,this,interactive,requireLogin,task,recovery);
-        dialog.exec();
-        installingDialogOpen = false;
-        if (forceQuit)
-            return;
-        refresh();
-        drainPendingFiles();
-    }
+void MainWindow::installWithRules(const QString &file,bool interactive,bool requireLogin,
+                                  const QString &task,const QJsonObject &recovery)
+{
+    installingDialogOpen = true;
+    InstallDialog dialog(file,this,interactive,requireLogin,task,recovery);
+    dialog.exec();
+    installingDialogOpen = false;
+    if (forceQuit)
+        return;
+    refresh();
+    drainPendingFiles();
+}
 
-    void refresh()
-    {
-        if (busy || forceQuit)
-            return;
-        const QStringList previouslySelected = selectedAppIds();
-        setBusy(true, QStringLiteral("正在读取已安装应用…"));
-        runBackend({QStringLiteral("--json"), QStringLiteral("list"), QStringLiteral("--status")},
-                   this, [this, previouslySelected](const ProcessResult &result) {
-            const QJsonDocument data = result.json();
-            if (!result.error.isEmpty() || !data.isArray()) {
-                setBusy(false, QStringLiteral("无法读取应用列表"));
+void MainWindow::refresh()
+{
+    if (busy || forceQuit)
+        return;
+    ++refreshCalls;
+    const QStringList previouslySelected = selectedAppIds();
+    setBusy(true, QStringLiteral("正在读取已安装应用…"));
+    runBackend({QStringLiteral("--json"), QStringLiteral("list"), QStringLiteral("--status")},
+               this, [this, previouslySelected](const ProcessResult &result) {
+        const QJsonDocument data = result.json();
+        if (!result.error.isEmpty() || !data.isArray()) {
+            setBusy(false, QStringLiteral("无法读取应用列表"));
+            if (!suppressDialogs)
                 QMessageBox::warning(this, QStringLiteral("刷新失败"),
                     result.error.isEmpty() ? QStringLiteral("应用列表格式无效。") : result.error);
-                return;
-            }
-            const QJsonArray apps = data.array();
-            installedApps = apps;
-            table->setSortingEnabled(false);
-            table->clearContents();
-            table->setRowCount(apps.size());
-            QList<int> rowsToSelect;
-            int runningCount = 0;
-            int guiCount = 0;
-            int otherCount = 0;
-            for (int row = 0; row < apps.size(); ++row) {
-                const QJsonObject app = apps.at(row).toObject();
-                auto *name = new QTableWidgetItem(value(app, "name"));
-                const QString iconPath = value(app, "icon");
-                if (!iconPath.isEmpty() && QFileInfo(iconPath).isFile())
-                    name->setIcon(QIcon(iconPath));
-                else
-                    name->setIcon(QIcon(QStringLiteral(":/exeharbor/exeharbor.png")));
-                name->setData(Qt::UserRole, app);
-                name->setToolTip(value(app, "appid"));
-                table->setItem(row, 0, name);
-                const QString version = value(app, "win_version");
-                const QJsonValue state = app.value(QStringLiteral("container_running"));
-                const bool isRunning = state.isBool() && state.toBool();
-                const bool isGui = value(app, "app_type") != QStringLiteral("service")
-                                && value(app, "app_type") != QStringLiteral("console")
-                                && value(app, "app_type") != QStringLiteral("component");
-                if (isRunning) ++runningCount;
-                if (isGui) ++guiCount; else ++otherCount;
+            return;
+        }
+        const QJsonArray apps = data.array();
+        installedApps = apps;
+        table->setSortingEnabled(false);
+        table->clearContents();
+        table->setRowCount(apps.size());
+        QList<int> rowsToSelect;
+        for (int row = 0; row < apps.size(); ++row) {
+            const QJsonObject app = apps.at(row).toObject();
+            const QString id = value(app, "appid");
+            auto *name = new QTableWidgetItem(value(app, "name"));
+            const QString iconPath = value(app, "icon");
+            if (!iconPath.isEmpty() && QFileInfo(iconPath).isFile())
+                name->setIcon(QIcon(iconPath));
+            else
+                name->setIcon(QIcon(QStringLiteral(":/exeharbor/exeharbor.png")));
+            name->setData(Qt::UserRole, app);
+            name->setToolTip(id);
+            table->setItem(row, 0, name);
 
-                table->setItem(row, 1, new QTableWidgetItem(
-                    version.isEmpty() ? QStringLiteral("—") : version + QLatin1Char('-') + value(app, "arch")));
-                auto *stateItem = new QTableWidgetItem(!state.isBool() ? QStringLiteral("● 不可用")
-                    : isRunning ? QStringLiteral("● 运行中") : QStringLiteral("○ 已关闭"));
-                stateItem->setForeground(isRunning ? QColor(QStringLiteral("#1F8A3D")) : QColor(QStringLiteral("#8E8E93")));
-                table->setItem(row, 2, stateItem);
-                auto *entryItem = new QTableWidgetItem(value(app, "entry"));
-                entryItem->setForeground(QColor(QStringLiteral("#6E6E73")));
-                table->setItem(row, 3, entryItem);
-                if (previouslySelected.contains(value(app, "appid")))
-                    rowsToSelect.append(row);
-            }
-            table->setSortingEnabled(true);
-            table->clearSelection();
-            if (!rowsToSelect.isEmpty()) {
-                for (int row : rowsToSelect) {
-                    const QModelIndex idx = table->model()->index(row, 0);
-                    table->selectionModel()->select(idx, QItemSelectionModel::Select | QItemSelectionModel::Rows);
-                }
-                table->setCurrentCell(rowsToSelect.first(), 0);
+            const QString version = value(app, "win_version");
+            const bool hasContainer = !value(app, "container_path").isEmpty();
+            const bool entryExists = !app.contains(QStringLiteral("entry_exists"))
+                || app.value(QStringLiteral("entry_exists")).toBool();
+            const QJsonValue state = app.value(QStringLiteral("container_running"));
+            const bool isRunning = state.isBool() && state.toBool();
+            const bool isLaunching = launchingApps.contains(id);
+
+            table->setItem(row, 1, new QTableWidgetItem(
+                version.isEmpty() ? QStringLiteral("—") : version + QLatin1Char('-') + value(app, "arch")));
+
+            QTableWidgetItem *stateItem = nullptr;
+            if (isLaunching) {
+                stateItem = new QTableWidgetItem(QStringLiteral("● 启动中…"));
+                stateItem->setForeground(QColor(QStringLiteral("#007AFF")));
+            } else if (!hasContainer || !entryExists) {
+                stateItem = new QTableWidgetItem(QStringLiteral("⚠ 文件缺失"));
+                stateItem->setForeground(QColor(QStringLiteral("#B86500")));
+                stateItem->setToolTip(QStringLiteral("程序文件或 Wine 容器路径已失效，无法启动，可点击“卸载”清理记录。"));
+            } else if (!state.isBool()) {
+                stateItem = new QTableWidgetItem(QStringLiteral("● 不可用"));
+                stateItem->setForeground(QColor(QStringLiteral("#8E8E93")));
+            } else if (isRunning) {
+                stateItem = new QTableWidgetItem(QStringLiteral("● 运行中"));
+                stateItem->setForeground(QColor(QStringLiteral("#1F8A3D")));
             } else {
-                table->setCurrentItem(nullptr);
+                stateItem = new QTableWidgetItem(QStringLiteral("○ 已关闭"));
+                stateItem->setForeground(QColor(QStringLiteral("#8E8E93")));
             }
-            navAll->setText(QStringLiteral("  全部应用 (%1)").arg(apps.size()));
-            navRunning->setText(QStringLiteral("  运行中 (%1)").arg(runningCount));
-            navGui->setText(QStringLiteral("  桌面应用 (%1)").arg(guiCount));
-            navOther->setText(QStringLiteral("  工具与服务 (%1)").arg(otherCount));
-            contentStack->setCurrentIndex(apps.isEmpty() ? 0 : 1);
-            applyFilter(searchBox->text());
-            pageSubtitle->setText(apps.isEmpty()
-                ? QStringLiteral("尚未安装应用 · 支持直接拖入 .exe / .msi 或点击右上角“+ 安装应用”")
-                : QStringLiteral("共 %1 个已安装应用 · 运行中 %2 个 · 按住 Ctrl/Shift 可多选打包 DEB")
-                      .arg(apps.size()).arg(runningCount));
-            setBusy(false, apps.isEmpty()
-                ? QStringLiteral("就绪：拖入 .exe / .msi 即可开始安装")
-                : QStringLiteral("共 %1 个已安装应用").arg(apps.size()));
-        });
-    }
+            table->setItem(row, 2, stateItem);
 
-protected:
-    void closeEvent(QCloseEvent *event) override
-    {
-        if (busy || installingDialogOpen) {
-            event->ignore();
-            statusBar()->showMessage(QStringLiteral("当前有正在执行的任务，请等待完成或取消后再关闭。"), 4000);
-            return;
+            auto *entryItem = new QTableWidgetItem(value(app, "entry"));
+            entryItem->setForeground(QColor(QStringLiteral("#6E6E73")));
+            table->setItem(row, 3, entryItem);
+            if (previouslySelected.contains(id))
+                rowsToSelect.append(row);
         }
-        saveWindowGeometry();
-        if (!forceQuit && trayIcon && trayIcon->isVisible()
-                && minimizeToTrayAction && minimizeToTrayAction->isChecked()) {
-            event->ignore();
-            hide();
-            trayIcon->showMessage(QStringLiteral("ExeHarbor"),
-                                  QStringLiteral("程序已最小化到系统托盘，点击托盘图标可随时恢复窗口。"),
-                                  QSystemTrayIcon::Information, 2500);
-            return;
-        }
-        if (trayIcon)
-            trayIcon->hide();
-        QMainWindow::closeEvent(event);
-    }
-
-    void dragEnterEvent(QDragEnterEvent *event) override
-    {
-        if (!extractDroppedInstaller(event->mimeData()).isEmpty())
-            event->acceptProposedAction();
-    }
-
-    void dropEvent(QDropEvent *event) override
-    {
-        const QString dropped = extractDroppedInstaller(event->mimeData());
-        if (!dropped.isEmpty()) {
-            event->acceptProposedAction();
-            openExternalFile(dropped);
-        }
-    }
-
-    void keyPressEvent(QKeyEvent *event) override
-    {
-        if (table->hasFocus()) {
-            if ((event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) && run->isEnabled()) {
-                run->click();
-                return;
+        table->setSortingEnabled(true);
+        table->clearSelection();
+        if (!rowsToSelect.isEmpty()) {
+            for (int row : rowsToSelect) {
+                const QModelIndex idx = table->model()->index(row, 0);
+                table->selectionModel()->select(idx, QItemSelectionModel::Select | QItemSelectionModel::Rows);
             }
-            if (event->key() == Qt::Key_Delete && remove->isEnabled()) {
-                remove->click();
-                return;
-            }
+            table->setCurrentCell(rowsToSelect.first(), 0);
+        } else {
+            table->setCurrentItem(nullptr);
         }
-        QMainWindow::keyPressEvent(event);
-    }
-
-private:
-    static QString extractDroppedInstaller(const QMimeData *mime)
-    {
-        if (!mime || !mime->hasUrls())
-            return {};
-        for (const QUrl &url : mime->urls()) {
-            if (!url.isLocalFile())
-                continue;
-            const QString local = url.toLocalFile();
-            const QString suffix = QFileInfo(local).suffix().toLower();
-            if ((suffix == QStringLiteral("exe") || suffix == QStringLiteral("msi")) && QFileInfo(local).isFile())
-                return local;
-        }
-        return {};
-    }
-
-    void chooseInstallerFile()
-    {
-        const QString lastDir = QSettings().value(QStringLiteral("paths/last_installer_dir"),
-                                                  QStandardPaths::writableLocation(QStandardPaths::DownloadLocation)).toString();
-        const QString file = QFileDialog::getOpenFileName(this, QStringLiteral("选择安装文件"), lastDir,
-            QStringLiteral("Windows 程序 (*.exe *.msi *.EXE *.MSI);;所有文件 (*)"));
-        if (!file.isEmpty()) {
-            QSettings().setValue(QStringLiteral("paths/last_installer_dir"), QFileInfo(file).absolutePath());
-            installFile(file);
-        }
-    }
-
-    void setSidebarFilter(int mode)
-    {
-        sidebarFilterMode = mode;
-        navAll->setChecked(mode == 0);
-        navRunning->setChecked(mode == 1);
-        navGui->setChecked(mode == 2);
-        navOther->setChecked(mode == 3);
-        const QStringList titles{
-            QStringLiteral("全部应用"), QStringLiteral("运行中容器"),
-            QStringLiteral("桌面应用"), QStringLiteral("工具与服务")
-        };
-        if (mode >= 0 && mode < titles.size())
-            pageTitle->setText(titles.at(mode));
+        contentStack->setCurrentIndex(apps.isEmpty() ? 0 : 1);
+        updateSidebarCounts();
         applyFilter(searchBox->text());
+        setBusy(false, apps.isEmpty()
+            ? QStringLiteral("就绪：拖入 .exe / .msi 即可开始安装")
+            : QStringLiteral("共 %1 个已安装应用").arg(apps.size()));
+    });
+}
+
+void MainWindow::launchAppAtRow(int row)
+{
+    if (!table || row < 0 || row >= table->rowCount())
+        return;
+    const QTableWidgetItem *item = table->item(row, 0);
+    if (!item)
+        return;
+    launchApp(item->data(Qt::UserRole).toJsonObject());
+}
+
+void MainWindow::launchApp(const QJsonObject &app)
+{
+    if (app.isEmpty() || forceQuit)
+        return;
+    const QString id = value(app, "appid");
+    if (id.isEmpty())
+        return;
+    const QString name = value(app, "name").isEmpty() ? id : value(app, "name");
+    const bool hasContainer = !value(app, "container_path").isEmpty();
+    const bool entryExists = !app.contains(QStringLiteral("entry_exists"))
+        || app.value(QStringLiteral("entry_exists")).toBool();
+    if (!hasContainer || !entryExists || value(app, "entry").isEmpty()) {
+        statusBar()->showMessage(
+            QStringLiteral("%1 的程序文件或 Wine 容器已缺失，无法启动。可点击“卸载”清理此失效记录。").arg(name), 6000);
+        return;
+    }
+    if (launchingApps.contains(id)) {
+        statusBar()->showMessage(QStringLiteral("%1 正在启动中，请稍候…").arg(name), 3000);
+        return;
     }
 
-    void applyFilter(const QString &query)
-    {
-        const QString needle = query.trimmed().toLower();
-        for (int row = 0; row < table->rowCount(); ++row) {
-            const auto *first = table->item(row, 0);
-            const QJsonObject app = first ? first->data(Qt::UserRole).toJsonObject() : QJsonObject();
-            bool categoryMatch = true;
-            if (sidebarFilterMode == 1) {
-                categoryMatch = app.value(QStringLiteral("container_running")).toBool();
-            } else if (sidebarFilterMode == 2) {
-                const QString t = value(app, "app_type");
-                categoryMatch = (t != QStringLiteral("service") && t != QStringLiteral("console") && t != QStringLiteral("component"));
-            } else if (sidebarFilterMode == 3) {
-                const QString t = value(app, "app_type");
-                categoryMatch = (t == QStringLiteral("service") || t == QStringLiteral("console") || t == QStringLiteral("component"));
+    if (const int row = findRowByAppId(id); row >= 0) {
+        if (auto *stateItem = table->item(row, 2)) {
+            stateItem->setText(QStringLiteral("● 启动中…"));
+            stateItem->setForeground(QColor(QStringLiteral("#007AFF")));
+        }
+    }
+    statusBar()->showMessage(QStringLiteral("正在启动 %1…").arg(name), 4000);
+
+    // Independent per-app launch: NEVER locks the whole UI and NEVER refreshes the entire list.
+    QProcess *proc = runBackend({QStringLiteral("run"), id, QStringLiteral("--exact")},
+                                this, [this, id, name](const ProcessResult &result) {
+        launchingApps.remove(id);
+        const int row = findRowByAppId(id);
+        if (result.error.isEmpty()) {
+            if (row >= 0) {
+                if (auto *nameItem = table->item(row, 0)) {
+                    QJsonObject updated = nameItem->data(Qt::UserRole).toJsonObject();
+                    updated.insert(QStringLiteral("container_running"), true);
+                    nameItem->setData(Qt::UserRole, updated);
+                }
+                if (auto *stateItem = table->item(row, 2)) {
+                    stateItem->setText(QStringLiteral("● 运行中"));
+                    stateItem->setForeground(QColor(QStringLiteral("#1F8A3D")));
+                }
             }
-            bool textMatch = needle.isEmpty();
-            if (categoryMatch && !textMatch) {
-                for (int col = 0; col < table->columnCount(); ++col) {
-                    if (const auto *item = table->item(row, col)) {
-                        if (item->text().toLower().contains(needle)) {
-                            textMatch = true;
-                            break;
-                        }
+            for (int i = 0; i < installedApps.size(); ++i) {
+                QJsonObject entry = installedApps.at(i).toObject();
+                if (value(entry, "appid") == id) {
+                    entry.insert(QStringLiteral("container_running"), true);
+                    installedApps[i] = entry;
+                    break;
+                }
+            }
+            updateSidebarCounts();
+            statusBar()->showMessage(QStringLiteral("已启动 %1").arg(name), 4000);
+        } else {
+            if (row >= 0) {
+                const QJsonObject cur = table->item(row, 0)
+                    ? table->item(row, 0)->data(Qt::UserRole).toJsonObject() : QJsonObject();
+                const bool wasRunning = cur.value(QStringLiteral("container_running")).toBool();
+                if (auto *stateItem = table->item(row, 2)) {
+                    stateItem->setText(wasRunning ? QStringLiteral("● 运行中") : QStringLiteral("○ 已关闭"));
+                    stateItem->setForeground(wasRunning ? QColor(QStringLiteral("#1F8A3D")) : QColor(QStringLiteral("#8E8E93")));
+                }
+            }
+            statusBar()->showMessage(QStringLiteral("启动 %1 失败：%2").arg(name, result.error), 6000);
+            if (!suppressDialogs)
+                QMessageBox::warning(this, QStringLiteral("启动失败"),
+                                     QStringLiteral("无法启动 %1：\n%2").arg(name, result.error));
+        }
+        updateActions();
+    });
+    launchingApps.insert(id, proc);
+    updateActions();
+}
+
+void MainWindow::uninstallApp(const QString &appid, bool purge)
+{
+    if (appid.isEmpty() || forceQuit)
+        return;
+    QStringList args{QStringLiteral("--json"), QStringLiteral("uninstall"), appid, QStringLiteral("--yes")};
+    if (purge)
+        args << QStringLiteral("--purge");
+    operate(args, true);
+}
+
+void MainWindow::closeEvent(QCloseEvent *event)
+{
+    if (busy || installingDialogOpen) {
+        event->ignore();
+        statusBar()->showMessage(QStringLiteral("当前有正在执行的任务，请等待完成或取消后再关闭。"), 4000);
+        return;
+    }
+    saveWindowGeometry();
+    if (!forceQuit && trayIcon && trayIcon->isVisible()
+            && minimizeToTrayAction && minimizeToTrayAction->isChecked()) {
+        event->ignore();
+        hide();
+        trayIcon->showMessage(QStringLiteral("ExeHarbor"),
+                              QStringLiteral("程序已最小化到系统托盘，点击托盘图标可随时恢复窗口。"),
+                              QSystemTrayIcon::Information, 2500);
+        return;
+    }
+    if (trayIcon)
+        trayIcon->hide();
+    QMainWindow::closeEvent(event);
+}
+
+void MainWindow::dragEnterEvent(QDragEnterEvent *event)
+{
+    if (!extractDroppedInstaller(event->mimeData()).isEmpty())
+        event->acceptProposedAction();
+}
+
+void MainWindow::dropEvent(QDropEvent *event)
+{
+    const QString dropped = extractDroppedInstaller(event->mimeData());
+    if (!dropped.isEmpty()) {
+        event->acceptProposedAction();
+        openExternalFile(dropped);
+    }
+}
+
+void MainWindow::keyPressEvent(QKeyEvent *event)
+{
+    if (table->hasFocus()) {
+        if ((event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) && run->isEnabled()) {
+            launchApp(selectedApp());
+            return;
+        }
+        if (event->key() == Qt::Key_Delete && remove->isEnabled()) {
+            remove->click();
+            return;
+        }
+    }
+    QMainWindow::keyPressEvent(event);
+}
+
+QString MainWindow::extractDroppedInstaller(const QMimeData *mime)
+{
+    if (!mime || !mime->hasUrls())
+        return {};
+    for (const QUrl &url : mime->urls()) {
+        if (!url.isLocalFile())
+            continue;
+        const QString local = url.toLocalFile();
+        const QString suffix = QFileInfo(local).suffix().toLower();
+        if ((suffix == QStringLiteral("exe") || suffix == QStringLiteral("msi")) && QFileInfo(local).isFile())
+            return local;
+    }
+    return {};
+}
+
+void MainWindow::chooseInstallerFile()
+{
+    const QString lastDir = QSettings().value(QStringLiteral("paths/last_installer_dir"),
+                                              QStandardPaths::writableLocation(QStandardPaths::DownloadLocation)).toString();
+    const QString file = QFileDialog::getOpenFileName(this, QStringLiteral("选择安装文件"), lastDir,
+        QStringLiteral("Windows 程序 (*.exe *.msi *.EXE *.MSI);;所有文件 (*)"));
+    if (!file.isEmpty()) {
+        QSettings().setValue(QStringLiteral("paths/last_installer_dir"), QFileInfo(file).absolutePath());
+        installFile(file);
+    }
+}
+
+void MainWindow::setSidebarFilter(int mode)
+{
+    sidebarFilterMode = mode;
+    navAll->setChecked(mode == 0);
+    navRunning->setChecked(mode == 1);
+    navGui->setChecked(mode == 2);
+    navOther->setChecked(mode == 3);
+    const QStringList titles{
+        QStringLiteral("全部应用"), QStringLiteral("运行中容器"),
+        QStringLiteral("桌面应用"), QStringLiteral("工具与服务")
+    };
+    if (mode >= 0 && mode < titles.size())
+        pageTitle->setText(titles.at(mode));
+    applyFilter(searchBox->text());
+}
+
+void MainWindow::applyFilter(const QString &query)
+{
+    const QString needle = query.trimmed().toLower();
+    for (int row = 0; row < table->rowCount(); ++row) {
+        const auto *first = table->item(row, 0);
+        const QJsonObject app = first ? first->data(Qt::UserRole).toJsonObject() : QJsonObject();
+        bool categoryMatch = true;
+        if (sidebarFilterMode == 1) {
+            categoryMatch = app.value(QStringLiteral("container_running")).toBool();
+        } else if (sidebarFilterMode == 2) {
+            const QString t = value(app, "app_type");
+            categoryMatch = (t != QStringLiteral("service") && t != QStringLiteral("console") && t != QStringLiteral("component"));
+        } else if (sidebarFilterMode == 3) {
+            const QString t = value(app, "app_type");
+            categoryMatch = (t == QStringLiteral("service") || t == QStringLiteral("console") || t == QStringLiteral("component"));
+        }
+        bool textMatch = needle.isEmpty();
+        if (categoryMatch && !textMatch) {
+            for (int col = 0; col < table->columnCount(); ++col) {
+                if (const auto *item = table->item(row, col)) {
+                    if (item->text().toLower().contains(needle)) {
+                        textMatch = true;
+                        break;
                     }
                 }
             }
-            table->setRowHidden(row, !(categoryMatch && textMatch));
         }
+        table->setRowHidden(row, !(categoryMatch && textMatch));
     }
+}
 
-    void showTableContextMenu(const QPoint &pos)
-    {
-        const QModelIndex idx = table->indexAt(pos);
-        if (!idx.isValid())
-            return;
-        if (!table->selectionModel()->isRowSelected(idx.row(), QModelIndex()))
-            table->selectRow(idx.row());
-        const int selCount = selectedAppIds().size();
-        QMenu menu(this);
-        auto *aRun = menu.addAction(QStringLiteral("启动"));
-        aRun->setEnabled(run->isEnabled());
-        connect(aRun, &QAction::triggered, run, &QPushButton::click);
-        auto *aFolder = menu.addAction(QStringLiteral("打开程序目录"));
-        aFolder->setEnabled(folder->isEnabled());
-        connect(aFolder, &QAction::triggered, folder, &QPushButton::click);
-        auto *aDrive = menu.addAction(QStringLiteral("打开 C 盘"));
-        aDrive->setEnabled(drive->isEnabled());
-        connect(aDrive, &QAction::triggered, drive, &QPushButton::click);
-        auto *aProc = menu.addAction(QStringLiteral("查看容器进程…"));
-        aProc->setEnabled(processes->isEnabled());
-        connect(aProc, &QAction::triggered, processes, &QPushButton::click);
-        menu.addSeparator();
-        auto *aPkg = menu.addAction(selCount > 1
-            ? QStringLiteral("打包选中的 %1 个应用为 DEB…").arg(selCount)
-            : QStringLiteral("打包为 DEB…"));
-        aPkg->setEnabled(packageDeb->isEnabled());
-        connect(aPkg, &QAction::triggered, this, [this] { openPackageDebDialog(); });
-        menu.addSeparator();
-        auto *aStop = menu.addAction(QStringLiteral("关闭容器"));
-        aStop->setEnabled(stop->isEnabled());
-        connect(aStop, &QAction::triggered, stop, &QPushButton::click);
-        auto *aRemove = menu.addAction(QStringLiteral("卸载…"));
-        aRemove->setEnabled(remove->isEnabled());
-        connect(aRemove, &QAction::triggered, remove, &QPushButton::click);
-        menu.exec(table->viewport()->mapToGlobal(pos));
-    }
+void MainWindow::showTableContextMenu(const QPoint &pos)
+{
+    const QModelIndex idx = table->indexAt(pos);
+    if (!idx.isValid())
+        return;
+    if (!table->selectionModel()->isRowSelected(idx.row(), QModelIndex()))
+        table->selectRow(idx.row());
+    const int selCount = selectedAppIds().size();
+    QMenu menu(this);
+    auto *aRun = menu.addAction(QStringLiteral("启动"));
+    aRun->setEnabled(run->isEnabled());
+    connect(aRun, &QAction::triggered, run, &QPushButton::click);
+    auto *aFolder = menu.addAction(QStringLiteral("打开程序目录"));
+    aFolder->setEnabled(folder->isEnabled());
+    connect(aFolder, &QAction::triggered, folder, &QPushButton::click);
+    auto *aDrive = menu.addAction(QStringLiteral("打开 C 盘"));
+    aDrive->setEnabled(drive->isEnabled());
+    connect(aDrive, &QAction::triggered, drive, &QPushButton::click);
+    auto *aProc = menu.addAction(QStringLiteral("查看容器进程…"));
+    aProc->setEnabled(processes->isEnabled());
+    connect(aProc, &QAction::triggered, processes, &QPushButton::click);
+    menu.addSeparator();
+    auto *aPkg = menu.addAction(selCount > 1
+        ? QStringLiteral("打包选中的 %1 个应用为 DEB…").arg(selCount)
+        : QStringLiteral("打包为 DEB…"));
+    aPkg->setEnabled(packageDeb->isEnabled());
+    connect(aPkg, &QAction::triggered, this, [this] { openPackageDebDialog(); });
+    menu.addSeparator();
+    auto *aStop = menu.addAction(QStringLiteral("关闭容器"));
+    aStop->setEnabled(stop->isEnabled());
+    connect(aStop, &QAction::triggered, stop, &QPushButton::click);
+    auto *aRemove = menu.addAction(QStringLiteral("卸载…"));
+    aRemove->setEnabled(remove->isEnabled());
+    connect(aRemove, &QAction::triggered, remove, &QPushButton::click);
+    menu.exec(table->viewport()->mapToGlobal(pos));
+}
 
-    void setupSystemTray()
-    {
-        if (!QSystemTrayIcon::isSystemTrayAvailable())
-            return;
-        trayIcon = new QSystemTrayIcon(QApplication::windowIcon(), this);
-        trayIcon->setToolTip(QStringLiteral("ExeHarbor"));
-        auto *menu = new QMenu(this);
-        auto *showAct = menu->addAction(QStringLiteral("显示主窗口"));
-        connect(showAct, &QAction::triggered, this, [this] { bringToFront(); });
-        auto *installAct = menu->addAction(QStringLiteral("安装 EXE / MSI…"));
-        connect(installAct, &QAction::triggered, this, [this] {
+void MainWindow::setupSystemTray()
+{
+    if (!QSystemTrayIcon::isSystemTrayAvailable())
+        return;
+    trayIcon = new QSystemTrayIcon(QApplication::windowIcon(), this);
+    trayIcon->setToolTip(QStringLiteral("ExeHarbor"));
+    auto *menu = new QMenu(this);
+    auto *showAct = menu->addAction(QStringLiteral("显示主窗口"));
+    connect(showAct, &QAction::triggered, this, [this] { bringToFront(); });
+    auto *installAct = menu->addAction(QStringLiteral("安装 EXE / MSI…"));
+    connect(installAct, &QAction::triggered, this, [this] {
+        bringToFront();
+        chooseInstallerFile();
+    });
+    auto *refreshAct = menu->addAction(QStringLiteral("刷新列表"));
+    connect(refreshAct, &QAction::triggered, this, [this] { refresh(); });
+    menu->addSeparator();
+    auto *quitAct = menu->addAction(QStringLiteral("退出 ExeHarbor"));
+    connect(quitAct, &QAction::triggered, this, [this] { requestQuit(); });
+    trayIcon->setContextMenu(menu);
+    connect(trayIcon, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
+        if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick)
             bringToFront();
-            chooseInstallerFile();
-        });
-        auto *refreshAct = menu->addAction(QStringLiteral("刷新列表"));
-        connect(refreshAct, &QAction::triggered, this, [this] { refresh(); });
-        menu->addSeparator();
-        auto *quitAct = menu->addAction(QStringLiteral("退出 ExeHarbor"));
-        connect(quitAct, &QAction::triggered, this, [this] { requestQuit(); });
-        trayIcon->setContextMenu(menu);
-        connect(trayIcon, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
-            if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick)
-                bringToFront();
-        });
-        trayIcon->show();
-    }
+    });
+    trayIcon->show();
+}
 
-    void restoreWindowGeometry()
-    {
-        QSettings settings;
-        const QRect savedRect = settings.value(QStringLiteral("window/rect")).toRect();
-        const bool wasMaximized = settings.value(QStringLiteral("window/maximized"), false).toBool();
-        if (ExeHarborGui::isGeometryVisibleOnAnyScreen(savedRect)) {
-            resize(savedRect.size());
-            move(savedRect.topLeft());
-        } else {
-            resize(1040, 640);
-            ExeHarborGui::centerOnScreen(this);
-        }
-        if (wasMaximized)
-            setWindowState(windowState() | Qt::WindowMaximized);
+void MainWindow::restoreWindowGeometry()
+{
+    QSettings settings;
+    const QRect savedRect = settings.value(QStringLiteral("window/rect")).toRect();
+    const bool wasMaximized = settings.value(QStringLiteral("window/maximized"), false).toBool();
+    if (ExeHarborGui::isGeometryVisibleOnAnyScreen(savedRect)) {
+        resize(savedRect.size());
+        move(savedRect.topLeft());
+    } else {
+        resize(1040, 640);
+        ExeHarborGui::centerOnScreen(this);
     }
+    if (wasMaximized)
+        setWindowState(windowState() | Qt::WindowMaximized);
+}
 
-    void saveWindowGeometry()
-    {
-        QSettings settings;
-        const bool maximized = isMaximized();
-        settings.setValue(QStringLiteral("window/maximized"), maximized);
-        if (!maximized)
-            settings.setValue(QStringLiteral("window/rect"), QRect(pos(), size()));
-    }
+void MainWindow::saveWindowGeometry()
+{
+    QSettings settings;
+    const bool maximized = isMaximized();
+    settings.setValue(QStringLiteral("window/maximized"), maximized);
+    if (!maximized)
+        settings.setValue(QStringLiteral("window/rect"), QRect(pos(), size()));
+}
 
-    void showAboutDialog()
-    {
-        QMessageBox about(this);
-        about.setWindowTitle(QStringLiteral("关于 ExeHarbor"));
-        about.setIconPixmap(QApplication::windowIcon().pixmap(64, 64));
-        about.setText(QStringLiteral("<h3>ExeHarbor %1</h3>").arg(QStringLiteral(EXEHARBOR_VERSION)));
-        about.setInformativeText(QStringLiteral(
-            "Linux 原生 Wine Windows 应用自动安装、隔离试装与容器管理工具。\n\n"
-            "• 支持 .exe / .msi 双击关联与拖放安装\n"
-            "• 单实例运行、窗口居中与状态记忆、系统托盘\n"
-            "• L1/L2/L3 三层指纹复用、随包 Wine 11.23 WoW64 / Wine Mono / Winetricks / 中文字体"));
-        about.setStandardButtons(QMessageBox::Ok);
-        ExeHarborGui::centerOnScreen(&about, this);
-        about.exec();
-    }
+void MainWindow::showAboutDialog()
+{
+    QMessageBox about(this);
+    about.setWindowTitle(QStringLiteral("关于 ExeHarbor"));
+    about.setIconPixmap(QApplication::windowIcon().pixmap(64, 64));
+    about.setText(QStringLiteral("<h3>ExeHarbor %1</h3>").arg(QStringLiteral(EXEHARBOR_VERSION)));
+    about.setInformativeText(QStringLiteral(
+        "Linux 原生 Wine Windows 应用自动安装、隔离试装与容器管理工具。\n\n"
+        "• 支持 .exe / .msi 双击关联与拖放安装\n"
+        "• 单实例运行、窗口居中与状态记忆、系统托盘\n"
+        "• L1/L2/L3 三层指纹复用、随包 Wine 11.23 WoW64 / Wine Mono / Winetricks / 中文字体"));
+    about.setStandardButtons(QMessageBox::Ok);
+    ExeHarborGui::centerOnScreen(&about, this);
+    about.exec();
+}
 
-    void drainPendingFiles()
-    {
-        if (pendingFiles.isEmpty() || installingDialogOpen)
-            return;
-        const QString next = pendingFiles.takeFirst();
-        QTimer::singleShot(0, this, [this, next] { openExternalFile(next); });
-    }
-    QStringList selectedAppIds() const
-    {
-        QStringList ids;
-        if (!table || !table->selectionModel())
-            return ids;
-        const auto rows = table->selectionModel()->selectedRows(0);
-        for (const QModelIndex &idx : rows) {
-            if (const auto *item = table->item(idx.row(), 0)) {
-                const QString id = value(item->data(Qt::UserRole).toJsonObject(), "appid");
-                if (!id.isEmpty() && !ids.contains(id))
-                    ids.append(id);
-            }
-        }
+void MainWindow::drainPendingFiles()
+{
+    if (pendingFiles.isEmpty() || installingDialogOpen)
+        return;
+    const QString next = pendingFiles.takeFirst();
+    QTimer::singleShot(0, this, [this, next] { openExternalFile(next); });
+}
+
+QStringList MainWindow::selectedAppIds() const
+{
+    QStringList ids;
+    if (!table || !table->selectionModel())
         return ids;
+    const auto rows = table->selectionModel()->selectedRows(0);
+    for (const QModelIndex &idx : rows) {
+        if (const auto *item = table->item(idx.row(), 0)) {
+            const QString id = value(item->data(Qt::UserRole).toJsonObject(), "appid");
+            if (!id.isEmpty() && !ids.contains(id))
+                ids.append(id);
+        }
     }
+    return ids;
+}
 
-    QJsonObject selectedApp() const
-    {
-        if (!table || !table->selectionModel())
-            return {};
-        const auto rows = table->selectionModel()->selectedRows(0);
-        if (rows.size() != 1)
-            return {};
-        const QTableWidgetItem *item = table->item(rows.first().row(), 0);
-        return item ? item->data(Qt::UserRole).toJsonObject() : QJsonObject();
+QJsonObject MainWindow::selectedApp() const
+{
+    if (!table || !table->selectionModel())
+        return {};
+    const auto rows = table->selectionModel()->selectedRows(0);
+    if (rows.size() != 1)
+        return {};
+    const QTableWidgetItem *item = table->item(rows.first().row(), 0);
+    return item ? item->data(Qt::UserRole).toJsonObject() : QJsonObject();
+}
+
+QString MainWindow::appId() const { return value(selectedApp(), "appid"); }
+
+int MainWindow::findRowByAppId(const QString &id) const
+{
+    if (!table || id.isEmpty())
+        return -1;
+    for (int row = 0; row < table->rowCount(); ++row) {
+        if (const auto *item = table->item(row, 0)) {
+            if (value(item->data(Qt::UserRole).toJsonObject(), "appid") == id)
+                return row;
+        }
     }
+    return -1;
+}
 
-    QString appId() const { return value(selectedApp(), "appid"); }
+void MainWindow::updateSidebarCounts()
+{
+    int total = 0;
+    int runningCount = 0;
+    int guiCount = 0;
+    int otherCount = 0;
+    for (int row = 0; row < table->rowCount(); ++row) {
+        const auto *item = table->item(row, 0);
+        if (!item)
+            continue;
+        ++total;
+        const QJsonObject app = item->data(Qt::UserRole).toJsonObject();
+        const bool isRunning = app.value(QStringLiteral("container_running")).toBool();
+        const QString t = value(app, "app_type");
+        const bool isGui = (t != QStringLiteral("service") && t != QStringLiteral("console")
+                            && t != QStringLiteral("component"));
+        if (isRunning) ++runningCount;
+        if (isGui) ++guiCount; else ++otherCount;
+    }
+    navAll->setText(QStringLiteral("  全部应用 (%1)").arg(total));
+    navRunning->setText(QStringLiteral("  运行中 (%1)").arg(runningCount));
+    navGui->setText(QStringLiteral("  桌面应用 (%1)").arg(guiCount));
+    navOther->setText(QStringLiteral("  工具与服务 (%1)").arg(otherCount));
+    pageSubtitle->setText(total == 0
+        ? QStringLiteral("尚未安装应用 · 支持直接拖入 .exe / .msi 或点击右上角“+ 安装应用”")
+        : QStringLiteral("共 %1 个已安装应用 · 运行中 %2 个 · 按住 Ctrl/Shift 可多选打包 DEB")
+              .arg(total).arg(runningCount));
+}
 
-    void openPackageDebDialog()
-    {
-        if (installedApps.isEmpty()) {
+void MainWindow::openPackageDebDialog()
+{
+    if (installedApps.isEmpty()) {
+        if (!suppressDialogs)
             QMessageBox::information(this, QStringLiteral("暂无可打包应用"),
                                      QStringLiteral("请先安装至少一个 Windows 应用后再打包 DEB。"));
-            return;
+        return;
+    }
+    installingDialogOpen = true;
+    PackageDebDialog dialog(installedApps, selectedAppIds(), backendPath(), this);
+    dialog.exec();
+    installingDialogOpen = false;
+    drainPendingFiles();
+}
+
+void MainWindow::updateActions()
+{
+    const QJsonObject app = selectedApp();
+    const int selCount = selectedAppIds().size();
+    const bool selected = !busy && !app.isEmpty();
+    const QString id = value(app, "appid");
+    const bool hasContainer = selected && !value(app, "container_path").isEmpty();
+    const bool entryExists = selected
+        && (!app.contains(QStringLiteral("entry_exists")) || app.value(QStringLiteral("entry_exists")).toBool());
+    const bool appLaunching = selected && launchingApps.contains(id);
+    const bool canPackage = !busy && !installedApps.isEmpty();
+    table->setEnabled(!busy);
+    open->setEnabled(!busy);
+    if (emptyInstallBtn) emptyInstallBtn->setEnabled(!busy);
+    run->setEnabled(hasContainer && entryExists && !value(app, "entry").isEmpty() && !appLaunching);
+    run->setText(appLaunching ? QStringLiteral("启动中…") : QStringLiteral("启动"));
+    folder->setEnabled(hasContainer && !value(app, "install_dir").isEmpty());
+    drive->setEnabled(hasContainer);
+    processes->setEnabled(hasContainer);
+    stop->setEnabled(!stopping && hasContainer);
+    packageDeb->setEnabled(canPackage);
+    packageDeb->setText(selCount > 1
+        ? QStringLiteral("打包 DEB (%1)…").arg(selCount)
+        : QStringLiteral("打包 DEB…"));
+    if (sidePackage) sidePackage->setEnabled(canPackage);
+    if (sideWine) sideWine->setEnabled(!busy);
+    if (sideAnalysis) sideAnalysis->setEnabled(!busy);
+    if (sideDoctor) sideDoctor->setEnabled(!busy);
+    if (sideAudit) sideAudit->setEnabled(!busy);
+    if (packageDebAction)
+        packageDebAction->setEnabled(canPackage);
+    remove->setEnabled(selected);
+    closeAll->setEnabled(!stopping);
+    reload->setEnabled(!busy);
+    audit->setEnabled(!busy);
+    analysisProvider->setEnabled(!busy);
+    wineRuntime->setEnabled(!busy);
+    rotateKey->setEnabled(!busy);
+}
+
+void MainWindow::setBusy(bool value, const QString &status)
+{
+    busy = value;
+    statusBar()->showMessage(status);
+    updateActions();
+}
+
+void MainWindow::openFolder(bool appFolder)
+{
+    const QString id = appId();
+    if (id.isEmpty())
+        return;
+    QStringList args{QStringLiteral("open"), id, QStringLiteral("--exact")};
+    if (appFolder)
+        args << QStringLiteral("--app");
+    statusBar()->showMessage(appFolder ? QStringLiteral("正在打开程序目录…") : QStringLiteral("正在打开 C 盘目录…"), 3000);
+    runBackend(args, this, [this](const ProcessResult &result) {
+        if (!result.error.isEmpty()) {
+            statusBar()->showMessage(QStringLiteral("打开目录失败：%1").arg(result.error), 5000);
+            if (!suppressDialogs)
+                QMessageBox::warning(this, QStringLiteral("打开目录失败"), result.error);
         }
-        installingDialogOpen = true;
-        PackageDebDialog dialog(installedApps, selectedAppIds(), backendPath(), this);
-        dialog.exec();
-        installingDialogOpen = false;
-        drainPendingFiles();
-    }
+    });
+}
 
-    void updateActions()
-    {
-        const QJsonObject app = selectedApp();
-        const int selCount = selectedAppIds().size();
-        const bool selected = !busy && !app.isEmpty();
-        const bool hasContainer = selected && !value(app, "container_path").isEmpty();
-        const bool canPackage = !busy && !installedApps.isEmpty();
-        table->setEnabled(!busy);
-        open->setEnabled(!busy);
-        if (emptyInstallBtn) emptyInstallBtn->setEnabled(!busy);
-        run->setEnabled(hasContainer && !value(app, "entry").isEmpty());
-        folder->setEnabled(hasContainer && !value(app, "install_dir").isEmpty());
-        drive->setEnabled(hasContainer);
-        processes->setEnabled(hasContainer);
-        stop->setEnabled(!stopping && !value(app,"container_path").isEmpty());
-        packageDeb->setEnabled(canPackage);
-        packageDeb->setText(selCount > 1
-            ? QStringLiteral("打包 DEB (%1)…").arg(selCount)
-            : QStringLiteral("打包 DEB…"));
-        if (sidePackage) sidePackage->setEnabled(canPackage);
-        if (sideWine) sideWine->setEnabled(!busy);
-        if (sideAnalysis) sideAnalysis->setEnabled(!busy);
-        if (sideDoctor) sideDoctor->setEnabled(!busy);
-        if (sideAudit) sideAudit->setEnabled(!busy);
-        if (packageDebAction)
-            packageDebAction->setEnabled(canPackage);
-        remove->setEnabled(selected);
-        closeAll->setEnabled(!stopping);
-        reload->setEnabled(!busy);
-        audit->setEnabled(!busy);
-        analysisProvider->setEnabled(!busy);
-        wineRuntime->setEnabled(!busy);
-        rotateKey->setEnabled(!busy);
-    }
-
-    void setBusy(bool value, const QString &status = {})
-    {
-        busy = value;
-        statusBar()->showMessage(status);
+void MainWindow::stopContainers(const QStringList &args)
+{
+    stopping=true;
+    statusBar()->showMessage(tr("正在关闭容器…"));
+    updateActions();
+    runBackend(args,this,[this](const ProcessResult &result) {
+        stopping=false;
         updateActions();
-    }
+        if (!result.error.isEmpty() && !suppressDialogs)
+            QMessageBox::warning(this,tr("关闭容器失败"),result.error);
+        refresh();
+    });
+}
 
-    void openFolder(bool appFolder)
-    {
-        QStringList args{QStringLiteral("open"), appId(), QStringLiteral("--exact")};
-        if (appFolder)
-            args << QStringLiteral("--app");
-        operate(args);
-    }
+void MainWindow::uninstall()
+{
+    const QJsonObject app = selectedApp();
+    const QString id = value(app, "appid");
+    if (app.isEmpty() || id.isEmpty())
+        return;
+    UninstallDialog dialog(app, this);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    uninstallApp(id, dialog.purgeContainer());
+}
 
-    void stopContainers(const QStringList &args)
-    {
-        stopping=true;
-        statusBar()->showMessage(tr("正在关闭容器…"));
-        updateActions();
-        runBackend(args,this,[this](const ProcessResult &result) {
-            stopping=false;
-            updateActions();
-            if (!result.error.isEmpty())
-                QMessageBox::warning(this,tr("关闭容器失败"),result.error);
-            refresh();
-        });
-    }
-
-    void uninstall()
-    {
-        const QJsonObject app = selectedApp();
-        const QString id = value(app, "appid");
-        QMessageBox confirm(QMessageBox::Question, QStringLiteral("确认卸载"),
-                            QStringLiteral("卸载 %1？").arg(value(app, "name")),
-                            QMessageBox::NoButton, this);
-        auto *purge = new QCheckBox(QStringLiteral("同时删除 Wine 容器及其中的数据"), &confirm);
-        purge->setEnabled(app.value(QStringLiteral("can_purge")).toBool());
-        confirm.setCheckBox(purge);
-        if (!purge->isEnabled() && !value(app, "container_path").isEmpty())
-            confirm.setInformativeText(QStringLiteral("此容器仍有其他应用，将保留容器。"));
-        auto *apply = confirm.addButton(QStringLiteral("确认卸载"), QMessageBox::AcceptRole);
-        auto *cancel = confirm.addButton(QMessageBox::Cancel);
-        confirm.setDefaultButton(cancel);
-        confirm.exec();
-        if (confirm.clickedButton() != apply)
-            return;
-        QStringList args{QStringLiteral("--json"), QStringLiteral("uninstall"), id, QStringLiteral("--yes")};
-        if (purge->isChecked())
-            args << QStringLiteral("--purge");
-        operate(args, true);
-    }
-
-    void operate(const QStringList &args, bool showRemoval = false)
-    {
-        setBusy(true, QStringLiteral("正在处理…"));
-        runBackend(args, this, [this, showRemoval](const ProcessResult &result) {
-            setBusy(false);
-            if (!result.error.isEmpty()) {
+void MainWindow::operate(const QStringList &args, bool showRemoval)
+{
+    setBusy(true, QStringLiteral("正在处理…"));
+    runBackend(args, this, [this, showRemoval](const ProcessResult &result) {
+        setBusy(false);
+        if (!result.error.isEmpty()) {
+            if (!suppressDialogs)
                 QMessageBox::warning(this, QStringLiteral("操作失败"), result.error);
-            } else if (showRemoval) {
-                const QJsonObject report = result.json().object();
-                QMessageBox message(QMessageBox::Information, QStringLiteral("卸载完成"),
-                    report.value(QStringLiteral("purged")).toBool() ? QStringLiteral("应用和 Wine 容器已删除。")
-                        : QStringLiteral("应用已从列表移除。保留项可在卸载详情中查看。"),
-                    QMessageBox::Ok, this);
-                QStringList details;
-                for (const QJsonValue &file : report.value(QStringLiteral("removed")).toArray())
-                    details << QStringLiteral("已删除 %1").arg(file.toString());
-                for (const QJsonValue &file : report.value(QStringLiteral("missing")).toArray())
-                    details << QStringLiteral("不存在 %1").arg(file.toString());
-                for (const QJsonValue &item : report.value(QStringLiteral("retained")).toArray()) {
-                    const QJsonObject entry = item.toObject();
-                    details << QStringLiteral("已保留 %1（%2）").arg(value(entry, "path"), value(entry, "reason"));
-                }
-                message.setDetailedText(details.join(QLatin1Char('\n')));
-                message.exec();
+        } else if (showRemoval && !suppressDialogs) {
+            const QJsonObject report = result.json().object();
+            QMessageBox message(QMessageBox::Information, QStringLiteral("卸载完成"),
+                report.value(QStringLiteral("purged")).toBool() ? QStringLiteral("应用和 Wine 容器已删除。")
+                    : QStringLiteral("应用已从列表移除。保留项可在卸载详情中查看。"),
+                QMessageBox::Ok, this);
+            QStringList details;
+            for (const QJsonValue &file : report.value(QStringLiteral("removed")).toArray())
+                details << QStringLiteral("已删除 %1").arg(file.toString());
+            for (const QJsonValue &file : report.value(QStringLiteral("missing")).toArray())
+                details << QStringLiteral("不存在 %1").arg(file.toString());
+            for (const QJsonValue &item : report.value(QStringLiteral("retained")).toArray()) {
+                const QJsonObject entry = item.toObject();
+                details << QStringLiteral("已保留 %1（%2）").arg(value(entry, "path"), value(entry, "reason"));
             }
-            refresh();
-        });
-    }
+            message.setDetailedText(details.join(QLatin1Char('\n')));
+            message.exec();
+        }
+        refresh();
+    });
+}
 
-    QStackedWidget *contentStack = nullptr;
-    QLabel *pageTitle = nullptr;
-    QLabel *pageSubtitle = nullptr;
-    QPushButton *navAll = nullptr;
-    QPushButton *navRunning = nullptr;
-    QPushButton *navGui = nullptr;
-    QPushButton *navOther = nullptr;
-    QPushButton *sidePackage = nullptr;
-    QPushButton *sideWine = nullptr;
-    QPushButton *sideAnalysis = nullptr;
-    QPushButton *sideDoctor = nullptr;
-    QPushButton *sideAudit = nullptr;
-    QPushButton *emptyInstallBtn = nullptr;
-    int sidebarFilterMode = 0;
-    QTableWidget *table = nullptr;
-    QLineEdit *searchBox = nullptr;
-    QPushButton *open = nullptr;
-    QPushButton *run = nullptr;
-    QPushButton *folder = nullptr;
-    QPushButton *drive = nullptr;
-    QPushButton *processes = nullptr;
-    QPushButton *stop = nullptr;
-    QPushButton *packageDeb = nullptr;
-    QPushButton *remove = nullptr;
-    QAction *closeAll = nullptr;
-    QAction *reload = nullptr;
-    QAction *packageDebAction = nullptr;
-    QAction *audit = nullptr;
-    QAction *analysisProvider = nullptr;
-    QAction *wineRuntime = nullptr;
-    QAction *rotateKey = nullptr;
-    QAction *minimizeToTrayAction = nullptr;
-    QSystemTrayIcon *trayIcon = nullptr;
-    QJsonArray installedApps;
-    QStringList pendingFiles;
-    bool busy = false;
-    bool stopping = false;
-    bool installingDialogOpen = false;
-    bool forceQuit = false;
-};
-
-} // namespace
-
-int main(int argc, char **argv)
+int runApplication(int argc, char **argv)
 {
     QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling, true);
     QCoreApplication::setAttribute(Qt::AA_UseHighDpiPixmaps, true);
@@ -2649,3 +2763,5 @@ int main(int argc, char **argv)
     });
     return app.exec();
 }
+
+} // namespace ExeHarborGui

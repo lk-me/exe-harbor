@@ -11,12 +11,10 @@
 #include "browserreadiness.h"
 #include "pluginhost.h"
 #include "taskstream.h"
-#include <QStringConverter>
 #include "wineruntime.h"
 
 #include <QFileInfo>
 #include <QBuffer>
-#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUrlQuery>
@@ -370,7 +368,7 @@ private slots:
         QTemporaryDir cache;
         QVERIFY(cache.isValid());
         const auto before=qgetenv("EXEHARBOR_WINE_ADDON_CACHE");
-        const auto restore=qScopeGuard([&] {
+        const auto restore=makeScopeGuard([&] {
             if (before.isNull()) qunsetenv("EXEHARBOR_WINE_ADDON_CACHE");
             else qputenv("EXEHARBOR_WINE_ADDON_CACHE",before);
         });
@@ -917,7 +915,7 @@ private slots:
         const QString viewer="54da34f75fe9f9e5ee3342458b6e6e49864c900aaf061f0816a080ce67d876a4";
         const QString unknown(64,'0');
         const auto previous=qgetenv("EXE_MANAGER_WIN_VERSION");
-        const auto restore=qScopeGuard([&] {
+        const auto restore=makeScopeGuard([&] {
             if (previous.isNull()) qunsetenv("EXE_MANAGER_WIN_VERSION");
             else qputenv("EXE_MANAGER_WIN_VERSION",previous);
         });
@@ -1532,8 +1530,7 @@ private slots:
         QCOMPARE(bundle, (QJsonObject{{"error_codes",QJsonArray{"0x80070057"}}}));
         const auto unresolved=installerLogEvidence("e000: Error 0x80072EE7: intentional DNS failure");
         QCOMPARE(unresolved.value("network_name_unresolved"),QJsonValue(true));
-        QStringEncoder encode(QStringConverter::Utf16LE, QStringConverter::Flag::WriteBom);
-        const auto msi=installerLogEvidence(encode(QStringLiteral("Action ended. Return value 3.\n"
+        const auto msi=installerLogEvidence(encodeUtf16LeBom(QStringLiteral("Action ended. Return value 3.\n"
             "Error 1722. Private installer text\nMainEngineThread is returning 1603")));
         QCOMPARE(msi, (QJsonObject{{"error_codes",QJsonArray{"1722"}},
                                     {"msi_result",1603},{"msi_action_failed",true}}));
@@ -1766,7 +1763,7 @@ private slots:
         QVERIFY(isSha(value(profile,"sha256")));
         const auto cabinet=profile["cabinet"].toObject();
         QVERIFY(isSha(value(cabinet,"sha256")));
-        QVERIFY(cabinet["offset"].toInteger()>0 && cabinet["size"].toInteger()>36);
+        QVERIFY(jsonInt(cabinet["offset"])>0 && jsonInt(cabinet["size"])>36);
         QCOMPARE(installerWindowsVersion(package,"x64"),QStringLiteral("win10"));
         QVERIFY(embeddedInstaller(package,"x86").isEmpty());
         QVERIFY(embeddedInstaller(QString(64,'0'),"x64").isEmpty());
@@ -2207,7 +2204,7 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
         const auto paths=Paths::under(temp.filePath("state"));
-        const auto restore=qScopeGuard([&] { saveWineRuntime(paths,{}); loadWineRuntime(paths); });
+        const auto restore=makeScopeGuard([&] { saveWineRuntime(paths,{}); loadWineRuntime(paths); });
         const auto root=temp.filePath("Wine test runtime");
         for (const auto *arch : {"i386-windows","x86_64-windows","x86_64-unix"})
             makeDirectory(root+"/lib/wine/"+arch);
@@ -2375,7 +2372,7 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         cached["silent_args"]="/S";
         cached["installer_rules_revision"]=2;
         Database db(paths.database(),":/exeharbor/manager.sql");
-        db.query("UPDATE plans SET plan_json=? WHERE id=?",{compact(cached),original["plan_id"].toInteger()});
+        db.query("UPDATE plans SET plan_json=? WHERE id=?",{compact(cached),jsonInt(original["plan_id"])});
         PrepareOptions lookup;
         lookup.cacheOnly=true;
         QCOMPARE(backend.prepare(file,lookup)["hit"],QJsonValue("miss"));
@@ -2405,7 +2402,7 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         stale["silent_args"]="/S";
         stale["installer_rules_revision"]=4;
         Database db(paths.database(),":/exeharbor/manager.sql");
-        db.query("UPDATE plans SET plan_json=? WHERE id=?",{compact(stale),original["plan_id"].toInteger()});
+        db.query("UPDATE plans SET plan_json=? WHERE id=?",{compact(stale),jsonInt(original["plan_id"])});
         PrepareOptions lookup;
         lookup.cacheOnly=true;
         QCOMPARE(backend.prepare(ordinary,lookup)["hit"],QJsonValue("miss"));
@@ -2451,7 +2448,7 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         stale["kind"]="executable";
         stale["installer_rules_revision"]=5;
         Database db(paths.database(),":/exeharbor/manager.sql");
-        db.query("UPDATE plans SET plan_json=? WHERE id=?",{compact(stale),original["plan_id"].toInteger()});
+        db.query("UPDATE plans SET plan_json=? WHERE id=?",{compact(stale),jsonInt(original["plan_id"])});
         PrepareOptions lookup;
         lookup.cacheOnly=true;
         QCOMPARE(backend.prepare(source,lookup)["hit"],QJsonValue("miss"));
@@ -2481,7 +2478,7 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         old["kind"]="executable";
         old["silent_args"]=QString{};
         Database db(paths.database(),":/exeharbor/manager.sql");
-        db.query("UPDATE plans SET plan_json=? WHERE id=?",{compact(old),first["plan_id"].toInteger()});
+        db.query("UPDATE plans SET plan_json=? WHERE id=?",{compact(old),jsonInt(first["plan_id"])});
 
         PrepareOptions lookup;
         lookup.cacheOnly=true;
@@ -2515,7 +2512,7 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
             Database db(origin.database(),":/exeharbor/manager.sql");
             auto plan=summary["plan"].toObject();
             addHint(plan,"version.dll","recorded dependency","dll");
-            db.query("UPDATE plans SET plan_json=? WHERE id=?",{compact(plan),summary["plan_id"].toInteger()});
+            db.query("UPDATE plans SET plan_json=? WHERE id=?",{compact(plan),jsonInt(summary["plan_id"])});
             db.query("INSERT INTO verified_installations(sha256,environment,result_json,created_at) VALUES(?,?,?,?)",{hash,environment,"{}",now()});
             db.audit("ai.task.dialogue",task,{{"seq",1},{"stage","start"},
                 {"payload",QJsonObject{{"role","system"},{"content","historical evidence"},{"api_key","remove-me"}}}});
@@ -2590,7 +2587,7 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         originalPlan["entry"] = "C:/first.exe";
         originalPlan["silent_args"] = QJsonArray{"/first-only"};
         Database db(paths.database(),":/exeharbor/manager.sql");
-        db.query("UPDATE plans SET plan_json=? WHERE id=?",{compact(originalPlan),original["plan_id"].toInteger()});
+        db.query("UPDATE plans SET plan_json=? WHERE id=?",{compact(originalPlan),jsonInt(original["plan_id"])});
 
         PrepareOptions probe;
         probe.cacheOnly = true;
@@ -2614,7 +2611,7 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         QCOMPARE(backend.prepare(differentDelay,probe)["hit"].toString(),QStringLiteral("miss"));
 
         const auto previousRea = qgetenv("EXE_MANAGER_REA");
-        const auto restoreRea = qScopeGuard([&] {
+        const auto restoreRea = makeScopeGuard([&] {
             if (previousRea.isNull())
                 qunsetenv("EXE_MANAGER_REA");
             else
@@ -2660,7 +2657,7 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         QVERIFY(temp.isValid());
         const auto oldData=qgetenv("XDG_DATA_HOME");
         const auto oldConfig=qgetenv("XDG_CONFIG_HOME");
-        const auto restore=qScopeGuard([&] {
+        const auto restore=makeScopeGuard([&] {
             if (oldData.isNull()) qunsetenv("XDG_DATA_HOME");
             else qputenv("XDG_DATA_HOME",oldData);
             if (oldConfig.isNull()) qunsetenv("XDG_CONFIG_HOME");
@@ -2690,7 +2687,7 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         QVERIFY(temp.isValid());
         const auto dataHome=qgetenv("XDG_DATA_HOME");
         const auto desktop=qgetenv("XDG_DESKTOP_DIR");
-        const auto restore=qScopeGuard([&] {
+        const auto restore=makeScopeGuard([&] {
             if (dataHome.isNull())
                 qunsetenv("XDG_DATA_HOME");
             else
@@ -3180,7 +3177,7 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         qunsetenv("EXE_MANAGER_FONTS_DIR");
         saveWineRuntime(paths, fakeWineRoot + QStringLiteral("/bin/wine"));
         loadWineRuntime(paths);
-        const auto cleanup = qScopeGuard([&] {
+        const auto cleanup = makeScopeGuard([&] {
             saveWineRuntime(paths, {});
             loadWineRuntime(paths);
             if (oldXdgData.isEmpty()) qunsetenv("XDG_DATA_HOME");
@@ -3200,7 +3197,7 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         guiOpts.launch = false;
         guiOpts.trustPreinstalledVerification = true;
         guiOpts.reviewed.expectedSha = guiSha;
-        guiOpts.reviewed.reviewedPlan = guiPrep["plan_id"].toInteger();
+        guiOpts.reviewed.reviewedPlan = jsonInt(guiPrep["plan_id"]);
         guiOpts.verifiedWindow = QJsonObject{
             {"mode", "main"}, {"arch", "x86"}, {"win_version", "win10"},
             {"app_type", "gui"}, {"has_main_window", true}
@@ -3223,7 +3220,7 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         svcOpts.expectedState = QStringLiteral("service");
         svcOpts.trustPreinstalledVerification = true;
         svcOpts.reviewed.expectedSha = svcSha;
-        svcOpts.reviewed.reviewedPlan = svcPrep["plan_id"].toInteger();
+        svcOpts.reviewed.reviewedPlan = jsonInt(svcPrep["plan_id"]);
         svcOpts.verifiedWindow = QJsonObject{
             {"mode", "background"}, {"expected_state", "service"}, {"arch", "x86"}, {"win_version", "win10"},
             {"app_type", "service"}, {"has_main_window", false}
@@ -3272,7 +3269,7 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         Lifecycle fxLifecycle(paths);
         const auto fxPrep1 = fxLifecycle.prepare(fxExe, PrepareOptions{});
         PrepareOptions revOpts;
-        revOpts.reviewedPlan = fxPrep1["plan_id"].toInteger();
+        revOpts.reviewedPlan = jsonInt(fxPrep1["plan_id"]);
         revOpts.expectedSha = sha256(fxExe);
         const auto fxPrep2 = fxLifecycle.prepare(fxExe, revOpts);
         QCOMPARE(value(fxPrep2["plan"].toObject(), "installer"), QStringLiteral("mozilla-sfx"));
@@ -3333,7 +3330,7 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
 
         const QByteArray oldRea = qgetenv("EXE_MANAGER_REA");
         qputenv("EXE_MANAGER_REA", "/nonexistent/rea");
-        const auto restoreRea = qScopeGuard([&] {
+        const auto restoreRea = makeScopeGuard([&] {
             if (oldRea.isEmpty()) qunsetenv("EXE_MANAGER_REA");
             else qputenv("EXE_MANAGER_REA", oldRea);
         });
@@ -3400,7 +3397,7 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         // 4. PrepareOptions::noRea skips REA even when modelOperated=true and REA is absent
         const QByteArray oldRea = qgetenv("EXE_MANAGER_REA");
         qputenv("EXE_MANAGER_REA", "/nonexistent/rea");
-        const auto restoreRea = qScopeGuard([&] {
+        const auto restoreRea = makeScopeGuard([&] {
             if (oldRea.isEmpty()) qunsetenv("EXE_MANAGER_REA");
             else qputenv("EXE_MANAGER_REA", oldRea);
         });
@@ -3467,7 +3464,7 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
             QVERIFY(emptyCache.isValid());
             const auto oldCache = qgetenv("EXEHARBOR_WINE_ADDON_CACHE");
             const auto oldNoBundled = qgetenv("EXEHARBOR_WINE_ADDON_NO_BUNDLED");
-            const auto restoreEnv = qScopeGuard([&] {
+            const auto restoreEnv = makeScopeGuard([&] {
                 if (oldCache.isNull()) qunsetenv("EXEHARBOR_WINE_ADDON_CACHE");
                 else qputenv("EXEHARBOR_WINE_ADDON_CACHE", oldCache);
                 if (oldNoBundled.isNull()) qunsetenv("EXEHARBOR_WINE_ADDON_NO_BUNDLED");
@@ -3691,7 +3688,7 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
             Database db(paths.database(), QStringLiteral(":/exeharbor/manager.sql"));
             db.query("INSERT INTO containers(appid,win_version,arch,path,wine_version,status,created_at,reason) "
                      "VALUES('shared-wow64','win10','x64',?,'wine-11.23','ready',1.0,'test')", {prefix});
-            const qint64 cid = db.one("SELECT id FROM containers LIMIT 1").value(QStringLiteral("id")).toInteger();
+            const qint64 cid = jsonInt(db.one("SELECT id FROM containers LIMIT 1").value(QStringLiteral("id")));
             db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,source_exe,app_type,has_main_window) "
                      "VALUES('alpha-1','Alpha Tool',?,?,?,?,'',1.0,'alpha.exe','gui',1)",
                      {sha256(alphaExe), cid, alphaDir, alphaExe});
@@ -3701,7 +3698,7 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         }
 
         // Point wine runtime to our fakeWine dir for testing
-        const auto restoreWine = qScopeGuard([&] {
+        const auto restoreWine = makeScopeGuard([&] {
             saveWineRuntime(paths, {});
             loadWineRuntime(paths);
         });
@@ -3778,6 +3775,70 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
         QVERIFY(list2.output.contains("drive_c/Program Files/Beta/beta.exe"));
         QVERIFY(list2.output.contains("usr/share/applications/alpha-beta-suite-alpha-tool.desktop"));
         QVERIFY(list2.output.contains("usr/share/applications/alpha-beta-suite-beta-app.desktop"));
+    }
+
+    void migratedContainerAutoRelocatesAndOrphanedAppUninstalls()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const Paths paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        paths.ensure();
+
+        // Real container exists under current paths.root for Firefox, while DB stores migrated /home/otheruser/... path
+        const QString realPrefix = paths.containers() + QStringLiteral("/shared-wow64/win10-x64");
+        const QString realFxDir = realPrefix + QStringLiteral("/drive_c/Program Files/Mozilla Firefox");
+        const QString realFxExe = realFxDir + QStringLiteral("/firefox.exe");
+        makeDirectory(realFxDir);
+        writeFile(realFxExe, minimalPe(705));
+
+        const QString oldPrefix = QStringLiteral("/home/otheruser/.local/share/exe-manager/containers/shared-wow64/win10-x64");
+        const QString oldFxDir = oldPrefix + QStringLiteral("/drive_c/Program Files/Mozilla Firefox");
+        const QString oldFxExe = oldFxDir + QStringLiteral("/firefox.exe");
+
+        // Orphaned/stale app whose container & files do NOT exist at all (like migrated 高拍仪)
+        const QString missingPrefix = QStringLiteral("/home/otheruser/.local/share/exe-manager/containers/shared-wow64/win7-x64");
+        const QString missingDir = missingPrefix + QStringLiteral("/drive_c/Program Files (x86)/高拍仪影像系统");
+        const QString missingExe = missingDir + QStringLiteral("/CaptureVideoV4.exe");
+
+        {
+            Database db(paths.database(), QStringLiteral(":/exeharbor/manager.sql"));
+            db.query("INSERT INTO containers(appid,win_version,arch,path,wine_version,status,created_at,reason) "
+                     "VALUES('shared-wow64','win10','x64',?,'wine-11.23','ready',1.0,'test')", {oldPrefix});
+            const qint64 c1 = jsonInt(db.one("SELECT id FROM containers WHERE win_version='win10'")["id"]);
+            db.query("INSERT INTO containers(appid,win_version,arch,path,wine_version,status,created_at,reason) "
+                     "VALUES('shared-wow64','win7','x64',?,'wine-11.23','ready',1.0,'test')", {missingPrefix});
+            const qint64 c2 = jsonInt(db.one("SELECT id FROM containers WHERE win_version='win7'")["id"]);
+            db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,source_exe,app_type,has_main_window) "
+                     "VALUES('firefox-setup-153.0-b409ff5a','Firefox Setup 153.0',?,?,?,?,'',1.0,'fx.exe','gui',1)",
+                     {sha256(realFxExe), c1, oldFxDir, oldFxExe});
+            db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,source_exe,app_type,has_main_window) "
+                     "VALUES('v4-35667fe6','高拍仪影像系统安装包v4',?,?,?,?,'',1.0,'v4.exe','gui',1)",
+                     {QString(64, 'a'), c2, missingDir, missingExe});
+        }
+
+        Lifecycle lifecycle(paths);
+        const QJsonArray listed = lifecycle.list(true);
+        QCOMPARE(listed.size(), 2);
+
+        QJsonObject fx, gpy;
+        for (const auto &v : listed) {
+            const auto o = v.toObject();
+            if (value(o, "appid") == QStringLiteral("firefox-setup-153.0-b409ff5a")) fx = o;
+            if (value(o, "appid") == QStringLiteral("v4-35667fe6")) gpy = o;
+        }
+        // Firefox auto-relocated cleanly to current user home!
+        QCOMPARE(value(fx, "container_path"), realPrefix);
+        QCOMPARE(value(fx, "entry"), realFxExe);
+        QCOMPARE(fx["entry_exists"].toBool(), true);
+        QCOMPARE(fx["can_purge"].toBool(), true);
+        QCOMPARE(fx["container_app_count"].toInt(), 1);
+
+        // Orphaned 高拍仪 reports missing entry & container_path empty, AND uninstall succeeds cleanly without throwing!
+        QCOMPARE(gpy["entry_exists"].toBool(), false);
+        QCOMPARE(gpy["can_purge"].toBool(), false);
+        const auto removed = lifecycle.manage("uninstall", QStringLiteral("v4-35667fe6"), false);
+        QCOMPARE(value(removed, "appid"), QStringLiteral("v4-35667fe6"));
+        QCOMPARE(lifecycle.list(true).size(), 1);
     }
 };
 

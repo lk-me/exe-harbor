@@ -494,12 +494,12 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
                               +((classicFramework || webview)?TrialFrameworkRecoverySeconds*1000:0));
     if (result.exitCode!=0) {
         if (!result.detail().isEmpty())
-            QTextStream(stderr) << "Isolated trial process: " << result.detail().right(240) << Qt::endl;
+            QTextStream(stderr) << "Isolated trial process: " << result.detail().right(240) << '\n' << flush;
         throw Error(result.timedOut?"isolated_trial_timeout":"isolated_trial_failed");
     }
     const auto report=parseJson(result.output).toObject();
     if (value(report,"status")!="ok" && !result.error.isEmpty())
-        QTextStream(stderr) << "Isolated trial process: " << QString::fromUtf8(result.error).trimmed().right(400) << Qt::endl;
+        QTextStream(stderr) << "Isolated trial process: " << QString::fromUtf8(result.error).trimmed().right(400) << '\n' << flush;
     return report;
 }
 
@@ -705,7 +705,7 @@ private:
         serverAudit(db,"trial.enqueue",job,"ok");
         const auto file=artifactPath(paths,hash);
         const auto kind=value(manifest,"kind");
-        pool.start([this,job,file,kind,trial] {
+        startOnPool(pool, [this,job,file,kind,trial] {
             try {
                 Database worker(catalogPath(paths));
                 worker.query("UPDATE jobs SET status='running' WHERE id=?",{job});
@@ -716,7 +716,7 @@ private:
                 worker.query("UPDATE jobs SET status=?,report=? WHERE id=?",{status,compact(report),job});
                 serverAudit(worker,"trial.finished",job,status);
             } catch (const Error &error) {
-                QTextStream(stderr) << error.what() << Qt::endl;
+                QTextStream(stderr) << error.what() << '\n' << flush;
             }
         });
         return {{"job_id",job}};
@@ -963,7 +963,7 @@ int serve(const Paths &paths, int port, bool json)
     ensureKey(paths);
     Server server(paths,port);
     const auto url=QString("http://127.0.0.1:%1").arg(server.port());
-    QTextStream(stdout) << (json?compact(QJsonObject{{"url",url}}):QStringLiteral("分析服务已监听 ")+url) << Qt::endl;
+    QTextStream(stdout) << (json?compact(QJsonObject{{"url",url}}):QStringLiteral("分析服务已监听 ")+url) << '\n' << flush;
     return QCoreApplication::exec();
 }
 
@@ -1012,7 +1012,7 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
         && (analysis["installer"]=="none" || analysis["installer"]=="pyinstaller");
     if (analysis["sha256"]!=trial["sha256"] || analysis["installer"]!=trial["installer"]
             || (!portable && analysis["kind"]!="installer") || (!wow64 && analysis["arch"]!="unknown" && analysis["arch"]!=env["arch"])
-            || jsonArray(installerArguments(analysis))!=trial["args"] || wineVersion()!=value(env,"wine"))
+            || jsonArray(installerArguments(analysis))!=trial["args"].toArray() || wineVersion()!=value(env,"wine"))
         return {{"status","failed"},{"reason","installer_or_environment_mismatch"}};
     QProcess display;
     display.setStandardErrorFile(QProcess::nullDevice());
@@ -1051,7 +1051,7 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
     const auto outcome=performTrial(paths,installer,analysis,verbs,limits,
                                     nullptr,{},expectedWindow,trial["accept_installer_license"].toBool());
     if (value(outcome,"status")!="ok" && !value(outcome,"log_tail").isEmpty())
-        QTextStream(stderr) << value(outcome,"log_tail").right(400) << Qt::endl;
+        QTextStream(stderr) << value(outcome,"log_tail").right(400) << '\n' << flush;
     if (display.state()!=QProcess::NotRunning) {
         display.kill();
         display.waitForFinished(1000);

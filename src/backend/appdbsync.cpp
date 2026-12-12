@@ -419,7 +419,7 @@ QJsonObject syncAppDb(const Paths &paths,int limit,const AppDbFetcher &fetch)
                               "object_id LIMIT 1",{now(),requests==0,requests==1});
         if (row.isEmpty())
             break;
-        const Job job{value(row,"kind"),row["object_id"].toInteger(),row["version_id"].toInteger(),
+        const Job job{value(row,"kind"),jsonInt(row["object_id"]),jsonInt(row["version_id"]),
                       value(row,"product"),value(row,"product_version"),row["expected_reports"].toInt(-1)};
         if (requests && !fetch)
             QThread::msleep(RequestDelayMs);

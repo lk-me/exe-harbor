@@ -148,7 +148,7 @@ QJsonObject transferablePlan(const QJsonObject &plan)
     const auto kind=value(plan,"kind");
     const auto installer=value(plan,"installer");
     static const QRegularExpression component("\\A[a-zA-Z0-9][a-zA-Z0-9._-]{0,249}\\z");
-    if (plan["schema_version"]!=1 || !isSha(hash) || plan["size"].toInteger()<=0
+    if (plan["schema_version"]!=1 || !isSha(hash) || jsonInt(plan["size"])<=0
             || !component.match(value(plan,"appid")).hasMatch()
             || !component.match(value(plan,"win_version")).hasMatch()
             || !QStringList{"x86","x64","arm","armv7","arm64","unknown"}.contains(arch)
@@ -345,12 +345,12 @@ QJsonObject importLocalData(const Paths &paths,const QString &source)
         if (!isSha(key) || !record["indexed"].isBool())
             throw Error(QStringLiteral("数据包含有无效的程序指纹。"));
         db.query("INSERT INTO binaries(sha256,size,file_type,installer,framework,arch,key_hash,created_at) "
-                 "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(sha256) DO NOTHING",{hash,plan["size"].toInteger(),value(plan,"kind"),
+                 "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(sha256) DO NOTHING",{hash,jsonInt(plan["size"]),value(plan,"kind"),
                     value(plan,"installer"),value(plan,"framework"),arch,key,now()});
-        const auto binary=db.one("SELECT id FROM binaries WHERE sha256=?",{hash})["id"].toInteger();
+        const auto binary=jsonInt(db.one("SELECT id FROM binaries WHERE sha256=?",{hash})["id"]);
         const auto previous=db.one("SELECT id,plan_json,source FROM plans WHERE binary_id=? AND windows_version=? AND arch=? "
             "AND source IN ('local','key_hash','signature','data_bundle') ORDER BY id DESC LIMIT 1",{binary,version,arch});
-        qint64 id=previous["id"].toInteger();
+        qint64 id=jsonInt(previous["id"]);
         if (!id) {
             const auto data=compact(plan);
             id=db.query("INSERT INTO plans(binary_id,windows_version,arch,plan_json,source,created_at) VALUES(?,?,?,?,?,?)",
@@ -374,7 +374,7 @@ QJsonObject importLocalData(const Paths &paths,const QString &source)
         const auto task=value(event,"task");
         const auto action=value(event,"action");
         const auto detail=redactLocalData(event["detail"]).toObject();
-        const auto seq=detail["seq"].toInteger();
+        const auto seq=jsonInt(detail["seq"]);
         const auto result=value(event,"result");
         const auto sequence=task+':'+QString::number(seq);
         if (!isIdentifier(task) || !eventName.match(action).hasMatch() || seq<1 || sequences.contains(sequence)

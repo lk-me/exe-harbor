@@ -450,7 +450,7 @@ public:
             installation.requireLogin=requireLogin;
             installation.acceptInstallerLicense=acceptInstallerLicense;
             installation.reviewed.expectedSha=scan.expectedSha;
-            installation.reviewed.reviewedPlan=prepared["plan_id"].toInteger();
+            installation.reviewed.reviewedPlan=jsonInt(prepared["plan_id"]);
             installation.reviewed.modelOperated=true;
             if (plan.contains("recipe") && plan["recipe"].isObject())
                 installation.recipe=plan["recipe"].toObject();
@@ -827,7 +827,7 @@ private:
                 alternative["arch"]=arch;
                 alternative["win_version"]=windows;
                 addRuntimeRepairs(alternative,verbs);
-                if (signatureFor(alternative)==row["environment"]) {
+                if (signatureFor(alternative)==row["environment"].toString()) {
                     cached=proof;
                     resolved=alternative;
                     break;

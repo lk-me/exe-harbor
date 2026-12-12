@@ -5,6 +5,7 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
+#include <QSet>
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QTemporaryFile>
@@ -197,7 +198,7 @@ QString bundledFontsDirectory()
         const auto resolved = info.canonicalFilePath().isEmpty() ? info.absoluteFilePath() : info.canonicalFilePath();
         return hasFontFiles(resolved) ? resolved : QString{};
     };
-    const auto envDirs = qEnvironmentVariable("EXE_MANAGER_FONTS_DIR").split(QDir::listSeparator(), Qt::SkipEmptyParts);
+    const auto envDirs = qEnvironmentVariable("EXE_MANAGER_FONTS_DIR").split(QDir::listSeparator(), QString::SkipEmptyParts);
     for (const auto &entry : envDirs) {
         if (const auto found = usableDir(entry); !found.isEmpty())
             return found;
@@ -246,7 +247,7 @@ QStringList collectSeedFontFiles()
             addFile(entry.absoluteFilePath());
     };
 
-    const auto envDirs = qEnvironmentVariable("EXE_MANAGER_FONTS_DIR").split(QDir::listSeparator(), Qt::SkipEmptyParts);
+    const auto envDirs = qEnvironmentVariable("EXE_MANAGER_FONTS_DIR").split(QDir::listSeparator(), QString::SkipEmptyParts);
     for (const auto &entry : envDirs)
         addDir(entry);
     if (const auto bundled = bundledFontsDirectory(); !bundled.isEmpty())
@@ -475,7 +476,7 @@ QString cachedOfflineRuntime(const QString &verb)
     if (profile.isEmpty())
         return {};
     const QFileInfo package(offlineInstallerDirectory()+'/'+value(profile,"filename"));
-    const auto bytes=profile["bytes"].toInteger();
+    const auto bytes=jsonInt(profile["bytes"]);
     if (!package.isFile() || !package.isReadable() || package.isSymLink()
             || (bytes>0 ? package.size()!=bytes || bytes>512*1024*1024 : package.size()>256*1024*1024))
         return {};
@@ -493,7 +494,7 @@ void prepareVendorPayload(const QString &key,const QString &installer)
         return;
     const auto filename=value(profile,"filename");
     const auto directory=offlineInstallerDirectory();
-    const auto bytes=profile["bytes"].toInteger();
+    const auto bytes=jsonInt(profile["bytes"]);
     const QUrl source(value(profile,"source"));
     if (filename.isEmpty() || QFileInfo(filename).fileName()!=filename || bytes<=0 || bytes>512*1024*1024
             || !isSha(value(profile,"sha256")) || !source.isValid() || source.scheme()!="https" || source.host().isEmpty())

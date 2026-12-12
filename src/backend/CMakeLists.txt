@@ -1,4 +1,4 @@
-qt_add_resources(backend_resources backend.qrc)
+qt5_add_resources(backend_resources backend.qrc)
 find_package(LibXml2 REQUIRED)
 
 set(EXEHARBOR_PREBUILT_PROBES "" CACHE PATH "Optional directory with prebuilt window-probe-*.exe binaries")
@@ -107,6 +107,7 @@ add_library(exeharbor_backend STATIC
     browserreadiness.h
     packager.cpp
     packager.h
+    qt5compat.h
     ${backend_resources}
 )
 add_dependencies(exeharbor_backend exeharbor_window_probes exeharbor_bundled_winetricks)
@@ -131,7 +132,7 @@ endif()
 if(EXEHARBOR_BUNDLED_FONTS)
     target_compile_definitions(exeharbor_backend PRIVATE EXEHARBOR_BUNDLED_FONTS="${EXEHARBOR_BUNDLED_FONTS}")
 endif()
-target_link_libraries(exeharbor_backend PUBLIC Qt6::Core Qt6::Network Qt6::Sql PRIVATE ZLIB::ZLIB LibXml2::LibXml2)
+target_link_libraries(exeharbor_backend PUBLIC Qt5::Core Qt5::Network Qt5::Sql PRIVATE ZLIB::ZLIB LibXml2::LibXml2)
 
 add_executable(exe-manager main.cpp)
 target_link_libraries(exe-manager PRIVATE exeharbor_backend)

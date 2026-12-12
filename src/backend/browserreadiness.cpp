@@ -6,7 +6,6 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
-#include <QScopeGuard>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QThread>
@@ -67,7 +66,7 @@ bool listenerOwnedBy(const QString &inode,const QString &server)
         for (const auto &fd : descriptors.entryList(QDir::AllEntries|QDir::NoDotAndDotDot|QDir::System)) {
             char link[128];
             const auto length=::readlink(QFile::encodeName(descriptors.filePath(fd)).constData(),link,sizeof(link));
-            if (length>=0 && QByteArrayView(link,length)==target)
+            if (length>=0 && QByteArray::fromRawData(link,length)==target)
                 return true;
         }
     }
@@ -97,8 +96,10 @@ bool writeDisplayCookie(const QString &path)
     stream << quint16(cookie.size());
     stream.writeRawData(cookie.constData(),cookie.size());
     QFile file(path);
-    return file.open(QIODevice::WriteOnly|QIODevice::NewOnly,QFile::ReadOwner|QFile::WriteOwner)
-        && file.write(record)==record.size() && file.flush();
+    if (file.exists() || !file.open(QIODevice::WriteOnly))
+        return false;
+    file.setPermissions(QFile::ReadOwner|QFile::WriteOwner);
+    return file.write(record)==record.size() && file.flush();
 }
 
 QByteArray xwdToPpm(const QByteArray &data)
@@ -167,8 +168,8 @@ QJsonObject browserContract(const QString &packageSha,const QString &entry,const
     const auto c=QFileInfo(prefix+"/drive_c").canonicalFilePath();
     if (c.isEmpty() || launcher.isSymLink() || companion.isSymLink()
             || !containedPath(launcher.canonicalFilePath(),c) || !containedPath(companion.canonicalFilePath(),c)
-            || !launcher.isFile() || !companion.isFile() || sha256(entry)!=reviewed["entry_sha256"]
-            || sha256(companion.filePath())!=reviewed["service_sha256"])
+            || !launcher.isFile() || !companion.isFile() || sha256(entry)!=reviewed["entry_sha256"].toString()
+            || sha256(companion.filePath())!=reviewed["service_sha256"].toString())
         return {};
     auto result=reviewed;
     result["package_sha256"]=packageSha;
@@ -238,7 +239,7 @@ QJsonObject observeBrowserReadiness(const QJsonObject &contract,const QString &e
     if (!writeDisplayCookie(cookie))
         return fail(QStringLiteral("browser_probe_unavailable"));
     QProcess display,browser;
-    const auto stop=qScopeGuard([&] { stopProcess(browser);stopProcess(display); });
+    const auto stop=makeScopeGuard([&] { stopProcess(browser);stopProcess(display); });
     display.setStandardErrorFile(QProcess::nullDevice());
     display.start(xvfb,{"-displayfd","1","-screen","0","1280x800x24","-nolisten","tcp","-auth",cookie});
     if (!display.waitForStarted(3000) || (!display.canReadLine() && !display.waitForReadyRead(5000)))

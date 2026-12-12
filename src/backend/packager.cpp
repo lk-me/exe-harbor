@@ -583,7 +583,7 @@ QJsonObject inspectPackageDeb(const Paths &paths, const QStringList &appIds)
         const auto app = db.one("SELECT * FROM apps WHERE appid=?", {id});
         if (app.isEmpty())
             throw Error(QStringLiteral("未找到已安装应用：%1").arg(id));
-        const auto container = db.one("SELECT * FROM containers WHERE id=?", {app.value(QStringLiteral("container_id")).toInteger()});
+        const auto container = db.one("SELECT * FROM containers WHERE id=?", {jsonInt(app.value(QStringLiteral("container_id")))});
         if (container.isEmpty())
             throw Error(QStringLiteral("应用 %1 缺少关联的 Wine 容器记录。").arg(id));
 
@@ -779,7 +779,7 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
         const auto app = db.one("SELECT * FROM apps WHERE appid=?", {id});
         if (app.isEmpty())
             throw Error(QStringLiteral("未找到已安装应用：%1").arg(id));
-        const qint64 cid = app.value(QStringLiteral("container_id")).toInteger();
+        const qint64 cid = jsonInt(app.value(QStringLiteral("container_id")));
         const auto container = db.one("SELECT * FROM containers WHERE id=?", {cid});
         if (container.isEmpty())
             throw Error(QStringLiteral("应用 %1 缺少关联容器。").arg(id));

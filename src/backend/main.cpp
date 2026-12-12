@@ -113,7 +113,7 @@ void confirm(const QCommandLineParser &parser, const QString &prompt)
         return;
     if (!isatty(STDIN_FILENO))
         throw Error(QStringLiteral("非交互执行请加 --yes。"),3);
-    QTextStream(stderr) << prompt << " [y/N] " << Qt::flush;
+    QTextStream(stderr) << prompt << " [y/N] " << flush;
     const auto answer=input(32,true).trimmed().toLower();
     if (answer!="y" && answer!="yes")
         throw Error(QStringLiteral("已取消。"),3);
@@ -321,7 +321,7 @@ int dispatch(const QCommandLineParser &parser)
             throw Error(QStringLiteral("桌面程序只接受一个文件路径。"),2);
         const auto path=guiPath();
         if (path.isEmpty() && operation.isEmpty()) {
-            QTextStream(stdout) << parser.helpText() << Qt::flush;
+            QTextStream(stdout) << parser.helpText() << flush;
             return 0;
         }
         if (path.isEmpty())
@@ -565,13 +565,13 @@ int main(int argc, char **argv)
         taskCancellationPoint();
         return dispatch(parser);
     } catch (const TaskCancelled &) {
-        QTextStream(stderr) << QStringLiteral("已取消安装任务。") << Qt::endl;
+        QTextStream(stderr) << QStringLiteral("已取消安装任务。") << '\n' << flush;
         return 130;
     } catch (const Error &error) {
-        QTextStream(stderr) << QString::fromUtf8(error.what()) << Qt::endl;
+        QTextStream(stderr) << QString::fromUtf8(error.what()) << '\n' << flush;
         return error.status >= 1 && error.status <= 3 ? error.status : 1;
     } catch (const std::exception &error) {
-        QTextStream(stderr) << QString::fromUtf8(error.what()) << Qt::endl;
+        QTextStream(stderr) << QString::fromUtf8(error.what()) << '\n' << flush;
         return 1;
     }
 }

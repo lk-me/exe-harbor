@@ -225,7 +225,7 @@ bool constantTimeEqual(const QByteArray &left, const QByteArray &right)
     if (left.isEmpty() || left.size() != right.size())
         return false;
     unsigned difference = 0;
-    for (qsizetype index = 0; index < left.size(); ++index)
+    for (int index = 0; index < left.size(); ++index)
         difference |= static_cast<unsigned char>(left[index] ^ right[index]);
     return difference == 0;
 }
@@ -324,7 +324,7 @@ Database::Database(const QString &path, const QString &schema, bool readOnly)
             query("PRAGMA journal_mode = WAL");
         }
         if (!schema.isEmpty()) {
-            const auto statements = QString::fromUtf8(readFile(schema)).split(';', Qt::SkipEmptyParts);
+            const auto statements = QString::fromUtf8(readFile(schema)).split(';', QString::SkipEmptyParts);
             for (const auto &statement : statements)
                 if (!statement.trimmed().isEmpty())
                     query(statement);
@@ -465,7 +465,10 @@ bool verifyApproval(const Paths &paths, const QString &token, const QString &pla
     const auto parts = token.toLatin1().split('.');
     if (parts.size()!=2)
         return false;
-    const auto message = QByteArray::fromBase64(parts[0],QByteArray::Base64UrlEncoding|QByteArray::AbortOnBase64DecodingErrors);
+    const auto message = QByteArray::fromBase64(parts[0], QByteArray::Base64UrlEncoding);
+    if (message.isEmpty() || message.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals)
+            != QByteArray(parts[0]).replace('=', QByteArray()))
+        return false;
     const auto fields = message.split('.');
     if (fields.size()!=2 || fields[0]!=planHash.toLatin1())
         return false;
@@ -507,10 +510,16 @@ CommandResult command(const QString &program, const QStringList &args, int timeo
                       const QProcessEnvironment &environment,const QString &directory)
 {
     taskCancellationPoint();
-    QProcess process;
+    struct GroupProcess final : QProcess {
+        bool isolateGroup = false;
+        void setupChildProcess() override {
+            if (isolateGroup)
+                ::setpgid(0, 0);
+        }
+    };
+    GroupProcess process;
     const bool cancellable=taskCancellationEnabled();
-    if (cancellable)
-        process.setChildProcessModifier([] { setpgid(0,0); });
+    process.isolateGroup = cancellable;
     process.setProcessEnvironment(environment);
     process.setWorkingDirectory(directory);
     process.setStandardInputFile(QProcess::nullDevice());
