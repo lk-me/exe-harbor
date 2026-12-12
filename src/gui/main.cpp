@@ -1,4 +1,6 @@
 #include "aitaskdialog.h"
+#include "singleinstance.h"
+#include "windowutils.h"
 
 #include <QAction>
 #include <QApplication>
@@ -11,6 +13,8 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHeaderView>
@@ -20,20 +24,28 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeyEvent>
+#include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMainWindow>
+#include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QPushButton>
+#include <QSettings>
+#include <QShortcut>
 #include <QStandardPaths>
 #include <QStatusBar>
+#include <QSystemTrayIcon>
 #include <QTableWidget>
 #include <QTextStream>
 #include <QTimer>
+#include <QUrl>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -123,6 +135,7 @@ public:
     {
         setWindowTitle(QStringLiteral("首次启动 · 本机 API Key"));
         resize(460, 150);
+        ExeHarborGui::centerOnScreen(this, parent);
         auto *layout = new QVBoxLayout(this);
         layout->addWidget(new QLabel(QStringLiteral("复制本机 API Key，粘贴后校验。"), this));
         key = new QLineEdit(this);
@@ -203,6 +216,7 @@ public:
     {
         setWindowTitle(QStringLiteral("更换本机 API Key"));
         resize(440, 160);
+        ExeHarborGui::centerOnScreen(this, parent);
         auto *layout = new QVBoxLayout(this);
         auto *label = new QLabel(QStringLiteral("当前本机 API Key"), this);
         oldKey = new QLineEdit(this);
@@ -298,6 +312,7 @@ public:
     {
         setWindowTitle(tr("Wine 运行时"));
         resize(540, 140);
+        ExeHarborGui::centerOnScreen(this, parent);
         auto *layout = new QVBoxLayout(this);
         auto *label = new QLabel(tr("Wine 安装目录或 bin/wine"), this);
         layout->addWidget(label);
@@ -371,6 +386,7 @@ public:
     {
         setWindowTitle(QStringLiteral("分析后端"));
         resize(475, 220);
+        ExeHarborGui::centerOnScreen(this, parent);
         auto *layout = new QVBoxLayout(this);
         provider = new QComboBox(this);
         provider->setAccessibleName(QStringLiteral("后端类型"));
@@ -487,6 +503,8 @@ public:
     {
         setWindowTitle(QStringLiteral("安装 %1").arg(QFileInfo(file).fileName()));
         resize(640, 490);
+        setMinimumSize(540, 400);
+        ExeHarborGui::centerOnScreen(this, parent);
         auto *layout = new QVBoxLayout(this);
         status = new QLabel(this);
         status->setTextFormat(Qt::PlainText);
@@ -572,6 +590,18 @@ public:
         });
         updateActions();
         QTimer::singleShot(0, this, [this] { prepare(); });
+    }
+
+    ~InstallDialog() override
+    {
+        if (active) {
+            active->disconnect(this);
+            if (active->state() != QProcess::NotRunning) {
+                active->terminate();
+                active->waitForFinished(1500);
+            }
+            active = nullptr;
+        }
     }
 
     void reject() override
@@ -1102,6 +1132,7 @@ public:
     {
         setWindowTitle(QStringLiteral("%1 的容器进程").arg(name));
         resize(590, 360);
+        ExeHarborGui::centerOnScreen(this, parent);
         auto *layout = new QVBoxLayout(this);
         table = new QTableWidget(0, 3, this);
         table->setHorizontalHeaderLabels({QStringLiteral("进程"), QStringLiteral("PID"),
@@ -1211,6 +1242,8 @@ public:
     {
         setWindowTitle(QStringLiteral("审计与日志"));
         resize(850, 560);
+        setMinimumSize(680, 420);
+        ExeHarborGui::centerOnScreen(this, parent);
         auto *layout = new QVBoxLayout(this);
         table = new QTableWidget(0, 4, this);
         table->setHorizontalHeaderLabels({QStringLiteral("时间"), QStringLiteral("操作"),
@@ -1381,13 +1414,69 @@ private:
     bool busy = false;
 };
 
+class DoctorDialog final : public QDialog
+{
+public:
+    explicit DoctorDialog(QWidget *parent)
+        : QDialog(parent)
+    {
+        setWindowTitle(QStringLiteral("环境自检 (Doctor)"));
+        resize(660, 440);
+        setMinimumSize(520, 320);
+        ExeHarborGui::centerOnScreen(this, parent);
+        auto *layout = new QVBoxLayout(this);
+        status = new QLabel(QStringLiteral("正在检查本机运行环境…"), this);
+        layout->addWidget(status);
+        output = new QPlainTextEdit(this);
+        output->setReadOnly(true);
+        output->setAccessibleName(QStringLiteral("环境诊断详情"));
+        layout->addWidget(output);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
+        auto *copy = buttons->addButton(QStringLiteral("复制报告"), QDialogButtonBox::ActionRole);
+        auto *recheck = buttons->addButton(QStringLiteral("重新检查"), QDialogButtonBox::ActionRole);
+        layout->addWidget(buttons);
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        connect(copy, &QPushButton::clicked, this, [this] {
+            QApplication::clipboard()->setText(output->toPlainText());
+            status->setText(QStringLiteral("已复制环境诊断报告。"));
+        });
+        connect(recheck, &QPushButton::clicked, this, [this] { refresh(); });
+        refresh();
+    }
+
+private:
+    void refresh()
+    {
+        status->setText(QStringLiteral("正在检查本机运行环境…"));
+        output->clear();
+        runBackend({QStringLiteral("--json"), QStringLiteral("doctor")}, this, [this](const ProcessResult &result) {
+            if (!result.error.isEmpty()) {
+                status->setText(QStringLiteral("环境检查失败"));
+                output->setPlainText(result.error);
+                return;
+            }
+            const auto doc = result.json();
+            const auto obj = doc.object();
+            const bool ok = obj.value(QStringLiteral("ok")).toBool();
+            status->setText(ok ? QStringLiteral("环境检查通过：内置运行环境与依赖正常。")
+                               : QStringLiteral("环境检查发现异常项，请查看下方详情。"));
+            output->setPlainText(QString::fromUtf8(doc.toJson(QJsonDocument::Indented)));
+        });
+    }
+
+    QLabel *status = nullptr;
+    QPlainTextEdit *output = nullptr;
+};
+
 class MainWindow final : public QMainWindow
 {
 public:
     MainWindow()
     {
         setWindowTitle(QStringLiteral("ExeHarbor"));
-        resize(960, 540);
+        setMinimumSize(760, 440);
+        resize(960, 560);
+        setAcceptDrops(true);
         auto *central = new QWidget(this);
         auto *layout = new QVBoxLayout(central);
         auto *buttons = new QHBoxLayout;
@@ -1405,6 +1494,12 @@ public:
         stop = addButton(QStringLiteral("关闭容器"));
         remove = addButton(QStringLiteral("卸载"));
         buttons->addStretch();
+        searchBox = new QLineEdit(central);
+        searchBox->setPlaceholderText(QStringLiteral("搜索已安装应用 (Ctrl+F)…"));
+        searchBox->setClearButtonEnabled(true);
+        searchBox->setMaximumWidth(240);
+        searchBox->setAccessibleName(QStringLiteral("搜索已安装应用"));
+        buttons->addWidget(searchBox);
         table = new QTableWidget(0, 4, central);
         table->setHorizontalHeaderLabels({QStringLiteral("名称"), QStringLiteral("容器配置"),
                                           QStringLiteral("容器状态"),
@@ -1414,14 +1509,12 @@ public:
         table->setSelectionBehavior(QAbstractItemView::SelectRows);
         table->setSelectionMode(QAbstractItemView::SingleSelection);
         table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        table->setAlternatingRowColors(true);
+        table->setSortingEnabled(true);
+        table->setContextMenuPolicy(Qt::CustomContextMenu);
         layout->addWidget(table);
         setCentralWidget(central);
-        connect(open, &QPushButton::clicked, this, [this] {
-            const QString file = QFileDialog::getOpenFileName(this, QStringLiteral("选择安装文件"), {},
-                QStringLiteral("Windows 程序 (*.exe *.msi);;所有文件 (*)"));
-            if (!file.isEmpty())
-                installFile(file);
-        });
+        connect(open, &QPushButton::clicked, this, [this] { chooseInstallerFile(); });
         connect(run, &QPushButton::clicked, this, [this] {
             operate({QStringLiteral("run"), appId(), QStringLiteral("--exact")});
         });
@@ -1440,12 +1533,26 @@ public:
                 stopContainers({QStringLiteral("stop"), appId(), QStringLiteral("--yes")});
         });
         connect(remove, &QPushButton::clicked, this, [this] { uninstall(); });
+        connect(searchBox, &QLineEdit::textChanged, this, [this](const QString &text) { applyFilter(text); });
         connect(table, &QTableWidget::itemSelectionChanged, this, [this] { updateActions(); });
         connect(table, &QTableWidget::cellDoubleClicked, this, [this](int, int) {
             if (run->isEnabled())
                 run->click();
         });
-        auto *tools = menuBar()->addMenu(QStringLiteral("工具"));
+        connect(table, &QTableWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+            showTableContextMenu(pos);
+        });
+
+        auto *fileMenu = menuBar()->addMenu(QStringLiteral("文件(&F)"));
+        auto *installAction = fileMenu->addAction(QStringLiteral("安装 EXE / MSI…"));
+        installAction->setShortcut(QKeySequence::Open);
+        connect(installAction, &QAction::triggered, this, [this] { chooseInstallerFile(); });
+        fileMenu->addSeparator();
+        auto *quitAction = fileMenu->addAction(QStringLiteral("退出(&Q)"));
+        quitAction->setShortcut(QKeySequence::Quit);
+        connect(quitAction, &QAction::triggered, this, [this] { requestQuit(); });
+
+        auto *tools = menuBar()->addMenu(QStringLiteral("工具(&T)"));
         auto *mime = tools->addAction(QStringLiteral("注册 .exe 双击处理器"));
         connect(mime, &QAction::triggered, this, [this] {
             runBackend(registerArguments(), this, [this](const ProcessResult &result) {
@@ -1464,6 +1571,7 @@ public:
                 stopContainers({QStringLiteral("stop"), QStringLiteral("--all"), QStringLiteral("--yes")});
         });
         reload = tools->addAction(QStringLiteral("刷新"));
+        reload->setShortcuts({QKeySequence::Refresh, QKeySequence(Qt::Key_F5)});
         connect(reload, &QAction::triggered, this, [this] { refresh(); });
         auto *repairIcons=tools->addAction(tr("重建应用桌面图标"));
         connect(repairIcons,&QAction::triggered,this,[this] {
@@ -1474,7 +1582,7 @@ public:
             AuditDialog dialog(this);
             dialog.exec();
         });
-        auto *settings = menuBar()->addMenu(QStringLiteral("设置"));
+        auto *settings = menuBar()->addMenu(QStringLiteral("设置(&S)"));
         wineRuntime = settings->addAction(QStringLiteral("Wine 运行时…"));
         connect(wineRuntime, &QAction::triggered, this, [this] {
             WineRuntimeDialog dialog(this);
@@ -1490,7 +1598,91 @@ public:
             KeyRotationDialog dialog(this);
             dialog.exec();
         });
+        settings->addSeparator();
+        minimizeToTrayAction = settings->addAction(QStringLiteral("关闭窗口时最小化到系统托盘"));
+        minimizeToTrayAction->setCheckable(true);
+        minimizeToTrayAction->setChecked(QSettings().value(QStringLiteral("window/minimize_to_tray"), false).toBool());
+        connect(minimizeToTrayAction, &QAction::toggled, this, [](bool checked) {
+            QSettings().setValue(QStringLiteral("window/minimize_to_tray"), checked);
+        });
+
+        auto *help = menuBar()->addMenu(QStringLiteral("帮助(&H)"));
+        auto *doctorAction = help->addAction(QStringLiteral("环境自检 (Doctor)…"));
+        connect(doctorAction, &QAction::triggered, this, [this] {
+            DoctorDialog dialog(this);
+            dialog.exec();
+        });
+        auto *aboutAction = help->addAction(QStringLiteral("关于 ExeHarbor…"));
+        aboutAction->setShortcut(QKeySequence::HelpContents);
+        connect(aboutAction, &QAction::triggered, this, [this] { showAboutDialog(); });
+
+        auto *findShortcut = new QShortcut(QKeySequence::Find, this);
+        connect(findShortcut, &QShortcut::activated, this, [this] {
+            searchBox->setFocus();
+            searchBox->selectAll();
+        });
+
+        setupSystemTray();
+        restoreWindowGeometry();
         updateActions();
+    }
+
+    void bringToFront()
+    {
+        if (isMinimized())
+            setWindowState((windowState() & ~Qt::WindowMinimized) | Qt::WindowActive);
+        if (!isVisible())
+            show();
+        raise();
+        activateWindow();
+    }
+
+    void openExternalFile(const QString &filePath)
+    {
+        bringToFront();
+        if (filePath.isEmpty())
+            return;
+        const QString abs = QFileInfo(filePath).absoluteFilePath();
+        if (!QFileInfo(abs).isFile()) {
+            statusBar()->showMessage(QStringLiteral("找不到文件：%1").arg(abs), 5000);
+            return;
+        }
+        if (installingDialogOpen) {
+            pendingFiles.append(abs);
+            statusBar()->showMessage(QStringLiteral("已加入待安装队列：%1").arg(QFileInfo(abs).fileName()), 5000);
+            return;
+        }
+        installFile(abs);
+    }
+
+    void requestQuit()
+    {
+        if (busy || installingDialogOpen) {
+            QMessageBox::information(this, QStringLiteral("正在处理任务"),
+                                     QStringLiteral("当前有正在执行的安装或容器操作，请先等待完成或取消后再退出。"));
+            return;
+        }
+        forceQuit = true;
+        saveWindowGeometry();
+        if (trayIcon)
+            trayIcon->hide();
+        QCoreApplication::quit();
+    }
+
+    void handleExternalShutdown()
+    {
+        forceQuit = true;
+        pendingFiles.clear();
+        saveWindowGeometry();
+        if (trayIcon)
+            trayIcon->hide();
+        if (QWidget *modal = QApplication::activeModalWidget()) {
+            if (auto *dlg = qobject_cast<QDialog *>(modal))
+                dlg->done(QDialog::Rejected);
+            else
+                modal->close();
+        }
+        QTimer::singleShot(0, qApp, &QCoreApplication::quit);
     }
 
     void installFile(const QString &file)
@@ -1500,16 +1692,20 @@ public:
                        this,[this,file](const ProcessResult &result) {
                 if (!result.error.isEmpty()) {
                     QMessageBox::warning(this,QStringLiteral("分析设置读取失败"),result.error);
+                    drainPendingFiles();
                     return;
                 }
                 if (value(result.json().object(),"provider") == QStringLiteral("local")) {
+                    installingDialogOpen = true;
                     AiTaskDialog dialog(file,backendPath(),this,[](QWidget *parent) {
                         WineRuntimeDialog settings(parent);
                         settings.exec();
                     });
                     dialog.exec();
+                    installingDialogOpen = false;
                     if (!dialog.useRules()) {
                         refresh();
+                        drainPendingFiles();
                         return;
                     }
                     installWithRules(file,dialog.needsInteractiveInstaller(),dialog.requiresLoginAfterHandoff(),
@@ -1526,9 +1722,12 @@ public:
     void installWithRules(const QString &file,bool interactive=false,bool requireLogin=false,
                           const QString &task={},const QJsonObject &recovery={})
     {
+        installingDialogOpen = true;
         InstallDialog dialog(file,this,interactive,requireLogin,task,recovery);
         dialog.exec();
+        installingDialogOpen = false;
         refresh();
+        drainPendingFiles();
     }
 
     void refresh()
@@ -1547,6 +1746,7 @@ public:
                 return;
             }
             const QJsonArray apps = data.array();
+            table->setSortingEnabled(false);
             table->clearContents();
             table->setRowCount(apps.size());
             int selectedRow = -1;
@@ -1567,26 +1767,224 @@ public:
                 if (value(app, "appid") == selected)
                     selectedRow = row;
             }
+            table->setSortingEnabled(true);
             if (selectedRow >= 0)
                 table->selectRow(selectedRow);
             else {
                 table->setCurrentItem(nullptr);
                 table->clearSelection();
             }
-            setBusy(false, apps.isEmpty() ? QStringLiteral("尚未安装应用。") : QString());
+            applyFilter(searchBox->text());
+            setBusy(false, apps.isEmpty()
+                ? QStringLiteral("尚未安装应用。可将 .exe / .msi 拖入窗口或点击“安装 EXE…”。")
+                : QStringLiteral("共 %1 个已安装应用").arg(apps.size()));
         });
     }
 
 protected:
     void closeEvent(QCloseEvent *event) override
     {
-        if (busy)
+        if (busy || installingDialogOpen) {
             event->ignore();
-        else
-            QMainWindow::closeEvent(event);
+            statusBar()->showMessage(QStringLiteral("当前有正在执行的任务，请等待完成或取消后再关闭。"), 4000);
+            return;
+        }
+        saveWindowGeometry();
+        if (!forceQuit && trayIcon && trayIcon->isVisible()
+                && minimizeToTrayAction && minimizeToTrayAction->isChecked()) {
+            event->ignore();
+            hide();
+            trayIcon->showMessage(QStringLiteral("ExeHarbor"),
+                                  QStringLiteral("程序已最小化到系统托盘，点击托盘图标可随时恢复窗口。"),
+                                  QSystemTrayIcon::Information, 2500);
+            return;
+        }
+        if (trayIcon)
+            trayIcon->hide();
+        QMainWindow::closeEvent(event);
+    }
+
+    void dragEnterEvent(QDragEnterEvent *event) override
+    {
+        if (!extractDroppedInstaller(event->mimeData()).isEmpty())
+            event->acceptProposedAction();
+    }
+
+    void dropEvent(QDropEvent *event) override
+    {
+        const QString dropped = extractDroppedInstaller(event->mimeData());
+        if (!dropped.isEmpty()) {
+            event->acceptProposedAction();
+            openExternalFile(dropped);
+        }
+    }
+
+    void keyPressEvent(QKeyEvent *event) override
+    {
+        if (table->hasFocus()) {
+            if ((event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) && run->isEnabled()) {
+                run->click();
+                return;
+            }
+            if (event->key() == Qt::Key_Delete && remove->isEnabled()) {
+                remove->click();
+                return;
+            }
+        }
+        QMainWindow::keyPressEvent(event);
     }
 
 private:
+    static QString extractDroppedInstaller(const QMimeData *mime)
+    {
+        if (!mime || !mime->hasUrls())
+            return {};
+        for (const QUrl &url : mime->urls()) {
+            if (!url.isLocalFile())
+                continue;
+            const QString local = url.toLocalFile();
+            const QString suffix = QFileInfo(local).suffix().toLower();
+            if ((suffix == QStringLiteral("exe") || suffix == QStringLiteral("msi")) && QFileInfo(local).isFile())
+                return local;
+        }
+        return {};
+    }
+
+    void chooseInstallerFile()
+    {
+        const QString lastDir = QSettings().value(QStringLiteral("paths/last_installer_dir"),
+                                                  QStandardPaths::writableLocation(QStandardPaths::DownloadLocation)).toString();
+        const QString file = QFileDialog::getOpenFileName(this, QStringLiteral("选择安装文件"), lastDir,
+            QStringLiteral("Windows 程序 (*.exe *.msi *.EXE *.MSI);;所有文件 (*)"));
+        if (!file.isEmpty()) {
+            QSettings().setValue(QStringLiteral("paths/last_installer_dir"), QFileInfo(file).absolutePath());
+            installFile(file);
+        }
+    }
+
+    void applyFilter(const QString &query)
+    {
+        const QString needle = query.trimmed().toLower();
+        for (int row = 0; row < table->rowCount(); ++row) {
+            bool match = needle.isEmpty();
+            if (!match) {
+                for (int col = 0; col < table->columnCount(); ++col) {
+                    if (const auto *item = table->item(row, col)) {
+                        if (item->text().toLower().contains(needle)) {
+                            match = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            table->setRowHidden(row, !match);
+        }
+    }
+
+    void showTableContextMenu(const QPoint &pos)
+    {
+        const QModelIndex idx = table->indexAt(pos);
+        if (!idx.isValid())
+            return;
+        table->selectRow(idx.row());
+        QMenu menu(this);
+        auto *aRun = menu.addAction(QStringLiteral("启动"));
+        aRun->setEnabled(run->isEnabled());
+        connect(aRun, &QAction::triggered, run, &QPushButton::click);
+        auto *aFolder = menu.addAction(QStringLiteral("打开程序目录"));
+        aFolder->setEnabled(folder->isEnabled());
+        connect(aFolder, &QAction::triggered, folder, &QPushButton::click);
+        auto *aDrive = menu.addAction(QStringLiteral("打开 C 盘"));
+        aDrive->setEnabled(drive->isEnabled());
+        connect(aDrive, &QAction::triggered, drive, &QPushButton::click);
+        auto *aProc = menu.addAction(QStringLiteral("查看容器进程…"));
+        aProc->setEnabled(processes->isEnabled());
+        connect(aProc, &QAction::triggered, processes, &QPushButton::click);
+        menu.addSeparator();
+        auto *aStop = menu.addAction(QStringLiteral("关闭容器"));
+        aStop->setEnabled(stop->isEnabled());
+        connect(aStop, &QAction::triggered, stop, &QPushButton::click);
+        auto *aRemove = menu.addAction(QStringLiteral("卸载…"));
+        aRemove->setEnabled(remove->isEnabled());
+        connect(aRemove, &QAction::triggered, remove, &QPushButton::click);
+        menu.exec(table->viewport()->mapToGlobal(pos));
+    }
+
+    void setupSystemTray()
+    {
+        if (!QSystemTrayIcon::isSystemTrayAvailable())
+            return;
+        trayIcon = new QSystemTrayIcon(QApplication::windowIcon(), this);
+        trayIcon->setToolTip(QStringLiteral("ExeHarbor"));
+        auto *menu = new QMenu(this);
+        auto *showAct = menu->addAction(QStringLiteral("显示主窗口"));
+        connect(showAct, &QAction::triggered, this, [this] { bringToFront(); });
+        auto *installAct = menu->addAction(QStringLiteral("安装 EXE / MSI…"));
+        connect(installAct, &QAction::triggered, this, [this] {
+            bringToFront();
+            chooseInstallerFile();
+        });
+        auto *refreshAct = menu->addAction(QStringLiteral("刷新列表"));
+        connect(refreshAct, &QAction::triggered, this, [this] { refresh(); });
+        menu->addSeparator();
+        auto *quitAct = menu->addAction(QStringLiteral("退出 ExeHarbor"));
+        connect(quitAct, &QAction::triggered, this, [this] { requestQuit(); });
+        trayIcon->setContextMenu(menu);
+        connect(trayIcon, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
+            if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick)
+                bringToFront();
+        });
+        trayIcon->show();
+    }
+
+    void restoreWindowGeometry()
+    {
+        QSettings settings;
+        const QRect savedRect = settings.value(QStringLiteral("window/rect")).toRect();
+        const bool wasMaximized = settings.value(QStringLiteral("window/maximized"), false).toBool();
+        if (ExeHarborGui::isGeometryVisibleOnAnyScreen(savedRect)) {
+            resize(savedRect.size());
+            move(savedRect.topLeft());
+        } else {
+            resize(960, 560);
+            ExeHarborGui::centerOnScreen(this);
+        }
+        if (wasMaximized)
+            setWindowState(windowState() | Qt::WindowMaximized);
+    }
+
+    void saveWindowGeometry()
+    {
+        QSettings settings;
+        const bool maximized = isMaximized();
+        settings.setValue(QStringLiteral("window/maximized"), maximized);
+        if (!maximized)
+            settings.setValue(QStringLiteral("window/rect"), QRect(pos(), size()));
+    }
+
+    void showAboutDialog()
+    {
+        QMessageBox about(this);
+        about.setWindowTitle(QStringLiteral("关于 ExeHarbor"));
+        about.setIconPixmap(QApplication::windowIcon().pixmap(64, 64));
+        about.setText(QStringLiteral("<h3>ExeHarbor %1</h3>").arg(QStringLiteral(EXEHARBOR_VERSION)));
+        about.setInformativeText(QStringLiteral(
+            "Linux 原生 Wine Windows 应用自动安装、隔离试装与容器管理工具。\n\n"
+            "• 支持 .exe / .msi 双击关联与拖放安装\n"
+            "• 单实例运行、窗口居中与状态记忆、系统托盘\n"
+            "• L1/L2/L3 三层指纹复用、随包 Wine 11.23 WoW64 / Wine Mono / Winetricks / 中文字体"));
+        about.setStandardButtons(QMessageBox::Ok);
+        ExeHarborGui::centerOnScreen(&about, this);
+        about.exec();
+    }
+
+    void drainPendingFiles()
+    {
+        if (pendingFiles.isEmpty() || installingDialogOpen)
+            return;
+        const QString next = pendingFiles.takeFirst();
+        QTimer::singleShot(0, this, [this, next] { openExternalFile(next); });
+    }
     QJsonObject selectedApp() const
     {
         const QTableWidgetItem *item = table->item(table->currentRow(), 0);
@@ -1699,6 +2097,7 @@ private:
     }
 
     QTableWidget *table = nullptr;
+    QLineEdit *searchBox = nullptr;
     QPushButton *open = nullptr;
     QPushButton *run = nullptr;
     QPushButton *folder = nullptr;
@@ -1712,16 +2111,26 @@ private:
     QAction *analysisProvider = nullptr;
     QAction *wineRuntime = nullptr;
     QAction *rotateKey = nullptr;
+    QAction *minimizeToTrayAction = nullptr;
+    QSystemTrayIcon *trayIcon = nullptr;
+    QStringList pendingFiles;
     bool busy = false;
     bool stopping = false;
+    bool installingDialogOpen = false;
+    bool forceQuit = false;
 };
 
 } // namespace
 
 int main(int argc, char **argv)
 {
+    QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling, true);
+    QCoreApplication::setAttribute(Qt::AA_UseHighDpiPixmaps, true);
     QApplication app(argc, argv);
+    QCoreApplication::setOrganizationName(QStringLiteral("ExeHarbor"));
+    QCoreApplication::setOrganizationDomain(QStringLiteral("exeharbor.local"));
     QCoreApplication::setApplicationName(QStringLiteral("ExeHarbor"));
+    QGuiApplication::setApplicationDisplayName(QStringLiteral("ExeHarbor"));
     QCoreApplication::setApplicationVersion(QStringLiteral(EXEHARBOR_VERSION));
     QGuiApplication::setDesktopFileName(QStringLiteral("exe-manager"));
     QApplication::setWindowIcon(QIcon::fromTheme(QStringLiteral("exeharbor"),
@@ -1745,13 +2154,34 @@ int main(int argc, char **argv)
         }
         return QProcess::execute(program, registerArguments());
     }
+
+    const QString initialFile = files.isEmpty() ? QString() : QFileInfo(files.first()).absoluteFilePath();
+    ExeHarborGui::SingleInstance singleInstance(QStringLiteral("exeharbor-gui"));
+    if (qEnvironmentVariable("EXEHARBOR_ALLOW_MULTI_INSTANCE") != QStringLiteral("1")) {
+        if (!singleInstance.tryAcquire()) {
+            if (singleInstance.sendToPrimary(initialFile))
+                return 0;
+            // Fallback: if lock is held by a dying/unresponsive process, warn cleanly instead of spawning duplicates.
+            QMessageBox::information(nullptr, QStringLiteral("ExeHarbor 已在运行"),
+                                     QStringLiteral("ExeHarbor 已在当前会话中运行。请切换至已有窗口。"));
+            return 0;
+        }
+    }
+
+    ExeHarborGui::SignalBridge signalBridge;
     MainWindow window;
+    QObject::connect(&signalBridge, &ExeHarborGui::SignalBridge::quitRequested,
+                     &window, [&window] { window.handleExternalShutdown(); });
+    QObject::connect(&singleInstance, &ExeHarborGui::SingleInstance::activationRequested,
+                     &window, [&window](const QString &filePath) {
+        window.openExternalFile(filePath);
+    });
     app.setQuitOnLastWindowClosed(false);
     QTimer::singleShot(0, &window, [&] {
-        if (!files.isEmpty() && qEnvironmentVariable("EXEHARBOR_AI_TASKS") != QStringLiteral("0")) {
+        if (!initialFile.isEmpty() && qEnvironmentVariable("EXEHARBOR_AI_TASKS") != QStringLiteral("0")) {
             app.setQuitOnLastWindowClosed(true);
-            window.show();
-            window.installFile(QFileInfo(files.first()).absoluteFilePath());
+            window.bringToFront();
+            window.installFile(initialFile);
             return;
         }
         runBackend({QStringLiteral("--json"), QStringLiteral("key"), QStringLiteral("status")},
@@ -1772,11 +2202,11 @@ int main(int argc, char **argv)
                 }
             }
             app.setQuitOnLastWindowClosed(true);
-            window.show();
-            if (files.isEmpty())
+            window.bringToFront();
+            if (initialFile.isEmpty())
                 window.refresh();
             else
-                window.installFile(QFileInfo(files.first()).absoluteFilePath());
+                window.installFile(initialFile);
         });
     });
     return app.exec();

@@ -1,4 +1,5 @@
 #include "aitaskdialog.h"
+#include "windowutils.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -73,6 +74,8 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
 {
     setWindowTitle(tr("AI 安装 · %1").arg(QFileInfo(file).fileName()));
     resize(640,520);
+    setMinimumSize(540,420);
+    ExeHarborGui::centerOnScreen(this, parent);
     auto *layout=new QVBoxLayout(this);
     wineNotice=new QLabel(tr("未检测到可用的 Wine。可以先进行本机分析，试装前请安装系统 Wine 或指定已有路径。"),this);
     wineNotice->setWordWrap(true);
