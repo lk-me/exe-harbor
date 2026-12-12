@@ -77,6 +77,12 @@ endif()
 add_library(exeharbor_backend STATIC
     common.cpp
     common.h
+    migrations.cpp
+    migrations.h
+    failuretaxonomy.cpp
+    failuretaxonomy.h
+    attempts.cpp
+    attempts.h
     appdb.cpp
     appdb.h
     appdbsync.cpp

@@ -1,0 +1,141 @@
+#include "migrations.h"
+
+namespace ExeHarbor {
+
+namespace {
+
+void ensureColumn(Database &db, const QString &table, const QString &column, const QString &definition)
+{
+    const auto columns = db.all("PRAGMA table_info(" + table + ")");
+    for (const auto &item : columns)
+        if (item.toObject()["name"].toString() == column)
+            return;
+    db.query("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
+}
+
+// Columns that older builds added on every open before user_version was managed.
+void ensureLegacyColumns(Database &db)
+{
+    ensureColumn(db, "binaries", "md5", "TEXT");
+    ensureColumn(db, "binaries", "ai_rules_revision", "INTEGER");
+    ensureColumn(db, "verified_installations", "md5", "TEXT");
+    ensureColumn(db, "verified_installations", "arch", "TEXT");
+    ensureColumn(db, "verified_installations", "framework", "TEXT");
+    ensureColumn(db, "verified_installations", "installer", "TEXT");
+    ensureColumn(db, "verified_installations", "win_version", "TEXT");
+    ensureColumn(db, "verified_installations", "recipe_json", "TEXT");
+    ensureColumn(db, "verified_installations", "ai_rules_revision", "INTEGER");
+    ensureColumn(db, "verified_installations", "analysis_json", "TEXT");
+    ensureColumn(db, "verified_installations", "verified_entry", "TEXT");
+    ensureColumn(db, "verified_installations", "profile_entry", "TEXT");
+    ensureColumn(db, "verified_installations", "app_type", "TEXT");
+    ensureColumn(db, "verified_installations", "has_main_window", "INTEGER");
+    ensureColumn(db, "apps", "app_type", "TEXT");
+    ensureColumn(db, "apps", "has_main_window", "INTEGER");
+    db.query("CREATE INDEX IF NOT EXISTS idx_binaries_md5 ON binaries(md5)");
+    db.query("CREATE INDEX IF NOT EXISTS idx_verified_md5 ON verified_installations(md5)");
+    db.query("CREATE INDEX IF NOT EXISTS idx_verified_arch_fw ON verified_installations(arch, framework, installer)");
+}
+
+void createAttempts(Database &db)
+{
+    // Builds stamped user_version=3 before every legacy column existed; repair first.
+    ensureLegacyColumns(db);
+    // Enumerated text columns are validated in attempts.cpp instead of CHECK constraints,
+    // so later builds can add values without rebuilding the table.
+    db.query("CREATE TABLE IF NOT EXISTS attempts ("
+             "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+             "task_id TEXT NOT NULL DEFAULT '',"
+             "source TEXT NOT NULL,"
+             "sha256 TEXT NOT NULL,"
+             "stage TEXT NOT NULL,"
+             "attempt INTEGER NOT NULL DEFAULT 0,"
+             "environment TEXT NOT NULL DEFAULT '',"
+             "wine_version TEXT NOT NULL DEFAULT '',"
+             "wine_runtime TEXT NOT NULL DEFAULT '',"
+             "win_version TEXT NOT NULL DEFAULT '',"
+             "arch TEXT NOT NULL DEFAULT '',"
+             "installer TEXT NOT NULL DEFAULT '',"
+             "framework TEXT NOT NULL DEFAULT '',"
+             "recipe_json TEXT NOT NULL DEFAULT '{}',"
+             "runtime_verbs_json TEXT NOT NULL DEFAULT '[]',"
+             "snapshot_reused INTEGER NOT NULL DEFAULT 0,"
+             "rules_version INTEGER NOT NULL DEFAULT 0,"
+             "outcome TEXT NOT NULL,"
+             "failure_code TEXT NOT NULL DEFAULT '',"
+             "failure_category TEXT NOT NULL DEFAULT '',"
+             "failure_owner TEXT NOT NULL DEFAULT '',"
+             "taxonomy_revision INTEGER NOT NULL DEFAULT 0,"
+             "evidence_json TEXT NOT NULL DEFAULT '{}',"
+             "started_at REAL NOT NULL,"
+             "finished_at REAL NOT NULL)");
+    db.query("CREATE INDEX IF NOT EXISTS idx_attempts_sha ON attempts(sha256, started_at)");
+    db.query("CREATE INDEX IF NOT EXISTS idx_attempts_failure ON attempts(failure_code, outcome)");
+    db.query("CREATE INDEX IF NOT EXISTS idx_attempts_task ON attempts(task_id)");
+}
+
+}
+
+const QVector<Migration> &managerMigrations()
+{
+    // Versions 1-2 were never stamped by any release; 3 matches the former ad-hoc stamp.
+    static const QVector<Migration> steps{
+        {3, QStringLiteral("legacy_columns"), ensureLegacyColumns},
+        {4, QStringLiteral("attempts"), createAttempts},
+    };
+    return steps;
+}
+
+int managerSchemaVersion()
+{
+    return managerMigrations().isEmpty() ? 0 : managerMigrations().last().version;
+}
+
+int schemaVersion(Database &db)
+{
+    auto result = db.query("PRAGMA user_version");
+    return result.next() ? result.value(0).toInt() : 0;
+}
+
+MigrationResult migrate(Database &db, const QVector<Migration> &migrations)
+{
+    int previous = 0;
+    for (const auto &step : migrations) {
+        if (step.version <= previous || !step.apply)
+            throw Error(QStringLiteral("数据库迁移步骤的版本须严格递增。"));
+        previous = step.version;
+    }
+    MigrationResult result;
+    result.from = schemaVersion(db);
+    result.to = result.from;
+    if (result.from >= previous) {
+        result.newerThanKnown = result.from > previous;
+        return result;
+    }
+
+    db.query("BEGIN IMMEDIATE");
+    try {
+        // Another process may have migrated while this one waited for the write lock.
+        int current = schemaVersion(db);
+        result.from = current;
+        for (const auto &step : migrations) {
+            if (step.version <= current)
+                continue;
+            step.apply(db);
+            db.query(QStringLiteral("PRAGMA user_version = %1").arg(step.version));
+            result.applied.append(step.name);
+            current = step.version;
+        }
+        db.query("COMMIT");
+        result.to = current;
+    } catch (...) {
+        try {
+            db.query("ROLLBACK");
+        } catch (const std::exception &) {
+        }
+        throw;
+    }
+    return result;
+}
+
+}

@@ -15,6 +15,7 @@
     <file>offline-dotnet.json</file>
     <file>offline-components.json</file>
     <file>manager.sql</file>
+    <file>failure-taxonomy.json</file>
     <file>server.sql</file>
     <file>appdb-report-codes.sql</file>
     <file>appdb-snapshot.sql</file>

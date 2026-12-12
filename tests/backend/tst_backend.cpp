@@ -1,5 +1,8 @@
 #include <QStandardPaths>
 #include "analysis.h"
+#include "attempts.h"
+#include "failuretaxonomy.h"
+#include "migrations.h"
 #include "packager.h"
 #include "aiprofile.h"
 #include "appdb.h"
@@ -13,7 +16,9 @@
 #include "taskstream.h"
 #include "wineruntime.h"
 
+#include <QDir>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QBuffer>
 #include <QTemporaryDir>
 #include <QTest>
@@ -72,6 +77,207 @@ class BackendTest : public QObject
     Q_OBJECT
 
 private slots:
+    void migrationsUpgradeLegacyStampedDatabase()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto paths=Paths::under(directory.path());
+        paths.ensure();
+        {
+            // An older build stamped user_version=3 before every legacy column existed.
+            Database legacy(paths.database());
+            legacy.query("CREATE TABLE binaries(id INTEGER PRIMARY KEY AUTOINCREMENT,sha256 TEXT NOT NULL UNIQUE,"
+                         "size INTEGER NOT NULL,key_hash TEXT,created_at REAL NOT NULL)");
+            legacy.query("CREATE TABLE verified_installations(sha256 TEXT NOT NULL,environment TEXT NOT NULL,"
+                         "result_json TEXT NOT NULL,created_at REAL NOT NULL,PRIMARY KEY(sha256,environment))");
+            legacy.query("CREATE TABLE apps(id INTEGER PRIMARY KEY AUTOINCREMENT,appid TEXT NOT NULL UNIQUE,"
+                         "name TEXT NOT NULL,installed_at REAL NOT NULL)");
+            legacy.query("INSERT INTO apps(appid,name,installed_at) VALUES('kept','Kept',1)");
+            legacy.query("PRAGMA user_version = 3");
+        }
+        const auto columns=[](Database &db,const QString &table) {
+            QStringList names;
+            for (const auto &item : db.all("PRAGMA table_info("+table+")"))
+                names.append(item.toObject()["name"].toString());
+            return names;
+        };
+        {
+            Database db(paths.database(),":/exeharbor/manager.sql");
+            QCOMPARE(schemaVersion(db),managerSchemaVersion());
+            QVERIFY(columns(db,"verified_installations").contains("profile_entry"));
+            QVERIFY(columns(db,"apps").contains("has_main_window"));
+            QVERIFY(columns(db,"binaries").contains("ai_rules_revision"));
+            QVERIFY(columns(db,"attempts").contains("failure_owner"));
+            QCOMPARE(value(db.one("SELECT name FROM apps WHERE appid='kept'"),"name"),QStringLiteral("Kept"));
+            // Re-running is a no-op once the stamp is current.
+            const auto again=migrate(db,managerMigrations());
+            QVERIFY(again.applied.isEmpty());
+            QCOMPARE(again.to,managerSchemaVersion());
+        }
+        // Read-only connections never migrate.
+        Database readOnly(paths.database(),{},true);
+        QCOMPARE(schemaVersion(readOnly),managerSchemaVersion());
+    }
+
+    void migrationsRollBackAndRefuseToDowngrade()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        Database db(directory.filePath("steps.db"));
+        const QVector<Migration> failing{
+            {1,QStringLiteral("create"),[](Database &target) { target.query("CREATE TABLE first_step(id INTEGER)"); }},
+            {2,QStringLiteral("broken"),[](Database &) { throw Error(QStringLiteral("broken step")); }},
+        };
+        QVERIFY_EXCEPTION_THROWN(migrate(db,failing),Error);
+        QCOMPARE(schemaVersion(db),0);
+        QVERIFY(db.one("SELECT name FROM sqlite_master WHERE name='first_step'").isEmpty());
+
+        const QVector<Migration> unordered{
+            {2,QStringLiteral("b"),[](Database &) {}},
+            {1,QStringLiteral("a"),[](Database &) {}},
+        };
+        QVERIFY_EXCEPTION_THROWN(migrate(db,unordered),Error);
+        QCOMPARE(schemaVersion(db),0);
+
+        const QVector<Migration> working{{1,QStringLiteral("create"),[](Database &target) {
+            target.query("CREATE TABLE first_step(id INTEGER)"); }}};
+        const auto applied=migrate(db,working);
+        QCOMPARE(applied.applied,QStringList{QStringLiteral("create")});
+        QCOMPARE(schemaVersion(db),1);
+
+        db.query("PRAGMA user_version = 99");
+        const auto newer=migrate(db,working);
+        QVERIFY(newer.newerThanKnown);
+        QVERIFY(newer.applied.isEmpty());
+        QCOMPARE(schemaVersion(db),99);
+    }
+
+    void failureTaxonomyRegistersEverySourceReason()
+    {
+        const auto taxonomy=failureTaxonomy();
+        QCOMPARE(taxonomy["schema_version"].toInt(),1);
+        QVERIFY(failureTaxonomyRevision()>0);
+        const auto owners=failureOwners();
+        const auto codes=taxonomy["codes"].toObject();
+        QVERIFY(codes.size()>100);
+        const auto cases=parseJson(readFile(":/exeharbor/prompts/installer-cases.json")).toObject();
+        for (auto it=codes.begin();it!=codes.end();++it) {
+            const auto entry=it.value().toObject();
+            QVERIFY2(owners.contains(value(entry,"owner")),qPrintable(it.key()));
+            QVERIFY2(cases.contains(value(entry,"category")),qPrintable(it.key()));
+            QVERIFY2(entry["retryable"].isBool(),qPrintable(it.key()));
+        }
+        // installer-cases.json and the taxonomy must agree on every category.
+        for (auto it=cases.begin();it!=cases.end();++it)
+            for (const auto &reason : it.value().toObject()["reasons"].toArray()) {
+                const auto info=failureInfo(reason.toString());
+                QVERIFY2(info.known,qPrintable(reason.toString()));
+                QVERIFY2(info.category==it.key(),qPrintable(reason.toString()));
+            }
+        // Every reason literal emitted by the backend must be registered.
+        const QList<QRegularExpression> patterns{
+            QRegularExpression(QStringLiteral(R"re(\{"reason",\s*"([a-z0-9_]+)"\})re")),
+            QRegularExpression(QStringLiteral(R"re(\breason\s*=\s*QStringLiteral\("([a-z0-9_]+)"\))re")),
+            QRegularExpression(QStringLiteral(R"re(\["reason"\]\s*=\s*(?:QStringLiteral\()?"([a-z0-9_]+)")re")),
+        };
+        const QDir sources(QString::fromUtf8(EXEHARBOR_SOURCE_DIR)+"/src/backend");
+        const auto files=sources.entryList({"*.cpp"},QDir::Files);
+        QVERIFY(files.contains("taskstream.cpp"));
+        QStringList missing;
+        for (const auto &file : files) {
+            const auto text=QString::fromUtf8(readFile(sources.filePath(file)));
+            for (const auto &pattern : patterns) {
+                auto matches=pattern.globalMatch(text);
+                while (matches.hasNext()) {
+                    const auto code=matches.next().captured(1);
+                    if (!codes.contains(code) && !missing.contains(code))
+                        missing.append(file+": "+code);
+                }
+            }
+        }
+        QVERIFY2(missing.isEmpty(),qPrintable(missing.join(", ")));
+
+        const auto blank=failureInfo("blank_window");
+        QCOMPARE(blank.category,QStringLiteral("startup"));
+        QVERIFY(blank.retryable);
+        QVERIFY(!blank.message.isEmpty());
+        QCOMPARE(failureInfo("wine_unimplemented_api").owner,QStringLiteral("wine_code"));
+        const auto unknown=failureInfo("not_a_registered_code");
+        QVERIFY(!unknown.known);
+        QCOMPARE(unknown.category,QStringLiteral("unclassified"));
+        QCOMPARE(unknown.owner,QStringLiteral("unresolved"));
+    }
+
+    void attemptsRecordTaxonomyAndBoundEvidence()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto paths=Paths::under(directory.path());
+        paths.ensure();
+        Database db(paths.database(),":/exeharbor/manager.sql");
+        AttemptRecord record;
+        record.taskId="task";
+        record.source="task_stream";
+        record.sha256=QString(64,'a');
+        record.stage="trial";
+        record.attempt=1;
+        record.runtimeVerbs=QStringList{"vcrun2022","corefonts"};
+        record.outcome="failed";
+        record.failureCode="blank_window";
+        record.failureOwner="wine_code";
+        record.evidence={{"reason","blank_window"}};
+        record.startedAt=10;
+        record.finishedAt=12;
+        const auto first=recordAttempt(db,record);
+        QVERIFY(first>0);
+        auto row=db.one("SELECT * FROM attempts WHERE id=?",{first});
+        QCOMPARE(value(row,"failure_category"),QStringLiteral("startup"));
+        QCOMPARE(value(row,"failure_owner"),QStringLiteral("wine_code"));
+        QCOMPARE(value(row,"runtime_verbs_json"),QStringLiteral("[\"corefonts\",\"vcrun2022\"]"));
+        QCOMPARE(row["taxonomy_revision"].toInt(),failureTaxonomyRevision());
+
+        // Unregistered owners fall back to the taxonomy; failures without a code stay explicit.
+        record.failureOwner="somebody";
+        record.failureCode.clear();
+        row=db.one("SELECT * FROM attempts WHERE id=?",{recordAttempt(db,record)});
+        QCOMPARE(value(row,"failure_code"),QStringLiteral("unverified"));
+        QCOMPARE(value(row,"failure_owner"),QStringLiteral("unresolved"));
+
+        record.outcome="passed";
+        record.failureCode="blank_window";
+        row=db.one("SELECT * FROM attempts WHERE id=?",{recordAttempt(db,record)});
+        QVERIFY(value(row,"failure_code").isEmpty());
+        QVERIFY(value(row,"failure_owner").isEmpty());
+
+        // Invalid input writes nothing; the quiet variant swallows the error.
+        const auto before=db.one("SELECT count(*) AS total FROM attempts")["total"].toInt();
+        record.outcome="unknown";
+        QVERIFY_EXCEPTION_THROWN(recordAttempt(db,record),Error);
+        QCOMPARE(recordAttemptQuietly(&db,record),qint64(-1));
+        record.outcome="passed";
+        record.sha256="not-a-sha";
+        QVERIFY_EXCEPTION_THROWN(recordAttempt(db,record),Error);
+        QCOMPARE(recordAttemptQuietly(nullptr,record),qint64(-1));
+        QCOMPARE(db.one("SELECT count(*) AS total FROM attempts")["total"].toInt(),before);
+
+        // Evidence stays valid JSON under the limit, dropping the largest values first.
+        const QJsonObject large{{"log",QString(100000,'x')},{"reason","blank_window"},{"exit_code",3}};
+        const auto bounded=boundedEvidence(large,2048);
+        QVERIFY(compact(bounded).toUtf8().size()<=2048);
+        QCOMPARE(bounded["reason"],QJsonValue("blank_window"));
+        QCOMPARE(bounded["exit_code"].toInt(),3);
+        QVERIFY(bounded["log"].toObject()["omitted_bytes"].toInt()>100000);
+        QCOMPARE(boundedEvidence({{"reason","small"}},2048),QJsonObject({{"reason","small"}}));
+
+        // Retention keeps the newest AttemptRetentionRows identifiers.
+        record.sha256=QString(64,'b');
+        db.query("INSERT INTO attempts(id,source,sha256,stage,outcome,started_at,finished_at) "
+                 "VALUES(?,'cli',?,'trial','passed',1,1)",{AttemptRetentionRows*2,record.sha256});
+        const auto newest=recordAttempt(db,record);
+        QCOMPARE(newest,qint64(AttemptRetentionRows*2+1));
+        QCOMPARE(db.one("SELECT min(id) AS oldest FROM attempts")["oldest"].toInt(),AttemptRetentionRows*2);
+    }
+
     void emptyBurnInstallPlan()
     {
         const QByteArray header="[0123:0456][2026-12-08T21:42:57]";
@@ -3107,7 +3313,7 @@ at System.IO.Enumeration.FileSystemEnumerator)")["reason"],QJsonValue("managed_p
 
         {
             Database db(paths.database(), QStringLiteral(":/exeharbor/manager.sql"));
-            QCOMPARE(db.one(QStringLiteral("PRAGMA user_version"))["user_version"].toInt(), 3);
+            QCOMPARE(db.one(QStringLiteral("PRAGMA user_version"))["user_version"].toInt(), managerSchemaVersion());
 
             db.query("INSERT INTO binaries(sha256,md5,size,file_type,framework,installer,arch,key_hash,ai_rules_revision,path,created_at) "
                      "VALUES(?,?,?,?,?,?,?,?,?,?,?)",

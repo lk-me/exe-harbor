@@ -1,6 +1,8 @@
 #include "taskstream.h"
 #include "appdb.h"
 #include "aiprofile.h"
+#include "attempts.h"
+#include "failuretaxonomy.h"
 #include "lifecycle.h"
 #include "network.h"
 #include "remote.h"
@@ -180,90 +182,9 @@ QString trialFailure(const QJsonObject &report,const QString &product)
 
 QString trialFailureMessage(const QString &reason)
 {
-    return QHash<QString,QString>{
-        {"no_program_entry",QStringLiteral("安装器退出成功，但没有找到可启动的程序。请核对安装包是否包含完整应用。")},
-        {"console_bootstrap_unavailable",QStringLiteral("无法准备已核验的离线命令行引导。")},
-        {"console_bootstrap_version_mismatch",QStringLiteral("命令行版本与已审阅的发行记录不符。")},
-        {"console_bootstrap_unverified",QStringLiteral("未核实同一份离线命令行引导回执。")},
-        {"service_evidence_missing",QStringLiteral("未找到与安装入口对应的运行服务。")},
-        {"browser_probe_unavailable",QStringLiteral("缺少独立浏览器验收所需的 Firefox 或窗口探针。")},
-        {"browser_listener_unverified",QStringLiteral("未核实回环端口由本次安装的产品服务监听。")},
-        {"browser_setup_unverified",QStringLiteral("浏览器未呈现已审阅的产品设置界面。")},
-        {"vulkan_runtime_unverified",QStringLiteral("未验证厂商 Vulkan 加载器版本、实例或物理设备枚举。")},
-        {"shell_handler_unverified",QStringLiteral("未验证文件关联、产品 DLL 或缩略图及文档属性。")},
-        {"plugin_host_unavailable",QStringLiteral("缺少可校验的插件宿主，或现有宿主与制品不一致。")},
-        {"plugin_registration_unverified",QStringLiteral("已找到对应宿主，未核实原包组件在目标位宽下的注册。")},
-        {"plugin_function_unverified",QStringLiteral("仍需核实宿主加载插件并执行预期功能。")},
-        {"component_evidence_missing",QStringLiteral("未核实原包的组件文件及对应的验收证据。")},
-        {"framework_sdk_unverified",QStringLiteral("未核实开发包的 SDK 登记、参考程序集或实际编译与运行。")},
-        {"msbuild_tools_unverified",QStringLiteral("未核实 Build Tools 的 MSI 登记、MSBuild 版本或实际构建结果。")},
-        {"expected_state_unverified",QStringLiteral("现有证据未满足安装前选定的预期状态。")},
-        {"bundled_helper_entry",QStringLiteral("已启动随包工具，仍需验收目标程序本身。")},
-        {"installer_cache_entry",QStringLiteral("记录中的入口指向安装器缓存，需重新验收实际应用。")},
-        {"window_title_mismatch",QStringLiteral("找到了程序窗口，但标题与目标不一致。请核对实际的登录窗口标题。")},
-        {"webview2_runtime_missing",QStringLiteral("应用错误对话框明确报告找不到 WebView2 Runtime。")},
-        {"webview2_runtime_candidate",QStringLiteral("检测到 WebView2 初始化或安装引导失败，可在新前缀中使用已校验的离线运行库复验。")},
-        {"missing_runtime",QStringLiteral("Wine 报告缺少 DLL。请按诊断中列出的名称核对或补充受支持的运行库。")},
-        {"coreclr_gc_os_initialization_failed",QStringLiteral("CoreCLR 垃圾回收器无法初始化操作系统接口。请核对容器的 CPU 和 NUMA 拓扑。")},
-        {"managed_assembly_binding_failed",QStringLiteral("托管入口无法加载声明的程序集。")},
-        {"managed_field_missing",QStringLiteral("托管工具无法解析所需字段。请核对实际加载的运行时及 SDK 版本。")},
-        {"managed_pipe_enumeration_failed",QStringLiteral("托管入口枚举命名管道时失败，可用离线原生 .NET 重新验收。")},
-        {"managed_entry_framework_required",QStringLiteral("安装入口声明的 .NET Framework 版本高于该前缀已注册的版本。")},
-        {"installer_dotnet_download_failed",QStringLiteral("安装器下载 .NET 桌面运行库时 DNS 解析失败，可核对所需制品和离线缓存。")},
-        {"shader_compiler_resource_array",QStringLiteral("FXC 编译 Shader Model 5.1 资源数组失败，可用已校验的离线 D3DCompiler 47 复试。")},
-        {"dotnet_host_missing",QStringLiteral("程序报告缺少新版 .NET 运行库。")},
-        {"wine_unimplemented_api",QStringLiteral("当前 Wine 运行时缺少程序调用的 Windows 接口。")},
-        {"local_packages_directory_missing",QStringLiteral("应用枚举当前用户的 LocalAppData 下的 Packages 目录时失败。可在 Win10 前缀中补齐标准空目录后复验。")},
-        {"startup_access_violation",QStringLiteral("启动时出现未处理的内存访问异常。检查应用和运行库的崩溃栈以确定归属。")},
-        {"application_error_window",QStringLiteral("应用启动时只出现错误对话框。请查看对话导出中的启动日志。")},
-        {"installer_error_log",QStringLiteral("安装器虽返回成功，但 Wine 安装日志有明确错误。")},
-        {"windows_developer_mode_required",QStringLiteral("应用报告开发者模式未启用，可在 Windows 10 前缀内启用后重新验证启动。")},
-        {"launch_error_log",QStringLiteral("Windows 程序启动日志有明确错误。")},
-        {"application_state_uninitialized",QStringLiteral("产品启动时读取了尚未注册的应用状态。请保留异常和状态类型，供应用维护者复核。")},
-        {"windows_java_runtime_missing",QStringLiteral("产品启动脚本报告找不到 Windows Java 运行时。")},
-        {"missing_font_family",QStringLiteral("程序启动时报告缺少字体。")},
-        {"window_probe_unavailable",QStringLiteral("无法读取 Wine 中的窗口和控件。")},
-        {"login_controls_unverified",QStringLiteral("检测到登录提示，但未验证账号密码或服务器地址输入框。")},
-        {"login_required_main_window",QStringLiteral("程序已显示主窗口，但此任务要求验证登录输入框。如果应用无需登录，请取消勾选「必须验证登录输入框」后重试。")},
-        {"startup_account_login_required",QStringLiteral("产品首次启动要求登录。已看到产品窗口，登录输入控件尚未通过验证。")},
-        {"blank_window",QStringLiteral("程序窗口持续白屏，未通过启动验收。")},
-        {"product_activation_required",QStringLiteral("应用停在产品注册或许可激活页。")},
-        {"introductory_window_only",QStringLiteral("仅观察到欢迎、声明或等待页面。")},
-        {"information_window_only",QStringLiteral("只观察到通用提示对话框，未验证程序主窗口。")},
-        {"application_exited",QStringLiteral("程序在显示目标窗口前退出。请查看诊断记录中的启动退出码。")},
-        {"launch_unavailable",QStringLiteral("试装程序入口无法启动。")},
-        {"window_timeout",QStringLiteral("程序在观察时限内未显示目标窗口。")},
-        {"installer_timeout",QStringLiteral("安装器运行超时。请确认该包支持静默安装。")},
-        {"installer_failed",QStringLiteral("安装器执行失败。请查看诊断记录中的退出码。")},
-        {"installer_archive_tool_unavailable",QStringLiteral("本机缺少 unar，无法从原安装包提取已核验的内置 MSI。")},
-        {"installer_payload_unverified",QStringLiteral("未能提取或核验当前安装包中的目标安装文件。")},
-        {"installer_payload_unavailable",QStringLiteral("本机缺少安装器所需的已校验离线载荷。请准备来源和摘要均匹配的厂商制品后复试。")},
-        {"installer_restart_failed",QStringLiteral("Windows Installer 已执行完毕，但 Wine 前缀未在时限内完成重启。")},
-        {"interactive_installer_window",QStringLiteral("试装只观察到了安装向导，需要继续处理安装步骤。")},
-        {"first_run_review_required",QStringLiteral("已安装程序仍停在首启设置或确认页面，需要核对原验收目标。")},
-        {"first_run_input_required",QStringLiteral("程序首次运行需要填写本地设置。请由用户在产品界面填写，之后继续验证原目标。")},
-        {"installer_network_unresolved",QStringLiteral("安装器访问网络时无法解析服务器名称。请核对离线安装包或其依赖。")},
-        {"installer_framework_missing",QStringLiteral("安装器未找到所需的 .NET Framework。")},
-        {"installer_prerequisite_unidentified",QStringLiteral("安装器正在等待前置组件。请核对该安装包声明的组件和版本。")},
-        {"installer_msi_framework_required",QStringLiteral("MSI 前置条件检查失败，安装包声明需要 .NET Framework。")},
-        {"installer_msi_dependency_required",QStringLiteral("MSI 前置条件检查失败，安装包声明需要 Windows PowerShell 或 Visual C++ 运行库。")},
-        {"installer_host_application_required",QStringLiteral("安装包需要配套的宿主程序。请核对宿主名称、位宽和已安装路径。")},
-        {"installer_license_required",QStringLiteral("原 MSI 要求确认许可条款，请在交互安装向导中查看并决定。")},
-        {"first_run_executable_required",QStringLiteral("首次配置窗口要求提供外部程序路径，请核对所需程序及文件来源。")},
-        {"first_run_vault_creation",QStringLiteral("首次运行需要用户创建本地密码库。请在产品界面设置凭据后重新验证。")},
-        {"first_run_language",QStringLiteral("仅观察到首次语言选择，继续等待产品主窗口。")},
-        {"first_run_trial_notice",QStringLiteral("产品仍停在试用提示窗口，主窗口尚未通过启动验收。")},
-        {"companion_service_not_running",QStringLiteral("登录启动项已运行，MSI 声明的随附服务仍未通过启动验收。")},
-        {"installer_windows_version_rejected",QStringLiteral("安装器明确拒绝当前 Windows 版本，可在新的 Windows 10 前缀复验。")},
-        {"installer_msi_windows_required",QStringLiteral("MSI 声明需要比 Windows 7 更新的系统版本，可在 Windows 10 前缀复验。")},
-        {"installer_msi_summary_invalid",QStringLiteral("x64 MSI 声明的最低 Windows Installer 版本低于格式要求 200。")},
-        {"prefix_setup",QStringLiteral("无法初始化试装 Wine 前缀。")},
-        {"runtime_setup",QStringLiteral("试装需要的运行库安装失败。")},
-        {"risk_review",QStringLiteral("试装发现需要人工复核的文件变化。")},
-        {"sandbox_unavailable",QStringLiteral("隔离试装未能运行。请查看本机隔离环境日志。")},
-        {"display_unavailable",QStringLiteral("试装的独立显示会话未能启动。")},
-        {"installer_or_environment_mismatch",QStringLiteral("安装包或试装环境与计划不一致。")}
-    }.value(reason,QStringLiteral("试装未验证目标窗口，也没有足够的失败证据。"));
+    // Messages live in failure-taxonomy.json together with category, owner and retry policy.
+    const auto message=failureInfo(reason).message;
+    return message.isEmpty()?QStringLiteral("试装未验证目标窗口，也没有足够的失败证据。"):message;
 }
 
 InteractiveRequired interactiveHandoff(const QJsonObject &plan,const QString &window,const QString &reason,
@@ -530,9 +451,14 @@ public:
                 publish("progress",phase,{{"status","running"}});
             };
             QJsonObject result;
+            auto formalAttempt=attemptFor("formal",scan.expectedSha,plan,wine,verifiedTrialEnvironment,1);
             try {
                 result=backend.install(file,installation);
+            } catch (const TaskCancelled &) {
+                logAttempt(formalAttempt,"cancelled",QStringLiteral("user_cancelled"));
+                throw;
             } catch (const Error &error) {
+                logAttempt(formalAttempt,"failed",value(error.evidence,"reason"),error.evidence,value(error.evidence,"failure_owner"));
                 const auto failed=stage;
                 if (detectsWindow(window) && QStringList{"formal_installer","formal_restart","formal_entry","formal_window",
                                                         "formal_verification"}.contains(failed)) {
@@ -540,9 +466,15 @@ public:
                 }
                 throw;
             }
-            if (result["status"]=="installed" && result["launch_verified"]!=true)
+            if (result["status"]=="installed" && result["launch_verified"]!=true) {
+                logAttempt(formalAttempt,"failed",QStringLiteral("startup_unverified"),result);
                 throw Error(QStringLiteral("正式安装未通过启动验证。"),1,{{"reason","startup_unverified"}});
+            }
             const bool formalComponent=result["status"]=="installed-component" && result["component_verified"]==true;
+            if (formalComponent || (result["status"]=="installed" && result["launch_verified"]==true))
+                logAttempt(formalAttempt,"passed",{},result);
+            else
+                logAttempt(formalAttempt,"failed",value(result,"reason"),result);
             if (!verifiedTrialEnvironment.isEmpty() && (formalComponent || (result["status"]=="installed" && result["launch_verified"]==true))) {
                 auto proof=evidence;
                 proof["formal_launch_verified"]=result["launch_verified"]==true;
@@ -612,6 +544,41 @@ private:
     QString failureEnvironment;
     QString verifiedTrialEnvironment;
     bool acceptInstallerLicense = false;
+
+    // Attempt rows are observability only: recordAttemptQuietly never changes the task result.
+    AttemptRecord attemptFor(const QString &attemptStage,const QString &sha,const QJsonObject &plan,const QString &wine,
+                             const QString &environment,int attempt) const
+    {
+        AttemptRecord record;
+        record.taskId=job;
+        record.source=QStringLiteral("task_stream");
+        record.sha256=sha;
+        record.stage=attemptStage;
+        record.attempt=attempt;
+        record.environment=environment;
+        record.wineVersion=wine;
+        record.wineRuntime=wineRuntimeDirectory();
+        record.winVersion=value(plan,"win_version");
+        record.arch=value(plan,"arch");
+        record.installer=value(plan,"installer");
+        record.framework=value(plan,"framework");
+        record.recipe=plan["recipe"].toObject();
+        record.runtimeVerbs=runtimeVerbs(plan);
+        record.rulesVersion=RulesVersion;
+        record.startedAt=now();
+        return record;
+    }
+
+    void logAttempt(AttemptRecord record,const QString &outcome,const QString &code={},
+                    const QJsonObject &evidence={},const QString &owner={})
+    {
+        record.outcome=outcome;
+        record.failureCode=code;
+        record.failureOwner=owner;
+        record.evidence=evidence;
+        record.finishedAt=now();
+        recordAttemptQuietly(audit?&*audit:nullptr,record);
+    }
 
     void diagnoseFormalFailure(const Error &error,QString failed)
     {
@@ -883,6 +850,7 @@ private:
                 throw Cancelled{};
         }
         const auto reuse = [&](const QJsonObject &evidence,int attempt) {
+            logAttempt(attemptFor("trial",sha,plan,wine,signatureFor(plan),attempt),"reused",{},evidence);
             publish("tool","reuse_trial",{{"architecture",plan["arch"]},{"attempt",attempt}});
             publish("evidence","trial",{{"reused",true},{"attempt",attempt},{"arch",plan["arch"]},{"report",evidence}});
             return evidence;
@@ -946,10 +914,15 @@ private:
                 choose("trial",attemptContext);
             else
                 publish("tool","trial",attemptContext);
+            auto trialAttempt=attemptFor("trial",sha,plan,wine,signature,attempt);
+            trialAttempt.snapshotReused=reuseNextSnapshot;
             try {
                 evidence=runLocalModelTrial(file,plan,wine,window,extension,
                                             snapshotDir.isValid()?snapshotDir.path():QString{},reuseNextSnapshot,
                                             acceptInstallerLicense);
+            } catch (const TaskCancelled &) {
+                logAttempt(trialAttempt,"cancelled",QStringLiteral("user_cancelled"));
+                throw;
             } catch (const Error &error) {
                 evidence={{"status","failed"},{"reason","sandbox_unavailable"},{"failure_stage","sandbox"},
                           {"detail",QString::fromUtf8(error.what()).left(800)}};
@@ -976,8 +949,15 @@ private:
                     && (reason=="login_required_main_window" || reason=="login_controls_unverified"))
                 reason=QStringLiteral("startup_account_login_required");
             if (reason.isEmpty()) {
-                if (detectsWindow(window))
-                    verifyReadiness("verify_trial",evidence);
+                if (detectsWindow(window)) {
+                    try {
+                        verifyReadiness("verify_trial",evidence);
+                    } catch (const Error &error) {
+                        logAttempt(trialAttempt,"failed",value(error.evidence,"reason"),evidence);
+                        throw;
+                    }
+                }
+                logAttempt(trialAttempt,"passed",{},evidence);
                 choose("record",{{"window_observed",evidence["window_observed"]==true},
                                  {"component_verified",componentProof(evidence)},{"background_verified",backgroundProof(evidence)},{"console_verified",consoleProof(evidence)},{"architecture",plan["arch"]}});
                 evidence["requested_environment"]=requested;
@@ -987,6 +967,7 @@ private:
                              {sha,requested});
                 return evidence;
             }
+            logAttempt(trialAttempt,"failed",reason,evidence,value(evidence,"failure_owner"));
             if (reason=="wine_unimplemented_api" || value(evidence,"failure_owner")=="wine_code") {
                 const auto api=value(evidence,"wine_missing_api");
                 const auto knownBug=value(evidence,"known_wine_bug");

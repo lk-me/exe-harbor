@@ -1,4 +1,5 @@
 #include "lifecycle.h"
+#include "attempts.h"
 #include "remote.h"
 #include "readiness.h"
 #include "recipe.h"
@@ -3383,6 +3384,34 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
     return prepared(plan,dependencyPlanId ? "signature" : similar.isEmpty() ? "new" : "key_hash",planId,notice);
 }
 
+// Attempt rows for `install --preinstall` (batch corpus runs). Logging never alters the trial outcome.
+static AttemptRecord cliTrialAttempt(const QString &sha,const QJsonObject &plan,const QString &wine,const QString &winVersion,
+                                     const QString &arch,const QString &installer,const QStringList &verbs,
+                                     const QString &environment,int attempt,const QString &outcome,
+                                     const QString &failureCode,double startedAt,const QJsonObject &evidence)
+{
+    AttemptRecord record;
+    record.source=QStringLiteral("cli");
+    record.sha256=sha;
+    record.stage=QStringLiteral("trial");
+    record.attempt=attempt;
+    record.environment=environment;
+    record.wineVersion=wine;
+    record.wineRuntime=wineRuntimeDirectory();
+    record.winVersion=winVersion;
+    record.arch=arch;
+    record.installer=installer;
+    record.framework=value(plan,"framework");
+    record.recipe=plan["recipe"].toObject();
+    record.runtimeVerbs=verbs;
+    record.outcome=outcome;
+    record.failureCode=failureCode;
+    record.evidence=evidence;
+    record.startedAt=startedAt;
+    record.finishedAt=now();
+    return record;
+}
+
 QJsonObject Lifecycle::install(const QString &source, const InstallOptions &options)
 {
     if (options.autoWizard && (!options.interactive || !options.forceInstaller || !options.runInstaller))
@@ -3620,13 +3649,30 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
             trial = {{"status","reused"},{"exit_code",previous["exit_code"]},{"diff",difference},
                      {"runtime_verbs",difference["runtime_verbs"]}};
             db.audit("preinstall.cache",appid);
+            recordAttemptQuietly(&db,cliTrialAttempt(hash,plan,wine,version,arch,installer,verbs,cacheKey,0,
+                                                     QStringLiteral("reused"),{},now(),trial));
         } else {
             const int trialTimeout=qMin(timeout,900);
             QSet<QString> attemptedFrameworks = QSet<QString>::fromList(verbs);
+            const auto attemptTask=randomHex().left(32);
+            int trialNumber=0;
             for (;;) {
+                const double trialStarted=now();
                 trial = performTrial(paths,path,plan,verbs,{qMin(runtimeTimeout,900),trialTimeout},&db,custom,strictTarget,options.acceptInstallerLicense);
                 if (!strictTarget.isEmpty() && trial["status"]=="ok" && !targetProof(strictTarget,trial))
                     trial["status"]="failed";
+                {
+                    const bool passed=value(trial,"status")=="ok";
+                    auto failureCode=passed?QString{}:value(trial,"reason");
+                    if (!passed && failureCode.isEmpty() && value(trial,"status")=="timeout")
+                        failureCode=QStringLiteral("installer_timeout");
+                    auto record=cliTrialAttempt(hash,plan,wine,version,arch,installer,verbs,cacheKey,++trialNumber,
+                                                passed?QStringLiteral("passed"):QStringLiteral("failed"),
+                                                failureCode,trialStarted,trial);
+                    record.taskId=attemptTask;
+                    record.failureOwner=value(trial,"failure_owner");
+                    recordAttemptQuietly(&db,record);
+                }
                 if (value(trial,"status")=="ok" || !options.dependencies)
                     break;
                 const auto evidence=trial["installer_log_evidence"].toObject();

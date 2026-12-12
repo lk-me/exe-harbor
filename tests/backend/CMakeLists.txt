@@ -1,4 +1,5 @@
 add_executable(exeharbor_backend_tests tst_backend.cpp)
 set_target_properties(exeharbor_backend_tests PROPERTIES AUTOMOC ON)
+target_compile_definitions(exeharbor_backend_tests PRIVATE EXEHARBOR_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 target_link_libraries(exeharbor_backend_tests PRIVATE exeharbor_backend Qt5::Test ZLIB::ZLIB)
 add_test(NAME exeharbor_backend_tests COMMAND exeharbor_backend_tests)
