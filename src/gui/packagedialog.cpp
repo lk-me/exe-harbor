@@ -1,4 +1,5 @@
 #include "packagedialog.h"
+#include "theme.h"
 #include "windowutils.h"
 
 #include <QCheckBox>
@@ -24,8 +25,12 @@
 #include <QRegularExpression>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
+
+#include <algorithm>
+#include <cmath>
 
 namespace {
 
@@ -54,16 +59,19 @@ PackageDebDialog::PackageDebDialog(const QJsonArray &installedApps,
                                    QWidget *parent)
     : QDialog(parent), backend(std::move(backendExecutable))
 {
-    setWindowTitle(QStringLiteral("打包应用为 DEB 安装包"));
-    setMinimumSize(780, 560);
-    resize(880, 640);
+    setWindowTitle(QStringLiteral("打包应用为独立 DEB 安装包"));
+    setMinimumSize(820, 600);
+    resize(920, 660);
     ExeHarborGui::centerOnScreen(this, parent);
 
     auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(18, 16, 18, 16);
+    root->setSpacing(12);
 
     auto *topTip = new QLabel(QStringLiteral(
         "选择一个或多个已安装 Windows 应用：仅打包所选应用目录与对应的 Wine 运行时（自动裁剪共享容器中其他无关应用），"
         "DEB 控制信息默认从 PE 版本资源与 Wine 注册表读取，可在下方自由修改。"), this);
+    ExeHarborTheme::setRole(topTip, "muted");
     topTip->setWordWrap(true);
     root->addWidget(topTip);
 
@@ -186,9 +194,15 @@ PackageDebDialog::PackageDebDialog(const QJsonArray &installedApps,
     split->addWidget(rightBox, 3);
 
     progressBar = new QProgressBar(this);
-    progressBar->setRange(0, 0);
+    progressBar->setRange(0, 1000);
+    progressBar->setValue(0);
+    progressBar->setTextVisible(false);
     progressBar->hide();
     root->addWidget(progressBar);
+
+    progressTimer = new QTimer(this);
+    progressTimer->setInterval(150);
+    connect(progressTimer, &QTimer::timeout, this, [this] { onProgressTick(); });
 
     statusLabel = new QLabel(this);
     statusLabel->setTextFormat(Qt::PlainText);
@@ -197,7 +211,9 @@ PackageDebDialog::PackageDebDialog(const QJsonArray &installedApps,
 
     buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
     cancelBtn = buttons->button(QDialogButtonBox::Cancel);
+    cancelBtn->setText(QStringLiteral("取消"));
     buildBtn = buttons->addButton(QStringLiteral("开始打包 DEB"), QDialogButtonBox::AcceptRole);
+    ExeHarborTheme::setRole(buildBtn, "primary");
     buildBtn->setDefault(true);
     root->addWidget(buttons);
 
@@ -408,6 +424,15 @@ void PackageDebDialog::setBusy(bool running, const QString &message)
 {
     busy = running;
     progressBar->setVisible(running);
+    if (running) {
+        buildProgress = 3.0;
+        buildElapsed.start();
+        ExeHarborTheme::setState(progressBar, "normal");
+        progressBar->setValue(30);
+        progressTimer->start();
+    } else {
+        progressTimer->stop();
+    }
     statusLabel->setText(message);
     appList->setEnabled(!running);
     selectAllBtn->setEnabled(!running);
@@ -428,6 +453,33 @@ void PackageDebDialog::setBusy(bool running, const QString &message)
     buildBtn->setEnabled(!running);
     if (!running)
         updateBuildButton();
+}
+
+void PackageDebDialog::onProgressTick()
+{
+    if (!busy || cancelling)
+        return;
+    const double secs = buildElapsed.elapsed() / 1000.0;
+    const double expectedTotal = includeWineCheck->isChecked() ? 75.0 : 12.0;
+    const double target = std::min(97.0, 97.0 * (1.0 - std::exp(-secs / (expectedTotal * 0.48))));
+    if (target > buildProgress)
+        buildProgress = target;
+    progressBar->setValue(std::clamp(int(std::lround(buildProgress * 10.0)), 0, 1000));
+    const int pct = std::clamp(int(std::lround(buildProgress)), 0, 99);
+    QString stageMsg;
+    if (pct < 26)
+        stageMsg = QStringLiteral("正在快照容器并裁剪无关应用目录…");
+    else if (pct < 55 && includeWineCheck->isChecked())
+        stageMsg = QStringLiteral("正在打包对应的 Wine 运行时（保留相对符号链接）…");
+    else if (pct < 72)
+        stageMsg = QStringLiteral("正在生成独立启动脚本、桌面入口与 MD5 校验清单…");
+    else
+        stageMsg = QStringLiteral("正在使用 dpkg-deb 压缩构建独立 .deb 安装包…");
+    statusLabel->setText(QStringLiteral("%1  %2%（已用时 %3:%4）")
+        .arg(stageMsg)
+        .arg(pct)
+        .arg(int(secs) / 60, 2, 10, QLatin1Char('0'))
+        .arg(int(secs) % 60, 2, 10, QLatin1Char('0')));
 }
 
 void PackageDebDialog::startBuild()

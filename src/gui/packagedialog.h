@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QDialog>
+#include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QSet>
@@ -16,6 +17,7 @@ class QPlainTextEdit;
 class QProcess;
 class QProgressBar;
 class QPushButton;
+class QTimer;
 
 class PackageDebDialog final : public QDialog
 {
@@ -36,6 +38,7 @@ private:
     void updateBuildButton();
     void startBuild();
     void setBusy(bool running, const QString &message);
+    void onProgressTick();
 
     QString backend;
     QListWidget *appList = nullptr;
@@ -64,6 +67,9 @@ private:
 
     QProcess *inspectProc = nullptr;
     QProcess *buildProc = nullptr;
+    QTimer *progressTimer = nullptr;
+    QElapsedTimer buildElapsed;
+    double buildProgress = 0.0;
     QSet<QString> userEditedFields;
     bool applyingProgrammatically = false;
     bool busy = false;

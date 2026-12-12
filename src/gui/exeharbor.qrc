@@ -1,5 +1,7 @@
 <RCC>
   <qresource prefix="/exeharbor">
-    <file alias="exeharbor.png">../../assets/exeharbor.png</file>
+    <file alias="exeharbor.png">../../assets/exeharbor-256.png</file>
+    <file alias="hero-empty.png">../../assets/hero-empty.png</file>
+    <file alias="check-white.png">../../assets/check-white.png</file>
   </qresource>
 </RCC>

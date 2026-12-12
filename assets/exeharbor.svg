@@ -1,15 +1,33 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <title>ExeHarbor</title>
-  <desc>A white download arrow above a teal shipping container.</desc>
+  <desc>Apple-inspired sapphire glass squircle with frosted container cube and downward install arrow.</desc>
   <defs>
-    <linearGradient id="background" x1="16" y1="10" x2="112" y2="118" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#244961"/>
-      <stop offset="1" stop-color="#10263b"/>
+    <linearGradient id="bg" x1="14" y1="10" x2="114" y2="118" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1A9BFF"/>
+      <stop offset="0.52" stop-color="#007AFF"/>
+      <stop offset="1" stop-color="#004EC4"/>
+    </linearGradient>
+    <linearGradient id="glassTop" x1="34" y1="48" x2="94" y2="76" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.52"/>
+      <stop offset="1" stop-color="#DCEEFF" stop-opacity="0.18"/>
+    </linearGradient>
+    <linearGradient id="glassLeft" x1="34" y1="62" x2="64" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.46"/>
+      <stop offset="1" stop-color="#B9D9FF" stop-opacity="0.22"/>
+    </linearGradient>
+    <linearGradient id="glassRight" x1="64" y1="62" x2="94" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#E2F1FF" stop-opacity="0.34"/>
+      <stop offset="1" stop-color="#88BFFF" stop-opacity="0.16"/>
+    </linearGradient>
+    <linearGradient id="arrowGrad" x1="64" y1="26" x2="64" y2="66" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#8DF0FF"/>
     </linearGradient>
   </defs>
-  <rect x="8" y="8" width="112" height="112" rx="27" fill="url(#background)"/>
-  <path d="m30 65 34 17 34-17v22L64 104 30 87Z" fill="#2abbad"/>
-  <path d="m64 82 34-17v22l-34 17Z" fill="#159489"/>
-  <path d="M48 55 30 65l34 17 34-17-18-10" fill="none" stroke="#9df3dc" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M64 29v33 M54 52l10 10 10-10" fill="none" stroke="#f6fdff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bg)"/>
+  <rect x="9" y="9" width="110" height="110" rx="25" fill="none" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="2"/>
+  <path d="M64 46 L94 61 L64 76 L34 61 Z" fill="url(#glassTop)" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M34 61 L64 76 L64 102 L34 87 Z" fill="url(#glassLeft)" stroke="#FFFFFF" stroke-opacity="0.5" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M94 61 L64 76 L64 102 L94 87 Z" fill="url(#glassRight)" stroke="#FFFFFF" stroke-opacity="0.45" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M58 29 C58 27.3 59.3 26 61 26 L67 26 C68.7 26 70 27.3 70 29 L70 47 L77.5 47 C79.5 47 80.5 49.4 79.1 50.8 L65.8 64.1 C64.8 65.1 63.2 65.1 62.2 64.1 L48.9 50.8 C47.5 49.4 48.5 47 50.5 47 L58 47 Z" fill="url(#arrowGrad)"/>
 </svg>

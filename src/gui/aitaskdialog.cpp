@@ -1,4 +1,6 @@
 #include "aitaskdialog.h"
+#include "installprogress.h"
+#include "theme.h"
 #include "windowutils.h"
 
 #include <QCheckBox>
@@ -7,6 +9,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QJsonArray>
@@ -72,13 +75,23 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
                            std::function<void(QWidget *)> configureWine)
     : QDialog(parent), file(file), backend(backend)
 {
-    setWindowTitle(tr("AI 安装 · %1").arg(QFileInfo(file).fileName()));
-    resize(640,520);
-    setMinimumSize(540,420);
+    setWindowTitle(tr("AI 智能安装 · %1").arg(QFileInfo(file).fileName()));
+    resize(700, 620);
+    setMinimumSize(620, 520);
     ExeHarborGui::centerOnScreen(this, parent);
     auto *layout=new QVBoxLayout(this);
+    layout->setContentsMargins(18, 16, 18, 16);
+    layout->setSpacing(12);
+
+    progress = new InstallProgressWidget(QFileInfo(file).fileName(), this);
+    progress->setStage(InstallProgressWidget::Idle,
+                       tr("准备就绪 · 点击“开始 AI 分析”自动分析与隔离试装"),
+                       tr("ExeHarbor 将自动分析安装程序结构、准备 Wine 容器并在安全沙箱中验证后完成安装。"));
+    layout->addWidget(progress);
+
     wineNotice=new QLabel(tr("未检测到可用的 Wine。可以先进行本机分析，试装前请安装系统 Wine 或指定已有路径。"),this);
     wineNotice->setWordWrap(true);
+    ExeHarborTheme::setRole(wineNotice, "badge-warning");
     wineNotice->hide();
     layout->addWidget(wineNotice);
     wineSettings=new QPushButton(tr("设置 Wine…"),this);
@@ -88,31 +101,37 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
         configureWine(this);
         queryWineRuntime();
     });
-    auto *form=new QFormLayout;
-    provider=new QComboBox(this);
+
+    configCard = new QGroupBox(tr("安装与 AI 模型配置"), this);
+    configCard->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    auto *form=new QFormLayout(configCard);
+    form->setVerticalSpacing(10);
+    form->setHorizontalSpacing(12);
+    provider=new QComboBox(configCard);
     provider->setAccessibleName(tr("AI 模型服务选择"));
     provider->addItem("DeepSeek","deepseek");
     provider->addItem(tr("本机 Ollama"),"ollama");
     form->addRow(tr("AI 模型服务"),provider);
-    model=new QLineEdit(this);
+    model=new QLineEdit(configCard);
     model->setPlaceholderText(tr("留空使用已配置的默认模型"));
     form->addRow(tr("模型名称"),model);
-    key=new QLineEdit(this);
+    key=new QLineEdit(configCard);
     key->setEchoMode(QLineEdit::Password);
     key->setPlaceholderText(tr("输入模型服务发放的 API Key"));
     form->addRow(tr("模型 API Key"),key);
     auto *profileActions=new QHBoxLayout;
-    rememberProfile=new QCheckBox(tr("记住模型设置和 API Key"),this);
+    rememberProfile=new QCheckBox(tr("记住模型设置和 API Key"),configCard);
     rememberProfile->setChecked(true);
     profileActions->addWidget(rememberProfile);
-    forgetKey=new QPushButton(tr("删除已保存的 Key"),this);
+    forgetKey=new QPushButton(tr("删除已保存的 Key"),configCard);
     profileActions->addWidget(forgetKey);
+    profileActions->addStretch();
     form->addRow(profileActions);
-    allowSummary=new QCheckBox(tr("允许向 DeepSeek 发送脱敏后的分析摘要"),this);
+    allowSummary=new QCheckBox(tr("允许向 DeepSeek 发送脱敏后的分析摘要"),configCard);
     allowSummary->setChecked(true);
     form->addRow(allowSummary);
-    requireLogin=new QCheckBox(tr("必须验证登录输入框"),this);
-    expectedState=new QComboBox(this);
+    requireLogin=new QCheckBox(tr("必须验证登录输入框"),configCard);
+    expectedState=new QComboBox(configCard);
     expectedState->setAccessibleName(tr("安装后预期状态"));
     expectedState->addItem(tr("自动判断"),"automatic");
     expectedState->addItem(tr("Windows 服务持续运行"),"service");
@@ -124,12 +143,27 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
         if (!automatic) requireLogin->setChecked(false);
         requireLogin->setEnabled(automatic);
     });
-    layout->addLayout(form);
+    layout->addWidget(configCard);
+
+    auto *logHeader = new QHBoxLayout;
+    toggleLogBtn = new QPushButton(tr("查看详细过程日志 ▸"), this);
+    ExeHarborTheme::setRole(toggleLogBtn, "ghost");
+    logHeader->addWidget(toggleLogBtn);
+    logHeader->addStretch();
+    layout->addLayout(logHeader);
 
     conversation=new QPlainTextEdit(this);
     conversation->setReadOnly(true);
     conversation->setAccessibleName(tr("AI 安装任务对话"));
+    conversation->setMinimumHeight(130);
+    conversation->hide();
     layout->addWidget(conversation,1);
+    connect(toggleLogBtn, &QPushButton::clicked, this, [this] {
+        const bool nextVis = !conversation->isVisible();
+        conversation->setVisible(nextVis);
+        toggleLogBtn->setText(nextVis ? tr("收起详细过程日志 ▾") : tr("查看详细过程日志 ▸"));
+    });
+
     auto *actions=new QHBoxLayout;
     auto *rules=new QPushButton(tr("使用本地规则"),this);
     actions->addWidget(rules);
@@ -138,9 +172,10 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
     actions->addWidget(exportDialogue);
     actions->addStretch();
     submit=new QPushButton(tr("开始 AI 分析"),this);
+    ExeHarborTheme::setRole(submit, "primary");
     cancel=new QPushButton(tr("关闭"),this);
-    actions->addWidget(submit);
     actions->addWidget(cancel);
+    actions->addWidget(submit);
     layout->addLayout(actions);
 
     connect(provider,qOverload<int>(&QComboBox::currentIndexChanged),this,[this] {
@@ -184,6 +219,27 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
     queryProfile("status");
     queryWineRuntime();
     provider->setFocus();
+}
+
+AiTaskDialog::~AiTaskDialog()
+{
+    process.disconnect(this);
+    if (process.state() != QProcess::NotRunning) {
+        process.closeWriteChannel();
+        process.terminate();
+        if (!process.waitForFinished(1200))
+            process.kill();
+    }
+    for (QProcess *child : findChildren<QProcess *>()) {
+        if (child == &process)
+            continue;
+        child->disconnect(this);
+        if (child->state() != QProcess::NotRunning) {
+            child->terminate();
+            if (!child->waitForFinished(800))
+                child->kill();
+        }
+    }
 }
 
 void AiTaskDialog::queryWineRuntime()
@@ -271,6 +327,8 @@ void AiTaskDialog::acceptInput()
     if (!planToken.isEmpty()) {
         writeFrame("approve",{{"plan_token",planToken}});
         planToken.clear();
+        progress->setStage(InstallProgressWidget::Installing,
+                           tr("已确认方案，正在执行正式安装与快捷方式创建…"));
     } else if (process.state()==QProcess::NotRunning && !terminal) {
         const bool external=provider->currentData().toString()=="deepseek";
         const bool hasKey=!key->text().trimmed().isEmpty() || modelProfile["has_key"]==true;
@@ -289,6 +347,11 @@ void AiTaskDialog::acceptInput()
         process.setProcessEnvironment(environment);
         process.start(backend,{"task-stream"});
         cancel->setText(tr("取消安装"));
+        configCard->hide();
+        conversation->show();
+        toggleLogBtn->setText(tr("收起详细过程日志 ▾"));
+        progress->setStage(InstallProgressWidget::Analyzing,
+                           tr("正在分析安装程序与检索本机指纹库…"));
         writeFrame("start",{{"file",file},{"model",configuration},{"require_login",requireLogin->isChecked()},{"expected_state",expectedState->currentData().toString()}});
         key->clear();
         for (auto *field : QList<QWidget *>{provider,model,key,allowSummary,requireLogin,expectedState,rememberProfile,forgetKey})
@@ -338,10 +401,14 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
     } else if (type=="profile_error") {
         conversation->appendPlainText(tr("模型设置未能保存，请检查配置目录权限。"));
     } else if (type=="progress") {
-        conversation->appendPlainText((payload["status"]=="running"?tr("正在执行 · %1")
-            :tr("AI 正在决定下一步 · %1")).arg(stageName(stage)));
+        const QString msg = (payload["status"]=="running"?tr("正在执行 · %1")
+            :tr("AI 正在决定下一步 · %1")).arg(stageName(stage));
+        conversation->appendPlainText(msg);
+        progress->advanceToBackendStage(stage, msg);
     } else if (type=="tool") {
-        conversation->appendPlainText(tr("正在执行 · %1").arg(stageName(stage)));
+        const QString msg = tr("正在执行 · %1").arg(stageName(stage));
+        conversation->appendPlainText(msg);
+        progress->advanceToBackendStage(stage, msg);
     } else if (type=="evidence" && stage=="fingerprint") {
         const auto hit=payload["hit"].toString();
         if (payload["publisher_startup_login"]==true)
@@ -562,6 +629,11 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
         submit->setText(tr("确认正式安装"));
         submit->setEnabled(true);
         cancel->setEnabled(true);
+        progress->pauseWaiting(tr("等待确认"),
+                               tr("隔离试装已通过，请点击“确认正式安装”完成部署"),
+                               tr("方案已验证：%1 · 依赖：%2").arg(plan["name"].toString(),
+                                   dependencies.isEmpty() ? tr("无") : dependencies.join(tr("、"))),
+                               72, 3);
     } else if (type=="result") {
         const auto status=payload["status"].toString();
         if (status=="interactive-required") {
@@ -582,6 +654,7 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
                 ?tr("组件已安装，已核验两个位宽的驱动和无损编解码。\n%1")
                 :tr("组件已安装，已核验 MSI 产品登记及其文件。\n%1");
             stopWithMessage(message.arg(receipt["product_name"].toString()));
+            progress->finishSuccess(tr("组件安装完成"), receipt["product_name"].toString());
         } else if (status=="installed" && (payload["launch_verified"]==true || payload["window_verified"]==true)) {
             const auto summary=payload["launch_mode"]=="console"?
                 tr("安装完成，已验证命令行启动并创建终端启动项。\n%1"):
@@ -591,15 +664,21 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
             for (const auto &note : payload["notes"].toArray())
                 message+='\n'+note.toString();
             stopWithMessage(message);
-        } else if (status=="installed")
+            progress->finishSuccess(tr("安装完成，应用已就绪"), payload["entry"].toString());
+        } else if (status=="installed") {
             stopWithMessage(tr("正式安装尚未通过启动验证。请查看审计和启动日志。"));
-        else if (status=="already-installed")
+            progress->finishError(tr("启动验证未通过"), tr("请在下方日志或审计中查看原因。"));
+        } else if (status=="already-installed") {
             stopWithMessage(tr("该文件已安装，可从主界面或桌面启动项启动。"));
-        else
+            progress->finishSuccess(tr("该程序已安装"), tr("可直接从主界面或桌面快捷方式启动。"));
+        } else {
             stopWithMessage(tr("AI 安装任务已取消。"));
+            progress->finishCancelled();
+        }
     } else if (type=="error") {
         const auto title=stage=="diagnose_trial"?tr("试装未通过验收"):tr("%1失败").arg(stageName(stage));
         stopWithMessage(tr("%1\n%2\n任务编号 %3").arg(title,payload["message"].toString(),taskId));
+        progress->finishError(title, payload["message"].toString());
     }
 }
 
@@ -624,5 +703,6 @@ void AiTaskDialog::reject()
         submit->setEnabled(false);
         cancel->setEnabled(false);
         conversation->appendPlainText(tr("正在取消安装。如果已开始写入容器，程序会先清理或回滚。"));
+        progress->finishCancelled(tr("正在取消安装并回滚临时容器…"));
     }
 }

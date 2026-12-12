@@ -8,10 +8,12 @@
 
 class QCheckBox;
 class QComboBox;
+class QGroupBox;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
 class QPushButton;
+class InstallProgressWidget;
 
 void showAiTaskExport(QWidget *parent, const QString &backend, const QString &task);
 
@@ -20,6 +22,7 @@ class AiTaskDialog final : public QDialog
 public:
     AiTaskDialog(const QString &file, const QString &backend, QWidget *parent,
                  std::function<void(QWidget *)> configureWine);
+    ~AiTaskDialog() override;
     bool useRules() const { return useBuiltinRules; }
     bool needsInteractiveInstaller() const { return interactiveInstaller; }
     bool requiresLoginAfterHandoff() const;
@@ -44,6 +47,9 @@ private:
     QString planToken;
     QByteArray pending;
     QProcess process;
+    InstallProgressWidget *progress = nullptr;
+    QGroupBox *configCard = nullptr;
+    QPushButton *toggleLogBtn = nullptr;
     QComboBox *provider;
     QLineEdit *model;
     QLineEdit *key;
