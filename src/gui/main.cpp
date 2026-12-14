@@ -437,7 +437,8 @@ public:
         layout->addWidget(enableCheck);
 
         auto *sourceGroup = new QGroupBox(bi("Wine 源码与编译设置", "Wine Source && Build Settings"), this);
-        auto *form = new QFormLayout(sourceGroup);
+        sourceForm = new QFormLayout(sourceGroup);
+        auto *form = sourceForm;
         form->setSpacing(8);
 
         sourceMode = new QComboBox(sourceGroup);
@@ -618,7 +619,11 @@ private:
     {
         const bool isRemote = sourceMode->currentData().toString() == QLatin1String("remote");
         localContainer->setVisible(!isRemote);
+        if (auto *lbl = sourceForm ? sourceForm->labelForField(localContainer) : nullptr)
+            lbl->setVisible(!isRemote);
         remoteContainer->setVisible(isRemote);
+        if (auto *lbl = sourceForm ? sourceForm->labelForField(remoteContainer) : nullptr)
+            lbl->setVisible(isRemote);
     }
 
     void applyStatusJson(const QJsonObject &st)
@@ -716,6 +721,7 @@ private:
     }
 
     QCheckBox *enableCheck = nullptr;
+    QFormLayout *sourceForm = nullptr;
     QComboBox *sourceMode = nullptr;
     QWidget *localContainer = nullptr;
     QLineEdit *sourceDirEdit = nullptr;
@@ -2055,7 +2061,7 @@ MainWindow::MainWindow()
         brandCol->setSpacing(1);
         auto *brandTitle = new QLabel(QStringLiteral("ExeHarbor"), sidebar);
         brandTitle->setObjectName(QStringLiteral("brandTitle"));
-        auto *brandSub = new QLabel(bi("v%1 · Wine 容器", "v%1 · Wine Containers").arg(QStringLiteral(EXEHARBOR_VERSION)), sidebar);
+        auto *brandSub = new QLabel(bi("v%1 · Wine 容器", "v%1 · Wine Apps").arg(QStringLiteral(EXEHARBOR_VERSION)), sidebar);
         brandSub->setObjectName(QStringLiteral("brandSub"));
         brandCol->addWidget(brandTitle);
         brandCol->addWidget(brandSub);
