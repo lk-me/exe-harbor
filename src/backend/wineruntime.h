@@ -10,6 +10,21 @@ void useBundledWineRuntime(const Paths &paths);
 void saveWineRuntime(const Paths &paths, const QString &directory, bool system = false);
 void loadWineRuntime(const Paths &paths);
 void loadTrialWineRuntime();
+
+class ScopedWineRuntimeOverride {
+public:
+    explicit ScopedWineRuntimeOverride(const QString &directory);
+    ~ScopedWineRuntimeOverride();
+    ScopedWineRuntimeOverride(const ScopedWineRuntimeOverride &) = delete;
+    ScopedWineRuntimeOverride &operator=(const ScopedWineRuntimeOverride &) = delete;
+    bool active() const { return applied; }
+private:
+    QString previousDirectory;
+    QString previousLibrary;
+    bool previousWow64 = false;
+    QString previousError;
+    bool applied = false;
+};
 QString winePrefixArchitecture(const QString &prefix);
 QString wineRuntimeDirectory(const QString &prefix = {});
 QString wineRuntimeLibrary();

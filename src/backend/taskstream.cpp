@@ -10,16 +10,20 @@
 #include "recipe.h"
 #include "trialrules.h"
 #include "wineruntime.h"
+#include "wineselfheal.h"
 
 #include <QDir>
 #include <QFileDevice>
 #include <QFileInfo>
+#include <QQueue>
 #include <QRegularExpression>
 #include <QSysInfo>
 #include <QTemporaryDir>
+#include <QThread>
 #include <algorithm>
 #include <functional>
 #include <optional>
+#include <poll.h>
 
 namespace ExeHarbor {
 
@@ -90,7 +94,22 @@ QJsonObject frame(QIODevice &input)
     return parsed.toObject();
 }
 
-TaskModel providerModel(const Paths &paths, const QJsonObject &config)
+class Cancelled {};
+struct InteractiveRequired { QJsonObject context; };
+
+using ModelRetryCallback = std::function<void(int attempt, int delayMs, const QString &reason)>;
+using ModelCancelCheck = std::function<bool()>;
+
+bool isNonRetryableModelHttpStatus(int status)
+{
+    return status == 400 || status == 401 || status == 403;
+}
+
+TaskModel providerModel(const Paths &paths, const QJsonObject &config,
+                        ModelRetryCallback onRetry = {},
+                        ModelCancelCheck shouldCancel = {},
+                        int maxTokens = 350,
+                        qint64 maxBodyBytes = 65536)
 {
     const auto providerName=value(config,"provider");
     const auto key=value(config,"api_key");
@@ -123,20 +142,78 @@ TaskModel providerModel(const Paths &paths, const QJsonObject &config)
             headers.insert("Authorization","Bearer "+key.toLatin1());
             request["response_format"]=QJsonObject{{"type","json_object"}};
             request["thinking"]=QJsonObject{{"type","disabled"}};
-            request["max_tokens"]=350;
+            request["max_tokens"]=maxTokens;
             request["temperature"]=0;
         } else {
             request["format"]="json";
-            request["options"]=QJsonObject{{"temperature",0},{"num_predict",350}};
+            request["options"]=QJsonObject{{"temperature",0},{"num_predict",maxTokens}};
         }
-        const auto reply=http(address,"POST",compact(request).toUtf8(),headers,45000,65536);
-        if (reply.status!=200)
-            throw Error(bi("AI 模型请求失败（HTTP %1）。", "AI model request failed (HTTP %1).").arg(reply.status),1,{{"reason","model_request_failed"}});
-        const auto payload=parseJson(reply.body).toObject();
-        const auto choices=payload["choices"].toArray();
-        const auto message=deepseek?(choices.isEmpty()?QJsonObject{}:choices.first().toObject()["message"].toObject())
-            :payload["message"].toObject();
-        return parseJson(value(message,"content").toUtf8()).toObject();
+        // Default: unlimited retries on network/transient errors until network recovers or task is cancelled.
+        const int maxRetries = qEnvironmentVariableIsSet("EXEHARBOR_AI_MAX_RETRIES")
+            ? qEnvironmentVariableIntValue("EXEHARBOR_AI_MAX_RETRIES") : -1;
+        const int baseDelayMs = qEnvironmentVariableIsSet("EXEHARBOR_AI_RETRY_BASE_MS")
+            ? qMax(10, qEnvironmentVariableIntValue("EXEHARBOR_AI_RETRY_BASE_MS")) : 2000;
+        const int maxDelayMs = qMax(baseDelayMs, 30000);
+        const QByteArray payloadBytes = compact(request).toUtf8();
+        const int requestTimeoutMs = maxTokens > 512 ? 120000 : 45000;
+
+        int retryAttempt = 0;
+        for (;;) {
+            taskCancellationPoint();
+            if (shouldCancel && shouldCancel())
+                throw Cancelled{};
+            QString transientError;
+            try {
+                const auto reply=http(address,"POST",payloadBytes,headers,requestTimeoutMs,maxBodyBytes);
+                if (reply.status == 200) {
+                    const auto payload=parseJson(reply.body).toObject();
+                    const auto choices=payload["choices"].toArray();
+                    const auto message=deepseek?(choices.isEmpty()?QJsonObject{}:choices.first().toObject()["message"].toObject())
+                        :payload["message"].toObject();
+                    const auto content=value(message,"content").trimmed();
+                    if (!content.isEmpty()) {
+                        const auto parsed=parseJson(content.toUtf8());
+                        if (parsed.isObject() && !parsed.toObject().isEmpty())
+                            return parsed.toObject();
+                    }
+                    transientError = bi("AI 返回了空或截断的 JSON 响应。", "AI returned an empty or truncated JSON response.");
+                } else if (isNonRetryableModelHttpStatus(reply.status)) {
+                    throw Error(bi("AI 模型鉴权或请求参数错误（HTTP %1），请检查 API Key 与模型名。",
+                                   "AI model authentication or request error (HTTP %1); check API Key and model name.")
+                                .arg(reply.status), 1, {{"reason","model_request_failed"}});
+                } else {
+                    transientError = bi("AI 服务暂时不可用（HTTP %1）。", "AI service temporarily unavailable (HTTP %1).").arg(reply.status);
+                }
+            } catch (const TaskCancelled &) {
+                throw;
+            } catch (const Cancelled &) {
+                throw;
+            } catch (const Error &error) {
+                if (value(error.evidence, "reason") == QLatin1String("model_request_failed"))
+                    throw;
+                transientError = QString::fromUtf8(error.what());
+            }
+
+            ++retryAttempt;
+            if (maxRetries >= 0 && retryAttempt > maxRetries)
+                throw Error(bi("AI 模型请求失败：%1", "AI model request failed: %1").arg(transientError),
+                            1, {{"reason","model_request_failed"}});
+
+            const int shift = qMin(retryAttempt - 1, 4);
+            const int delayMs = qMin(maxDelayMs, baseDelayMs * (1 << shift));
+            if (onRetry)
+                onRetry(retryAttempt, delayMs, transientError);
+
+            int slept = 0;
+            while (slept < delayMs) {
+                taskCancellationPoint();
+                if (shouldCancel && shouldCancel())
+                    throw Cancelled{};
+                const int step = qMin(100, delayMs - slept);
+                QThread::msleep(static_cast<unsigned long>(step));
+                slept += step;
+            }
+        }
     };
 }
 
@@ -147,9 +224,6 @@ QString requestedTitle(const QJsonValue &title)
         throw Error(bi("目标窗口标题无效。", "Invalid target window title."),1,{{"reason","window_title_mismatch"}});
     return name;
 }
-
-class Cancelled {};
-struct InteractiveRequired { QJsonObject context; };
 
 InteractiveRequired interactiveHandoff(const QJsonObject &plan,const QString &window,const QString &reason,
                                        const QStringList &repairs = {})
@@ -212,7 +286,17 @@ public:
             const auto file=absolutePath(path);
             const auto requested=payload["model"].toObject();
             const auto configuration=resolveAiModel(paths,requested);
-            model=providerModel(paths,configuration);
+            const auto retryReporter = [this](int attempt, int delayMs, const QString &reason) {
+                publish("progress", stage, {
+                    {"status", "retrying_model"},
+                    {"attempt", attempt},
+                    {"delay_ms", delayMs},
+                    {"error", reason},
+                });
+            };
+            const auto cancelPoller = [this]() { return pollInputCancelled(); };
+            model=providerModel(paths,configuration,retryReporter,cancelPoller,350,65536);
+            selfHealModel=providerModel(paths,configuration,retryReporter,cancelPoller,2048,512*1024);
             if (requested["remember"]==true)
                 pendingProfile={{"provider",configuration["provider"]},{"model",configuration["model"]},
                                 {"api_key",requested["api_key"]}};
@@ -348,10 +432,13 @@ public:
                                             reused?compatibility:QJsonObject{},appDbOption,retryConfirmedEarly);
             const auto token=randomHex();
             const auto offlinePayload=evidence["installer_payload"].toObject();
-            publish("approval_required","review",{{"plan",plan},{"plan_token",token},
+            QJsonObject approvalPayload{{"plan",plan},{"plan_token",token},
                 {"omitted_optional_components",offlinePayload["omitted_optional_components"]},
                 {"vendor_full_installer",offlinePayload["delivery"]=="vendor_full_installer"
-                    ?offlinePayload["filename"]:QJsonValue{}}});
+                    ?offlinePayload["filename"]:QJsonValue{}}};
+            if (!verifiedSelfHealPatch.isEmpty())
+                approvalPayload["wine_self_heal_patch"]=verifiedSelfHealPatch;
+            publish("approval_required","review",approvalPayload);
             if (!constantTimeEqual(value(receive("approve")["payload"].toObject(),"plan_token").toLatin1(),token.toLatin1()))
                 throw Error(bi("安装确认与当前计划不匹配。", "Installation approval does not match the current plan."),1,{{"reason","approval_mismatch"}});
             publish("input_received","review",{{"approved",true}});
@@ -436,6 +523,8 @@ public:
             installation.reportStage=[this](const QString &phase) {
                 publish("progress",phase,{{"status","running"}});
             };
+            if (!activeSelfHealOverlay.isEmpty())
+                installation.wineRuntimeOverride=activeSelfHealOverlay;
             QJsonObject result;
             auto formalAttempt=attemptFor("formal",scan.expectedSha,plan,wine,verifiedTrialEnvironment,1);
             try {
@@ -479,6 +568,8 @@ public:
             try {
                 audit->query("DELETE FROM installation_failures WHERE sha256=? AND environment=?",{failureSha,failureEnvironment});
             } catch (const Error &) {}
+            if (!verifiedSelfHealPatch.isEmpty())
+                result["wine_self_heal_patch"]=verifiedSelfHealPatch;
             publish("result","complete",result);
             return 0;
         } catch (const TaskCancelled &) {
@@ -492,6 +583,8 @@ public:
             result["status"]="interactive-required";
             result["require_login"]=requireLogin;
             result["expected_state"]=acceptanceTarget;
+            if (!verifiedSelfHealPatch.isEmpty())
+                result["wine_self_heal_patch"]=verifiedSelfHealPatch;
             publish("result","complete",result);
             return 0;
         } catch (const Error &error) {
@@ -520,7 +613,9 @@ private:
     QIODevice &input;
     QIODevice &output;
     TaskModel model;
+    TaskModel selfHealModel;
     std::optional<Database> audit;
+    QQueue<QJsonObject> queuedFrames;
     QString job;
     QString stage="start";
     int sequence=0;
@@ -530,7 +625,42 @@ private:
     QString failureSha;
     QString failureEnvironment;
     QString verifiedTrialEnvironment;
+    QString activeSelfHealOverlay;
+    QJsonObject verifiedSelfHealPatch;
     bool acceptInstallerLicense = false;
+
+    bool pollInputCancelled()
+    {
+        auto readIncomingFrame = [&]() -> bool {
+            const auto incoming = frame(input);
+            if (incoming.isEmpty() || (incoming["type"] == "cancel" && incoming["task_id"] == job))
+                return true;
+            queuedFrames.enqueue(incoming);
+            return false;
+        };
+        if (input.bytesAvailable() > 0) {
+            if (readIncomingFrame())
+                return true;
+        }
+        if (auto *fileDev = qobject_cast<QFileDevice *>(&input)) {
+            const int fd = fileDev->handle();
+            if (fd >= 0) {
+                struct pollfd pfd{};
+                pfd.fd = fd;
+                pfd.events = POLLIN | POLLHUP;
+                const int rc = ::poll(&pfd, 1, 0);
+                if (rc > 0) {
+                    if ((pfd.revents & POLLHUP) && !(pfd.revents & POLLIN))
+                        return true;
+                    if (pfd.revents & POLLIN) {
+                        if (readIncomingFrame())
+                            return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
 
     // Attempt rows are observability only: recordAttemptQuietly never changes the task result.
     AttemptRecord attemptFor(const QString &attemptStage,const QString &sha,const QJsonObject &plan,const QString &wine,
@@ -839,6 +969,107 @@ private:
         bool reuseNextSnapshot=false;
         int installAttempts=0;
         QStringList triedRecipes;
+        QString lastReason;
+        QString lastOwner;
+        QJsonObject lastEvidence;
+        QString lastSignature;
+        const auto tryPreinstallSelfHeal = [&](const QString &failReason, const QString &failOwner,
+                                               const QJsonObject &failEvidence, const QString &failSig,
+                                               int failAttempt) -> std::optional<QJsonObject> {
+            const auto &healModel = selfHealModel ? selfHealModel : model;
+            if (!healModel || !isWineSelfHealEligibleFailure(failReason, failOwner))
+                return std::nullopt;
+            const auto shStatus = wineSelfHealStatus(paths);
+            if (shStatus["enabled"] != true)
+                return std::nullopt;
+            publish("progress", "wine_self_heal", {
+                {"status", "running"},
+                {"step", "start"},
+                {"reason", failReason},
+                {"failure_owner", failOwner},
+                {"message", bi("常规试装未通过，正在启动预安装 Wine 代码自修复（AI 逆向分析 → 源码修改 → 增量编译 → 验证）…",
+                               "Standard trial failed; starting preinstall Wine self-healing (AI reverse analysis → source patch → build → verify)…")},
+            });
+            WineSelfHealRequest req;
+            req.taskId = job;
+            req.installerPath = file;
+            req.sha256 = sha;
+            req.appName = value(plan, "name");
+            req.wineVersion = wine;
+            req.acceptanceTarget = acceptanceTarget;
+            req.requireLogin = (window == DetectLogin);
+            req.snapshotDir = snapshotDir.isValid() ? snapshotDir.path() : QString{};
+            req.originalFailureCode = failReason;
+            req.originalFailureOwner = failOwner;
+            req.plan = plan;
+            req.initialEvidence = failEvidence;
+
+            WineSelfHealCallbacks cbs;
+            cbs.askModel = healModel;
+            cbs.runTrial = [&](const QString &overlayDir, const QString &extraDebug) {
+                return runLocalModelTrial(file, plan, wine, window, extension,
+                                          snapshotDir.isValid() ? snapshotDir.path() : QString{},
+                                          false, acceptInstallerLicense, overlayDir, extraDebug);
+            };
+            cbs.verifyReadiness = [&](const QJsonObject &candidateReport) -> QString {
+                const QString candidateFailure = classifyTrialFailure(candidateReport, value(plan, "name"), window, sha);
+                if (!candidateFailure.isEmpty())
+                    return candidateFailure;
+                if (!detectsWindow(window))
+                    return {};
+                try {
+                    verifyReadiness("verify_trial", candidateReport);
+                    return {};
+                } catch (const Error &err) {
+                    return QString::fromUtf8(err.what());
+                } catch (const Cancelled &) {
+                    throw;
+                }
+            };
+            cbs.onProgress = [&](const QString &step, const QString &detailMsg, const QJsonObject &extra) {
+                QJsonObject pl = extra;
+                pl["status"] = "running";
+                pl["step"] = step;
+                pl["message"] = detailMsg;
+                publish("progress", "wine_self_heal", pl);
+            };
+            cbs.onDialogue = [&](const QString &role, const QString &content) {
+                publish("dialogue", "wine_self_heal", {{"role", role}, {"content", content}});
+            };
+
+            const auto outcome = runPreinstallWineSelfHeal(paths, audit ? &*audit : nullptr, req, cbs);
+            if (!outcome.verified) {
+                publish("progress", "wine_self_heal", {
+                    {"status", "failed"},
+                    {"step", "finished"},
+                    {"message", outcome.failureSummary},
+                });
+                return std::nullopt;
+            }
+            activeSelfHealOverlay = outcome.runtimeOverlayDir;
+            verifiedSelfHealPatch = outcome.patchRecord;
+            publish("wine_patch_verified", "wine_self_heal", outcome.patchRecord);
+            auto verified = outcome.verifiedReport;
+            if (!appliedRepairs.isEmpty()) {
+                verified["runtime_repairs"] = jsonArray(appliedRepairs);
+                verified["verified_arch"] = plan["arch"];
+                verified["verified_windows"] = plan["win_version"];
+            }
+            if (plan.contains("recipe") && !plan["recipe"].toObject().isEmpty())
+                verified["recipe"] = plan["recipe"].toObject();
+            if (!appliedAppDb.isEmpty())
+                verified["appdb_repair"] = appliedAppDb;
+            verified["wine_self_heal_patch"] = outcome.patchRecord;
+            verified["requested_environment"] = requested;
+            if (!runtimeIdentity.isEmpty())
+                verifiedTrialEnvironment = failSig;
+            auto passAttempt = attemptFor("trial", sha, plan, wine, failSig, failAttempt + 1);
+            logAttempt(passAttempt, "passed", {}, verified);
+            if (audit)
+                audit->query("DELETE FROM installation_failures WHERE sha256=? AND environment=? AND stage NOT LIKE 'formal_%'",
+                             {sha, requested});
+            return verified;
+        };
         for (int attempt=1;attempt<=MaxTotalAttempts;++attempt) {
             if (!reuseNextSnapshot)
                 ++installAttempts;
@@ -954,8 +1185,14 @@ private:
             actionInput.wineWow64=wineRuntimeWow64();
             actionInput.snapshotReady=snapshotReady;
             const auto actionDecision=selectTrialActions(actionInput);
+            lastReason = reason;
+            lastOwner = actionDecision.failureOwner;
+            lastEvidence = evidence;
+            lastSignature = signature;
             if (actionDecision.earlyStop) {
                 if (actionDecision.failureOwner=="wine_code") {
+                    if (auto healed = tryPreinstallSelfHeal(reason, QStringLiteral("wine_code"), evidence, signature, attempt))
+                        return *healed;
                     const auto api=value(evidence,"wine_missing_api");
                     const auto knownBug=value(evidence,"known_wine_bug");
                     auto message=trialFailureMessage(reason);
@@ -1206,8 +1443,14 @@ private:
             } else if (action=="open_interactive") {
                 throw interactiveHandoff(plan,window,reason,appliedRepairs);
             } else {
+                if (auto healed = tryPreinstallSelfHeal(reason, owner, evidence, signature, attempt))
+                    return *healed;
                 throw Error(message,1,{{"reason",reason}});
             }
+        }
+        if (!lastReason.isEmpty()) {
+            if (auto healed = tryPreinstallSelfHeal(lastReason, lastOwner, lastEvidence, lastSignature, MaxTotalAttempts))
+                return *healed;
         }
         throw Error(bi("已达到隔离试装次数上限。", "Maximum isolated trial attempt limit reached."),1,{{"reason","retry_limit"}});
     }
@@ -1242,7 +1485,12 @@ private:
     QJsonObject receive(const QString &type)
     {
         taskCancellationPoint();
-        const auto response=frame(input);
+        QJsonObject response;
+        if (!queuedFrames.isEmpty()) {
+            response = queuedFrames.dequeue();
+        } else {
+            response = frame(input);
+        }
         taskCancellationPoint();
         if (response.isEmpty() || (response["type"]=="cancel" && response["task_id"]==job))
             throw Cancelled{};

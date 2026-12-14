@@ -8,6 +8,7 @@
         "blank_window",
         "window_timeout",
         "launch_window_timeout",
+        "window_stability_unverified",
         "startup_access_violation",
         "application_error_window"
       ]
@@ -150,7 +151,7 @@
     {
       "id": "webview2_software_nosandbox",
       "priority": 10,
-      "summary": "Disable WebView2 GPU, compositing, sandbox and renderer code integrity",
+      "summary": "Run WebView2 with SwiftShader ANGLE, disable DirectComposition, GPU sandbox and renderer code integrity",
       "when": {
         "all": [
           {
@@ -165,16 +166,15 @@
       },
       "recipe": {
         "env_vars": {
-          "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": "--disable-gpu --disable-gpu-compositing --disable-gpu-sandbox --no-sandbox --disable-features=RendererCodeIntegrity",
+          "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": "--no-sandbox --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader --disable-direct-composition --disable-gpu-sandbox --disable-features=RendererCodeIntegrity",
           "LIBGL_ALWAYS_SOFTWARE": "1"
-        },
-        "renderer": "software"
+        }
       }
     },
     {
       "id": "webview2_inprocess_virtual_desktop",
       "priority": 20,
-      "summary": "Run WebView2 with in-process GPU, SwiftShader ANGLE and virtual desktop",
+      "summary": "Run WebView2 with in-process GPU, SwiftShader ANGLE and disabled DirectComposition",
       "when": {
         "all": [
           {
@@ -189,9 +189,9 @@
       },
       "recipe": {
         "env_vars": {
-          "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": "--in-process-gpu --use-gl=angle --use-angle=swiftshader --no-sandbox --disable-features=RendererCodeIntegrity"
-        },
-        "virtual_desktop": true
+          "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": "--in-process-gpu --no-sandbox --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader --disable-direct-composition --disable-gpu-sandbox --disable-features=RendererCodeIntegrity",
+          "LIBGL_ALWAYS_SOFTWARE": "1"
+        }
       }
     },
     {

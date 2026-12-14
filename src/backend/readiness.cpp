@@ -2165,7 +2165,8 @@ QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QStri
         return {{"reason","shader_compiler_resource_array"}};
 
     if ((text.contains("CreateWebview(WebView2Error(") && text.contains("0x80070002"))
-            || text.contains("Cannot create WebViewEnvironment:",Qt::CaseInsensitive))
+            || text.contains("Cannot create WebViewEnvironment:",Qt::CaseInsensitive)
+            || text.contains("WebView2: Failed to find an installed WebView2 runtime",Qt::CaseInsensitive))
         return {{"reason","webview2_runtime_candidate"}};
     if (text.contains("System.IO.IOException: Bad device type") && text.contains(R"(\\.\pipe\)")
             && text.contains("System.IO.Enumeration.FileSystemEnumerator"))
@@ -2253,11 +2254,12 @@ QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QStri
         return {{"reason","wine_unimplemented_api"},{"wine_missing_api",api.captured(1)}};
     }
     static const QRegularExpression pageFault(QStringLiteral(
-        R"rea((?:^|[\r\n])wine: Unhandled page fault on (read|write|execute) access to (?:0x)?[0-9a-f]+ at address (?:0x)?[0-9a-f]+)rea"),
+        R"rea((?:^|[\r\n])wine: Unhandled page fault on (read|write|execute) access to (?:0x)?[0-9a-f]+ at address (?:0x)?([0-9a-f]+))rea"),
         QRegularExpression::CaseInsensitiveOption);
     const auto fault=pageFault.match(text);
     if (fault.hasMatch()) {
         QJsonObject info{{"reason","startup_access_violation"},{"access",fault.captured(1).toLower()}};
+        const QString faultAddrHex=fault.captured(2);
         static const QRegularExpression frameSymbol(QStringLiteral(
             R"rea((?:=>0|0)\s+(?:0x)?[0-9a-f]+\s+([A-Za-z_][A-Za-z0-9_@$.:]{1,120})\+(0x[0-9a-f]+)\s+in\s+([A-Za-z0-9_.-]{1,64}))rea"),
             QRegularExpression::CaseInsensitiveOption);
@@ -2291,14 +2293,48 @@ QJsonObject launchFailure(const QByteArray &log,const QString &entry,const QStri
         }
         if (!stubs.isEmpty())
             info["fixme_stubs"]=jsonArray(stubs);
+        if (info["fault_module"].toString().isEmpty() && !prefix.isEmpty())
+            enrichFaultFromWineDbg(info, prefix);
+        if (info["fault_module"].toString().isEmpty() && !faultAddrHex.isEmpty()) {
+            bool addrOk = false;
+            const quint64 faultAddr = faultAddrHex.toULongLong(&addrOk, 16);
+            if (addrOk && faultAddr >= 0x10000ULL) {
+                static const QRegularExpression loadDllRe(QStringLiteral(
+                    R"rea(trace:loaddll:build_module\s+Loaded\s+L"([^"\r\n]{1,512})"\s+at\s+(?:0x)?([0-9a-f]+):\s*(builtin|native))rea"),
+                    QRegularExpression::CaseInsensitiveOption);
+                quint64 bestDelta = 0x04000000ULL;
+                QString bestModule;
+                QString bestKind;
+                for (auto it = loadDllRe.globalMatch(text); it.hasNext();) {
+                    const auto m = it.next();
+                    bool baseOk = false;
+                    const quint64 baseAddr = m.captured(2).toULongLong(&baseOk, 16);
+                    if (!baseOk || baseAddr < 0x10000ULL || baseAddr > faultAddr)
+                        continue;
+                    const quint64 delta = faultAddr - baseAddr;
+                    if (delta < bestDelta) {
+                        bestDelta = delta;
+                        QString pathStr = m.captured(1);
+                        pathStr.replace(QLatin1Char('\\'), QLatin1Char('/'));
+                        const int slash = pathStr.lastIndexOf(QLatin1Char('/'));
+                        bestModule = (slash >= 0 ? pathStr.mid(slash + 1) : pathStr).toLower();
+                        bestKind = m.captured(3).toLower();
+                    }
+                }
+                if (!bestModule.isEmpty()) {
+                    info["fault_module"] = bestModule;
+                    info["fault_offset"] = QStringLiteral("0x%1").arg(bestDelta, 0, 16);
+                    if (!bestKind.isEmpty())
+                        info["fault_module_kind"] = bestKind;
+                }
+            }
+        }
         const auto mod=info["fault_module"].toString();
         const auto sym=info["fault_symbol"].toString();
-        if (mod=="ole32" && sym=="IDropTarget_Release") {
+        if ((mod=="ole32" || mod=="ole32.dll") && sym=="IDropTarget_Release") {
             info["known_wine_bug"]="ole32_idroptarget_release";
             info["failure_owner"]="wine_code";
         }
-        if (info["fault_module"].toString().isEmpty() && !prefix.isEmpty())
-            enrichFaultFromWineDbg(info, prefix);
         return info;
     }
     static const QRegularExpression expired(QStringLiteral(

@@ -4,8 +4,11 @@
 #include "theme.h"
 #include "windowutils.h"
 
+#include <QApplication>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -37,6 +40,7 @@ QString stageName(const QString &stage)
         {"trial", bi("隔离静默试装", "Isolated Silent Trial")},
         {"reuse_trial", bi("复用验证结果", "Reuse Trial Evidence")},
         {"diagnose_trial", bi("分析试装失败", "Diagnose Trial Failure")},
+        {"wine_self_heal", bi("Wine 代码自修复", "Wine Source Self-Heal")},
         {"diagnose_formal", bi("分析正式安装失败", "Diagnose Install Failure")},
         {"verify_trial", bi("验收试装日志、注册表和窗口", "Verify Trial Logs, Registry & Window")},
         {"verify_formal", bi("验收正式安装", "Verify Formal Install")},
@@ -81,6 +85,89 @@ void showAiTaskExport(QWidget *parent, const QString &backend, const QString &ta
         save->deleteLater();
     });
     save->start(backend, {"export-task", "--overwrite", "--", task, destination});
+}
+
+void showWinePatchExport(QWidget *parent, const QString &backend, const QString &patchKey,
+                         const QString &defaultStem)
+{
+    if (patchKey.trimmed().isEmpty())
+        return;
+    QFileDialog file(parent, bi("导出 Wine 自修复补丁 (.patch)", "Export Wine Self-Heal Patch (.patch)"),
+                     QDir::homePath(), QStringLiteral("Patch (*.patch *.diff)"));
+    file.setAcceptMode(QFileDialog::AcceptSave);
+    file.setDefaultSuffix(QStringLiteral("patch"));
+    const QString stem = defaultStem.trimmed().isEmpty()
+        ? QStringLiteral("exeharbor-wine-fix-%1").arg(patchKey.left(12))
+        : defaultStem.trimmed();
+    file.selectFile(stem + QStringLiteral(".patch"));
+    if (file.exec() != QDialog::Accepted)
+        return;
+    const auto destination = file.selectedFiles().first();
+    auto *save = new QProcess(parent);
+    QObject::connect(save, &QProcess::errorOccurred, parent, [save, parent](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) {
+            QMessageBox::warning(parent, bi("导出失败", "Export Failed"), save->errorString());
+            save->deleteLater();
+        }
+    });
+    QObject::connect(save, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), parent,
+                     [save, parent, destination](int code, QProcess::ExitStatus status) {
+        if (code == 0 && status == QProcess::NormalExit)
+            QMessageBox::information(parent, bi("Wine 补丁已导出", "Wine Patch Exported"),
+                                     bi("已将验证通过的 Wine 补丁保存至：\n%1",
+                                        "Saved verified Wine patch to:\n%1").arg(destination));
+        else
+            QMessageBox::warning(parent, bi("导出失败", "Export Failed"),
+                                 QString::fromUtf8(save->readAllStandardError()));
+        save->deleteLater();
+    });
+    save->start(backend, {QStringLiteral("wine-self-heal"), QStringLiteral("export-patch"),
+                          QStringLiteral("--overwrite"), QStringLiteral("--"), patchKey, destination});
+}
+
+void showWinePatchViewer(QWidget *parent, const QString &backend, const QJsonObject &patchRecord)
+{
+    QDialog dialog(parent);
+    dialog.setWindowTitle(bi("查看已验证的 Wine 补丁", "Verified Wine Self-Heal Patch"));
+    dialog.resize(740, 520);
+    ExeHarborGui::centerOnScreen(&dialog, parent);
+    auto *layout = new QVBoxLayout(&dialog);
+    const QString appName = patchRecord.value(QStringLiteral("app_name")).toString();
+    const QString summary = patchRecord.value(QStringLiteral("summary")).toString();
+    const QString target = patchRecord.value(QStringLiteral("verified_target")).toString();
+    auto *meta = new QLabel(
+        bi("应用：%1 · 验收状态：%2\n说明：%3", "App: %1 · Verified Target: %2\nSummary: %3")
+            .arg(appName.isEmpty() ? QStringLiteral("-") : appName,
+                 target.isEmpty() ? QStringLiteral("main_window") : target,
+                 summary),
+        &dialog);
+    meta->setWordWrap(true);
+    layout->addWidget(meta);
+    auto *diffView = new QPlainTextEdit(&dialog);
+    diffView->setObjectName(QStringLiteral("winePatchDiffViewer"));
+    diffView->setReadOnly(true);
+    diffView->setPlainText(patchRecord.value(QStringLiteral("diff_text")).toString());
+    layout->addWidget(diffView, 1);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    auto *copyBtn = buttons->addButton(bi("复制补丁内容", "Copy Patch"), QDialogButtonBox::ActionRole);
+    auto *exportBtn = buttons->addButton(bi("导出 .patch 文件…", "Export .patch…"), QDialogButtonBox::ActionRole);
+    layout->addWidget(buttons);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    QObject::connect(copyBtn, &QPushButton::clicked, &dialog, [diffView] {
+        if (auto *cb = QApplication::clipboard())
+            cb->setText(diffView->toPlainText());
+    });
+    QObject::connect(exportBtn, &QPushButton::clicked, &dialog, [&dialog, backend, patchRecord] {
+        QString key;
+        if (patchRecord.value(QStringLiteral("id")).toInt() > 0)
+            key = QString::number(patchRecord.value(QStringLiteral("id")).toInt());
+        else if (!patchRecord.value(QStringLiteral("task_id")).toString().isEmpty())
+            key = patchRecord.value(QStringLiteral("task_id")).toString();
+        else
+            key = patchRecord.value(QStringLiteral("sha256")).toString();
+        showWinePatchExport(&dialog, backend, key);
+    });
+    dialog.exec();
 }
 
 AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget *parent,
@@ -135,6 +222,46 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
     connect(retryCancelBtn, &QPushButton::clicked, this, [this] {
         retryCard->hide();
         writeFrame("input", {{"retry", false}});
+    });
+
+    patchCard = new QFrame(this);
+    patchCard->setObjectName(QStringLiteral("winePatchBanner"));
+    patchCard->setStyleSheet(QStringLiteral(
+        "QFrame#winePatchBanner { background: #ECFDF3; border: 1px solid #6CE9A6; border-radius: 10px; }"));
+    auto *patchLayout = new QVBoxLayout(patchCard);
+    patchLayout->setContentsMargins(12, 10, 12, 10);
+    patchLayout->setSpacing(8);
+    patchSummaryLabel = new QLabel(patchCard);
+    patchSummaryLabel->setWordWrap(true);
+    patchSummaryLabel->setStyleSheet(QStringLiteral("color: #065F46; font-size: 13px;"));
+    patchLayout->addWidget(patchSummaryLabel);
+    auto *patchBtns = new QHBoxLayout;
+    patchBtns->addStretch();
+    viewPatchBtn = new QPushButton(bi("查看补丁…", "View Patch…"), patchCard);
+    viewPatchBtn->setObjectName(QStringLiteral("viewWinePatchButton"));
+    exportPatchBtn = new QPushButton(bi("导出 .patch 文件…", "Export .patch…"), patchCard);
+    exportPatchBtn->setObjectName(QStringLiteral("exportWinePatchButton"));
+    ExeHarborTheme::setRole(exportPatchBtn, "primary");
+    patchBtns->addWidget(viewPatchBtn);
+    patchBtns->addWidget(exportPatchBtn);
+    patchLayout->addLayout(patchBtns);
+    patchCard->hide();
+    layout->addWidget(patchCard);
+    connect(viewPatchBtn, &QPushButton::clicked, this, [this] {
+        if (!verifiedPatch.isEmpty())
+            showWinePatchViewer(this, this->backend, verifiedPatch);
+    });
+    connect(exportPatchBtn, &QPushButton::clicked, this, [this] {
+        if (verifiedPatch.isEmpty())
+            return;
+        QString key;
+        if (verifiedPatch.value(QStringLiteral("id")).toInt() > 0)
+            key = QString::number(verifiedPatch.value(QStringLiteral("id")).toInt());
+        else if (!taskId.isEmpty())
+            key = taskId;
+        else
+            key = verifiedPatch.value(QStringLiteral("sha256")).toString();
+        showWinePatchExport(this, this->backend, key);
     });
 
     wineNotice = new QLabel(bi(
@@ -472,11 +599,31 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
         conversation->appendPlainText(bi("模型设置未能保存，请检查配置目录权限。",
                                          "Failed to save model settings; check configuration directory permissions."));
     } else if (type == "progress") {
-        const QString msg = (payload["status"] == "running"
-            ? bi("正在执行 · %1", "Running · %1")
-            : bi("AI 正在决定下一步 · %1", "AI deciding next step · %1")).arg(stageName(stage));
-        conversation->appendPlainText(msg);
-        progress->advanceToBackendStage(stage, msg);
+        const auto status = payload["status"].toString();
+        if (status == "retrying_model") {
+            const int attempt = payload["attempt"].toInt(1);
+            const int delaySec = qMax(1, (payload["delay_ms"].toInt(2000) + 500) / 1000);
+            const QString msg = bi("网络异常，正在第 %1 次重试 AI 对话（%2 秒后重连）：%3",
+                                   "Network error; retrying AI dialogue (attempt #%1 in %2s): %3")
+                .arg(attempt).arg(delaySec).arg(payload["error"].toString());
+            conversation->appendPlainText(msg);
+            progress->advanceToBackendStage(stage, msg);
+        } else if (stage == "wine_self_heal") {
+            const QString custom = payload["message"].toString();
+            const QString msg = custom.isEmpty()
+                ? bi("正在执行 · %1", "Running · %1").arg(stageName(stage))
+                : custom;
+            conversation->appendPlainText(msg);
+            progress->advanceToBackendStage(stage, msg);
+        } else {
+            const QString msg = (status == "running"
+                ? bi("正在执行 · %1", "Running · %1")
+                : bi("AI 正在决定下一步 · %1", "AI deciding next step · %1")).arg(stageName(stage));
+            conversation->appendPlainText(msg);
+            progress->advanceToBackendStage(stage, msg);
+        }
+    } else if (type == "wine_patch_verified") {
+        showVerifiedPatchBanner(payload);
     } else if (type == "tool") {
         const QString msg = bi("正在执行 · %1", "Running · %1").arg(stageName(stage));
         conversation->appendPlainText(msg);
@@ -754,6 +901,8 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
             : bi("本次没有新写入卸载注册项。", "No new uninstall registry entries written."));
     } else if (type == "approval_required") {
         if (cancelling) return;
+        if (payload["wine_self_heal_patch"].isObject() && !payload["wine_self_heal_patch"].toObject().isEmpty())
+            showVerifiedPatchBanner(payload["wine_self_heal_patch"].toObject());
         planToken = payload["plan_token"].toString();
         const auto plan = payload["plan"].toObject();
         const auto vendorInstaller = payload["vendor_full_installer"].toString();
@@ -785,6 +934,8 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
                                         dependencies.isEmpty() ? bi("无", "None") : dependencies.join(bi("、", ", "))),
                                72, 3);
     } else if (type == "result") {
+        if (payload["wine_self_heal_patch"].isObject() && !payload["wine_self_heal_patch"].toObject().isEmpty())
+            showVerifiedPatchBanner(payload["wine_self_heal_patch"].toObject());
         const auto status = payload["status"].toString();
         if (status == "interactive-required") {
             terminal = true;
@@ -851,6 +1002,31 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
         stopWithMessage(bi("%1\n%2\n任务编号 %3", "%1\n%2\nTask ID: %3").arg(title, payload["message"].toString(), taskId));
         progress->finishError(title, payload["message"].toString());
     }
+}
+
+void AiTaskDialog::showVerifiedPatchBanner(const QJsonObject &patchRecord)
+{
+    if (patchRecord.isEmpty())
+        return;
+    verifiedPatch = patchRecord;
+    QStringList files;
+    for (const auto &v : patchRecord.value(QStringLiteral("changed_files")).toArray())
+        files.append(v.toString());
+    const QString target = patchRecord.value(QStringLiteral("verified_target")).toString();
+    const QString targetLabel = target == QLatin1String("login_window")
+        ? bi("登录界面验收通过", "Login Screen Verified")
+        : bi("主窗口/目标验收通过", "Target Verification Passed");
+    patchSummaryLabel->setText(
+        bi("Wine 代码自修复已编译并通过预安装验收（%1）！\n修改文件：%2\n说明：%3",
+           "Wine source self-heal built and passed preinstall verification (%1)!\nChanged files: %2\nSummary: %3")
+            .arg(targetLabel,
+                 files.isEmpty() ? QStringLiteral("-") : files.join(QStringLiteral(", ")),
+                 patchRecord.value(QStringLiteral("summary")).toString()));
+    patchCard->show();
+    conversation->appendPlainText(
+        bi("已生成并验证 Wine 补丁（%1），可点击上方“导出 .patch 文件…”保存。",
+           "Generated and verified Wine patch (%1). Click 'Export .patch…' above to save it.")
+            .arg(patchRecord.value(QStringLiteral("patch_path")).toString()));
 }
 
 void AiTaskDialog::stopWithMessage(const QString &message)

@@ -1016,7 +1016,7 @@ QStringList resolveOfflineStartupRepairs(const QJsonObject &failure,const QStrin
             matches &= provides.contains(value(framework,"name")) && compatible(value(framework,"version"));
         }
         if (frameworks.isEmpty())
-            matches=provides==QStringList{"Microsoft.NETCore.App"} && compatible(value(host,"version"));
+            matches=provides.contains(QStringLiteral("Microsoft.NETCore.App")) && compatible(value(host,"version"));
         if (matches && (selected.isEmpty() || provides.size()<selectedSize) && hasOffline(item.key())) {
             selected=item.key();
             selectedSize=provides.size();

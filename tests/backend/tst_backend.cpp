@@ -18,11 +18,15 @@
 #include "taskstream.h"
 #include "trialrules.h"
 #include "wineruntime.h"
+#include "wineselfheal.h"
 
 #include <QDir>
 #include <QFileInfo>
+#include <QHostAddress>
 #include <QRegularExpression>
 #include <QBuffer>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUrlQuery>
@@ -3089,10 +3093,38 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
         const auto webview = suggestFrameworkRecipes("WebView2/Tauri", "blank_window", {}, "win7", {});
         QVERIFY(webview.size() >= 2);
         QCOMPARE(webview.first().toObject()["id"].toString(), QStringLiteral("webview2_software_nosandbox"));
+        const auto wvRecipe = webview.first().toObject()["recipe"].toObject();
+        const auto wvArgs = wvRecipe["env_vars"].toObject()["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"].toString();
+        QVERIFY(wvArgs.contains(QStringLiteral("--use-angle=swiftshader")));
+        QVERIFY(wvArgs.contains(QStringLiteral("--enable-unsafe-swiftshader")));
+        QVERIFY(wvArgs.contains(QStringLiteral("--disable-direct-composition")));
+        QVERIFY(!wvRecipe.contains(QStringLiteral("renderer")));
+        QVERIFY(!wvRecipe["virtual_desktop"].toBool());
         const auto firstFp = webview.first().toObject()["fingerprint"].toString();
         QVERIFY(!firstFp.isEmpty());
         const auto deduped = suggestFrameworkRecipes("WebView2/Tauri", "blank_window", {}, "win7", {firstFp});
         QVERIFY(deduped.first().toObject()["id"].toString() != QStringLiteral("webview2_software_nosandbox"));
+        QVERIFY(!deduped.first().toObject()["recipe"].toObject()["virtual_desktop"].toBool());
+
+        // window_stability_unverified + implicit WebView2 evidence (MSI/NSIS without "tauri" framework tag)
+        const auto wvUnstable = suggestFrameworkRecipes("msi", "window_stability_unverified",
+            QJsonObject{{"runtime_repairs", QJsonArray{"webview2"}}}, "win10", {});
+        QVERIFY(!wvUnstable.isEmpty());
+        QCOMPARE(wvUnstable.first().toObject()["id"].toString(), QStringLiteral("webview2_software_nosandbox"));
+        const auto wvDiff = suggestFrameworkRecipes("msi", "blank_window",
+            QJsonObject{{"diff", QJsonObject{{"added", QJsonArray{"drive_c/users/harbor/AppData/Local/App/EBWebView/Crashpad/metadata"}}}}},
+            "win10", {});
+        QVERIFY(!wvDiff.isEmpty());
+        QCOMPARE(wvDiff.first().toObject()["id"].toString(), QStringLiteral("webview2_software_nosandbox"));
+        TrialActionInput wvVerbInput;
+        wvVerbInput.reason = QStringLiteral("window_stability_unverified");
+        wvVerbInput.plan = QJsonObject{{"installer", "msi"}, {"framework", "msi"}, {"win_version", "win10"}};
+        wvVerbInput.currentVerbs = QStringList{QStringLiteral("webview2")};
+        wvVerbInput.snapshotReady = true;
+        wvVerbInput.canAttemptMore = true;
+        const auto wvVerbDec = selectTrialActions(wvVerbInput);
+        QCOMPARE(wvVerbDec.localFallbackAction, QStringLiteral("apply_recipe"));
+        QCOMPARE(wvVerbDec.localFallbackRecipeId, QStringLiteral("webview2_software_nosandbox"));
 
         const auto electron = suggestFrameworkRecipes("Electron/CEF", "blank_window", {}, "win10", {});
         QCOMPARE(electron.first().toObject()["id"].toString(), QStringLiteral("electron_software_nosandbox"));
@@ -4407,7 +4439,7 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
         QVERIFY(candidate["total"].toInt() >= 800);
         QCOMPARE(candidate["authentic_total"].toInt(), candidate["total"].toInt());
         QCOMPARE(candidate["synthesized_total"].toInt(), 0);
-        QVERIFY(candidate["authentic_passed"].toInt() >= 230);
+        QVERIFY(candidate["authentic_passed"].toInt() >= 290);
         QVERIFY(candidate["duration_ms"].toDouble() < 5000.0);
 
         const auto corpusGate = evaluateReplayGate(baseline, candidate);
@@ -6368,6 +6400,467 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
         legacyDb.query("CREATE TABLE dummy(id INTEGER)");
         QVERIFY(queryRecipeEffectiveness(legacyDb, QStringLiteral("blank_window"),
                                          QStringLiteral("nsis"), QStringLiteral("WebView2/Tauri")).isEmpty());
+    }
+
+    void aiDialogueInfiniteNetworkRetryRecoversAndFailsFastOnAuthError()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto paths = Paths::under(temp.path());
+        paths.ensure();
+        const QString dummyExe = temp.filePath(QStringLiteral("retry-test.exe"));
+        writeFile(dummyExe, minimalPe(0, 0x8664, true));
+
+        // 1. Flaky mock Ollama server: 503 -> abrupt disconnect -> 429 -> truncated JSON -> 200 cancel!
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        int requestCount = 0;
+        QObject::connect(&server, &QTcpServer::newConnection, [&] {
+            while (auto *sock = server.nextPendingConnection()) {
+                auto handled = std::make_shared<bool>(false);
+                QObject::connect(sock, &QTcpSocket::readyRead, [sock, &requestCount, handled] {
+                    sock->readAll();
+                    if (*handled)
+                        return;
+                    *handled = true;
+                    ++requestCount;
+                    if (requestCount == 1) {
+                        sock->write("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy");
+                        sock->flush();
+                        sock->disconnectFromHost();
+                    } else if (requestCount == 2) {
+                        // Simulate sudden network drop without sending HTTP response
+                        sock->abort();
+                    } else if (requestCount == 3) {
+                        sock->write("HTTP/1.1 429 Too Many Requests\r\nContent-Length: 4\r\nConnection: close\r\n\r\nrate");
+                        sock->flush();
+                        sock->disconnectFromHost();
+                    } else if (requestCount == 4) {
+                        sock->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 10\r\nConnection: close\r\n\r\n{\"broken\":");
+                        sock->flush();
+                        sock->disconnectFromHost();
+                    } else {
+                        const QByteArray body = "{\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"action\\\":\\\"cancel\\\"}\"}}";
+                        sock->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                                    + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                        sock->flush();
+                        sock->disconnectFromHost();
+                    }
+                    sock->deleteLater();
+                });
+            }
+        });
+
+        struct EnvGuard {
+            ~EnvGuard() {
+                qunsetenv("EXEHARBOR_OLLAMA_PORT");
+                qunsetenv("EXEHARBOR_AI_RETRY_BASE_MS");
+                qunsetenv("EXEHARBOR_AI_MAX_RETRIES");
+            }
+        } envGuard;
+        qputenv("EXEHARBOR_OLLAMA_PORT", QByteArray::number(server.serverPort()));
+        qputenv("EXEHARBOR_AI_RETRY_BASE_MS", "15");
+        qunsetenv("EXEHARBOR_AI_MAX_RETRIES"); // Unlimited!
+
+        const QJsonObject startFrame{
+            {"schema_version", 1}, {"type", "start"}, {"operation", "install"},
+            {"payload", QJsonObject{
+                {"file", dummyExe},
+                {"model", QJsonObject{{"provider", "ollama"}, {"model", "test-model"}}},
+            }}
+        };
+        QByteArray inBytes = compact(startFrame).toUtf8() + '\n';
+        QBuffer inBuf(&inBytes);
+        QVERIFY(inBuf.open(QIODevice::ReadOnly));
+        QBuffer outBuf;
+        QVERIFY(outBuf.open(QIODevice::WriteOnly));
+
+        const int rc = runTaskStream(paths, inBuf, outBuf);
+        QCOMPARE(rc, 0);
+        QCOMPARE(requestCount, 5);
+
+        int retryEventCount = 0;
+        bool sawCancelledResult = false;
+        for (const QByteArray &line : outBuf.data().split('\n')) {
+            if (line.trimmed().isEmpty())
+                continue;
+            const auto ev = parseJson(line).toObject();
+            if (ev["type"] == "progress" && ev["payload"].toObject()["status"] == "retrying_model")
+                ++retryEventCount;
+            if (ev["type"] == "result" && ev["payload"].toObject()["status"] == "cancelled")
+                sawCancelledResult = true;
+        }
+        QVERIFY(retryEventCount >= 3);
+        QVERIFY(sawCancelledResult);
+
+        // 2. Permanent HTTP 401 auth failure must fail fast (1 request, 0 infinite retries)
+        QTcpServer authServer;
+        QVERIFY(authServer.listen(QHostAddress::LocalHost, 0));
+        int authRequests = 0;
+        QObject::connect(&authServer, &QTcpServer::newConnection, [&] {
+            while (auto *sock = authServer.nextPendingConnection()) {
+                QObject::connect(sock, &QTcpSocket::readyRead, [sock, &authRequests] {
+                    sock->readAll();
+                    ++authRequests;
+                    sock->write("HTTP/1.1 401 Unauthorized\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndeny");
+                    sock->flush();
+                    sock->disconnectFromHost();
+                    sock->deleteLater();
+                });
+            }
+        });
+        qputenv("EXEHARBOR_OLLAMA_PORT", QByteArray::number(authServer.serverPort()));
+        QBuffer inBuf2(&inBytes);
+        QVERIFY(inBuf2.open(QIODevice::ReadOnly));
+        QBuffer outBuf2;
+        QVERIFY(outBuf2.open(QIODevice::WriteOnly));
+        const int rc2 = runTaskStream(paths, inBuf2, outBuf2);
+        QCOMPARE(rc2, 1);
+        QCOMPARE(authRequests, 1);
+    }
+
+    void wineSelfHealConfigValidationAndSafetyGuards()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto paths = Paths::under(temp.path());
+        paths.ensure();
+
+        // 1. Default status is disabled
+        const auto initial = wineSelfHealStatus(paths);
+        QCOMPARE(initial["enabled"].toBool(), false);
+        QCOMPARE(initial["ready"].toBool(), false);
+
+        // 2. Enabling without valid Wine source tree is rejected
+        QVERIFY_EXCEPTION_THROWN(saveWineSelfHealConfig(paths, QJsonObject{
+            {"enabled", true}, {"source_mode", "local"}, {"source_dir", temp.filePath("missing-wine")}
+        }), Error);
+
+        // 3. Create minimal valid Wine source layout -> inspect & save succeed
+        const QString fakeWineSrc = temp.filePath(QStringLiteral("wine-11.23-src"));
+        makeDirectory(fakeWineSrc + QStringLiteral("/dlls/ole32"));
+        makeDirectory(fakeWineSrc + QStringLiteral("/server"));
+        writeFile(fakeWineSrc + QStringLiteral("/configure"), "#!/bin/sh\nexit 0\n");
+        writeFile(fakeWineSrc + QStringLiteral("/VERSION"), "Wine version 11.23\n");
+        writeFile(fakeWineSrc + QStringLiteral("/dlls/ole32/ole2.c"),
+                  "HRESULT WINAPI RevokeDragDrop(HWND hwnd)\n{\n  return S_OK;\n}\n");
+
+        const auto inspected = inspectWineSourceTree(fakeWineSrc);
+        QCOMPARE(inspected["valid"].toBool(), true);
+        QCOMPARE(value(inspected, "version"), QStringLiteral("Wine version 11.23"));
+
+        const auto savedLocal = saveWineSelfHealConfig(paths, QJsonObject{
+            {"enabled", true}, {"source_mode", "local"}, {"source_dir", fakeWineSrc}, {"max_iterations", 5}
+        });
+        QCOMPARE(savedLocal["enabled"].toBool(), true);
+        QCOMPARE(savedLocal["source"].toObject()["valid"].toBool(), true);
+        QCOMPARE(savedLocal["config"].toObject()["max_iterations"].toInt(), 5);
+
+        // 4. Remote server source mode configuration & URL/ref validation
+        QVERIFY_EXCEPTION_THROWN(saveWineSelfHealConfig(paths, QJsonObject{
+            {"enabled", true}, {"source_mode", "remote"}, {"remote_url", "file:///etc/passwd"}
+        }), Error);
+        QVERIFY_EXCEPTION_THROWN(saveWineSelfHealConfig(paths, QJsonObject{
+            {"enabled", true}, {"source_mode", "remote"}, {"remote_url", "https://git.example.com/wine.git"},
+            {"remote_ref", "../bad"}
+        }), Error);
+        const auto savedRemote = saveWineSelfHealConfig(paths, QJsonObject{
+            {"enabled", true}, {"source_mode", "remote"},
+            {"remote_url", "https://git.example.com/wine.git"}, {"remote_ref", "wine-11.23"}
+        });
+        QCOMPARE(value(savedRemote["config"].toObject(), "source_mode"), QStringLiteral("remote"));
+        QCOMPARE(value(savedRemote["config"].toObject(), "remote_url"), QStringLiteral("https://git.example.com/wine.git"));
+
+        // 5. Patch path, WINEDEBUG channel, module inference, and eligibility guards
+        QVERIFY(validateWinePatchPath(QStringLiteral("dlls/ole32/ole2.c")));
+        QVERIFY(validateWinePatchPath(QStringLiteral("server/window.c")));
+        QVERIFY(validateWinePatchPath(QStringLiteral("include/winuser.h")));
+        QVERIFY(!validateWinePatchPath(QStringLiteral("../etc/passwd")));
+        QVERIFY(!validateWinePatchPath(QStringLiteral("/etc/passwd")));
+        QVERIFY(!validateWinePatchPath(QStringLiteral("configure")));
+        QVERIFY(!validateWinePatchPath(QStringLiteral("dlls/ole32/Makefile.in")));
+        QVERIFY(!validateWinePatchPath(QStringLiteral("tools/make_specfiles")));
+        QVERIFY(!validateWinePatchPath(QStringLiteral(".git/config")));
+
+        QVERIFY(validateWineDebugChannels(QStringLiteral("+ole,+seh")));
+        QVERIFY(validateWineDebugChannels(QStringLiteral("-all,trace+loaddll,warn+seh")));
+        QVERIFY(!validateWineDebugChannels(QStringLiteral("+ole;rm -rf /")));
+        QVERIFY(!validateWineDebugChannels(QStringLiteral("+unknown_evil_channel")));
+
+        QCOMPARE(inferWineModulesFromPaths({QStringLiteral("dlls/ole32/ole2.c"), QStringLiteral("server/window.c")}),
+                 (QStringList{QStringLiteral("dlls/ole32"), QStringLiteral("server")}));
+
+        QVERIFY(isWineSelfHealEligibleFailure(QStringLiteral("wine_unimplemented_api"), QStringLiteral("wine_code")));
+        QVERIFY(isWineSelfHealEligibleFailure(QStringLiteral("startup_access_violation"), QStringLiteral("unresolved")));
+        QVERIFY(!isWineSelfHealEligibleFailure(QStringLiteral("startup_account_login_required"), QStringLiteral("user_configuration")));
+        QVERIFY(!isWineSelfHealEligibleFailure(QStringLiteral("installer_host_application_required"), QStringLiteral("external_host")));
+    }
+
+    void wineSelfHealPreinstallLoopCompilesVerifiesLoginAndExportsPatch()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto paths = Paths::under(temp.path());
+        paths.ensure();
+        Database db(paths.database(), QStringLiteral(":/exeharbor/manager.sql"));
+        QCOMPARE(schemaVersion(db), managerSchemaVersion());
+        QVERIFY(managerSchemaVersion() >= 8);
+
+        const QString fakeWineSrc = temp.filePath(QStringLiteral("wine-src"));
+        makeDirectory(fakeWineSrc + QStringLiteral("/dlls/ole32"));
+        makeDirectory(fakeWineSrc + QStringLiteral("/server"));
+        writeFile(fakeWineSrc + QStringLiteral("/configure"), "#!/bin/sh\nexit 0\n");
+        writeFile(fakeWineSrc + QStringLiteral("/VERSION"), "Wine version 11.23\n");
+        writeFile(fakeWineSrc + QStringLiteral("/dlls/ole32/ole2.c"),
+                  "HRESULT WINAPI RevokeDragDrop(HWND hwnd)\n"
+                  "{\n"
+                  "  if (!IsWindow(hwnd)) return DRAGDROP_E_INVALIDHWND;\n"
+                  "  drop_target = GetPropW(hwnd, prop_oledroptarget);\n"
+                  "  if (drop_target) IDropTarget_Release(drop_target);\n"
+                  "  return S_OK;\n"
+                  "}\n");
+
+        saveWineSelfHealConfig(paths, QJsonObject{
+            {"enabled", true}, {"source_mode", "local"}, {"source_dir", fakeWineSrc}, {"max_iterations", 4}
+        });
+
+        WineSelfHealRequest req;
+        req.taskId = QStringLiteral("taskselfheal0001");
+        req.sha256 = QString(64, 'c');
+        req.appName = QStringLiteral("ZosmaCowork");
+        req.wineVersion = QStringLiteral("wine-11.23");
+        req.acceptanceTarget = QStringLiteral("login");
+        req.requireLogin = true;
+        req.originalFailureCode = QStringLiteral("startup_access_violation");
+        req.originalFailureOwner = QStringLiteral("wine_code");
+        req.initialEvidence = QJsonObject{
+            {"reason", "startup_access_violation"},
+            {"fault_module", "ole32.dll"},
+            {"fault_symbol", "RevokeDragDrop"},
+            {"fault_offset", "0x3bf18"},
+        };
+
+        int modelTurn = 0;
+        int buildRound = 0;
+        int traceCalls = 0;
+        bool sawSearchMatch = false;
+        bool sawSourceRelease = false;
+        bool sawCompileFeedback = false;
+        bool sawOverlayOnVerify = false;
+        QStringList progressSteps;
+
+        WineSelfHealCallbacks cbs;
+        cbs.askModel = [&](const QJsonArray &conv) -> QJsonObject {
+            ++modelTurn;
+            if (modelTurn == 1) {
+                return QJsonObject{{"action", "wine_source_search"}, {"query", "RevokeDragDrop"}, {"subdir", "dlls/ole32"}};
+            }
+            if (modelTurn == 2) {
+                const auto lastFeedback = parseJson(conv.last().toObject()["content"].toString().toUtf8()).toObject();
+                sawSearchMatch = lastFeedback["result"].toObject()["count"].toInt() >= 1;
+                return QJsonObject{{"action", "wine_source_read"}, {"file", "dlls/ole32/ole2.c"}, {"start_line", 1}, {"line_count", 20}};
+            }
+            if (modelTurn == 3) {
+                const auto lastFeedback = parseJson(conv.last().toObject()["content"].toString().toUtf8()).toObject();
+                sawSourceRelease = lastFeedback["result"].toObject()["content"].toString().contains(QStringLiteral("IDropTarget_Release"));
+                return QJsonObject{{"action", "wine_trace_probe"}, {"channels", "+ole,+seh"}};
+            }
+            if (modelTurn == 4) {
+                return QJsonObject{
+                    {"action", "apply_and_verify_patch"},
+                    {"summary", "Check process id in RevokeDragDrop (attempt 1 syntax error)"},
+                    {"modules", QJsonArray{"dlls/ole32"}},
+                    {"edits", QJsonArray{QJsonObject{
+                        {"file", "dlls/ole32/ole2.c"},
+                        {"target", "if (!IsWindow(hwnd)) return DRAGDROP_E_INVALIDHWND;"},
+                        {"replacement", "if (!IsWindow(hwnd)) return DRAGDROP_E_INVALIDHWND; /* bad syntax */"},
+                    }}},
+                };
+            }
+            if (modelTurn == 5) {
+                const auto lastFeedback = parseJson(conv.last().toObject()["content"].toString().toUtf8()).toObject();
+                sawCompileFeedback = (value(lastFeedback["result"].toObject(), "phase") == QStringLiteral("compile"));
+                return QJsonObject{
+                    {"action", "apply_and_verify_patch"},
+                    {"summary", "Check GetWindowThreadProcessId in RevokeDragDrop before IDropTarget_Release"},
+                    {"modules", QJsonArray{"dlls/ole32"}},
+                    {"edits", QJsonArray{QJsonObject{
+                        {"file", "dlls/ole32/ole2.c"},
+                        {"target", "if (!IsWindow(hwnd)) return DRAGDROP_E_INVALIDHWND;"},
+                        {"replacement", "if (!IsWindow(hwnd)) return DRAGDROP_E_INVALIDHWND;\n  if (pid != GetCurrentProcessId()) return DRAGDROP_E_INVALIDHWND;"},
+                    }}},
+                };
+            }
+            return QJsonObject{{"action", "stop_self_heal"}, {"summary", "unexpected turn"}};
+        };
+        cbs.buildPatch = [&](const QString &, const QJsonArray &, const QStringList &mods, const QString &overlayDir) -> WineBuildResult {
+            ++buildRound;
+            WineBuildResult b;
+            if (buildRound == 1) {
+                b.ok = false;
+                b.error = QStringLiteral("compile error");
+                b.buildOutput = QStringLiteral("ole2.c:4: error: expected ';'");
+                return b;
+            }
+            makeDirectory(overlayDir + QStringLiteral("/bin"));
+            writeFile(overlayDir + QStringLiteral("/bin/wine"), "#!/bin/sh\nexit 0\n");
+            b.ok = true;
+            b.changedFiles = QStringList{QStringLiteral("dlls/ole32/ole2.c")};
+            b.compiledModules = mods;
+            b.diffText = QStringLiteral("diff --git a/dlls/ole32/ole2.c b/dlls/ole32/ole2.c\n"
+                                        "--- a/dlls/ole32/ole2.c\n"
+                                        "+++ b/dlls/ole32/ole2.c\n"
+                                        "@@ -3,2 +3,3 @@\n"
+                                        "   if (!IsWindow(hwnd)) return DRAGDROP_E_INVALIDHWND;\n"
+                                        "+  if (pid != GetCurrentProcessId()) return DRAGDROP_E_INVALIDHWND;\n");
+            b.overlayDir = overlayDir;
+            return b;
+        };
+        cbs.runTrial = [&](const QString &overlayDir, const QString &extraDebug) -> QJsonObject {
+            if (!extraDebug.isEmpty()) {
+                ++traceCalls;
+                return QJsonObject{{"status", "failed"}, {"reason", "startup_access_violation"},
+                                   {"launch_log_tail", "0024:trace:ole:RevokeDragDrop (0x10098)"}};
+            }
+            sawOverlayOnVerify = !overlayDir.isEmpty();
+            return QJsonObject{{"status", "ok"}, {"window_observed", true}, {"mode", "login"}, {"login_controls_verified", true}};
+        };
+        cbs.verifyReadiness = [&](const QJsonObject &report) -> QString {
+            return report["mode"] == "login" && report["window_observed"] == true ? QString{} : QStringLiteral("login_not_ready");
+        };
+        cbs.onProgress = [&](const QString &step, const QString &, const QJsonObject &) {
+            progressSteps.append(step);
+        };
+
+        const auto outcome = runPreinstallWineSelfHeal(paths, &db, req, cbs);
+        QVERIFY(outcome.verified);
+        QVERIFY(sawSearchMatch);
+        QVERIFY(sawSourceRelease);
+        QVERIFY(sawCompileFeedback);
+        QVERIFY(sawOverlayOnVerify);
+        QCOMPARE(outcome.iterations, 2);
+        QCOMPARE(traceCalls, 1);
+        QVERIFY(progressSteps.contains(QStringLiteral("wine_source_search")));
+        QVERIFY(progressSteps.contains(QStringLiteral("wine_source_read")));
+        QVERIFY(progressSteps.contains(QStringLiteral("wine_trace_probe")));
+        QVERIFY(progressSteps.contains(QStringLiteral("compiling")));
+        QVERIFY(progressSteps.contains(QStringLiteral("verifying")));
+        QCOMPARE(value(outcome.patchRecord, "verified_target"), QStringLiteral("login_window"));
+        QVERIFY(QFileInfo(value(outcome.patchRecord, "patch_path")).isFile());
+        QVERIFY(QFileInfo(outcome.runtimeOverlayDir + QStringLiteral("/bin/wine")).isFile());
+
+        // List persisted patches and export to user-chosen .patch file
+        const auto patches = listWineSelfHealPatches(paths, req.sha256);
+        QCOMPARE(patches.size(), 1);
+        QCOMPARE(value(patches.first().toObject(), "app_name"), QStringLiteral("ZosmaCowork"));
+
+        const QString userDest = temp.filePath(QStringLiteral("zosma-ole32-fix.patch"));
+        const auto exported = exportWineSelfHealPatch(paths, req.taskId, userDest, false);
+        QCOMPARE(value(exported, "path"), userDest);
+        const QString exportedText = QString::fromUtf8(readFile(userDest, 64 * 1024));
+        QVERIFY(exportedText.contains(QStringLiteral("# Verified Target: login_window")));
+        QVERIFY(exportedText.contains(QStringLiteral("diff --git a/dlls/ole32/ole2.c b/dlls/ole32/ole2.c")));
+        // Refuses overwrite without flag
+        QVERIFY_EXCEPTION_THROWN(exportWineSelfHealPatch(paths, req.taskId, userDest, false), Error);
+        // Succeeds with overwrite=true
+        QVERIFY(!exportWineSelfHealPatch(paths, req.taskId, userDest, true).isEmpty());
+    }
+
+    void launchFailureResolvesLoadDllFaultOffsetAndWebView2LoaderDiagnostic()
+    {
+        const QByteArray oleCrashLog =
+            "0134:trace:loaddll:build_module Loaded L\"C:\\\\windows\\\\system32\\\\kernelbase.dll\" at 00006FE644000000: builtin\n"
+            "0134:trace:loaddll:build_module Loaded L\"C:\\\\windows\\\\system32\\\\ole32.dll\" at 00006FE645C50000: builtin\n"
+            "0134:trace:loaddll:build_module Loaded L\"C:\\\\windows\\\\system32\\\\user32.dll\" at 00006FE646100000: builtin\n"
+            "wine: Unhandled page fault on read access to 00005F1C00C72E80 at address 00006FE645C8BF18 (thread 02a0), starting debugger...\n";
+        const auto crash = launchFailure(oleCrashLog, QString{}, QString{});
+        QCOMPARE(value(crash, "reason"), QStringLiteral("startup_access_violation"));
+        QCOMPARE(value(crash, "fault_module"), QStringLiteral("ole32.dll"));
+        QCOMPARE(value(crash, "fault_offset"), QStringLiteral("0x3bf18"));
+        QCOMPARE(value(crash, "fault_module_kind"), QStringLiteral("builtin"));
+
+        const QByteArray wv2MissingLog =
+            "0164:warn:seh:dispatch_exception \"WebView2: Failed to find an installed WebView2 runtime or non-stable Microsoft Edge installation.\"\n";
+        const auto wv2 = launchFailure(wv2MissingLog, QString{}, QString{});
+        QCOMPARE(value(wv2, "reason"), QStringLiteral("webview2_runtime_candidate"));
+
+        // Optional live Wine 11.23 incremental build verification when wine source/build env vars are set.
+        const QString liveSrc = qEnvironmentVariable("EXEHARBOR_TEST_LIVE_WINE_SRC");
+        const QString liveBuild = qEnvironmentVariable("EXEHARBOR_TEST_LIVE_WINE_BUILD");
+        if (!liveSrc.isEmpty() && !liveBuild.isEmpty() && QFileInfo(liveSrc + QStringLiteral("/configure")).isFile()
+                && QFileInfo(liveBuild + QStringLiteral("/Makefile")).isFile()) {
+            QTemporaryDir temp;
+            QVERIFY(temp.isValid());
+            Paths paths;
+            paths.root = temp.filePath(QStringLiteral("root"));
+            paths.config = temp.filePath(QStringLiteral("config"));
+            paths.cache = temp.filePath(QStringLiteral("cache"));
+            paths.ensure();
+            loadWineRuntime(paths);
+            QVERIFY(!wineRuntimeDirectory().isEmpty());
+
+            const QJsonObject cfg{
+                {"enabled", true},
+                {"source_mode", "local"},
+                {"source_dir", liveSrc},
+                {"build_dir", liveBuild},
+                {"build_jobs", 4},
+            };
+            const QJsonArray edits{QJsonObject{
+                {"file", "dlls/ole32/ole2.c"},
+                {"target",
+                 "HRESULT WINAPI RevokeDragDrop(HWND hwnd)\n"
+                 "{\n"
+                 "  HANDLE map;\n"
+                 "  IStream *stream;\n"
+                 "  IDropTarget *drop_target;\n"
+                 "  HRESULT hr;\n"
+                 "\n"
+                 "  TRACE(\"(%p)\\n\", hwnd);\n"
+                 "\n"
+                 "  if (!IsWindow(hwnd))\n"
+                 "  {\n"
+                 "    ERR(\"invalid hwnd %p\\n\", hwnd);\n"
+                 "    return DRAGDROP_E_INVALIDHWND;\n"
+                 "  }\n"},
+                {"replacement",
+                 "HRESULT WINAPI RevokeDragDrop(HWND hwnd)\n"
+                 "{\n"
+                 "  HANDLE map;\n"
+                 "  IStream *stream;\n"
+                 "  IDropTarget *drop_target;\n"
+                 "  HRESULT hr;\n"
+                 "  DWORD pid = 0;\n"
+                 "\n"
+                 "  TRACE(\"(%p)\\n\", hwnd);\n"
+                 "\n"
+                 "  if (!IsWindow(hwnd))\n"
+                 "  {\n"
+                 "    ERR(\"invalid hwnd %p\\n\", hwnd);\n"
+                 "    return DRAGDROP_E_INVALIDHWND;\n"
+                 "  }\n"
+                 "\n"
+                 "  GetWindowThreadProcessId(hwnd, &pid);\n"
+                 "  if (pid != GetCurrentProcessId())\n"
+                 "    return DRAGDROP_E_INVALIDHWND;\n"},
+            }};
+            const QString overlayOut = temp.filePath(QStringLiteral("live-overlay"));
+            const auto built = applyAndBuildWinePatch(paths, cfg, liveSrc, edits, {"dlls/ole32"}, overlayOut);
+            QVERIFY2(built.ok, qPrintable(built.error + "\n" + built.buildOutput));
+            QVERIFY(built.diffText.contains(QStringLiteral("GetWindowThreadProcessId")));
+            QVERIFY(built.builtArtifacts.contains(QStringLiteral("lib/wine/x86_64-windows/ole32.dll")));
+            QVERIFY(built.builtArtifacts.contains(QStringLiteral("lib/wine/i386-windows/ole32.dll")));
+            const QFileInfo patched64(built.overlayDir + QStringLiteral("/lib/wine/x86_64-windows/ole32.dll"));
+            QVERIFY(patched64.isFile() && !patched64.isSymLink());
+            {
+                ScopedWineRuntimeOverride overlayGuard(built.overlayDir);
+                QVERIFY(overlayGuard.active());
+                QCOMPARE(wineRuntimeDirectory(), built.overlayDir);
+            }
+            const auto gitSt = command(QStringLiteral("git"), {QStringLiteral("-C"), liveSrc, QStringLiteral("status"), QStringLiteral("--porcelain")}, 10000);
+            QCOMPARE(gitSt.exitCode, 0);
+            QVERIFY(gitSt.output.trimmed().isEmpty());
+        }
     }
 };
 

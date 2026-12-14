@@ -10,6 +10,7 @@
 #include "replay.h"
 #include "taskstream.h"
 #include "wineruntime.h"
+#include "wineselfheal.h"
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
@@ -131,7 +132,7 @@ void setupParser(QCommandLineParser &parser)
     parser.addVersionOption();
     parser.addPositionalArgument("command", "analyze, prepare, inspect-dependencies, install, list, run, stop-app, send-to-desktop, set-autostart, uninstall, processes, terminate, stop, "
         "open, key, mime, gui, audit, export-logs, setup-analysis, doctor, analysis-provider, serve-analysis, "
-        "remote-artifact, publish-fingerprint, ai-profile, wine-runtime, task-stream, export-task, export-data, import-data, "
+        "remote-artifact, publish-fingerprint, ai-profile, wine-runtime, wine-self-heal, task-stream, export-task, export-data, import-data, "
         "import-appdb, export-appdb, appdb-match, appdb-bind, appdb-sync, appdb-classify, appdb-status, repair-shortcuts, package-deb, "
         "export-evidence, replay, replay-gate, report-attempts, install-tasks");
     parser.addPositionalArgument("arguments",bi("命令的文件、应用 ID 或其他位置参数。", "File path, app ID, or positional command arguments."),"[arguments...]");
@@ -181,6 +182,42 @@ int dispatch(const QCommandLineParser &parser)
                            "Usage: wine-runtime status | set <path> | bundled | reset | system."),2);
         print(wineRuntimeStatus(paths),true);
         return 0;
+    }
+
+    if (operation=="wine-self-heal") {
+        if (target=="status" && args.size()==1) {
+            print(wineSelfHealStatus(paths),true);
+            return 0;
+        }
+        if (target=="inspect" && args.size()==2) {
+            print(inspectWineSourceTree(args[1]),true);
+            return 0;
+        }
+        if (target=="configure") {
+            if (!parser.isSet("spec-stdin"))
+                throw Error(bi("用法为 wine-self-heal configure --spec-stdin。",
+                               "Usage: wine-self-heal configure --spec-stdin."),2);
+            const auto spec = parseJson(input(64*1024, false)).toObject();
+            print(saveWineSelfHealConfig(paths, spec), true);
+            return 0;
+        }
+        if (target=="sync-remote" && args.size()==1) {
+            print(syncRemoteWineSource(paths), true);
+            return 0;
+        }
+        if (target=="patches" && (args.size()==1 || args.size()==2)) {
+            const QString shaFilter = args.size()==2 ? args[1] : QString{};
+            const auto patches = listWineSelfHealPatches(paths, shaFilter);
+            print(QJsonObject{{"patches", patches}, {"count", patches.size()}}, true);
+            return 0;
+        }
+        if (target=="export-patch" && args.size()==3) {
+            const auto exported = exportWineSelfHealPatch(paths, args[1], args[2], parser.isSet("overwrite"));
+            print(exported, true);
+            return 0;
+        }
+        throw Error(bi("用法为 wine-self-heal status | inspect <源码目录> | configure --spec-stdin | sync-remote | patches [sha256] | export-patch <id|task|sha256> <dest.patch>。",
+                       "Usage: wine-self-heal status | inspect <source-dir> | configure --spec-stdin | sync-remote | patches [sha256] | export-patch <id|task|sha256> <dest.patch>."),2);
     }
 
     if (operation=="_trial-worker")

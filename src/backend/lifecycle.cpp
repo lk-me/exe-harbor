@@ -134,8 +134,15 @@ QProcessEnvironment wineEnv(const QString &prefix, const QString &arch, bool tra
 {
     auto env = QProcessEnvironment::systemEnvironment();
     env.insert("WINEPREFIX", prefix);
-    env.insert("WINEDEBUG", trace ? "-all,trace+loaddll,err+module,err+msi,err+mscoree,err+winediag,warn+seh"
-                                  : env.value("WINEDEBUG", "-all"));
+    QString debugChannels = trace ? QStringLiteral("-all,trace+loaddll,err+module,err+msi,err+mscoree,err+winediag,warn+seh")
+                                  : env.value("WINEDEBUG", QStringLiteral("-all"));
+    if (trace) {
+        const QString extraDebug = qEnvironmentVariable("EXEHARBOR_SELF_HEAL_WINEDEBUG").trimmed();
+        static const QRegularExpression validDebug(QStringLiteral("\\A[A-Za-z0-9_,+-]{1,128}\\z"));
+        if (!extraDebug.isEmpty() && validDebug.match(extraDebug).hasMatch())
+            debugChannels += QLatin1Char(',') + extraDebug;
+    }
+    env.insert("WINEDEBUG", debugChannels);
     auto overrides=env.value("WINEDLLOVERRIDES");
     if (!overrides.contains("winemenubuilder",Qt::CaseInsensitive)) {
         if (!overrides.isEmpty())
@@ -2201,14 +2208,23 @@ void applyRecipeWebView2Policy(const QString &prefix, const QString &entry,
         names.append(exeName);
     auto regEnv = env;
     regEnv.insert("WINEDEBUG", "-all");
-    for (const auto &name : names) {
-        QProcess reg;
-        reg.setProcessEnvironment(regEnv);
-        reg.start(wineTool("wine", prefix),
-                  {"reg", "add", key, "/v", name, "/t", "REG_SZ", "/d", args, "/f"});
-        if (!reg.waitForFinished(10000)) {
-            reg.kill();
-            reg.waitForFinished(2000);
+    const bool hasSysWow64 = QDir(prefix + QStringLiteral("/drive_c/windows/syswow64")).exists();
+    QList<QStringList> views{QStringList{}};
+    if (hasSysWow64)
+        views.append(QStringList{QStringLiteral("/reg:32")});
+    for (const auto &viewArgs : views) {
+        for (const auto &name : names) {
+            QStringList regArgs{QStringLiteral("reg"), QStringLiteral("add"), key,
+                                QStringLiteral("/v"), name, QStringLiteral("/t"), QStringLiteral("REG_SZ"),
+                                QStringLiteral("/d"), args, QStringLiteral("/f")};
+            regArgs.append(viewArgs);
+            QProcess reg;
+            reg.setProcessEnvironment(regEnv);
+            reg.start(wineTool("wine", prefix), regArgs);
+            if (!reg.waitForFinished(10000)) {
+                reg.kill();
+                reg.waitForFinished(2000);
+            }
         }
     }
 }
@@ -4023,8 +4039,24 @@ struct Lifecycle::InstallContext {
     }
 };
 
+QString validatedWineOverlayDir(const Paths &paths, const QString &overrideDir)
+{
+    const QString trimmed = overrideDir.trimmed();
+    if (trimmed.isEmpty())
+        return QStringLiteral("");
+    const QString overlayRoot = QFileInfo(paths.root + QStringLiteral("/wine-overlays")).canonicalFilePath();
+    const QString canonical = QFileInfo(trimmed).canonicalFilePath();
+    if (overlayRoot.isEmpty() || canonical.isEmpty() || !containedPath(canonical, overlayRoot))
+        return QStringLiteral("");
+    if (!QFileInfo(canonical + QStringLiteral("/bin/wine")).isFile())
+        return QStringLiteral("");
+    return canonical;
+}
+
 QJsonObject Lifecycle::install(const QString &source, const InstallOptions &options)
 {
+    const QString validOverride = validatedWineOverlayDir(paths, options.wineRuntimeOverride);
+    ScopedWineRuntimeOverride runtimeOverrideGuard(validOverride);
     // The AI task stream records its own formal attempt with task context.
     const bool record=!options.reviewed.modelOperated;
     AttemptRecord formal;
@@ -5649,12 +5681,13 @@ QJsonObject Lifecycle::stageRegister(InstallContext &ctx)
     const auto installDirectory = installer == "portable-python-sfx"
         ? portableSfxDirectory(prefix, hash)
         : (entry.isEmpty() ? (prefix + QStringLiteral("/drive_c")) : QFileInfo(entry).absolutePath());
-    db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,source_exe,app_type,has_main_window) "
-             "VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(appid) DO UPDATE SET name=excluded.name,exe_sha256=excluded.exe_sha256,"
+    const QString validOverride = validatedWineOverlayDir(paths, options.wineRuntimeOverride);
+    db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,source_exe,app_type,has_main_window,wine_runtime_override) "
+             "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(appid) DO UPDATE SET name=excluded.name,exe_sha256=excluded.exe_sha256,"
              "container_id=excluded.container_id,install_dir=excluded.install_dir,entry=excluded.entry,"
              "desktop_file=excluded.desktop_file,installed_at=excluded.installed_at,source_exe=excluded.source_exe,"
-             "app_type=excluded.app_type,has_main_window=excluded.has_main_window",
-             {appid, name, hash, ctx.containerId, installDirectory, entry, desktop, now(), path, appType, hasMainWindow ? 1 : 0});
+             "app_type=excluded.app_type,has_main_window=excluded.has_main_window,wine_runtime_override=excluded.wine_runtime_override",
+             {appid, name, hash, ctx.containerId, installDirectory, entry, desktop, now(), path, appType, hasMainWindow ? 1 : 0, validOverride});
     db.audit("app.install", appid, {{"entry", entry}, {"desktop", desktop}, {"container", prefix}, {"hit", info["hit"]},
                                     {"plan_id", info["plan_id"]}, {"recovery_task", options.recoveryTask},
                                     {"app_type", appType}, {"has_main_window", hasMainWindow},
@@ -5779,6 +5812,7 @@ QJsonObject Lifecycle::verifyLaunch(const QString &appid,bool requireLogin,bool 
     const auto app=findApp(db,appid,true);
     if (app.isEmpty())
         throw Error(QStringLiteral("找不到此桌面图标对应的已安装程序。"));
+    ScopedWineRuntimeOverride runtimeOverrideGuard(validatedWineOverlayDir(paths, value(app, "wine_runtime_override")));
     const auto container=db.one("SELECT * FROM containers WHERE id=?",{field(app,"container_id")});
     FileLock lock(applicationLockPath(paths,value(container,"appid")),false);
     const auto prefix=validatedPrefix(paths,container);
@@ -5884,6 +5918,7 @@ int Lifecycle::runConsole(const QString &appid,const QStringList &arguments)
     const auto app=findApp(db,appid,true);
     if (app.isEmpty())
         throw Error(QStringLiteral("找不到此桌面图标对应的已安装程序。"));
+    ScopedWineRuntimeOverride runtimeOverrideGuard(validatedWineOverlayDir(paths, value(app, "wine_runtime_override")));
     const auto container=db.one("SELECT * FROM containers WHERE id=?",{field(app,"container_id")});
     QProcess process;
     QString entry;
@@ -6061,6 +6096,14 @@ QJsonArray Lifecycle::list(bool status)
             app["container_siblings"] = siblings;
             app["container_has_components"] = hasComponents;
             app["can_purge"] = containerApps.size() == 1 && !hasComponents;
+            const auto patchRow = db.one("SELECT id, patch_path, summary FROM wine_self_heal_patches WHERE sha256=? ORDER BY id DESC LIMIT 1",
+                                         {value(app, "exe_sha256")});
+            app["has_self_heal_patch"] = !patchRow.isEmpty();
+            if (!patchRow.isEmpty()) {
+                app["self_heal_patch_id"] = patchRow["id"];
+                app["self_heal_patch_path"] = patchRow["patch_path"];
+                app["self_heal_patch_summary"] = patchRow["summary"];
+            }
         } catch (const Error &) {}
         result.append(app);
     }
@@ -6265,6 +6308,7 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
         if (prefix.isEmpty())
             throw Error(bi("容器记录缺失。", "Container record is missing."));
         if (operation == "run") {
+            ScopedWineRuntimeOverride runtimeOverrideGuard(validatedWineOverlayDir(paths, value(app, "wine_runtime_override")));
             const auto program = drivePath(prefix,entry);
             if (!QFileInfo(program).isFile())
                 throw Error(bi("程序入口已丢失或无效。", "Application entrypoint is missing or invalid."));

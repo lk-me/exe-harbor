@@ -23,6 +23,7 @@
 #include <QDropEvent>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFormLayout>
 #include <QFrame>
 #include <QGroupBox>
 #include <QHeaderView>
@@ -48,6 +49,7 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QShortcut>
+#include <QSpinBox>
 #include <QStackedWidget>
 #include <QStandardPaths>
 #include <QStatusBar>
@@ -412,6 +414,327 @@ private:
     QDialogButtonBox *buttons = nullptr;
     QPushButton *browse = nullptr;
     QPushButton *useBundled = nullptr;
+};
+
+class WineSelfHealDialog final : public QDialog
+{
+public:
+    explicit WineSelfHealDialog(QWidget *parent)
+        : QDialog(parent)
+    {
+        setWindowTitle(bi("Wine 代码自修复", "Wine Source Self-Heal"));
+        resize(680, 560);
+        setMinimumSize(600, 480);
+        ExeHarborGui::centerOnScreen(this, parent);
+        auto *layout = new QVBoxLayout(this);
+        layout->setSpacing(10);
+
+        enableCheck = new QCheckBox(
+            bi("启用预安装 Wine 代码自修复（常规试装失败后，由 AI 调用逆向工具分析、修改 Wine 源码并增量编译验证）",
+               "Enable preinstall Wine source self-healing (AI runs reverse-engineering tools, patches Wine source, builds and verifies)"),
+            this);
+        enableCheck->setObjectName(QStringLiteral("enableSelfHealCheck"));
+        layout->addWidget(enableCheck);
+
+        auto *sourceGroup = new QGroupBox(bi("Wine 源码与编译设置", "Wine Source && Build Settings"), this);
+        auto *form = new QFormLayout(sourceGroup);
+        form->setSpacing(8);
+
+        sourceMode = new QComboBox(sourceGroup);
+        sourceMode->setObjectName(QStringLiteral("selfHealSourceModeCombo"));
+        sourceMode->addItem(bi("本地 Wine 源码目录", "Local Wine Source Directory"), QStringLiteral("local"));
+        sourceMode->addItem(bi("远程服务器 Wine 源码（Git / 归档 URL，预留支持）", "Remote Server Wine Source (Git / Archive URL)"), QStringLiteral("remote"));
+        form->addRow(bi("源码来源", "Source Mode"), sourceMode);
+
+        auto *localRow = new QHBoxLayout;
+        sourceDirEdit = new QLineEdit(sourceGroup);
+        sourceDirEdit->setObjectName(QStringLiteral("selfHealSourceDirEdit"));
+        sourceDirEdit->setPlaceholderText(bi("选择包含 configure 与 dlls/ 的 Wine 源码目录",
+                                             "Choose Wine source directory containing configure and dlls/"));
+        browseSourceBtn = new QPushButton(bi("浏览…", "Browse…"), sourceGroup);
+        inspectSourceBtn = new QPushButton(bi("检测源码", "Inspect"), sourceGroup);
+        inspectSourceBtn->setObjectName(QStringLiteral("inspectWineSourceButton"));
+        localRow->addWidget(sourceDirEdit, 1);
+        localRow->addWidget(browseSourceBtn);
+        localRow->addWidget(inspectSourceBtn);
+        localContainer = new QWidget(sourceGroup);
+        localContainer->setLayout(localRow);
+        localRow->setContentsMargins(0, 0, 0, 0);
+        form->addRow(bi("本地源码目录", "Local Source Dir"), localContainer);
+
+        remoteContainer = new QWidget(sourceGroup);
+        auto *remoteLayout = new QVBoxLayout(remoteContainer);
+        remoteLayout->setContentsMargins(0, 0, 0, 0);
+        remoteLayout->setSpacing(6);
+        auto *remoteTop = new QHBoxLayout;
+        remoteUrlEdit = new QLineEdit(remoteContainer);
+        remoteUrlEdit->setObjectName(QStringLiteral("selfHealRemoteUrlEdit"));
+        remoteUrlEdit->setPlaceholderText(bi("https://server/wine.git 或 https://.../wine-11.23.tar.xz",
+                                             "https://server/wine.git or https://.../wine-11.23.tar.xz"));
+        syncRemoteBtn = new QPushButton(bi("拉取/同步源码", "Sync Source"), remoteContainer);
+        syncRemoteBtn->setObjectName(QStringLiteral("syncRemoteWineSourceButton"));
+        remoteTop->addWidget(remoteUrlEdit, 1);
+        remoteTop->addWidget(syncRemoteBtn);
+        remoteLayout->addLayout(remoteTop);
+        remoteRefEdit = new QLineEdit(remoteContainer);
+        remoteRefEdit->setObjectName(QStringLiteral("selfHealRemoteRefEdit"));
+        remoteRefEdit->setPlaceholderText(bi("可选分支 / Tag（如 wine-11.23）", "Optional branch / tag (e.g. wine-11.23)"));
+        remoteLayout->addWidget(remoteRefEdit);
+        form->addRow(bi("服务器源码地址", "Remote Source URL"), remoteContainer);
+
+        auto *buildRow = new QHBoxLayout;
+        buildDirEdit = new QLineEdit(sourceGroup);
+        buildDirEdit->setObjectName(QStringLiteral("selfHealBuildDirEdit"));
+        buildDirEdit->setPlaceholderText(bi("留空自动使用缓存目录（可指定已预热的构建目录以秒级重编）",
+                                            "Leave empty for auto cache (or select a pre-warmed build dir for instant rebuilds)"));
+        browseBuildBtn = new QPushButton(bi("浏览…", "Browse…"), sourceGroup);
+        buildRow->addWidget(buildDirEdit, 1);
+        buildRow->addWidget(browseBuildBtn);
+        auto *buildWrap = new QWidget(sourceGroup);
+        buildWrap->setLayout(buildRow);
+        buildRow->setContentsMargins(0, 0, 0, 0);
+        form->addRow(bi("增量构建目录", "Build Cache Dir"), buildWrap);
+
+        auto *tuneRow = new QHBoxLayout;
+        maxIterSpin = new QSpinBox(sourceGroup);
+        maxIterSpin->setObjectName(QStringLiteral("selfHealMaxIterSpin"));
+        maxIterSpin->setRange(1, 8);
+        maxIterSpin->setValue(4);
+        jobsSpin = new QSpinBox(sourceGroup);
+        jobsSpin->setObjectName(QStringLiteral("selfHealJobsSpin"));
+        jobsSpin->setRange(1, 16);
+        jobsSpin->setValue(4);
+        tuneRow->addWidget(new QLabel(bi("最大自修复轮数：", "Max Patch Rounds:"), sourceGroup));
+        tuneRow->addWidget(maxIterSpin);
+        tuneRow->addSpacing(14);
+        tuneRow->addWidget(new QLabel(bi("编译线程数：", "Build Jobs:"), sourceGroup));
+        tuneRow->addWidget(jobsSpin);
+        tuneRow->addStretch();
+        auto *tuneWrap = new QWidget(sourceGroup);
+        tuneWrap->setLayout(tuneRow);
+        tuneRow->setContentsMargins(0, 0, 0, 0);
+        form->addRow(bi("验证与编译参数", "Tuning"), tuneWrap);
+
+        layout->addWidget(sourceGroup);
+
+        statusLabel = new QLabel(bi("正在读取 Wine 代码自修复状态…", "Loading Wine self-heal status…"), this);
+        statusLabel->setObjectName(QStringLiteral("selfHealStatusLabel"));
+        statusLabel->setWordWrap(true);
+        layout->addWidget(statusLabel);
+
+        auto *patchGroup = new QGroupBox(bi("已验证通过的 Wine Patch（可查看并导出给用户）",
+                                            "Verified Wine Self-Heal Patches"), this);
+        auto *patchLayout = new QVBoxLayout(patchGroup);
+        patchesList = new QListWidget(patchGroup);
+        patchesList->setObjectName(QStringLiteral("selfHealPatchesList"));
+        patchLayout->addWidget(patchesList, 1);
+        auto *patchBtns = new QHBoxLayout;
+        patchBtns->addStretch();
+        viewPatchBtn = new QPushButton(bi("查看补丁…", "View Patch…"), patchGroup);
+        viewPatchBtn->setObjectName(QStringLiteral("selfHealViewPatchButton"));
+        viewPatchBtn->setEnabled(false);
+        exportPatchBtn = new QPushButton(bi("导出 .patch…", "Export .patch…"), patchGroup);
+        exportPatchBtn->setObjectName(QStringLiteral("selfHealExportPatchButton"));
+        exportPatchBtn->setEnabled(false);
+        patchBtns->addWidget(viewPatchBtn);
+        patchBtns->addWidget(exportPatchBtn);
+        patchLayout->addLayout(patchBtns);
+        layout->addWidget(patchGroup, 1);
+
+        buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Close, this);
+        localizeButtonBox(buttons);
+        layout->addWidget(buttons);
+
+        connect(sourceMode, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { updateModeVisibility(); });
+        connect(browseSourceBtn, &QPushButton::clicked, this, [this] {
+            const auto dir = QFileDialog::getExistingDirectory(this, bi("选择 Wine 源码目录", "Select Wine Source Directory"), sourceDirEdit->text());
+            if (!dir.isEmpty())
+                sourceDirEdit->setText(dir);
+        });
+        connect(browseBuildBtn, &QPushButton::clicked, this, [this] {
+            const auto dir = QFileDialog::getExistingDirectory(this, bi("选择 Wine 增量构建目录", "Select Wine Build Directory"), buildDirEdit->text());
+            if (!dir.isEmpty())
+                buildDirEdit->setText(dir);
+        });
+        connect(inspectSourceBtn, &QPushButton::clicked, this, [this] {
+            const QString dir = sourceDirEdit->text().trimmed();
+            if (dir.isEmpty()) {
+                statusLabel->setText(bi("请先选择或填写本地 Wine 源码目录。", "Please choose a local Wine source directory first."));
+                return;
+            }
+            setControlsEnabled(false);
+            runBackend({QStringLiteral("wine-self-heal"), QStringLiteral("inspect"), dir}, this, [this](const ProcessResult &res) {
+                setControlsEnabled(true);
+                if (!res.error.isEmpty()) {
+                    statusLabel->setText(res.error);
+                    return;
+                }
+                const auto obj = res.json().object();
+                statusLabel->setText(value(obj, "message"));
+            });
+        });
+        connect(syncRemoteBtn, &QPushButton::clicked, this, [this] {
+            saveConfig(true);
+        });
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        connect(buttons, &QDialogButtonBox::accepted, this, [this] { saveConfig(false); });
+        connect(patchesList, &QListWidget::currentRowChanged, this, [this](int row) {
+            const bool valid = row >= 0 && row < patchRecords.size();
+            viewPatchBtn->setEnabled(valid);
+            exportPatchBtn->setEnabled(valid);
+        });
+        connect(viewPatchBtn, &QPushButton::clicked, this, [this] {
+            const int row = patchesList->currentRow();
+            if (row >= 0 && row < patchRecords.size())
+                showWinePatchViewer(this, backendPath(), patchRecords[row].toObject());
+        });
+        connect(exportPatchBtn, &QPushButton::clicked, this, [this] {
+            const int row = patchesList->currentRow();
+            if (row < 0 || row >= patchRecords.size())
+                return;
+            const auto obj = patchRecords[row].toObject();
+            const QString key = obj.value(QStringLiteral("id")).toInt() > 0
+                ? QString::number(obj.value(QStringLiteral("id")).toInt())
+                : value(obj, "sha256");
+            showWinePatchExport(this, backendPath(), key, value(obj, "app_name"));
+        });
+
+        updateModeVisibility();
+        loadStatus();
+        loadPatches();
+    }
+
+private:
+    void setControlsEnabled(bool enabled)
+    {
+        for (auto *w : QList<QWidget *>{enableCheck, sourceMode, sourceDirEdit, browseSourceBtn,
+                                        inspectSourceBtn, remoteUrlEdit, remoteRefEdit, syncRemoteBtn,
+                                        buildDirEdit, browseBuildBtn, maxIterSpin, jobsSpin, buttons}) {
+            if (w) w->setEnabled(enabled);
+        }
+    }
+
+    void updateModeVisibility()
+    {
+        const bool isRemote = sourceMode->currentData().toString() == QLatin1String("remote");
+        localContainer->setVisible(!isRemote);
+        remoteContainer->setVisible(isRemote);
+    }
+
+    void applyStatusJson(const QJsonObject &st)
+    {
+        const auto cfg = st.value(QStringLiteral("config")).toObject();
+        enableCheck->setChecked(cfg.value(QStringLiteral("enabled")).toBool());
+        const int idx = sourceMode->findData(value(cfg, "source_mode"));
+        if (idx >= 0)
+            sourceMode->setCurrentIndex(idx);
+        sourceDirEdit->setText(value(cfg, "source_dir"));
+        remoteUrlEdit->setText(value(cfg, "remote_url"));
+        remoteRefEdit->setText(value(cfg, "remote_ref"));
+        buildDirEdit->setText(value(cfg, "build_dir"));
+        maxIterSpin->setValue(qBound(1, cfg.value(QStringLiteral("max_iterations")).toInt(4), 8));
+        jobsSpin->setValue(qBound(1, cfg.value(QStringLiteral("build_jobs")).toInt(4), 16));
+        updateModeVisibility();
+        statusLabel->setText(value(st, "message"));
+    }
+
+    void loadStatus()
+    {
+        setControlsEnabled(false);
+        runBackend({QStringLiteral("wine-self-heal"), QStringLiteral("status")}, this, [this](const ProcessResult &res) {
+            setControlsEnabled(true);
+            if (!res.error.isEmpty()) {
+                statusLabel->setText(res.error);
+                return;
+            }
+            applyStatusJson(res.json().object());
+        });
+    }
+
+    void loadPatches()
+    {
+        runBackend({QStringLiteral("wine-self-heal"), QStringLiteral("patches")}, this, [this](const ProcessResult &res) {
+            patchesList->clear();
+            patchRecords = QJsonArray{};
+            if (!res.error.isEmpty())
+                return;
+            patchRecords = res.json().object().value(QStringLiteral("patches")).toArray();
+            for (const auto &item : patchRecords) {
+                const auto obj = item.toObject();
+                const QString label = QStringLiteral("#%1  %2  [%3 → %4]  %5")
+                    .arg(obj.value(QStringLiteral("id")).toInt())
+                    .arg(value(obj, "app_name").isEmpty() ? value(obj, "sha256").left(12) : value(obj, "app_name"))
+                    .arg(value(obj, "original_failure_code"))
+                    .arg(value(obj, "verified_target"))
+                    .arg(value(obj, "summary").left(80));
+                patchesList->addItem(label);
+            }
+            viewPatchBtn->setEnabled(false);
+            exportPatchBtn->setEnabled(false);
+        });
+    }
+
+    void saveConfig(bool syncRemoteAfter)
+    {
+        const QJsonObject spec{
+            {QStringLiteral("enabled"), enableCheck->isChecked()},
+            {QStringLiteral("source_mode"), sourceMode->currentData().toString()},
+            {QStringLiteral("source_dir"), sourceDirEdit->text().trimmed()},
+            {QStringLiteral("remote_url"), remoteUrlEdit->text().trimmed()},
+            {QStringLiteral("remote_ref"), remoteRefEdit->text().trimmed()},
+            {QStringLiteral("build_dir"), buildDirEdit->text().trimmed()},
+            {QStringLiteral("max_iterations"), maxIterSpin->value()},
+            {QStringLiteral("build_jobs"), jobsSpin->value()},
+        };
+        setControlsEnabled(false);
+        statusLabel->setText(syncRemoteAfter
+            ? bi("正在保存并同步远程服务器 Wine 源码…", "Saving and syncing remote Wine source…")
+            : bi("正在保存 Wine 代码自修复配置…", "Saving Wine self-heal configuration…"));
+        const QByteArray body = QJsonDocument(spec).toJson(QJsonDocument::Compact);
+        runBackend({QStringLiteral("wine-self-heal"), QStringLiteral("configure"), QStringLiteral("--spec-stdin")},
+                   this, [this, syncRemoteAfter](const ProcessResult &res) {
+            if (!res.error.isEmpty()) {
+                setControlsEnabled(true);
+                statusLabel->setText(res.error);
+                return;
+            }
+            if (!syncRemoteAfter) {
+                setControlsEnabled(true);
+                applyStatusJson(res.json().object());
+                return;
+            }
+            runBackend({QStringLiteral("wine-self-heal"), QStringLiteral("sync-remote")},
+                       this, [this](const ProcessResult &syncRes) {
+                setControlsEnabled(true);
+                if (!syncRes.error.isEmpty()) {
+                    statusLabel->setText(syncRes.error);
+                    return;
+                }
+                loadStatus();
+            });
+        }, body);
+    }
+
+    QCheckBox *enableCheck = nullptr;
+    QComboBox *sourceMode = nullptr;
+    QWidget *localContainer = nullptr;
+    QLineEdit *sourceDirEdit = nullptr;
+    QPushButton *browseSourceBtn = nullptr;
+    QPushButton *inspectSourceBtn = nullptr;
+    QWidget *remoteContainer = nullptr;
+    QLineEdit *remoteUrlEdit = nullptr;
+    QLineEdit *remoteRefEdit = nullptr;
+    QPushButton *syncRemoteBtn = nullptr;
+    QLineEdit *buildDirEdit = nullptr;
+    QPushButton *browseBuildBtn = nullptr;
+    QSpinBox *maxIterSpin = nullptr;
+    QSpinBox *jobsSpin = nullptr;
+    QLabel *statusLabel = nullptr;
+    QListWidget *patchesList = nullptr;
+    QPushButton *viewPatchBtn = nullptr;
+    QPushButton *exportPatchBtn = nullptr;
+    QDialogButtonBox *buttons = nullptr;
+    QJsonArray patchRecords;
 };
 
 class AnalysisProviderDialog final : public QDialog
@@ -1773,6 +2096,7 @@ MainWindow::MainWindow()
         };
         sidePackage = addSideTool(bi("  打包应用为 DEB…", "  Package as DEB…"));
         sideWine = addSideTool(bi("  Wine 运行时…", "  Wine Runtime…"));
+        sideSelfHeal = addSideTool(bi("  Wine 代码自修复…", "  Wine Self-Heal…"));
         sideAnalysis = addSideTool(bi("  分析后端设置…", "  Analysis Provider…"));
         sideDoctor = addSideTool(bi("  环境自检 (Doctor)…", "  Environment Doctor…"));
         sideAudit = addSideTool(bi("  审计与日志…", "  Audit && Logs…"));
@@ -1944,6 +2268,10 @@ MainWindow::MainWindow()
             WineRuntimeDialog dialog(this);
             dialog.exec();
         });
+        connect(sideSelfHeal, &QPushButton::clicked, this, [this] {
+            WineSelfHealDialog dialog(this);
+            dialog.exec();
+        });
         connect(sideAnalysis, &QPushButton::clicked, this, [this] {
             AnalysisProviderDialog dialog(this);
             dialog.exec();
@@ -2042,6 +2370,11 @@ MainWindow::MainWindow()
         wineRuntime = settings->addAction(bi("Wine 运行时…", "Wine Runtime…"));
         connect(wineRuntime, &QAction::triggered, this, [this] {
             WineRuntimeDialog dialog(this);
+            dialog.exec();
+        });
+        wineSelfHeal = settings->addAction(bi("Wine 代码自修复…", "Wine Self-Heal…"));
+        connect(wineSelfHeal, &QAction::triggered, this, [this] {
+            WineSelfHealDialog dialog(this);
             dialog.exec();
         });
         analysisProvider = settings->addAction(bi("分析后端…", "Analysis Provider…"));
@@ -2766,6 +3099,14 @@ void MainWindow::showTableContextMenu(const QPoint &pos)
     auto *aProc = menu.addAction(bi("查看容器进程…", "Inspect Container Processes…"));
     aProc->setEnabled(processes->isEnabled());
     connect(aProc, &QAction::triggered, processes, &QPushButton::click);
+    if (selApp.value(QStringLiteral("has_self_heal_patch")).toBool()) {
+        auto *aExportPatch = menu.addAction(bi("导出 Wine 自修复 Patch…", "Export Wine Self-Heal Patch…"));
+        connect(aExportPatch, &QAction::triggered, this, [this, selApp] {
+            const int pid = selApp.value(QStringLiteral("self_heal_patch_id")).toInt();
+            const QString key = pid > 0 ? QString::number(pid) : value(selApp, "exe_sha256");
+            showWinePatchExport(this, backendPath(), key, value(selApp, "name"));
+        });
+    }
     menu.addSeparator();
     auto *aPkg = menu.addAction(selCount > 1
         ? bi("打包选中的 %1 个应用为 DEB…", "Package %1 Selected Apps as DEB…").arg(selCount)
@@ -2994,6 +3335,7 @@ void MainWindow::updateActions()
         : bi("打包 DEB…", "Package DEB…"));
     if (sidePackage) sidePackage->setEnabled(canPackage);
     if (sideWine) sideWine->setEnabled(!busy);
+    if (sideSelfHeal) sideSelfHeal->setEnabled(!busy);
     if (sideAnalysis) sideAnalysis->setEnabled(!busy);
     if (sideDoctor) sideDoctor->setEnabled(!busy);
     if (sideAudit) sideAudit->setEnabled(!busy);
@@ -3005,6 +3347,7 @@ void MainWindow::updateActions()
     audit->setEnabled(!busy);
     analysisProvider->setEnabled(!busy);
     wineRuntime->setEnabled(!busy);
+    if (wineSelfHeal) wineSelfHeal->setEnabled(!busy);
     rotateKey->setEnabled(!busy);
 }
 
@@ -3092,6 +3435,11 @@ void MainWindow::operate(const QStringList &args, bool showRemoval)
 QDialog *createWineRuntimeDialog(QWidget *parent)
 {
     return new WineRuntimeDialog(parent);
+}
+
+QDialog *createWineSelfHealDialog(QWidget *parent)
+{
+    return new WineSelfHealDialog(parent);
 }
 
 QDialog *createInstallDialog(const QString &file, QWidget *parent)

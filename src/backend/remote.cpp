@@ -9,6 +9,7 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFileInfo>
 #include <QHostAddress>
@@ -19,6 +20,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QTemporaryFile>
 #include <QTextStream>
 #include <QThread>
 #include <QThreadPool>
@@ -27,6 +29,7 @@
 #include <algorithm>
 #include <optional>
 #include <sys/resource.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 namespace ExeHarbor {
@@ -44,6 +47,63 @@ QString bubblewrapExecutable()
 #endif
     return QStandardPaths::findExecutable("bwrap");
 }
+
+bool directorySupportsUserXattr(const QString &dirPath)
+{
+    QTemporaryFile probe(dirPath + QStringLiteral("/.xattr-probe-XXXXXX"));
+    if (!probe.open())
+        return false;
+    const QByteArray native = QFile::encodeName(probe.fileName());
+    if (native.isEmpty())
+        return false;
+    const int rc = ::lsetxattr(native.constData(), "user.exeharbor.probe", "1", 1, 0);
+    if (rc == 0)
+        ::lremovexattr(native.constData(), "user.exeharbor.probe");
+    return rc == 0;
+}
+
+void forceRemoveDirectoryTree(const QString &root)
+{
+    if (root.isEmpty() || !QFileInfo::exists(root))
+        return;
+    if (QDir(root).removeRecursively())
+        return;
+    // Windows installers inside Wine may leave read-only (0555) directories that block unlink().
+    QStringList dirs{root};
+    QDirIterator it(root, QDir::Dirs | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot,
+                    QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString entry = it.next();
+        if (!it.fileInfo().isSymLink())
+            dirs.append(entry);
+    }
+    for (const QString &d : dirs)
+        QFile::setPermissions(d, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    QDir(root).removeRecursively();
+}
+
+struct ScopedWorkDir {
+    std::optional<QTemporaryDir> dir;
+    ~ScopedWorkDir() { reset(); }
+    void reset() {
+        if (!dir)
+            return;
+        const QString path = dir->path();
+        dir->setAutoRemove(false);
+        dir.reset();
+        forceRemoveDirectoryTree(path);
+    }
+    bool emplace(const QString &templatePath) {
+        reset();
+        dir.emplace(templatePath);
+        if (!dir->isValid()) {
+            reset();
+            return false;
+        }
+        return true;
+    }
+    QString path() const { return dir ? dir->path() : QString(); }
+};
 
 QStringList sandboxSystemPaths()
 {
@@ -336,7 +396,9 @@ QStringList isolatedLoopback()
 QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject &request, const QString &xvfb,
                     const QString &window = {}, const QStringList &verbs = {},
                     TrialExtension extension = TrialExtension::None,
-                    const QString &snapshotDir = {})
+                    const QString &snapshotDir = {},
+                    const QString &wineOverlayDir = {},
+                    const QString &extraWineDebug = {})
 {
     const auto hash=sha256(path);
     if (hash!=value(request,"sha256"))
@@ -371,15 +433,42 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
     const auto descriptors=getrlimit(RLIMIT_NOFILE,&descriptorLimit)==0
         ? qMin(descriptorBudget,descriptorLimit.rlim_max) : descriptorBudget;
     const auto launcher=bubblewrapExecutable();
-    QStringList args{(webview || classicFramework)?"--cpu=300":"--cpu=60",webview?"--fsize=536870912":"--fsize=268435456",
+    ScopedWorkDir diskWorkDir;
+    bool useDiskWork=false;
+    {
+        const QString base = Paths::fromEnvironment().cache + QStringLiteral("/preinstall");
+        try {
+            makeDirectory(base);
+            if (diskWorkDir.emplace(base + QStringLiteral("/bwrap-work-XXXXXX"))
+                    && directorySupportsUserXattr(diskWorkDir.path())
+                    && QFile::setPermissions(diskWorkDir.path(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner)
+                    && QDir(diskWorkDir.path()).mkdir(QStringLiteral("home"))
+                    && QDir(diskWorkDir.path()).mkdir(QStringLiteral("run"))) {
+                useDiskWork = true;
+            } else {
+                diskWorkDir.reset();
+            }
+        } catch (...) {
+            diskWorkDir.reset();
+        }
+    }
+    const QString cpuLimit = (webview || classicFramework || dotnet) ? QStringLiteral("--cpu=300")
+        : !verbs.isEmpty() ? QStringLiteral("--cpu=180") : QStringLiteral("--cpu=60");
+    QStringList args{cpuLimit,webview?"--fsize=1073741824":"--fsize=268435456",
         "--nofile="+QString::number(qulonglong(descriptors)),"--",
         launcher,"--unshare-user","--unshare-pid","--unshare-net","--unshare-ipc","--unshare-uts",
         "--disable-userns","--die-with-parent","--new-session","--clearenv"};
     args << sandboxSystemPaths();
     args << QStringList{"--ro-bind-try","/etc/ld.so.cache","/etc/ld.so.cache",
         "--ro-bind-try","/etc/fonts","/etc/fonts","--ro-bind-try","/etc/alternatives","/etc/alternatives",
-        "--dev","/dev","--proc","/proc","--size","67108864","--tmpfs","/tmp",
-        "--size",workLimit,"--tmpfs","/work","--dir","/work/home","--dir","/work/run","--dir","/dev/shm",
+        "--dev","/dev","--proc","/proc","--size","67108864","--tmpfs","/tmp"};
+    if (useDiskWork) {
+        args << "--bind" << diskWorkDir.path() << "/work" << "--dir" << "/dev/shm";
+    } else {
+        args << "--size" << workLimit << "--tmpfs" << "/work"
+             << "--dir" << "/work/home" << "--dir" << "/work/run" << "--dir" << "/dev/shm";
+    }
+    args << QStringList{
         "--chdir","/work","--ro-bind",host,"/opt/exe-manager","--ro-bind",xvfb,"/opt/harbor-xvfb",
         "--ro-bind",path,target,"--setenv","PATH","/usr/bin:/bin","--setenv","HOME","/work/home",
         "--setenv","USER","harbor","--setenv","LOGNAME","harbor",
@@ -458,7 +547,38 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
         const auto shared=runtime+"/share/wine";
         if (QFileInfo(shared).isDir() && containedPath(QFileInfo(shared).canonicalFilePath(),runtime))
             args << "--ro-bind" << shared << mount+"/share/wine";
+        if (!wineOverlayDir.isEmpty()) {
+            const QString overlayRoot = QFileInfo(wineOverlayDir).canonicalFilePath();
+            if (!overlayRoot.isEmpty() && QFileInfo(overlayRoot).isDir()) {
+                QDirIterator it(overlayRoot, QDir::Files | QDir::NoSymLinks, QDirIterator::Subdirectories);
+                const QString libDirName = wineRuntimeLibrary();
+                while (it.hasNext()) {
+                    const QString candidate = it.next();
+                    const QString canonical = QFileInfo(candidate).canonicalFilePath();
+                    if (canonical.isEmpty() || !containedPath(canonical, overlayRoot))
+                        continue;
+                    QString rel = QDir(overlayRoot).relativeFilePath(canonical);
+                    if (rel.isEmpty() || rel.contains(QStringLiteral("..")) || rel.startsWith('/'))
+                        continue;
+                    if (rel.startsWith(QStringLiteral("lib/wine/")) && libDirName != QLatin1String("lib/wine"))
+                        rel = libDirName + rel.mid(8);
+                    const bool allowedTarget = rel.startsWith(QStringLiteral("bin/"))
+                        || rel.startsWith(libDirName + QLatin1Char('/'))
+                        || rel.startsWith(QStringLiteral("share/wine/"));
+                    if (!allowedTarget)
+                        continue;
+                    if (!QFileInfo(runtime + QLatin1Char('/') + rel).exists())
+                        continue;
+                    args << "--ro-bind" << canonical << mount + QLatin1Char('/') + rel;
+                }
+            }
+        }
         args << "--setenv" << "EXEHARBOR_TRIAL_WINE" << "1";
+    }
+    if (!extraWineDebug.isEmpty()) {
+        static const QRegularExpression validDebug(QStringLiteral("\\A[A-Za-z0-9_,+-]{1,128}\\z"));
+        if (validDebug.match(extraWineDebug).hasMatch())
+            args << "--setenv" << "EXEHARBOR_SELF_HEAL_WINEDEBUG" << extraWineDebug;
     }
     if (kind=="msi" || detectsWindow(window)) {
         for (const auto *arch : {"x86","x64"}) {
@@ -488,8 +608,8 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
     if (extension!=TrialExtension::None)
         args << (extension==TrialExtension::Installer ? QStringLiteral("installer") : QStringLiteral("startup"));
     const int trialTimeout=extension!=TrialExtension::None?180000:window.isEmpty()?95000:120000;
-    const int monoBudget=verbs.contains("wine-mono")?(TrialRuntimeRecoverySeconds-TrialRuntimeSeconds)*1000:0;
-    const auto result=command("prlimit",args,trialTimeout+(kind=="msi"?30000:0)+monoBudget
+    const int verbBudget=!verbs.isEmpty()?(TrialRuntimeRecoverySeconds-TrialRuntimeSeconds)*1000:0;
+    const auto result=command("prlimit",args,trialTimeout+(kind=="msi"?30000:0)+verbBudget
                               +(dotnet?TrialRuntimeRecoverySeconds*1000+15000:0)
                               +((classicFramework || webview)?TrialFrameworkRecoverySeconds*1000:0));
     if (result.exitCode!=0) {
@@ -970,7 +1090,9 @@ int serve(const Paths &paths, int port, bool json)
 QJsonObject runLocalModelTrial(const QString &file, const QJsonObject &plan, const QString &wine,
                                const QString &expectedWindow, TrialExtension extension,
                                const QString &snapshotDir, bool reuseSnapshot,
-                               bool acceptInstallerLicense)
+                               bool acceptInstallerLicense,
+                               const QString &wineOverlayDir,
+                               const QString &extraWineDebug)
 {
     const auto xvfb=QStandardPaths::findExecutable("Xvfb");
     const auto suffix=QFileInfo(file).suffix().toLower();
@@ -991,7 +1113,8 @@ QJsonObject runLocalModelTrial(const QString &file, const QJsonObject &plan, con
     if (acceptInstallerLicense)
         request["accept_installer_license"]=true;
     try {
-        return sandbox(file,suffix,spec(request,true),xvfb,expectedWindow,runtimeVerbs(plan),extension,snapshotDir);
+        return sandbox(file,suffix,spec(request,true),xvfb,expectedWindow,runtimeVerbs(plan),extension,snapshotDir,
+                       wineOverlayDir,extraWineDebug);
     } catch (const Error &error) {
         throw Error(QStringLiteral("无法运行隔离试装。%1").arg(QString::fromUtf8(error.what())));
     }
@@ -1038,7 +1161,7 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
         throw Error(QStringLiteral("试装依赖不在支持的运行库范围内。"));
     const int installerSeconds=extension==TrialExtension::Installer?90:50;
     const int startupMilliseconds=extension==TrialExtension::Startup?30000:18000;
-    const bool runtimeRecovery=verbs.contains("wine-mono") || hasOfflineDotnet(verbs) || verbs.contains(WebView2Runtime);
+    const bool runtimeRecovery=!verbs.isEmpty();
     const int runtimeSeconds=(verbs.contains("dotnet48") || verbs.contains("dotnet40") || verbs.contains(WebView2Runtime))?TrialFrameworkRecoverySeconds:
         runtimeRecovery?TrialRuntimeRecoverySeconds:TrialRuntimeSeconds;
     TrialTimeouts limits{runtimeSeconds,installerSeconds,startupMilliseconds};
@@ -1099,7 +1222,7 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
                                "font_evidence","font_family","required_fonts","entry_font_profile","trial_notice_acknowledged",
                                "startup_services",
                                "declared_entry_scan","products","architecture_exclusions","verified_product_count","verified_registry_files","framework_sdk","msbuild_tools",
-                               "fault_module","fault_symbol","fault_offset","fixme_stubs","known_wine_bug","failure_owner",
+                               "fault_module","fault_module_kind","fault_symbol","fault_offset","fixme_stubs","known_wine_bug","failure_owner",
                                "recipe","snapshot_saved","snapshot_reused",
                                "installer_log_evidence"})
             if (outcome.contains(key))

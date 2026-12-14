@@ -43,6 +43,7 @@ struct InstallOptions {
     QString resumeTaskId;
     bool resumeLatest = false;
     QString stopAfterStage;
+    QString wineRuntimeOverride;
     std::function<void(const QString &)> reportStage;
     std::function<void(const QJsonObject &)> verifyFormal;
 };

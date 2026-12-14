@@ -308,6 +308,7 @@ private slots:
     void sharedContainerCloseSingleRunningAppKeepsSiblingRunning();
     void desktopSendToDesktopAndServiceAutostartButtons();
     void installDialogSameFileFastSkipAndPreviousFailureRetryBanner();
+    void wineSelfHealDialogConfiguresLocalRemoteAndListsPatchesInBothLocales();
 };
 
 void GuiTest::init()
@@ -1551,6 +1552,86 @@ void GuiTest::installDialogSameFileFastSkipAndPreviousFailureRetryBanner()
         QTRY_VERIFY_WITH_TIMEOUT(!banner->isHidden(), 4000);
         assertNoChineseInWidgetTree(dlg.get(), "InstallDialog(prevFail, en_US)");
     }
+}
+
+void GuiTest::wineSelfHealDialogConfiguresLocalRemoteAndListsPatchesInBothLocales()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString mockBackend = tmp.filePath(QStringLiteral("mock-self-heal-backend.sh"));
+    const QString logFile = tmp.filePath(QStringLiteral("calls.log"));
+    {
+        QFile f(mockBackend);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        const QString script = QString::fromUtf8(R"MOCK(#!/usr/bin/env bash
+echo "$*" >> "%1"
+if [[ "$1" == "wine-self-heal" && "$2" == "status" ]]; then
+  cat <<'JSON'
+{"enabled":true,"ready":true,"config":{"enabled":true,"source_mode":"local","source_dir":"/opt/wine-11.23","remote_url":"https://git.example.com/wine.git","remote_ref":"wine-11.23","build_dir":"","max_iterations":4,"build_jobs":6},"message":"Ready (Wine 11.23)"}
+JSON
+  exit 0
+fi
+if [[ "$1" == "wine-self-heal" && "$2" == "patches" ]]; then
+  cat <<'JSON'
+{"count":1,"patches":[{"id":7,"app_name":"ZosmaCowork","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","original_failure_code":"startup_access_violation","verified_target":"login_window","summary":"Guard cross-process RevokeDragDrop","diff_text":"diff --git a/dlls/ole32/ole2.c b/dlls/ole32/ole2.c\n"}]}
+JSON
+  exit 0
+fi
+if [[ "$1" == "wine-self-heal" && "$2" == "configure" ]]; then
+  cat >/dev/null
+  cat <<'JSON'
+{"enabled":true,"ready":true,"config":{"enabled":true,"source_mode":"remote","source_dir":"/opt/wine-11.23","remote_url":"https://git.example.com/wine.git","remote_ref":"wine-11.23","build_dir":"","max_iterations":4,"build_jobs":6},"message":"Saved remote mode"}
+JSON
+  exit 0
+fi
+echo '{}'
+)MOCK").arg(logFile);
+        f.write(script.toUtf8());
+        f.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    }
+    qputenv("EXEHARBOR_BACKEND", mockBackend.toUtf8());
+
+    // 1. Chinese locale: loads status + verified patch + switches local/remote visibility
+    {
+        qputenv("EXEHARBOR_LANG", "zh_CN");
+        std::unique_ptr<QDialog> dlg(ExeHarborGui::createWineSelfHealDialog());
+        auto *enableCheck = dlg->findChild<QCheckBox *>(QStringLiteral("enableSelfHealCheck"));
+        auto *modeCombo = dlg->findChild<QComboBox *>(QStringLiteral("selfHealSourceModeCombo"));
+        auto *srcEdit = dlg->findChild<QLineEdit *>(QStringLiteral("selfHealSourceDirEdit"));
+        auto *remoteEdit = dlg->findChild<QLineEdit *>(QStringLiteral("selfHealRemoteUrlEdit"));
+        auto *patchesList = dlg->findChild<QListWidget *>(QStringLiteral("selfHealPatchesList"));
+        auto *exportBtn = dlg->findChild<QPushButton *>(QStringLiteral("selfHealExportPatchButton"));
+        QVERIFY(enableCheck && modeCombo && srcEdit && remoteEdit && patchesList && exportBtn);
+
+        QTRY_VERIFY_WITH_TIMEOUT(enableCheck->isChecked() && srcEdit->text() == QStringLiteral("/opt/wine-11.23"), 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(patchesList->count() == 1, 4000);
+        QVERIFY(patchesList->item(0)->text().contains(QStringLiteral("ZosmaCowork")));
+        QVERIFY(patchesList->item(0)->text().contains(QStringLiteral("login_window")));
+
+        // Selecting a patch enables Export .patch button
+        QVERIFY(!exportBtn->isEnabled());
+        patchesList->setCurrentRow(0);
+        QVERIFY(exportBtn->isEnabled());
+
+        // Switching to remote server source mode reveals remote URL field and hides local dir field
+        const int remoteIdx = modeCombo->findData(QStringLiteral("remote"));
+        QVERIFY(remoteIdx >= 0);
+        modeCombo->setCurrentIndex(remoteIdx);
+        QVERIFY(remoteEdit->parentWidget() && !remoteEdit->parentWidget()->isHidden());
+        QVERIFY(srcEdit->parentWidget() && srcEdit->parentWidget()->isHidden());
+    }
+
+    // 2. English locale: zero Chinese residue anywhere in WineSelfHealDialog!
+    {
+        qputenv("EXEHARBOR_LANG", "en_US");
+        std::unique_ptr<QDialog> dlg(ExeHarborGui::createWineSelfHealDialog());
+        auto *patchesList = dlg->findChild<QListWidget *>(QStringLiteral("selfHealPatchesList"));
+        QVERIFY(patchesList != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(patchesList->count() == 1, 4000);
+        assertNoChineseInWidgetTree(dlg.get(), "WineSelfHealDialog(en_US)");
+    }
+
+    qunsetenv("EXEHARBOR_BACKEND");
 }
 
 int main(int argc, char **argv)

@@ -95,6 +95,29 @@ void createInstallTasks(Database &db)
     db.query("CREATE INDEX IF NOT EXISTS idx_install_tasks_status ON install_tasks(status, updated_at)");
 }
 
+void createWineSelfHealPatches(Database &db)
+{
+    db.query("CREATE TABLE IF NOT EXISTS wine_self_heal_patches ("
+             "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+             "task_id TEXT NOT NULL DEFAULT '',"
+             "sha256 TEXT NOT NULL,"
+             "app_name TEXT NOT NULL DEFAULT '',"
+             "wine_version TEXT NOT NULL DEFAULT '',"
+             "original_failure_code TEXT NOT NULL DEFAULT '',"
+             "verified_target TEXT NOT NULL DEFAULT '',"
+             "changed_files_json TEXT NOT NULL DEFAULT '[]',"
+             "compiled_modules_json TEXT NOT NULL DEFAULT '[]',"
+             "summary TEXT NOT NULL DEFAULT '',"
+             "patch_path TEXT NOT NULL DEFAULT '',"
+             "patch_sha256 TEXT NOT NULL DEFAULT '',"
+             "diff_text TEXT NOT NULL DEFAULT '',"
+             "runtime_overlay_dir TEXT NOT NULL DEFAULT '',"
+             "created_at REAL NOT NULL)");
+    db.query("CREATE INDEX IF NOT EXISTS idx_self_heal_patches_sha ON wine_self_heal_patches(sha256, created_at)");
+    db.query("CREATE INDEX IF NOT EXISTS idx_self_heal_patches_task ON wine_self_heal_patches(task_id)");
+    ensureColumn(db, "apps", "wine_runtime_override", "TEXT NOT NULL DEFAULT ''");
+}
+
 }
 
 const QVector<Migration> &managerMigrations()
@@ -110,6 +133,7 @@ const QVector<Migration> &managerMigrations()
         {7, QStringLiteral("service_autostart"), [](Database &db) {
             ensureColumn(db, "apps", "autostart_with_container", "INTEGER NOT NULL DEFAULT 0");
         }},
+        {8, QStringLiteral("wine_self_heal_patches"), createWineSelfHealPatches},
     };
     return steps;
 }

@@ -103,6 +103,7 @@ private:
     QPushButton *navOther = nullptr;
     QPushButton *sidePackage = nullptr;
     QPushButton *sideWine = nullptr;
+    QPushButton *sideSelfHeal = nullptr;
     QPushButton *sideAnalysis = nullptr;
     QPushButton *sideDoctor = nullptr;
     QPushButton *sideAudit = nullptr;
@@ -126,6 +127,7 @@ private:
     QAction *audit = nullptr;
     QAction *analysisProvider = nullptr;
     QAction *wineRuntime = nullptr;
+    QAction *wineSelfHeal = nullptr;
     QAction *rotateKey = nullptr;
     QAction *minimizeToTrayAction = nullptr;
     QSystemTrayIcon *trayIcon = nullptr;
@@ -142,6 +144,7 @@ private:
 };
 
 QDialog *createWineRuntimeDialog(QWidget *parent = nullptr);
+QDialog *createWineSelfHealDialog(QWidget *parent = nullptr);
 QDialog *createInstallDialog(const QString &file, QWidget *parent = nullptr);
 int runApplication(int argc, char **argv);
 

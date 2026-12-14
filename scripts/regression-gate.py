@@ -651,7 +651,7 @@ def main():
     p_build.add_argument("--in-place", action="store_true", help="显式允许覆盖仓库默认归档文件")
     p_build.set_defaults(func=cmd_build_corpus)
 
-    p_from_att = sub.add_parser("build-from-attempts", help="从真实批测 attempts SQLite 库导出 100% 原始脱敏证据归档")
+    p_from_att = sub.add_parser("build-from-attempts", help="从真实批测 attempts SQLite 库导出 100%% 原始脱敏证据归档")
     p_from_att.add_argument("--attempts-db", required=True, help="包含真实 stage='trial' attempts 行的 SQLite 数据库")
     p_from_att.add_argument("--corpus-name", default="545-wine11.23-authentic")
     p_from_att.add_argument("--output", default=str(DEFAULT_ARCHIVE))

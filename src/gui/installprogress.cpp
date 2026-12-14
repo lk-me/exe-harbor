@@ -330,6 +330,10 @@ void InstallProgressWidget::advanceToBackendStage(const QString &backendStage, c
     } else if (backendStage == QStringLiteral("diagnose_trial")) {
         currentProgress = std::max(currentProgress, 63.0);
         setStage(Preinstalling, bi("正在智能诊断并调整试装方案…", "Diagnosing trial evidence and adjusting plan…"), customHint);
+    } else if (backendStage == QStringLiteral("wine_self_heal")) {
+        currentProgress = std::max(currentProgress, 66.0);
+        setStage(Preinstalling, bi("正在预安装中执行 Wine 代码自修复与编译验证…",
+                                   "Running preinstall Wine source self-heal and verification…"), customHint);
     } else if (backendStage == QStringLiteral("install") || backendStage == QStringLiteral("formal_prefix")) {
         setStage(Installing, bi("正在准备正式 Wine 容器环境…", "Preparing formal Wine container environment…"), customHint);
     } else if (backendStage == QStringLiteral("formal_dependencies")) {

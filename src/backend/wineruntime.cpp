@@ -159,6 +159,37 @@ void loadTrialWineRuntime()
         activeRuntime=inspectRuntime(QStringLiteral("/opt/exeharbor-wine"));
 }
 
+ScopedWineRuntimeOverride::ScopedWineRuntimeOverride(const QString &directory)
+    : previousDirectory(activeRuntime.directory),
+      previousLibrary(activeRuntime.library),
+      previousWow64(activeRuntime.wow64),
+      previousError(runtimeError)
+{
+    const QString trimmed = directory.trimmed();
+    if (trimmed.isEmpty())
+        return;
+    try {
+        const auto inspected = inspectRuntime(trimmed);
+        if (inspected.directory.isEmpty())
+            return;
+        activeRuntime = inspected;
+        runtimeError.clear();
+        applied = true;
+    } catch (const Error &) {
+        return;
+    }
+}
+
+ScopedWineRuntimeOverride::~ScopedWineRuntimeOverride()
+{
+    if (!applied)
+        return;
+    activeRuntime.directory = previousDirectory;
+    activeRuntime.library = previousLibrary;
+    activeRuntime.wow64 = previousWow64;
+    runtimeError = previousError;
+}
+
 QString winePrefixArchitecture(const QString &prefix)
 {
     if (!prefix.isEmpty()) {

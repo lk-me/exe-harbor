@@ -17,6 +17,9 @@ class QPushButton;
 class InstallProgressWidget;
 
 void showAiTaskExport(QWidget *parent, const QString &backend, const QString &task);
+void showWinePatchExport(QWidget *parent, const QString &backend, const QString &patchKey,
+                         const QString &defaultStem = {});
+void showWinePatchViewer(QWidget *parent, const QString &backend, const QJsonObject &patchRecord);
 
 class AiTaskDialog final : public QDialog
 {
@@ -41,6 +44,7 @@ private:
     void queryProfile(const QString &operation);
     void queryWineRuntime();
     void updateModelFields();
+    void showVerifiedPatchBanner(const QJsonObject &patchRecord);
 
     QString file;
     QString backend;
@@ -53,6 +57,11 @@ private:
     QLabel *retryMessage = nullptr;
     QPushButton *retryConfirmBtn = nullptr;
     QPushButton *retryCancelBtn = nullptr;
+    QFrame *patchCard = nullptr;
+    QLabel *patchSummaryLabel = nullptr;
+    QPushButton *viewPatchBtn = nullptr;
+    QPushButton *exportPatchBtn = nullptr;
+    QJsonObject verifiedPatch;
     QGroupBox *configCard = nullptr;
     QPushButton *toggleLogBtn = nullptr;
     QComboBox *provider;

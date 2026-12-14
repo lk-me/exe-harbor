@@ -62,6 +62,7 @@ const QSet<QString> &allowedLaunchArgs()
         "--in-process-gpu",
         "--use-gl=angle",
         "--use-angle=swiftshader",
+        "--enable-unsafe-swiftshader",
         "--use-gl=swiftshader",
         "--disable-software-rasterizer",
         "--disable-dev-shm-usage",

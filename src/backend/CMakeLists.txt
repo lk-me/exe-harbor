@@ -110,6 +110,8 @@ add_library(exeharbor_backend STATIC
     aiprofile.h
     wineruntime.cpp
     wineruntime.h
+    wineselfheal.cpp
+    wineselfheal.h
     pluginhost.cpp
     pluginhost.h
     readiness.cpp

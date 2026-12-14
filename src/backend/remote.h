@@ -22,6 +22,8 @@ QJsonObject runLocalModelTrial(const QString &file, const QJsonObject &plan,
                                const QString &wine, const QString &expectedWindow,
                                TrialExtension extension = TrialExtension::None,
                                const QString &snapshotDir = {}, bool reuseSnapshot = false,
-                               bool acceptInstallerLicense = false);
+                               bool acceptInstallerLicense = false,
+                               const QString &wineOverlayDir = {},
+                               const QString &extraWineDebug = {});
 
 }

@@ -357,11 +357,34 @@ QJsonArray evaluateCompiledRecipeRules(const CompiledTrialRules &compiled,
                                        const QStringList &triedFingerprints,
                                        const QHash<QString, RecipeEffectiveness> &stats)
 {
+    bool webviewObserved = evidence.value(QStringLiteral("webview2_process_observed")) == true;
+    if (!webviewObserved) {
+        const auto repairs = strings(evidence.value(QStringLiteral("runtime_repairs")).toArray());
+        if (repairs.contains(QStringLiteral("webview2"), Qt::CaseInsensitive))
+            webviewObserved = true;
+    }
+    if (!webviewObserved) {
+        const auto logTail = value(evidence, "launch_log_tail");
+        if (logTail.contains(QStringLiteral("EBWebView"), Qt::CaseInsensitive)
+                || logTail.contains(QStringLiteral("msedgewebview2"), Qt::CaseInsensitive)
+                || logTail.contains(QStringLiteral("WebView2"), Qt::CaseInsensitive))
+            webviewObserved = true;
+    }
+    if (!webviewObserved) {
+        const auto added = strings(evidence.value(QStringLiteral("diff")).toObject().value(QStringLiteral("added")).toArray());
+        for (const auto &path : added) {
+            if (path.contains(QStringLiteral("EBWebView"), Qt::CaseInsensitive)
+                    || path.contains(QStringLiteral("WebView2Loader"), Qt::CaseInsensitive)) {
+                webviewObserved = true;
+                break;
+            }
+        }
+    }
     const QJsonObject facts{
         {QStringLiteral("framework"), framework},
         {QStringLiteral("reason"), reason},
         {QStringLiteral("win_version"), currentWinVersion},
-        {QStringLiteral("webview2_process_observed"), evidence.value(QStringLiteral("webview2_process_observed")) == true},
+        {QStringLiteral("webview2_process_observed"), webviewObserved},
         {QStringLiteral("startup_exception_codes"), evidence.value(QStringLiteral("startup_exception_codes")).toArray()}
     };
 
@@ -440,8 +463,12 @@ TrialActionDecision evaluateCompiledActionRules(const CompiledTrialRules &compil
     }
 
     // 2. Evaluate declarative recipe rules + empirical ranking (Step 4.3).
+    QJsonObject recipeEvidence = evidence;
+    if (recipeEvidence.value(QStringLiteral("webview2_process_observed")) != true
+            && input.currentVerbs.contains(QStringLiteral("webview2"), Qt::CaseInsensitive))
+        recipeEvidence.insert(QStringLiteral("webview2_process_observed"), true);
     out.candidateRecipes = evaluateCompiledRecipeRules(
-        compiled, value(plan, "framework"), reason, evidence,
+        compiled, value(plan, "framework"), reason, recipeEvidence,
         value(plan, "win_version"), input.triedRecipes, input.recipeStats);
     facts.insert(QStringLiteral("has_candidate_recipes"), !out.candidateRecipes.isEmpty());
 
