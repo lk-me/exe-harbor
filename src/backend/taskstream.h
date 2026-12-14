@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common.h"
+#include "recipe.h"
 
 namespace ExeHarbor {
 
@@ -13,6 +14,7 @@ struct TrialActionInput {
     QStringList triedRecipes;
     QString acceptanceTarget;
     QJsonArray titles;
+    QHash<QString, RecipeEffectiveness> recipeStats;
     bool canReinstall = true;
     bool canAttemptMore = true;
     bool extensionUsed = false;
@@ -28,6 +30,7 @@ struct TrialActionDecision {
     QString failureOwner;
     QJsonArray actions;
     QJsonArray candidateRecipes;
+    QStringList matchedRuleIds;
     bool offlineMono = false;
     bool canSatisfyAssemblySupport = false;
     bool canExtend = false;

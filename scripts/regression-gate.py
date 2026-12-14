@@ -79,6 +79,7 @@ def atomic_write_text(path: Path, content: str) -> None:
             fh.write(content)
             fh.flush()
             os.fsync(fh.fileno())
+        os.chmod(tmp_name, 0o644)
         os.replace(tmp_name, str(path))
     except Exception:
         try:
@@ -554,6 +555,90 @@ def cmd_report(args):
     sys.exit(proc.returncode)
 
 
+def cmd_build_from_attempts(args):
+    """Export 100% authentic trial evidence bundles from a real Wine attempts SQLite DB."""
+    exe_manager = find_exe_manager(args.exe_manager)
+    attempts_db = Path(args.attempts_db)
+    if not attempts_db.is_file():
+        raise SystemExit(f"找不到 attempts 数据库：{attempts_db}")
+    output = Path(args.output)
+    if output.resolve() == DEFAULT_ARCHIVE.resolve() and not args.in_place:
+        raise SystemExit(
+            f"拒绝覆盖仓库默认证据归档 {output}（请加 --in-place 显式确认，或通过 --output 输出到其他路径）。"
+        )
+
+    fd, tmp_export = tempfile.mkstemp(prefix="eh-export-attempts-", suffix=".json")
+    os.close(fd)
+    try:
+        cmd = [exe_manager, "--json", "export-evidence", tmp_export,
+               "--db", str(attempts_db), "--stage", "trial", "--overwrite"]
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            raise SystemExit(f"export-evidence 失败：{proc.stderr or proc.stdout}")
+        exported = json.loads(Path(tmp_export).read_text(encoding="utf-8"))
+    finally:
+        try:
+            os.unlink(tmp_export)
+        except OSError:
+            pass
+
+    raw_bundles = exported.get("bundles") or []
+    kept = []
+    skipped_truncated = 0
+    skipped_non_terminal = 0
+    for b in raw_bundles:
+        exp_out = (b.get("expected") or {}).get("outcome", "")
+        if exp_out in ("cancelled", "interrupted", "reused"):
+            skipped_non_terminal += 1
+            continue
+        if b.get("evidence_truncated") or (b.get("trial_report") or {}).get("evidence_truncated"):
+            skipped_truncated += 1
+            continue
+        kept.append(sanitize_value(b))
+
+    kept.sort(key=lambda b: (b.get("sha256", ""), int(b.get("attempt", 0)), b.get("bundle_id", "")))
+    per_sha_idx: dict[str, int] = {}
+    wine_versions: dict[str, int] = {}
+    final_bundles = []
+    for b in kept:
+        sha = b.get("sha256", "")
+        idx = per_sha_idx.get(sha, 0) + 1
+        per_sha_idx[sha] = idx
+        b["bundle_id"] = f"corpus-{sha[:16]}-a{idx}"
+        b["synthesized"] = False
+        b["padded_fields"] = []
+        wv = (b.get("environment") or {}).get("wine_version", "unknown") or "unknown"
+        wine_versions[wv] = wine_versions.get(wv, 0) + 1
+        final_bundles.append(b)
+
+    archive = {
+        "schema_version": 1,
+        "format": "exeharbor.evidence_bundle.v1",
+        "corpus": args.corpus_name,
+        "generated_at": int(time.time()),
+        "rules_version": exported.get("rules_version", 0),
+        "taxonomy_revision": exported.get("taxonomy_revision", 0),
+        "count": len(final_bundles),
+        "unique_samples": len(per_sha_idx),
+        "authentic_count": len(final_bundles),
+        "synthesized_count": 0,
+        "skipped_truncated": skipped_truncated,
+        "skipped_non_terminal": skipped_non_terminal,
+        "wine_versions": wine_versions,
+        "evidence_sources": {"attempts": len(final_bundles)},
+        "bundles": final_bundles,
+    }
+    encoded = json.dumps(archive, ensure_ascii=False, separators=(",", ":"))
+    for forbidden in ("/home/mecry", "/home/loongson", "\"wine_runtime\"", "\"api_key\""):
+        if forbidden in encoded:
+            raise SystemExit(f"脱敏校验失败：输出中包含敏感字段 {forbidden}")
+    atomic_write_text(output, encoded)
+    print(
+        f"已导出真实 Wine 证据归档 -> {output}："
+        f"{len(final_bundles)} 份原始试装记录（覆盖 {len(per_sha_idx)} 个唯一样本，合成=0，截断跳过={skipped_truncated}，Wine={wine_versions}）"
+    )
+
+
 def main():
     p = argparse.ArgumentParser(description="ExeHarbor Phase 2 离线回放、回归门禁与成功率报表工具")
     p.add_argument("--exe-manager", help="指定 exe-manager 可执行文件路径")
@@ -565,6 +650,13 @@ def main():
     p_build.add_argument("--output", default=str(DEFAULT_ARCHIVE))
     p_build.add_argument("--in-place", action="store_true", help="显式允许覆盖仓库默认归档文件")
     p_build.set_defaults(func=cmd_build_corpus)
+
+    p_from_att = sub.add_parser("build-from-attempts", help="从真实批测 attempts SQLite 库导出 100% 原始脱敏证据归档")
+    p_from_att.add_argument("--attempts-db", required=True, help="包含真实 stage='trial' attempts 行的 SQLite 数据库")
+    p_from_att.add_argument("--corpus-name", default="545-wine11.23-authentic")
+    p_from_att.add_argument("--output", default=str(DEFAULT_ARCHIVE))
+    p_from_att.add_argument("--in-place", action="store_true", help="显式允许覆盖仓库默认归档文件")
+    p_from_att.set_defaults(func=cmd_build_from_attempts)
 
     p_rep = sub.add_parser("replay", help="离线回放证据归档（不启动 Wine）")
     p_rep.add_argument("--archive", default=str(DEFAULT_ARCHIVE))

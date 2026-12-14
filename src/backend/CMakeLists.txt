@@ -82,6 +82,8 @@ add_library(exeharbor_backend STATIC
     migrations.h
     failuretaxonomy.cpp
     failuretaxonomy.h
+    trialrules.cpp
+    trialrules.h
     attempts.cpp
     attempts.h
     installpipeline.cpp

@@ -1,8 +1,12 @@
 #include "recipe.h"
+#include "trialrules.h"
 #include "common.h"
 
 #include <QRegularExpression>
 #include <QSet>
+#include <QVector>
+#include <algorithm>
+#include <cmath>
 
 namespace ExeHarbor {
 
@@ -376,170 +380,51 @@ void applyRecipeToEntryArguments(QStringList &arguments, const QJsonObject &reci
     }
 }
 
+QJsonArray rankCandidateRecipes(const QJsonArray &candidates,
+                                const QHash<QString, RecipeEffectiveness> &stats)
+{
+    if (candidates.isEmpty() || stats.isEmpty())
+        return candidates;
+
+    struct RankedItem {
+        QJsonObject obj;
+        double score = 0.5;
+        int originalIndex = 0;
+    };
+    QVector<RankedItem> items;
+    items.reserve(candidates.size());
+    for (int i = 0; i < candidates.size(); ++i) {
+        QJsonObject obj = candidates.at(i).toObject();
+        const QString fp = value(obj, "fingerprint");
+        double score = 0.5;
+        const auto it = stats.constFind(fp);
+        if (it != stats.constEnd() && it.value().effectiveSamples > 0) {
+            score = it.value().score;
+            obj.insert(QStringLiteral("historical_pass_rate"), it.value().rawPassRate);
+            obj.insert(QStringLiteral("historical_passed"), it.value().passed);
+            obj.insert(QStringLiteral("historical_failed"), it.value().failed);
+            obj.insert(QStringLiteral("historical_score"), it.value().score);
+            obj.insert(QStringLiteral("ranking_tier"), it.value().matchedTier);
+        }
+        items.append({obj, score, i});
+    }
+    std::stable_sort(items.begin(), items.end(), [](const RankedItem &a, const RankedItem &b) {
+        if (std::abs(a.score - b.score) > 1e-6)
+            return a.score > b.score;
+        return a.originalIndex < b.originalIndex;
+    });
+    QJsonArray ranked;
+    for (const auto &item : items)
+        ranked.append(item.obj);
+    return ranked;
+}
+
 QJsonArray suggestFrameworkRecipes(const QString &framework, const QString &reason,
                                    const QJsonObject &evidence, const QString &currentWinVersion,
-                                   const QStringList &triedFingerprints)
+                                   const QStringList &triedFingerprints,
+                                   const QHash<QString, RecipeEffectiveness> &stats)
 {
-    QJsonArray candidates;
-    auto push = [&](const QString &id, const QString &summary, const QJsonObject &recipe) {
-        const auto canonical = canonicalizeRecipe(recipe);
-        const auto fp = recipeFingerprint(canonical);
-        if (fp.isEmpty() || triedFingerprints.contains(fp))
-            return;
-        candidates.append(QJsonObject{
-            {"id", id},
-            {"summary", summary},
-            {"fingerprint", fp},
-            {"recipe", canonical}
-        });
-    };
-
-    const auto fw = framework.toLower();
-    const bool startupVisual = reason == "blank_window" || reason == "window_timeout"
-        || reason == "launch_window_timeout" || reason == "startup_access_violation"
-        || reason == "application_error_window";
-
-    if (fw.contains("webview2") || fw.contains("tauri")
-            || evidence["webview2_process_observed"] == true) {
-        if (startupVisual) {
-            push("webview2_software_nosandbox",
-                 QStringLiteral("Disable WebView2 GPU, compositing, sandbox and renderer code integrity"),
-                 QJsonObject{
-                     {"env_vars", QJsonObject{
-                         {"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-                          "--disable-gpu --disable-gpu-compositing --disable-gpu-sandbox --no-sandbox --disable-features=RendererCodeIntegrity"},
-                         {"LIBGL_ALWAYS_SOFTWARE", "1"}
-                     }},
-                     {"renderer", "software"}
-                 });
-            push("webview2_inprocess_virtual_desktop",
-                 QStringLiteral("Run WebView2 with in-process GPU, SwiftShader ANGLE and virtual desktop"),
-                 QJsonObject{
-                     {"env_vars", QJsonObject{
-                         {"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-                          "--in-process-gpu --use-gl=angle --use-angle=swiftshader --no-sandbox --disable-features=RendererCodeIntegrity"}
-                     }},
-                     {"virtual_desktop", true}
-                 });
-        }
-    }
-
-    if (fw.contains("electron") || fw.contains("cef") || fw.contains("chromium")) {
-        if (startupVisual) {
-            push("electron_software_nosandbox",
-                 QStringLiteral("Disable Chromium/Electron GPU acceleration and sandbox"),
-                 QJsonObject{
-                     {"env_vars", QJsonObject{
-                         {"ELECTRON_DISABLE_GPU", "1"},
-                         {"LIBGL_ALWAYS_SOFTWARE", "1"}
-                     }},
-                     {"launch_args", QJsonArray{"--disable-gpu", "--disable-gpu-compositing", "--no-sandbox"}},
-                     {"renderer", "software"}
-                 });
-            push("electron_swiftshader_desktop",
-                 QStringLiteral("Force SwiftShader ANGLE in virtual desktop"),
-                 QJsonObject{
-                     {"launch_args", QJsonArray{"--use-gl=angle", "--use-angle=swiftshader", "--in-process-gpu", "--no-sandbox"}},
-                     {"virtual_desktop", true}
-                 });
-        }
-    }
-
-    if (fw.contains("qt")) {
-        if (startupVisual) {
-            push("qt_software_opengl",
-                 QStringLiteral("Force Qt software OpenGL and Qt Quick software backend"),
-                 QJsonObject{
-                     {"env_vars", QJsonObject{
-                         {"QT_OPENGL", "software"},
-                         {"QT_QUICK_BACKEND", "software"},
-                         {"LIBGL_ALWAYS_SOFTWARE", "1"}
-                     }},
-                     {"renderer", "software"}
-                 });
-        }
-    }
-
-    if (fw.contains("java")) {
-        if (startupVisual) {
-            push("java2d_noddraw_software",
-                 QStringLiteral("Disable Java2D DirectDraw/D3D hardware pipeline and use software rendering"),
-                 QJsonObject{
-                     {"env_vars", QJsonObject{
-                         {"JAVA_TOOL_OPTIONS", "-Dsun.java2d.d3d=false -Dsun.java2d.ddoffscreen=false -Dsun.java2d.noddraw=true"},
-                         {"LIBGL_ALWAYS_SOFTWARE", "1"}
-                     }},
-                     {"renderer", "gdi"}
-                 });
-        }
-    }
-
-    if (reason == "blank_window") {
-        push("generic_software_renderer",
-             QStringLiteral("Force software OpenGL and GDI D3D renderer for blank window"),
-             QJsonObject{
-                 {"env_vars", QJsonObject{
-                     {"LIBGL_ALWAYS_SOFTWARE", "1"},
-                     {"ELECTRON_DISABLE_GPU", "1"},
-                     {"QT_OPENGL", "software"},
-                     {"QT_QUICK_BACKEND", "software"}
-                 }},
-                 {"launch_args", QJsonArray{"--disable-gpu", "--disable-gpu-compositing", "--no-sandbox"}},
-                 {"renderer", "software"}
-             });
-        push("generic_virtual_desktop_gdi",
-             QStringLiteral("Run in a 1280x800 Wine virtual desktop with GDI renderer"),
-             QJsonObject{
-                 {"renderer", "gdi"},
-                 {"virtual_desktop", true}
-             });
-    } else if (reason == "window_timeout" || reason == "launch_window_timeout") {
-        push("launch_virtual_desktop_software",
-             QStringLiteral("Retry launch in Wine virtual desktop with software rendering"),
-             QJsonObject{
-                 {"renderer", "software"},
-                 {"virtual_desktop", true}
-             });
-        push("generic_virtual_desktop_gdi",
-             QStringLiteral("Run in a 1280x800 Wine virtual desktop with GDI renderer"),
-             QJsonObject{
-                 {"renderer", "gdi"},
-                 {"virtual_desktop", true}
-             });
-    } else if (reason == "application_exited") {
-        const auto exCodes = strings(evidence["startup_exception_codes"].toArray());
-        if (exCodes.contains("0xe06d7363")) {
-            push("cpp_exception_vcrun2022",
-                 QStringLiteral("Install cached VC++ 2022 runtime for unhandled C++ exception (0xe06d7363)"),
-                 QJsonObject{
-                     {"runtime_verbs", QJsonArray{"vcrun2022"}}
-                 });
-        }
-        push("launch_virtual_desktop_software",
-             QStringLiteral("Retry launch in Wine virtual desktop with software rendering"),
-             QJsonObject{
-                 {"renderer", "software"},
-                 {"virtual_desktop", true}
-             });
-    } else if (reason == "installer_timeout" || reason == "interactive_installer_window"
-               || reason == "installer_failed") {
-        push("installer_auto_wizard",
-             QStringLiteral("Enable automated standard installer wizard button progression"),
-             QJsonObject{
-                 {"auto_wizard", true}
-             });
-    }
-
-    if (currentWinVersion == "win7" && (startupVisual || reason == "installer_failed" || reason == "no_program_entry"
-            || reason == "installer_timeout" || reason == "application_exited" || reason == "interactive_installer_window")) {
-        push("switch_win10",
-             QStringLiteral("Retry in a clean Windows 10 prefix"),
-             QJsonObject{
-                 {"win_version", "win10"}
-             });
-    }
-
-    return candidates;
+    return evaluateRecipeRules(framework, reason, evidence, currentWinVersion, triedFingerprints, stats);
 }
 
 } // namespace ExeHarbor

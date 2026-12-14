@@ -16,6 +16,7 @@
 #include "browserreadiness.h"
 #include "pluginhost.h"
 #include "taskstream.h"
+#include "trialrules.h"
 #include "wineruntime.h"
 
 #include <QDir>
@@ -4392,7 +4393,7 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
         QVERIFY(!gateDrop["gate_passed"].toBool());
         QCOMPARE(gateDrop["authentic_missing_passed_count"].toInt(), 1);
 
-        // 2. Real 545-sample historical corpus offline replay & zero-regression/action-parity gate (< 5s, zero Wine!)
+        // 2. Real Wine 11.23 authentic 545-sample corpus offline replay & zero-regression/action-parity gate (< 5s, zero Wine!)
         const QString sourceDir = QStringLiteral(EXEHARBOR_SOURCE_DIR);
         const QString archivePath = sourceDir + QStringLiteral("/tests/data/corpus-evidence-v1.json");
         const QString baselinePath = sourceDir + QStringLiteral("/tests/data/corpus-replay-baseline.json");
@@ -4402,15 +4403,21 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
         const auto archive = parseJson(readFile(archivePath)).toObject();
         const auto baseline = parseJson(readFile(baselinePath)).toObject();
         const auto candidate = replayEvidenceArchive(archive, {QStringLiteral("*")}, sha256(archivePath));
-        QCOMPARE(candidate["total"].toInt(), 545);
+        QCOMPARE(candidate["total"].toInt(), baseline["total"].toInt());
+        QVERIFY(candidate["total"].toInt() >= 800);
+        QCOMPARE(candidate["authentic_total"].toInt(), candidate["total"].toInt());
+        QCOMPARE(candidate["synthesized_total"].toInt(), 0);
+        QVERIFY(candidate["authentic_passed"].toInt() >= 230);
         QVERIFY(candidate["duration_ms"].toDouble() < 5000.0);
 
         const auto corpusGate = evaluateReplayGate(baseline, candidate);
         QVERIFY2(corpusGate["gate_passed"].toBool(), qPrintable(formatReplayGateSummary(corpusGate)));
         QCOMPARE(corpusGate["pass_to_fail_count"].toInt(), 0);
+        QCOMPARE(corpusGate["authentic_pass_to_fail_count"].toInt(), 0);
         QCOMPARE(corpusGate["missing_passed_count"].toInt(), 0);
         QCOMPARE(corpusGate["action_changed_count"].toInt(), 0);
         QCOMPARE(corpusGate["fallback_action_changed_count"].toInt(), 0);
+        QCOMPARE(corpusGate["recipe_changed_count"].toInt(), 0);
         QVERIFY(!corpusGate["archive_hash_mismatch"].toBool());
     }
 
@@ -6043,6 +6050,324 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
         QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(wineLog).isFile() && readFile(wineLog).contains("app.exe"), 4000);
         QTest::qWait(200);
         QVERIFY(!readFile(wineLog).contains("svc.exe"));
+    }
+
+    void phase4DeclarativeTrialRulesValidationAndEvaluator()
+    {
+        // 1. Embedded trial-rules.json must validate cleanly with zero errors
+        const auto &embedded = embeddedTrialRules();
+        const auto valid = validateTrialRules(embedded, allowedRuntimes());
+        QVERIFY2(valid.ok, qPrintable(valid.errors.join(QStringLiteral("; "))));
+        QVERIFY(trialRulesRevision() >= 1);
+
+        // 2. Predicate AST operators + macros + bounded depth protection
+        const QJsonObject facts{
+            {QStringLiteral("reason"), QStringLiteral("blank_window")},
+            {QStringLiteral("framework"), QStringLiteral("WebView2/Tauri")},
+            {QStringLiteral("exit_code"), 1603},
+            {QStringLiteral("verbs"), QJsonArray{QStringLiteral("vcrun2022"), QStringLiteral("corefonts")}},
+            {QStringLiteral("flag"), true},
+            {QStringLiteral("empty_str"), QString()}
+        };
+        const QJsonObject macros{
+            {QStringLiteral("is_blank"), QJsonObject{{QStringLiteral("field"), QStringLiteral("reason")}, {QStringLiteral("eq"), QStringLiteral("blank_window")}}}
+        };
+        QVERIFY(evaluateRulePredicate(QJsonObject{{QStringLiteral("ref"), QStringLiteral("is_blank")}}, facts, macros));
+        QVERIFY(evaluateRulePredicate(QJsonObject{{QStringLiteral("field"), QStringLiteral("reason")}, {QStringLiteral("neq"), QStringLiteral("other")}}, facts));
+        QVERIFY(evaluateRulePredicate(QJsonObject{{QStringLiteral("field"), QStringLiteral("exit_code")}, {QStringLiteral("in"), QJsonArray{67, 1603}}}, facts));
+        QVERIFY(evaluateRulePredicate(QJsonObject{{QStringLiteral("field"), QStringLiteral("exit_code")}, {QStringLiteral("not_in"), QJsonArray{0, 1}}}, facts));
+        QVERIFY(evaluateRulePredicate(QJsonObject{{QStringLiteral("field"), QStringLiteral("verbs")}, {QStringLiteral("contains"), QStringLiteral("vcrun2022")}}, facts));
+        QVERIFY(evaluateRulePredicate(QJsonObject{{QStringLiteral("field"), QStringLiteral("verbs")}, {QStringLiteral("not_contains"), QStringLiteral("wine-mono")}}, facts));
+        QVERIFY(evaluateRulePredicate(QJsonObject{{QStringLiteral("field"), QStringLiteral("framework")}, {QStringLiteral("contains_ci"), QStringLiteral("tauri")}}, facts));
+        QVERIFY(evaluateRulePredicate(QJsonObject{{QStringLiteral("field"), QStringLiteral("flag")}, {QStringLiteral("truthy"), true}}, facts));
+        QVERIFY(evaluateRulePredicate(QJsonObject{{QStringLiteral("field"), QStringLiteral("empty_str")}, {QStringLiteral("falsy"), true}}, facts));
+        QVERIFY(evaluateRulePredicate(QJsonObject{{QStringLiteral("not"), QJsonObject{{QStringLiteral("field"), QStringLiteral("reason")}, {QStringLiteral("eq"), QStringLiteral("ok")}}}}, facts));
+
+        // Excessive AST depth (>16) safely evaluates to false without crashing
+        QJsonObject deep{{QStringLiteral("field"), QStringLiteral("flag")}, {QStringLiteral("truthy"), true}};
+        for (int i = 0; i < 20; ++i)
+            deep = QJsonObject{{QStringLiteral("all"), QJsonArray{deep}}};
+        QVERIFY(!evaluateRulePredicate(deep, facts));
+
+        // 3. Validation rejects bad schema, cyclic macros, unknown ops, duplicate IDs, and unwhitelisted recipes
+        {
+            auto badSchema = embedded;
+            badSchema["schema_version"] = 999;
+            QVERIFY(!validateTrialRules(badSchema, allowedRuntimes()).ok);
+        }
+        {
+            auto cyclic = embedded;
+            auto m = cyclic["macros"].toObject();
+            m["loop_a"] = QJsonObject{{QStringLiteral("ref"), QStringLiteral("loop_b")}};
+            m["loop_b"] = QJsonObject{{QStringLiteral("ref"), QStringLiteral("loop_a")}};
+            cyclic["macros"] = m;
+            const auto v = validateTrialRules(cyclic, allowedRuntimes());
+            QVERIFY(!v.ok);
+            QVERIFY(v.errors.join(QLatin1Char('\n')).contains(QStringLiteral("cyclic")));
+        }
+        {
+            auto badRecipe = embedded;
+            auto rr = badRecipe["recipe_rules"].toArray();
+            rr.append(QJsonObject{
+                {QStringLiteral("id"), QStringLiteral("evil_recipe")},
+                {QStringLiteral("priority"), 999},
+                {QStringLiteral("summary"), QStringLiteral("Invalid")},
+                {QStringLiteral("when"), QJsonObject{{QStringLiteral("field"), QStringLiteral("reason")}, {QStringLiteral("eq"), QStringLiteral("blank_window")}}},
+                {QStringLiteral("recipe"), QJsonObject{{QStringLiteral("env_vars"), QJsonObject{{QStringLiteral("LD_PRELOAD"), QStringLiteral("/tmp/evil.so")}}}}}
+            });
+            badRecipe["recipe_rules"] = rr;
+            QVERIFY(!validateTrialRules(badRecipe, allowedRuntimes()).ok);
+        }
+        {
+            auto dupId = embedded;
+            auto ar = dupId["action_rules"].toArray();
+            ar.append(ar.first());
+            dupId["action_rules"] = ar;
+            const auto v = validateTrialRules(dupId, allowedRuntimes());
+            QVERIFY(!v.ok);
+            QVERIFY(v.errors.join(QLatin1Char('\n')).contains(QStringLiteral("duplicate")));
+        }
+
+        // 4. Custom priority override works deterministically without touching C++ code
+        auto custom = embedded;
+        auto rr = custom["recipe_rules"].toArray();
+        for (int i = 0; i < rr.size(); ++i) {
+            auto obj = rr.at(i).toObject();
+            if (value(obj, "id") == QStringLiteral("generic_virtual_desktop_gdi")) {
+                obj["priority"] = 1; // Promote above generic_software_renderer (70)
+                rr[i] = obj;
+            }
+        }
+        custom["recipe_rules"] = rr;
+        const auto cands = evaluateRecipeRules(custom, QStringLiteral("Win32/C++"), QStringLiteral("blank_window"),
+                                               QJsonObject{}, QStringLiteral("win10"), {});
+        QVERIFY(!cands.isEmpty());
+        QCOMPARE(value(cands.first().toObject(), "id"), QStringLiteral("generic_virtual_desktop_gdi"));
+    }
+
+    void phase4MigratedRetryChainAndSlimmedPromptParity()
+    {
+        // 1. Early-stop wine_code
+        {
+            TrialActionInput in;
+            in.reason = QStringLiteral("wine_unimplemented_api");
+            const auto dec = selectTrialActions(in);
+            QVERIFY(dec.earlyStop);
+            QCOMPARE(dec.earlyAction, QStringLiteral("stop_trial"));
+            QCOMPARE(dec.failureOwner, QStringLiteral("wine_code"));
+            QCOMPARE(dec.localFallbackAction, QStringLiteral("stop_trial"));
+            QVERIFY(dec.matchedRuleIds.contains(QStringLiteral("early_wine_code")));
+        }
+        // 2. Early-stop user_configuration
+        {
+            TrialActionInput in;
+            in.reason = QStringLiteral("startup_account_login_required");
+            const auto dec = selectTrialActions(in);
+            QVERIFY(dec.earlyStop);
+            QCOMPARE(dec.earlyAction, QStringLiteral("await_user_configuration"));
+            QCOMPARE(dec.failureOwner, QStringLiteral("user_configuration"));
+            QVERIFY(dec.matchedRuleIds.contains(QStringLiteral("early_user_configuration")));
+        }
+        // 3. Wine Mono satisfying MSI .NET 4.0 omits stop_trial
+        {
+            TrialActionInput in;
+            in.reason = QStringLiteral("installer_msi_framework_required");
+            in.plan = QJsonObject{{QStringLiteral("win_version"), QStringLiteral("win10")}, {QStringLiteral("installer"), QStringLiteral("msi")}};
+            in.evidence = QJsonObject{{QStringLiteral("installer_log_evidence"), QJsonObject{{QStringLiteral("framework_version"), QStringLiteral("4.0")}}}};
+            in.cachedWineMonoAvailable = true;
+            in.canReinstall = true;
+            const auto dec = selectTrialActions(in);
+            QVERIFY(!dec.earlyStop);
+            QVERIFY(dec.offlineMono);
+            QVERIFY(dec.canSatisfyAssemblySupport);
+            QCOMPARE(dec.failureOwner, QStringLiteral("container_dependency"));
+            QVERIFY(dec.actions.contains(QStringLiteral("retry_cached_mono")));
+            QVERIFY(!dec.actions.contains(QStringLiteral("stop_trial")));
+            QCOMPARE(dec.localFallbackAction, QStringLiteral("retry_cached_mono"));
+        }
+        // 4. Aborted NSIS (exit 2) on win7 triggers nsisWin10First + confirmed local fallback
+        {
+            TrialActionInput in;
+            in.reason = QStringLiteral("installer_failed");
+            in.plan = QJsonObject{{QStringLiteral("installer"), QStringLiteral("nsis")},
+                                  {QStringLiteral("kind"), QStringLiteral("installer")},
+                                  {QStringLiteral("win_version"), QStringLiteral("win7")}};
+            in.evidence = QJsonObject{{QStringLiteral("exit_code"), 2}};
+            in.canReinstall = true;
+            in.canAttemptMore = false; // isolate retry_win10 as first action
+            const auto dec = selectTrialActions(in);
+            QVERIFY(dec.nsisWin10First);
+            QVERIFY(dec.offerWizard);
+            QCOMPARE(dec.actions.first().toString(), QStringLiteral("retry_win10"));
+            QVERIFY(dec.actions.contains(QStringLiteral("open_interactive")));
+            QCOMPARE(dec.localFallbackAction, QStringLiteral("retry_win10"));
+            QVERIFY(dec.matchedRuleIds.contains(QStringLiteral("act_retry_win10_aborted_modern")));
+            QVERIFY(dec.matchedRuleIds.contains(QStringLiteral("fb_confirmed_win10")));
+        }
+        // 5. Snapshot-safe launch-only recipe fallback vs reinstall recipe
+        {
+            TrialActionInput in;
+            in.reason = QStringLiteral("blank_window");
+            in.plan = QJsonObject{{QStringLiteral("framework"), QStringLiteral("Electron/CEF")},
+                                  {QStringLiteral("win_version"), QStringLiteral("win10")}};
+            in.snapshotReady = true;
+            in.canAttemptMore = true;
+            const auto dec = selectTrialActions(in);
+            QCOMPARE(dec.actions.first().toString(), QStringLiteral("apply_recipe"));
+            QCOMPARE(dec.localFallbackAction, QStringLiteral("apply_recipe"));
+            QCOMPARE(dec.localFallbackRecipeId, QStringLiteral("electron_software_nosandbox"));
+            QVERIFY(!dec.localFallbackRecipe.isEmpty());
+        }
+        // 6. Confirm window title & retry_x64 rules
+        {
+            TrialActionInput in;
+            in.reason = QStringLiteral("window_title_mismatch");
+            in.acceptanceTarget = QStringLiteral("named_window");
+            in.titles = QJsonArray{QStringLiteral("Sign In")};
+            in.canReinstall = true;
+            const auto dec = selectTrialActions(in);
+            QVERIFY(dec.actions.contains(QStringLiteral("confirm_window_title")));
+        }
+        {
+            TrialActionInput in;
+            in.reason = QStringLiteral("no_program_entry");
+            in.plan = QJsonObject{{QStringLiteral("arch"), QStringLiteral("x86")}, {QStringLiteral("win_version"), QStringLiteral("win10")}};
+            in.canReinstall = true;
+            in.canTryX64 = true;
+            in.wineWow64 = false;
+            const auto dec = selectTrialActions(in);
+            QVERIFY(dec.actions.contains(QStringLiteral("retry_x64")));
+        }
+        // 7. Slimmed AI prompt retains protocol/safety invariants while dropping hardcoded prose rules
+        const QString prompt = QString::fromUtf8(readFile(QStringLiteral(":/exeharbor/prompts/installer-system.en.txt")));
+        QVERIFY(prompt.size() > 800 && prompt.size() < 4096);
+        QVERIFY(prompt.contains(QStringLiteral("trial-rules.json")));
+        QVERIFY(prompt.contains(QStringLiteral("matched_rules")));
+        QVERIFY(prompt.contains(QStringLiteral("allowed_actions")));
+        QVERIFY(prompt.contains(QStringLiteral("candidate_recipes")));
+        QVERIFY(prompt.contains(QStringLiteral("wine_code")));
+    }
+
+    void phase4AttemptsDrivenRecipeRankingAndLiveWiring()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const Paths paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        paths.ensure();
+        Database db(paths.database(), QStringLiteral(":/exeharbor/manager.sql"));
+
+        // Extract the two WebView2 candidate recipes so fingerprints match production rules exactly
+        const auto baseCands = suggestFrameworkRecipes(QStringLiteral("WebView2/Tauri"), QStringLiteral("blank_window"),
+                                                       QJsonObject{}, QStringLiteral("win10"), {});
+        QVERIFY(baseCands.size() >= 2);
+        const QJsonObject firstRecipe = baseCands.at(0).toObject().value(QStringLiteral("recipe")).toObject();
+        const QJsonObject secondRecipe = baseCands.at(1).toObject().value(QStringLiteral("recipe")).toObject();
+        QCOMPARE(value(baseCands.at(0).toObject(), "id"), QStringLiteral("webview2_software_nosandbox"));
+        QCOMPARE(value(baseCands.at(1).toObject(), "id"), QStringLiteral("webview2_inprocess_virtual_desktop"));
+
+        // Cold start: empty attempts DB preserves exact static priority order
+        const auto coldStats = queryRecipeEffectiveness(db, QStringLiteral("blank_window"),
+                                                        QStringLiteral("nsis"), QStringLiteral("WebView2/Tauri"),
+                                                        QStringLiteral("wine-11.23"));
+        QVERIFY(coldStats.isEmpty());
+
+        auto logRow = [&](const QString &taskId, const QString &sha, int attemptNo,
+                          const QString &installer, const QString &framework, const QString &wineVer,
+                          const QJsonObject &recipe, const QString &outcome, const QString &code) {
+            AttemptRecord r;
+            r.taskId = taskId;
+            r.source = QStringLiteral("task_stream");
+            r.sha256 = sha;
+            r.stage = QStringLiteral("trial");
+            r.attempt = attemptNo;
+            r.wineVersion = wineVer;
+            r.winVersion = QStringLiteral("win10");
+            r.arch = QStringLiteral("x64");
+            r.installer = installer;
+            r.framework = framework;
+            r.recipe = recipe;
+            r.rulesVersion = RulesVersion;
+            r.outcome = outcome;
+            r.failureCode = code;
+            QVERIFY(recordAttempt(db, r) > 0);
+        };
+
+        // 3 samples fail blank_window -> firstRecipe fails 0/3, secondRecipe passes 3/3 (Tier 1 match)
+        for (int i = 1; i <= 3; ++i) {
+            const QString sha = QString(64, QLatin1Char('0' + i));
+            const QString tid = QStringLiteral("task-%1").arg(i);
+            logRow(tid, sha, 1, QStringLiteral("nsis"), QStringLiteral("WebView2/Tauri"), QStringLiteral("wine-11.23"),
+                   QJsonObject{}, QStringLiteral("failed"), QStringLiteral("blank_window"));
+            logRow(tid, sha, 2, QStringLiteral("nsis"), QStringLiteral("WebView2/Tauri"), QStringLiteral("wine-11.23"),
+                   firstRecipe, QStringLiteral("failed"), QStringLiteral("blank_window"));
+            logRow(tid, sha, 3, QStringLiteral("nsis"), QStringLiteral("WebView2/Tauri"), QStringLiteral("wine-11.23"),
+                   secondRecipe, QStringLiteral("passed"), QString());
+        }
+        // Corrupt recipe_json row must be ignored safely
+        db.query("INSERT INTO attempts(task_id,source,sha256,stage,attempt,wine_version,installer,framework,recipe_json,outcome,failure_code,started_at,finished_at) "
+                 "VALUES('task-1',?,'1111111111111111111111111111111111111111111111111111111111111111','trial',4,'wine-11.23','nsis','WebView2/Tauri','{not-json','passed','',1,2)",
+                 {QStringLiteral("task_stream")});
+
+        // A. Tier 1 exact match promotes secondRecipe to index 0 AND updates localFallbackRecipeId!
+        const auto stats = queryRecipeEffectiveness(db, QStringLiteral("blank_window"),
+                                                    QStringLiteral("nsis"), QStringLiteral("WebView2/Tauri"),
+                                                    QStringLiteral("wine-11.23"));
+        QVERIFY(stats.size() >= 2);
+        TrialActionInput in;
+        in.reason = QStringLiteral("blank_window");
+        in.plan = QJsonObject{{QStringLiteral("installer"), QStringLiteral("nsis")},
+                              {QStringLiteral("framework"), QStringLiteral("WebView2/Tauri")},
+                              {QStringLiteral("win_version"), QStringLiteral("win10")}};
+        in.recipeStats = stats;
+        in.snapshotReady = true;
+        in.canAttemptMore = true;
+        const auto dec = selectTrialActions(in);
+        QVERIFY(dec.candidateRecipes.size() >= 2);
+        const auto topCand = dec.candidateRecipes.at(0).toObject();
+        QCOMPARE(value(topCand, "id"), QStringLiteral("webview2_inprocess_virtual_desktop"));
+        QCOMPARE(topCand["historical_passed"].toInt(), 3);
+        QCOMPARE(topCand["historical_failed"].toInt(), 0);
+        QCOMPARE(topCand["historical_pass_rate"].toDouble(), 1.0);
+        QCOMPARE(topCand["ranking_tier"].toInt(), 1);
+        QCOMPARE(dec.localFallbackAction, QStringLiteral("apply_recipe"));
+        QCOMPARE(dec.localFallbackRecipeId, QStringLiteral("webview2_inprocess_virtual_desktop"));
+        // The proven-failing firstRecipe (0/3, score < 0.5) must rank BELOW untried neutral (0.5) recipes!
+        QCOMPARE(value(dec.candidateRecipes.last().toObject(), "id"), QStringLiteral("webview2_software_nosandbox"));
+
+        // B. Hierarchical Tier 2 fallback (different installer "inno", same framework "WebView2/Tauri")
+        const auto tier2Stats = queryRecipeEffectiveness(db, QStringLiteral("blank_window"),
+                                                         QStringLiteral("inno"), QStringLiteral("WebView2/Tauri"),
+                                                         QStringLiteral("wine-11.23"));
+        const auto tier2Ranked = suggestFrameworkRecipes(QStringLiteral("WebView2/Tauri"), QStringLiteral("blank_window"),
+                                                         QJsonObject{}, QStringLiteral("win10"), {}, tier2Stats);
+        QCOMPARE(value(tier2Ranked.first().toObject(), "id"), QStringLiteral("webview2_inprocess_virtual_desktop"));
+        QCOMPARE(tier2Ranked.first().toObject()["ranking_tier"].toInt(), 2);
+
+        // C. Wine version recency weighting: equal 1/1 wins favor the active Wine version
+        const QString sOld(64, 'a');
+        const QString sNew(64, 'b');
+        const auto genericCands = suggestFrameworkRecipes(QStringLiteral("Win32/C++"), QStringLiteral("blank_window"),
+                                                          QJsonObject{}, QStringLiteral("win10"), {});
+        const QJsonObject gSoft = genericCands.at(0).toObject().value(QStringLiteral("recipe")).toObject();
+        const QJsonObject gGdi = genericCands.at(1).toObject().value(QStringLiteral("recipe")).toObject();
+        logRow(QStringLiteral("t-old"), sOld, 1, QStringLiteral("msi"), QStringLiteral("Win32/C++"), QStringLiteral("wine-10.0"),
+               QJsonObject{}, QStringLiteral("failed"), QStringLiteral("blank_window"));
+        logRow(QStringLiteral("t-old"), sOld, 2, QStringLiteral("msi"), QStringLiteral("Win32/C++"), QStringLiteral("wine-10.0"),
+               gSoft, QStringLiteral("passed"), QString());
+        logRow(QStringLiteral("t-new"), sNew, 1, QStringLiteral("msi"), QStringLiteral("Win32/C++"), QStringLiteral("wine-11.23"),
+               QJsonObject{}, QStringLiteral("failed"), QStringLiteral("blank_window"));
+        logRow(QStringLiteral("t-new"), sNew, 2, QStringLiteral("msi"), QStringLiteral("Win32/C++"), QStringLiteral("wine-11.23"),
+               gGdi, QStringLiteral("passed"), QString());
+        const auto wineStats = queryRecipeEffectiveness(db, QStringLiteral("blank_window"),
+                                                        QStringLiteral("msi"), QStringLiteral("Win32/C++"),
+                                                        QStringLiteral("wine-11.23"));
+        QVERIFY(wineStats.value(recipeFingerprint(gGdi)).score > wineStats.value(recipeFingerprint(gSoft)).score);
+
+        // D. Legacy v3 database without attempts table degrades cleanly to empty map
+        Database legacyDb(temp.filePath(QStringLiteral("legacy.db")), QString());
+        legacyDb.query("CREATE TABLE dummy(id INTEGER)");
+        QVERIFY(queryRecipeEffectiveness(legacyDb, QStringLiteral("blank_window"),
+                                         QStringLiteral("nsis"), QStringLiteral("WebView2/Tauri")).isEmpty());
     }
 };
 

@@ -8,6 +8,7 @@
 #include "remote.h"
 #include "readiness.h"
 #include "recipe.h"
+#include "trialrules.h"
 #include "wineruntime.h"
 
 #include <QDir>
@@ -908,34 +909,6 @@ private:
                 return evidence;
             }
             logAttempt(trialAttempt,"failed",reason,evidence,value(evidence,"failure_owner"));
-            if (reason=="wine_unimplemented_api" || value(evidence,"failure_owner")=="wine_code") {
-                const auto api=value(evidence,"wine_missing_api");
-                const auto knownBug=value(evidence,"known_wine_bug");
-                auto message=trialFailureMessage(reason);
-                if (!api.isEmpty())
-                    message+=bi("接口 %1。", " Missing API: %1.").arg(api);
-                else if (!knownBug.isEmpty())
-                    message+=bi(" 已识别 Wine 已知缺陷 %1（%2!%3）。", " Known Wine defect %1 (%2!%3).")
-                        .arg(knownBug,value(evidence,"fault_module"),value(evidence,"fault_symbol"));
-                QJsonObject decision{{"reason",reason},{"failure_owner","wine_code"},{"failure_stage",evidence["failure_stage"]},
-                    {"message",message},{"action","stop_trial"},{"decision_source","local_evidence"},{"attempt",attempt},
-                    {"wine_missing_api",api},{"known_wine_bug",knownBug},
-                    {"fault_module",evidence["fault_module"]},{"fault_symbol",evidence["fault_symbol"]},
-                    {"fault_offset",evidence["fault_offset"]},{"fixme_stubs",evidence["fixme_stubs"]},
-                    {"installer_log_evidence",evidence["installer_log_evidence"]}};
-                dialogue("diagnose_trial","user",compact(decision));
-                publish("diagnosis","diagnose_trial",decision);
-                throw Error(message,1,{{"reason",reason},{"failure_owner","wine_code"},{"known_wine_bug",knownBug}});
-            }
-            if (reason=="first_run_input_required" || reason=="startup_account_login_required") {
-                const auto message=trialFailureMessage(reason);
-                QJsonObject decision{{"reason",reason},{"failure_owner","user_configuration"},{"failure_stage",evidence["failure_stage"]},
-                    {"message",message},{"action","await_user_configuration"},{"decision_source","local_evidence"},{"attempt",attempt},
-                    {"install_observation",evidence["install_observation"]}};
-                dialogue("diagnose_trial","user",compact(decision));
-                publish("diagnosis","diagnose_trial",decision);
-                throw Error(message,1,{{"reason",reason}});
-            }
             auto titles=evidence["observed_window_titles"].toArray();
             for (const auto &item : evidence["windows"].toArray()) {
                 const auto title=value(item.toObject(),"title");
@@ -971,6 +944,8 @@ private:
             actionInput.triedRecipes=triedRecipes;
             actionInput.acceptanceTarget=acceptanceTarget;
             actionInput.titles=titles;
+            if (audit)
+                actionInput.recipeStats=queryRecipeEffectiveness(*audit,reason,value(plan,"installer"),value(plan,"framework"),wine);
             actionInput.canReinstall=canReinstall;
             actionInput.canAttemptMore=attempt<MaxTotalAttempts;
             actionInput.extensionUsed=extension!=TrialExtension::None;
@@ -979,6 +954,36 @@ private:
             actionInput.wineWow64=wineRuntimeWow64();
             actionInput.snapshotReady=snapshotReady;
             const auto actionDecision=selectTrialActions(actionInput);
+            if (actionDecision.earlyStop) {
+                if (actionDecision.failureOwner=="wine_code") {
+                    const auto api=value(evidence,"wine_missing_api");
+                    const auto knownBug=value(evidence,"known_wine_bug");
+                    auto message=trialFailureMessage(reason);
+                    if (!api.isEmpty())
+                        message+=bi("接口 %1。", " Missing API: %1.").arg(api);
+                    else if (!knownBug.isEmpty())
+                        message+=bi(" 已识别 Wine 已知缺陷 %1（%2!%3）。", " Known Wine defect %1 (%2!%3).")
+                            .arg(knownBug,value(evidence,"fault_module"),value(evidence,"fault_symbol"));
+                    QJsonObject decision{{"reason",reason},{"failure_owner","wine_code"},{"failure_stage",evidence["failure_stage"]},
+                        {"message",message},{"action",actionDecision.earlyAction},{"decision_source","local_evidence"},{"attempt",attempt},
+                        {"matched_rules",jsonArray(actionDecision.matchedRuleIds)},
+                        {"wine_missing_api",api},{"known_wine_bug",knownBug},
+                        {"fault_module",evidence["fault_module"]},{"fault_symbol",evidence["fault_symbol"]},
+                        {"fault_offset",evidence["fault_offset"]},{"fixme_stubs",evidence["fixme_stubs"]},
+                        {"installer_log_evidence",evidence["installer_log_evidence"]}};
+                    dialogue("diagnose_trial","user",compact(decision));
+                    publish("diagnosis","diagnose_trial",decision);
+                    throw Error(message,1,{{"reason",reason},{"failure_owner","wine_code"},{"known_wine_bug",knownBug}});
+                }
+                const auto message=trialFailureMessage(reason);
+                QJsonObject decision{{"reason",reason},{"failure_owner",actionDecision.failureOwner},{"failure_stage",evidence["failure_stage"]},
+                    {"message",message},{"action",actionDecision.earlyAction},{"decision_source","local_evidence"},{"attempt",attempt},
+                    {"matched_rules",jsonArray(actionDecision.matchedRuleIds)},
+                    {"install_observation",evidence["install_observation"]}};
+                dialogue("diagnose_trial","user",compact(decision));
+                publish("diagnosis","diagnose_trial",decision);
+                throw Error(message,1,{{"reason",reason}});
+            }
             const auto &actions=actionDecision.actions;
             const bool offlineMono=actionDecision.offlineMono;
             const auto &candidateRecipes=actionDecision.candidateRecipes;
@@ -1051,6 +1056,7 @@ private:
                 {"architecture",plan["arch"]},{"installer",plan["installer"]},{"framework",plan["framework"]},
                 {"attempt",attempt},{"attempt_limit",MaxTotalAttempts},{"install_attempts",installAttempts},
                 {"snapshot_available",snapshotReady},{"candidate_recipes",candidateRecipes},
+                {"matched_rules",jsonArray(actionDecision.matchedRuleIds)},
                 {"fault_module",evidence["fault_module"]},{"fault_symbol",evidence["fault_symbol"]},
                 {"fault_offset",evidence["fault_offset"]},{"fixme_stubs",evidence["fixme_stubs"]},
                 {"installer_execution",evidence["installer_execution"]},
@@ -1106,6 +1112,7 @@ private:
             }
             publish("diagnosis","diagnose_trial",{{"reason",reason},{"failure_stage",evidence["failure_stage"]},{"failure_owner",owner},
                 {"message",message},{"action",action},{"decision_source",decisionSource},{"attempt",attempt},
+                {"matched_rules",jsonArray(actionDecision.matchedRuleIds)},
                 {"installer_execution",evidence["installer_execution"]},
                 {"installer_native_exit_code",evidence["installer_native_exit_code"]},
                 {"launch_exit_code",evidence["launch_exit_code"]},
@@ -1389,167 +1396,7 @@ QString trialFailureMessage(const QString &reason)
 
 TrialActionDecision selectTrialActions(const TrialActionInput &input)
 {
-    TrialActionDecision out;
-    const auto &reason = input.reason;
-    if (reason.isEmpty())
-        return out;
-
-    const auto &evidence = input.evidence;
-    const auto &plan = input.plan;
-
-    if (reason == QStringLiteral("wine_unimplemented_api")
-            || value(evidence, "failure_owner") == QStringLiteral("wine_code")) {
-        out.earlyStop = true;
-        out.earlyAction = QStringLiteral("stop_trial");
-        out.failureOwner = QStringLiteral("wine_code");
-        out.actions = QJsonArray{QStringLiteral("stop_trial")};
-        out.localFallbackAction = QStringLiteral("stop_trial");
-        return out;
-    }
-    if (reason == QStringLiteral("first_run_input_required")
-            || reason == QStringLiteral("startup_account_login_required")) {
-        out.earlyStop = true;
-        out.earlyAction = QStringLiteral("await_user_configuration");
-        out.failureOwner = QStringLiteral("user_configuration");
-        out.actions = QJsonArray{QStringLiteral("await_user_configuration")};
-        out.localFallbackAction = QStringLiteral("await_user_configuration");
-        return out;
-    }
-
-    const auto missing = evidence.value(QStringLiteral("missing_dlls")).toArray();
-    const auto detail = value(evidence, "detail");
-    const auto installerLog = evidence.value(QStringLiteral("installer_log_evidence")).toObject();
-    const auto framework = classicFrameworkVersion(installerLog);
-    const bool offlineNativeFramework = input.offlineRepairs.contains(QStringLiteral("dotnet48"))
-        || input.offlineRepairs.contains(QStringLiteral("dotnet40"));
-
-    if (!input.offlineRepairs.isEmpty())
-        out.actions.append(QStringLiteral("retry_cached_runtime"));
-
-    const bool failedFramework = reason == QStringLiteral("runtime_setup")
-        && input.currentVerbs.contains(QStringLiteral("dotnet48"))
-        && detail.contains(QStringLiteral("dotnet"), Qt::CaseInsensitive);
-    const bool managedStartup = (reason == QStringLiteral("missing_runtime")
-            && missing.contains(QStringLiteral("mscoree.dll")))
-        || ((reason == QStringLiteral("application_exited")
-             || reason == QStringLiteral("launch_error_log"))
-            && evidence.value(QStringLiteral("entry_managed")) == true);
-    const bool monoStore = installerLog.value(QStringLiteral("msi_mono_certificate_store_unimplemented")) == true;
-    out.offlineMono = input.canReinstall && !monoStore && !offlineNativeFramework
-        && !input.currentVerbs.contains(QStringLiteral("wine-mono"))
-        && (failedFramework || managedStartup
-            || reason == QStringLiteral("installer_framework_missing")
-            || reason == QStringLiteral("installer_msi_framework_required"))
-        && input.cachedWineMonoAvailable;
-    if (out.offlineMono)
-        out.actions.append(QStringLiteral("retry_cached_mono"));
-
-    out.candidateRecipes = suggestFrameworkRecipes(value(plan, "framework"), reason, evidence,
-                                                   value(plan, "win_version"), input.triedRecipes);
-    if (!out.candidateRecipes.isEmpty() && input.canAttemptMore)
-        out.actions.append(QStringLiteral("apply_recipe"));
-
-    out.canSatisfyAssemblySupport = out.offlineMono
-        && reason == QStringLiteral("installer_msi_framework_required")
-        && (framework == QStringLiteral("2.0") || framework == QStringLiteral("4.0"));
-
-    out.failureOwner = reason == QStringLiteral("first_run_vault_creation") ? QStringLiteral("user_configuration")
-        : (reason == QStringLiteral("windows_developer_mode_required")
-           || (reason == QStringLiteral("installer_windows_version_rejected")
-               && value(installerLog, "installer_required_windows") == QStringLiteral("win10")))
-            ? QStringLiteral("container_configuration")
-        : reason == QStringLiteral("installer_msi_summary_invalid") ? QStringLiteral("vendor_package")
-        : (reason == QStringLiteral("missing_runtime") || reason == QStringLiteral("windows_java_runtime_missing")
-           || reason == QStringLiteral("missing_font_family") || reason == QStringLiteral("installer_msi_framework_required")
-           || reason == QStringLiteral("installer_msi_dependency_required") || reason == QStringLiteral("local_packages_directory_missing")
-           || reason == QStringLiteral("first_run_executable_required") || reason == QStringLiteral("plugin_host_unavailable")
-           || reason == QStringLiteral("plugin_registration_unverified")
-           || (reason == QStringLiteral("installer_host_application_required") && evidence.value(QStringLiteral("host_requirement")).isObject())
-           || reason == QStringLiteral("webview2_runtime_candidate") || reason == QStringLiteral("webview2_runtime_missing")
-           || reason == QStringLiteral("installer_framework_missing") || reason == QStringLiteral("dotnet_host_missing")
-           || reason == QStringLiteral("installer_dotnet_download_failed") || reason == QStringLiteral("shader_compiler_resource_array")
-           || reason == QStringLiteral("installer_payload_unavailable"))
-            ? QStringLiteral("container_dependency") : QStringLiteral("unknown");
-
-    const bool timedOut = reason == QStringLiteral("window_timeout")
-        || reason == QStringLiteral("installer_timeout");
-    out.canExtend = timedOut && !input.extensionUsed && input.canReinstall;
-    if (out.canExtend)
-        out.actions.append(QStringLiteral("retry_timeout"));
-
-    const auto instName = value(plan, "installer");
-    const int exitCode = evidence.value(QStringLiteral("exit_code")).toInt(-1);
-    const bool abortedNsis = reason == QStringLiteral("installer_failed")
-        && instName == QStringLiteral("nsis") && (exitCode == 2 || exitCode == 118);
-    const bool abortedModernInstaller = reason == QStringLiteral("installer_failed") && (
-        abortedNsis
-        || ((instName == QStringLiteral("inno") || instName == QStringLiteral("inno-vscode")) && exitCode == 1)
-        || (instName == QStringLiteral("wix") && exitCode == 1)
-        || (instName == QStringLiteral("msi") && (exitCode == 1603 || exitCode == 67)));
-    out.nsisWin10First = abortedModernInstaller
-        && value(plan, "win_version") == QStringLiteral("win7") && input.canReinstall;
-    if (out.nsisWin10First)
-        out.actions.append(QStringLiteral("retry_win10"));
-
-    out.offerWizard = reason == QStringLiteral("interactive_installer_window")
-        || reason == QStringLiteral("installer_license_required")
-        || reason == QStringLiteral("installer_prerequisite_unidentified")
-        || reason == QStringLiteral("installer_user_input_required")
-        || abortedNsis
-        || (reason == QStringLiteral("installer_timeout")
-            && value(plan, "kind") == QStringLiteral("installer") && !out.canExtend);
-    if (out.offerWizard)
-        out.actions.append(QStringLiteral("open_interactive"));
-
-    if (input.canReinstall) {
-        if (reason == QStringLiteral("no_program_entry") && input.canTryX64
-                && value(plan, "arch") == QStringLiteral("x86") && !input.wineWow64)
-            out.actions.append(QStringLiteral("retry_x64"));
-        if (reason == QStringLiteral("window_title_mismatch")
-                && input.acceptanceTarget == QStringLiteral("named_window") && !input.titles.isEmpty())
-            out.actions.append(QStringLiteral("confirm_window_title"));
-        const bool previousFrameworkRepair = reason == QStringLiteral("installer_msi_framework_required")
-            && input.currentVerbs.contains(QStringLiteral("wine-mono"));
-        if (!out.nsisWin10First && value(plan, "win_version") == QStringLiteral("win7")
-                && (previousFrameworkRepair
-                    || QStringList{QStringLiteral("installer_failed"), QStringLiteral("installer_timeout"),
-                                   QStringLiteral("installer_msi_windows_required"),
-                                   QStringLiteral("installer_windows_version_rejected"),
-                                   QStringLiteral("no_program_entry"), QStringLiteral("window_timeout"),
-                                   QStringLiteral("application_error_window"), QStringLiteral("application_exited"),
-                                   QStringLiteral("launch_error_log"), QStringLiteral("blank_window"),
-                                   QStringLiteral("startup_access_violation")}.contains(reason))) {
-            out.actions.append(QStringLiteral("retry_win10"));
-        }
-    }
-
-    if (!out.canSatisfyAssemblySupport && input.offlineRepairs.isEmpty())
-        out.actions.append(QStringLiteral("stop_trial"));
-
-    if (!out.actions.isEmpty()) {
-        const auto safe = out.actions.first().toString();
-        const bool confirmedWin10 = safe == QStringLiteral("retry_win10")
-            && ((reason == QStringLiteral("installer_windows_version_rejected")
-                 && value(installerLog, "installer_required_windows") == QStringLiteral("win10"))
-                || out.nsisWin10First);
-        const bool safeSnapshotRecipe = safe == QStringLiteral("apply_recipe") && input.snapshotReady
-            && !out.candidateRecipes.isEmpty()
-            && !recipeRequiresReinstall(plan.value(QStringLiteral("recipe")).toObject(),
-                                        out.candidateRecipes.first().toObject().value(QStringLiteral("recipe")).toObject());
-        const bool safeWin10Recipe = safe == QStringLiteral("apply_recipe") && input.canReinstall
-            && !out.candidateRecipes.isEmpty()
-            && value(out.candidateRecipes.first().toObject(), "id") == QStringLiteral("switch_win10");
-        if (confirmedWin10 || safeSnapshotRecipe || safeWin10Recipe
-                || QStringList{QStringLiteral("retry_cached_runtime"), QStringLiteral("retry_cached_mono"),
-                               QStringLiteral("retry_timeout"), QStringLiteral("open_interactive")}.contains(safe)) {
-            out.localFallbackAction = safe;
-            if (safeSnapshotRecipe || safeWin10Recipe) {
-                out.localFallbackRecipeId = value(out.candidateRecipes.first().toObject(), "id");
-                out.localFallbackRecipe = out.candidateRecipes.first().toObject().value(QStringLiteral("recipe")).toObject();
-            }
-        }
-    }
-    return out;
+    return evaluateTrialActionRules(input);
 }
 
 int runTaskStream(const Paths &paths, QIODevice &input, QIODevice &output)

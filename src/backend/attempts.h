@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common.h"
+#include "recipe.h"
 
 namespace ExeHarbor {
 
@@ -62,5 +63,13 @@ struct AttemptsReportFilter {
 // separating overall pass rate from ExeHarbor-solvable pass rate and recipe effectiveness.
 QJsonObject summarizeAttempts(Database &db, const AttemptsReportFilter &filter = {});
 QString formatAttemptsReportMarkdown(const QJsonObject &report);
+
+// Step 4.3: Query empirical recipe effectiveness from the attempts table for a given
+// (failure_code x installer x framework) signature with hierarchical fallback and Laplace smoothing.
+// Safe on read-only legacy v3 databases (returns empty map without throwing).
+QHash<QString, RecipeEffectiveness> queryRecipeEffectiveness(
+    Database &db, const QString &failureCode,
+    const QString &installer = {}, const QString &framework = {},
+    const QString &wineVersion = {});
 
 }

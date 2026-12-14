@@ -1,0 +1,644 @@
+{
+  "schema_version": 1,
+  "rules_revision": 1,
+  "macros": {
+    "startup_visual": {
+      "field": "reason",
+      "in": [
+        "blank_window",
+        "window_timeout",
+        "launch_window_timeout",
+        "startup_access_violation",
+        "application_error_window"
+      ]
+    },
+    "offline_native_framework": {
+      "any": [
+        { "field": "offline_repairs", "contains": "dotnet48" },
+        { "field": "offline_repairs", "contains": "dotnet40" }
+      ]
+    },
+    "aborted_nsis": {
+      "all": [
+        { "field": "reason", "eq": "installer_failed" },
+        { "field": "installer", "eq": "nsis" },
+        { "field": "exit_code", "in": [2, 118] }
+      ]
+    },
+    "aborted_modern_installer": {
+      "all": [
+        { "field": "reason", "eq": "installer_failed" },
+        {
+          "any": [
+            { "ref": "aborted_nsis" },
+            {
+              "all": [
+                { "field": "installer", "in": ["inno", "inno-vscode"] },
+                { "field": "exit_code", "eq": 1 }
+              ]
+            },
+            {
+              "all": [
+                { "field": "installer", "eq": "wix" },
+                { "field": "exit_code", "eq": 1 }
+              ]
+            },
+            {
+              "all": [
+                { "field": "installer", "eq": "msi" },
+                { "field": "exit_code", "in": [1603, 67] }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "early_stop_rules": [
+    {
+      "id": "early_wine_code",
+      "priority": 10,
+      "when": {
+        "any": [
+          { "field": "reason", "eq": "wine_unimplemented_api" },
+          { "field": "evidence_failure_owner", "eq": "wine_code" }
+        ]
+      },
+      "early_action": "stop_trial",
+      "failure_owner": "wine_code",
+      "local_fallback_action": "stop_trial"
+    },
+    {
+      "id": "early_user_configuration",
+      "priority": 20,
+      "when": {
+        "field": "reason",
+        "in": ["first_run_input_required", "startup_account_login_required"]
+      },
+      "early_action": "await_user_configuration",
+      "failure_owner": "user_configuration",
+      "local_fallback_action": "await_user_configuration"
+    }
+  ],
+  "owner_rules": [
+    {
+      "id": "owner_user_vault",
+      "priority": 10,
+      "when": { "field": "reason", "eq": "first_run_vault_creation" },
+      "owner": "user_configuration"
+    },
+    {
+      "id": "owner_container_configuration",
+      "priority": 20,
+      "when": {
+        "any": [
+          { "field": "reason", "eq": "windows_developer_mode_required" },
+          {
+            "all": [
+              { "field": "reason", "eq": "installer_windows_version_rejected" },
+              { "field": "installer_required_windows", "eq": "win10" }
+            ]
+          }
+        ]
+      },
+      "owner": "container_configuration"
+    },
+    {
+      "id": "owner_vendor_package",
+      "priority": 30,
+      "when": { "field": "reason", "eq": "installer_msi_summary_invalid" },
+      "owner": "vendor_package"
+    },
+    {
+      "id": "owner_container_dependency",
+      "priority": 40,
+      "when": {
+        "any": [
+          {
+            "field": "reason",
+            "in": [
+              "missing_runtime",
+              "windows_java_runtime_missing",
+              "missing_font_family",
+              "installer_msi_framework_required",
+              "installer_msi_dependency_required",
+              "local_packages_directory_missing",
+              "first_run_executable_required",
+              "plugin_host_unavailable",
+              "plugin_registration_unverified",
+              "webview2_runtime_candidate",
+              "webview2_runtime_missing",
+              "installer_framework_missing",
+              "dotnet_host_missing",
+              "installer_dotnet_download_failed",
+              "shader_compiler_resource_array",
+              "installer_payload_unavailable"
+            ]
+          },
+          {
+            "all": [
+              { "field": "reason", "eq": "installer_host_application_required" },
+              { "field": "has_host_requirement", "truthy": true }
+            ]
+          }
+        ]
+      },
+      "owner": "container_dependency"
+    }
+  ],
+  "recipe_rules": [
+    {
+      "id": "webview2_software_nosandbox",
+      "priority": 10,
+      "summary": "Disable WebView2 GPU, compositing, sandbox and renderer code integrity",
+      "when": {
+        "all": [
+          {
+            "any": [
+              { "field": "framework", "contains_ci": "webview2" },
+              { "field": "framework", "contains_ci": "tauri" },
+              { "field": "webview2_process_observed", "truthy": true }
+            ]
+          },
+          { "ref": "startup_visual" }
+        ]
+      },
+      "recipe": {
+        "env_vars": {
+          "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": "--disable-gpu --disable-gpu-compositing --disable-gpu-sandbox --no-sandbox --disable-features=RendererCodeIntegrity",
+          "LIBGL_ALWAYS_SOFTWARE": "1"
+        },
+        "renderer": "software"
+      }
+    },
+    {
+      "id": "webview2_inprocess_virtual_desktop",
+      "priority": 20,
+      "summary": "Run WebView2 with in-process GPU, SwiftShader ANGLE and virtual desktop",
+      "when": {
+        "all": [
+          {
+            "any": [
+              { "field": "framework", "contains_ci": "webview2" },
+              { "field": "framework", "contains_ci": "tauri" },
+              { "field": "webview2_process_observed", "truthy": true }
+            ]
+          },
+          { "ref": "startup_visual" }
+        ]
+      },
+      "recipe": {
+        "env_vars": {
+          "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": "--in-process-gpu --use-gl=angle --use-angle=swiftshader --no-sandbox --disable-features=RendererCodeIntegrity"
+        },
+        "virtual_desktop": true
+      }
+    },
+    {
+      "id": "electron_software_nosandbox",
+      "priority": 30,
+      "summary": "Disable Chromium/Electron GPU acceleration and sandbox",
+      "when": {
+        "all": [
+          {
+            "any": [
+              { "field": "framework", "contains_ci": "electron" },
+              { "field": "framework", "contains_ci": "cef" },
+              { "field": "framework", "contains_ci": "chromium" }
+            ]
+          },
+          { "ref": "startup_visual" }
+        ]
+      },
+      "recipe": {
+        "env_vars": {
+          "ELECTRON_DISABLE_GPU": "1",
+          "LIBGL_ALWAYS_SOFTWARE": "1"
+        },
+        "launch_args": ["--disable-gpu", "--disable-gpu-compositing", "--no-sandbox"],
+        "renderer": "software"
+      }
+    },
+    {
+      "id": "electron_swiftshader_desktop",
+      "priority": 40,
+      "summary": "Force SwiftShader ANGLE in virtual desktop",
+      "when": {
+        "all": [
+          {
+            "any": [
+              { "field": "framework", "contains_ci": "electron" },
+              { "field": "framework", "contains_ci": "cef" },
+              { "field": "framework", "contains_ci": "chromium" }
+            ]
+          },
+          { "ref": "startup_visual" }
+        ]
+      },
+      "recipe": {
+        "launch_args": ["--use-gl=angle", "--use-angle=swiftshader", "--in-process-gpu", "--no-sandbox"],
+        "virtual_desktop": true
+      }
+    },
+    {
+      "id": "qt_software_opengl",
+      "priority": 50,
+      "summary": "Force Qt software OpenGL and Qt Quick software backend",
+      "when": {
+        "all": [
+          { "field": "framework", "contains_ci": "qt" },
+          { "ref": "startup_visual" }
+        ]
+      },
+      "recipe": {
+        "env_vars": {
+          "QT_OPENGL": "software",
+          "QT_QUICK_BACKEND": "software",
+          "LIBGL_ALWAYS_SOFTWARE": "1"
+        },
+        "renderer": "software"
+      }
+    },
+    {
+      "id": "java2d_noddraw_software",
+      "priority": 60,
+      "summary": "Disable Java2D DirectDraw/D3D hardware pipeline and use software rendering",
+      "when": {
+        "all": [
+          { "field": "framework", "contains_ci": "java" },
+          { "ref": "startup_visual" }
+        ]
+      },
+      "recipe": {
+        "env_vars": {
+          "JAVA_TOOL_OPTIONS": "-Dsun.java2d.d3d=false -Dsun.java2d.ddoffscreen=false -Dsun.java2d.noddraw=true",
+          "LIBGL_ALWAYS_SOFTWARE": "1"
+        },
+        "renderer": "gdi"
+      }
+    },
+    {
+      "id": "generic_software_renderer",
+      "priority": 70,
+      "summary": "Force software OpenGL and GDI D3D renderer for blank window",
+      "when": { "field": "reason", "eq": "blank_window" },
+      "recipe": {
+        "env_vars": {
+          "LIBGL_ALWAYS_SOFTWARE": "1",
+          "ELECTRON_DISABLE_GPU": "1",
+          "QT_OPENGL": "software",
+          "QT_QUICK_BACKEND": "software"
+        },
+        "launch_args": ["--disable-gpu", "--disable-gpu-compositing", "--no-sandbox"],
+        "renderer": "software"
+      }
+    },
+    {
+      "id": "cpp_exception_vcrun2022",
+      "priority": 72,
+      "summary": "Install cached VC++ 2022 runtime for unhandled C++ exception (0xe06d7363)",
+      "when": {
+        "all": [
+          { "field": "reason", "eq": "application_exited" },
+          { "field": "startup_exception_codes", "contains": "0xe06d7363" }
+        ]
+      },
+      "recipe": {
+        "runtime_verbs": ["vcrun2022"]
+      }
+    },
+    {
+      "id": "launch_virtual_desktop_software",
+      "priority": 75,
+      "summary": "Retry launch in Wine virtual desktop with software rendering",
+      "when": {
+        "field": "reason",
+        "in": ["window_timeout", "launch_window_timeout", "application_exited"]
+      },
+      "recipe": {
+        "renderer": "software",
+        "virtual_desktop": true
+      }
+    },
+    {
+      "id": "generic_virtual_desktop_gdi",
+      "priority": 80,
+      "summary": "Run in a 1280x800 Wine virtual desktop with GDI renderer",
+      "when": {
+        "field": "reason",
+        "in": ["blank_window", "window_timeout", "launch_window_timeout"]
+      },
+      "recipe": {
+        "renderer": "gdi",
+        "virtual_desktop": true
+      }
+    },
+    {
+      "id": "installer_auto_wizard",
+      "priority": 90,
+      "summary": "Enable automated standard installer wizard button progression",
+      "when": {
+        "field": "reason",
+        "in": ["installer_timeout", "interactive_installer_window", "installer_failed"]
+      },
+      "recipe": {
+        "auto_wizard": true
+      }
+    },
+    {
+      "id": "switch_win10",
+      "priority": 100,
+      "summary": "Retry in a clean Windows 10 prefix",
+      "when": {
+        "all": [
+          { "field": "win_version", "eq": "win7" },
+          {
+            "any": [
+              { "ref": "startup_visual" },
+              {
+                "field": "reason",
+                "in": [
+                  "installer_failed",
+                  "no_program_entry",
+                  "installer_timeout",
+                  "application_exited",
+                  "interactive_installer_window"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "recipe": {
+        "win_version": "win10"
+      }
+    }
+  ],
+  "action_rules": [
+    {
+      "id": "act_retry_cached_runtime",
+      "priority": 10,
+      "when": { "field": "has_offline_repairs", "truthy": true },
+      "action": "retry_cached_runtime"
+    },
+    {
+      "id": "act_retry_cached_mono",
+      "priority": 20,
+      "when": {
+        "all": [
+          { "field": "can_reinstall", "truthy": true },
+          { "field": "mono_store", "falsy": true },
+          { "not": { "ref": "offline_native_framework" } },
+          { "field": "current_verbs", "not_contains": "wine-mono" },
+          { "field": "cached_wine_mono_available", "truthy": true },
+          {
+            "any": [
+              {
+                "all": [
+                  { "field": "reason", "eq": "runtime_setup" },
+                  { "field": "current_verbs", "contains": "dotnet48" },
+                  { "field": "detail", "contains_ci": "dotnet" }
+                ]
+              },
+              {
+                "all": [
+                  { "field": "reason", "eq": "missing_runtime" },
+                  { "field": "missing_dlls", "contains": "mscoree.dll" }
+                ]
+              },
+              {
+                "all": [
+                  { "field": "reason", "in": ["application_exited", "launch_error_log"] },
+                  { "field": "entry_managed", "truthy": true }
+                ]
+              },
+              {
+                "field": "reason",
+                "in": ["installer_framework_missing", "installer_msi_framework_required"]
+              }
+            ]
+          }
+        ]
+      },
+      "action": "retry_cached_mono",
+      "set_flags": ["offline_mono"]
+    },
+    {
+      "id": "flag_assembly_support_via_mono",
+      "priority": 25,
+      "when": {
+        "all": [
+          { "field": "flag_offline_mono", "truthy": true },
+          { "field": "reason", "eq": "installer_msi_framework_required" },
+          { "field": "classic_framework", "in": ["2.0", "4.0"] }
+        ]
+      },
+      "set_flags": ["can_satisfy_assembly_support"]
+    },
+    {
+      "id": "act_apply_recipe",
+      "priority": 30,
+      "when": {
+        "all": [
+          { "field": "has_candidate_recipes", "truthy": true },
+          { "field": "can_attempt_more", "truthy": true }
+        ]
+      },
+      "action": "apply_recipe"
+    },
+    {
+      "id": "act_retry_timeout",
+      "priority": 40,
+      "when": {
+        "all": [
+          { "field": "reason", "in": ["window_timeout", "installer_timeout"] },
+          { "field": "extension_used", "falsy": true },
+          { "field": "can_reinstall", "truthy": true }
+        ]
+      },
+      "action": "retry_timeout",
+      "set_flags": ["can_extend"]
+    },
+    {
+      "id": "act_retry_win10_aborted_modern",
+      "priority": 50,
+      "when": {
+        "all": [
+          { "ref": "aborted_modern_installer" },
+          { "field": "win_version", "eq": "win7" },
+          { "field": "can_reinstall", "truthy": true }
+        ]
+      },
+      "action": "retry_win10",
+      "set_flags": ["nsis_win10_first"]
+    },
+    {
+      "id": "act_open_interactive",
+      "priority": 60,
+      "when": {
+        "any": [
+          {
+            "field": "reason",
+            "in": [
+              "interactive_installer_window",
+              "installer_license_required",
+              "installer_prerequisite_unidentified",
+              "installer_user_input_required"
+            ]
+          },
+          { "ref": "aborted_nsis" },
+          {
+            "all": [
+              { "field": "reason", "eq": "installer_timeout" },
+              { "field": "kind", "eq": "installer" },
+              { "field": "flag_can_extend", "falsy": true }
+            ]
+          }
+        ]
+      },
+      "action": "open_interactive",
+      "set_flags": ["offer_wizard"]
+    },
+    {
+      "id": "act_retry_x64",
+      "priority": 70,
+      "when": {
+        "all": [
+          { "field": "can_reinstall", "truthy": true },
+          { "field": "reason", "eq": "no_program_entry" },
+          { "field": "can_try_x64", "truthy": true },
+          { "field": "arch", "eq": "x86" },
+          { "field": "wine_wow64", "falsy": true }
+        ]
+      },
+      "action": "retry_x64"
+    },
+    {
+      "id": "act_confirm_window_title",
+      "priority": 80,
+      "when": {
+        "all": [
+          { "field": "can_reinstall", "truthy": true },
+          { "field": "reason", "eq": "window_title_mismatch" },
+          { "field": "acceptance_target", "eq": "named_window" },
+          { "field": "has_titles", "truthy": true }
+        ]
+      },
+      "action": "confirm_window_title"
+    },
+    {
+      "id": "act_retry_win10_general",
+      "priority": 90,
+      "when": {
+        "all": [
+          { "field": "can_reinstall", "truthy": true },
+          { "field": "flag_nsis_win10_first", "falsy": true },
+          { "field": "win_version", "eq": "win7" },
+          {
+            "any": [
+              {
+                "all": [
+                  { "field": "reason", "eq": "installer_msi_framework_required" },
+                  { "field": "current_verbs", "contains": "wine-mono" }
+                ]
+              },
+              {
+                "field": "reason",
+                "in": [
+                  "installer_failed",
+                  "installer_timeout",
+                  "installer_msi_windows_required",
+                  "installer_windows_version_rejected",
+                  "no_program_entry",
+                  "window_timeout",
+                  "application_error_window",
+                  "application_exited",
+                  "launch_error_log",
+                  "blank_window",
+                  "startup_access_violation"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "action": "retry_win10"
+    },
+    {
+      "id": "act_stop_trial",
+      "priority": 100,
+      "when": {
+        "all": [
+          { "field": "flag_can_satisfy_assembly_support", "falsy": true },
+          { "field": "has_offline_repairs", "falsy": true }
+        ]
+      },
+      "action": "stop_trial"
+    }
+  ],
+  "fallback_rules": [
+    {
+      "id": "fb_confirmed_win10",
+      "priority": 10,
+      "when": {
+        "all": [
+          { "field": "first_action", "eq": "retry_win10" },
+          {
+            "any": [
+              {
+                "all": [
+                  { "field": "reason", "eq": "installer_windows_version_rejected" },
+                  { "field": "installer_required_windows", "eq": "win10" }
+                ]
+              },
+              { "field": "flag_nsis_win10_first", "truthy": true }
+            ]
+          }
+        ]
+      },
+      "fallback_action": "retry_win10"
+    },
+    {
+      "id": "fb_safe_snapshot_recipe",
+      "priority": 20,
+      "when": {
+        "all": [
+          { "field": "first_action", "eq": "apply_recipe" },
+          { "field": "snapshot_ready", "truthy": true },
+          { "field": "has_candidate_recipes", "truthy": true },
+          { "field": "first_recipe_requires_reinstall", "falsy": true }
+        ]
+      },
+      "fallback_action": "apply_recipe",
+      "use_first_recipe": true
+    },
+    {
+      "id": "fb_safe_win10_recipe",
+      "priority": 30,
+      "when": {
+        "all": [
+          { "field": "first_action", "eq": "apply_recipe" },
+          { "field": "can_reinstall", "truthy": true },
+          { "field": "has_candidate_recipes", "truthy": true },
+          { "field": "first_recipe_id", "eq": "switch_win10" }
+        ]
+      },
+      "fallback_action": "apply_recipe",
+      "use_first_recipe": true
+    },
+    {
+      "id": "fb_direct_safe_action",
+      "priority": 40,
+      "when": {
+        "field": "first_action",
+        "in": [
+          "retry_cached_runtime",
+          "retry_cached_mono",
+          "retry_timeout",
+          "open_interactive"
+        ]
+      },
+      "fallback_action": "$first_action"
+    }
+  ]
+}

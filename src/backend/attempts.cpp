@@ -499,4 +499,121 @@ QString formatAttemptsReportMarkdown(const QJsonObject &report)
     return lines.join(QLatin1Char('\n'));
 }
 
+QHash<QString, RecipeEffectiveness> queryRecipeEffectiveness(
+    Database &db, const QString &failureCode,
+    const QString &installer, const QString &framework,
+    const QString &wineVersion)
+{
+    QHash<QString, RecipeEffectiveness> result;
+    if (failureCode.isEmpty())
+        return result;
+    try {
+        if (db.one(QStringLiteral("SELECT name FROM sqlite_master WHERE type='table' AND name='attempts'")).isEmpty())
+            return result;
+
+        const auto rows = db.all(
+            QStringLiteral(
+                "SELECT a.recipe_json, a.outcome, a.installer, a.framework, a.wine_version "
+                "FROM attempts a "
+                "WHERE a.stage='trial' AND a.outcome IN ('passed','failed') "
+                "  AND a.recipe_json <> '' AND a.recipe_json <> '{}' "
+                "  AND ( "
+                "    (a.task_id <> '' AND EXISTS ( "
+                "       SELECT 1 FROM attempts f "
+                "       WHERE f.stage='trial' AND f.outcome='failed' "
+                "         AND f.task_id=a.task_id AND f.sha256=a.sha256 "
+                "         AND f.failure_code=? AND f.id < a.id "
+                "    )) "
+                "    OR ( "
+                "       EXISTS ( "
+                "         SELECT 1 FROM attempts f "
+                "         WHERE f.stage='trial' AND f.outcome='failed' "
+                "           AND f.sha256=a.sha256 AND f.failure_code=? "
+                "           AND (a.task_id = '' OR f.task_id <> a.task_id) "
+                "       ) "
+                "       AND (a.outcome='passed' OR a.failure_code='' OR a.failure_code=?) "
+                "    ) "
+                "  ) "
+                "ORDER BY a.id ASC"),
+            {failureCode, failureCode, failureCode});
+
+        struct WeightedAccum {
+            int passed = 0;
+            int failed = 0;
+            double weightedPassed = 0.0;
+            double weightedFailed = 0.0;
+            int bestTier = 99;
+        };
+        QHash<QString, WeightedAccum> acc;
+
+        for (const auto &item : rows) {
+            const auto row = item.toObject();
+            const QByteArray rawJson = value(row, "recipe_json").toUtf8();
+            QJsonParseError err{};
+            const auto parsed = QJsonDocument::fromJson(rawJson, &err);
+            if (err.error != QJsonParseError::NoError || !parsed.isObject() || parsed.object().isEmpty())
+                continue;
+            const QString fp = recipeFingerprint(parsed.object());
+            if (fp.isEmpty())
+                continue;
+
+            const QString rowInst = value(row, "installer");
+            const QString rowFw = value(row, "framework");
+            const QString rowWine = value(row, "wine_version");
+            const bool instMatch = !installer.isEmpty() && rowInst.compare(installer, Qt::CaseInsensitive) == 0;
+            const bool fwMatch = !framework.isEmpty() && rowFw.compare(framework, Qt::CaseInsensitive) == 0;
+
+            int tier = 4;
+            double tierWeight = 0.3;
+            if (instMatch && fwMatch) {
+                tier = 1;
+                tierWeight = 1.0;
+            } else if (fwMatch) {
+                tier = 2;
+                tierWeight = 0.7;
+            } else if (instMatch) {
+                tier = 3;
+                tierWeight = 0.5;
+            }
+
+            double wineWeight = 1.0;
+            if (!wineVersion.isEmpty() && !rowWine.isEmpty())
+                wineWeight = (rowWine == wineVersion) ? 1.25 : 0.75;
+
+            const double w = tierWeight * wineWeight;
+            auto &slot = acc[fp];
+            slot.bestTier = qMin(slot.bestTier, tier);
+            if (value(row, "outcome") == QStringLiteral("passed")) {
+                slot.passed += 1;
+                slot.weightedPassed += w;
+            } else {
+                slot.failed += 1;
+                slot.weightedFailed += w;
+            }
+        }
+
+        for (auto it = acc.constBegin(); it != acc.constEnd(); ++it) {
+            const auto &s = it.value();
+            const int total = s.passed + s.failed;
+            if (total <= 0)
+                continue;
+            // Laplace-smoothed hierarchical score centered at neutral prior 0.5 (alpha=1, beta=1).
+            const double smoothed = (s.weightedPassed + 1.0) / (s.weightedPassed + s.weightedFailed + 2.0);
+            RecipeEffectiveness eff;
+            eff.fingerprint = it.key();
+            eff.passed = s.passed;
+            eff.failed = s.failed;
+            eff.rawPassRate = pctRatio(s.passed, total);
+            eff.score = qRound64(smoothed * 10000.0) / 10000.0;
+            eff.matchedTier = s.bestTier;
+            eff.effectiveSamples = total;
+            result.insert(it.key(), eff);
+        }
+    } catch (...) {
+        // Pure advisory ranking: never fail an installation due to historical stats lookup.
+        return {};
+    }
+    return result;
+}
+
 }

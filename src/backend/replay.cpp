@@ -221,6 +221,7 @@ QJsonObject evidenceBundleFromAttemptRow(const QJsonObject &row, const QJsonObje
         {QStringLiteral("sample"), productName},
         {QStringLiteral("sha256"), sha},
         {QStringLiteral("task_id"), taskId},
+        {QStringLiteral("attempt"), row.value(QStringLiteral("attempt")).toInt()},
         {QStringLiteral("plan"), planObj},
         {QStringLiteral("environment"), envObj},
         {QStringLiteral("trial_report"), evidence},
@@ -374,10 +375,12 @@ QJsonObject exportEvidenceArchive(Database &db, const EvidenceExportFilter &filt
 
     const auto rows = db.all(sql, args);
     QHash<QString, QJsonObject> planCache;
+    QHash<QString, QStringList> triedByTask;
     QJsonArray bundles;
     for (const auto &item : rows) {
         const auto row = item.toObject();
         const auto sha = value(row, "sha256");
+        const auto taskId = value(row, "task_id");
         QJsonObject plan;
         if (!sha.isEmpty()) {
             const auto cached = planCache.constFind(sha);
@@ -392,7 +395,19 @@ QJsonObject exportEvidenceArchive(Database &db, const EvidenceExportFilter &filt
                 planCache.insert(sha, plan);
             }
         }
-        bundles.append(evidenceBundleFromAttemptRow(row, plan));
+        auto bundle = evidenceBundleFromAttemptRow(row, plan);
+        const auto recipeObj = bundle.value(QStringLiteral("plan")).toObject()
+            .value(QStringLiteral("recipe")).toObject();
+        const auto fp = recipeObj.isEmpty() ? QString{} : recipeFingerprint(recipeObj);
+        if (!taskId.isEmpty()) {
+            auto &tried = triedByTask[taskId];
+            if (!fp.isEmpty() && !tried.contains(fp))
+                tried.append(fp);
+            bundle.insert(QStringLiteral("tried_recipes"), jsonArray(tried));
+        } else if (!fp.isEmpty()) {
+            bundle.insert(QStringLiteral("tried_recipes"), QJsonArray{fp});
+        }
+        bundles.append(bundle);
     }
 
     return QJsonObject{
@@ -496,6 +511,7 @@ QJsonObject replayEvidenceBundle(const QJsonObject &bundle, const QSet<QString> 
     QJsonArray candidateRecipes;
     QJsonArray candidateRecipeIds;
     QJsonArray actions;
+    QStringList matchedRules;
     QString localFallbackAction;
     QString localFallbackRecipeId;
 
@@ -553,6 +569,7 @@ QJsonObject replayEvidenceBundle(const QJsonObject &bundle, const QSet<QString> 
         for (const auto &entry : candidateRecipes)
             candidateRecipeIds.append(value(entry.toObject(), "id"));
         actions = actionDecision.actions;
+        matchedRules = actionDecision.matchedRuleIds;
         localFallbackAction = actionDecision.localFallbackAction;
         localFallbackRecipeId = actionDecision.localFallbackRecipeId;
     }
@@ -603,6 +620,7 @@ QJsonObject replayEvidenceBundle(const QJsonObject &bundle, const QSet<QString> 
         {QStringLiteral("candidate_recipe_ids"), candidateRecipeIds},
         {QStringLiteral("candidate_recipes"), candidateRecipes},
         {QStringLiteral("actions"), actions},
+        {QStringLiteral("matched_rules"), jsonArray(matchedRules)},
         {QStringLiteral("local_fallback_action"), localFallbackAction},
         {QStringLiteral("local_fallback_recipe_id"), localFallbackRecipeId},
         {QStringLiteral("matches_expected"), matchesExpected},
