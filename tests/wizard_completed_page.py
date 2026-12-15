@@ -17,7 +17,7 @@ def main():
         if index == 0:
             assert result.returncode == 0 and clicked, (index, result.returncode, result.stdout, result.stderr)
         else:
-            assert result.returncode != 0 and not clicked, (index, result.returncode, result.stdout, result.stderr)
+            assert result.returncode == 9 and not clicked, (index, result.returncode, result.stdout, result.stderr)
         print('case', index, 'exit', result.returncode, 'clicked', clicked, flush=True)
 
 

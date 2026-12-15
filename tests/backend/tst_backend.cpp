@@ -3814,6 +3814,18 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
         const auto prep = lifecycle.prepare(modernExe, noReaOpts);
         QCOMPARE(value(prep["plan"].toObject(), "win_version"), QStringLiteral("win10"));
 
+        const auto repeated = lifecycle.prepare(modernExe, noReaOpts);
+        QCOMPARE(value(repeated, "hit"), QStringLiteral("sha256"));
+        QCOMPARE(repeated["plan_id"], prep["plan_id"]);
+
+        // A multi-target NSIS manifest is compatible with Win7. Explicit
+        // requirements must still take precedence over the compatibility list.
+        modern.append("<supportedOS Id=\"{35138b9a-5d96-4fbd-8e2d-a2440225f93a}\"/>");
+        writeFile(modernExe, modern);
+        QCOMPARE(value(analyze(paths, modernExe, false, false).plan, "win_version"), QStringLiteral("win7"));
+        writeFile(modernExe, modern + " requires Windows 10");
+        QCOMPARE(value(analyze(paths, modernExe, false, false).plan, "win_version"), QStringLiteral("win10"));
+
         // 5. Rust/DirectWrite FontNotFound parsing & Inno modern .NET runtime parsing
         const auto fontFail = launchFailure(
             QByteArrayLiteral("Error: FontNotFound(FontDesc { name: \"Consolas\", style: Description { slant: Normal } })"));
@@ -6175,6 +6187,29 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
                                                QJsonObject{}, QStringLiteral("win10"), {});
         QVERIFY(!cands.isEmpty());
         QCOMPARE(value(cands.first().toObject(), "id"), QStringLiteral("generic_virtual_desktop_gdi"));
+    }
+
+    void abortedSilentNsisCanHandOffWhenRecipeIsNotSafeLocally()
+    {
+        TrialActionInput in;
+        in.reason = QStringLiteral("installer_failed");
+        in.plan = QJsonObject{{"installer", "nsis"}, {"kind", "installer"}, {"win_version", "win10"}};
+        in.canReinstall = true;
+        in.canAttemptMore = true;
+        for (const int code : {2, 118, 17}) {
+            in.evidence = QJsonObject{{"exit_code", code}};
+            const auto decision = selectTrialActions(in);
+            QCOMPARE(decision.actions.first().toString(), QStringLiteral("apply_recipe"));
+            QVERIFY(decision.localFallbackRecipe.isEmpty());
+            if (code == 17) {
+                QVERIFY(!decision.offerWizard);
+                QVERIFY(decision.localFallbackAction.isEmpty());
+            } else {
+                QVERIFY(decision.offerWizard && decision.actions.contains("open_interactive"));
+                QCOMPARE(decision.localFallbackAction, QStringLiteral("open_interactive"));
+                QVERIFY(decision.matchedRuleIds.contains(QStringLiteral("fb_aborted_nsis_wizard")));
+            }
+        }
     }
 
     void phase4MigratedRetryChainAndSlimmedPromptParity()

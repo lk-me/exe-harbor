@@ -52,6 +52,13 @@ def main(prefix: Path) -> None:
     with desktop(app) as process:
         window = wait_window(startup, process)
         assert not find_window(main_window)
+        subprocess.run(["xdotool", "windowfocus", window, "key", "Escape"], check=True)
+        assert process.wait(timeout=10) == 1
+        assert not key("status")["verified"]
+
+    with desktop(app) as process:
+        window = wait_window(startup, process)
+        assert not find_window(main_window)
         key_value = key("init")["key"]
         subprocess.run(["xdotool", "windowfocus", window, "type", "wrong-key"], check=True)
         subprocess.run(["xdotool", "key", "Return"], check=True)
@@ -68,7 +75,7 @@ def main(prefix: Path) -> None:
     with desktop(app) as process:
         wait_window(main_window, process)
         assert not find_window(startup)
-    print("Qt passed: incorrect key stays on first run, valid key opens the main window, and restart keeps verification.")
+    print("Qt passed: first-run cancel, rejected key, verified key, and restart with verification preserved.")
 
 
 if __name__ == "__main__":

@@ -9,10 +9,9 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-import time
 
 from desktop_p0 import Atspi, click, wait_for
-from gui_p0 import desktop, wait_window
+from gui_p0 import desktop, find_window, wait_window
 from management_p1 import confirm, dismiss_dialog, press, ui
 from remote_analysis_p2 import http_request, settings, type_text
 
@@ -43,6 +42,16 @@ def main(work, deployment):
                                 capture_output=True, text=True, timeout=150)
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)
+
+    def verify_install(process, description):
+        # A newly provisioned Wine prefix can take longer than the GUI startup timeout.
+        wait_for(description, lambda: process.poll() is not None or find_window("^(完成|失败)( — ExeHarbor)?$"),
+                 timeout=140)
+        assert process.poll() is None, "Qt closed before reporting " + description
+        if find_window("^失败( — ExeHarbor)?$"):
+            with sqlite3.connect(str(server_home / "catalog.db")) as db:
+                jobs = db.execute("SELECT status,report FROM jobs").fetchall()
+            raise AssertionError(description + " failed: " + str(jobs))
 
     server_key = command(server_home, "key", "init")["key"]
     published = command(server_home, "remote-artifact", "publish", str(dll))
@@ -77,16 +86,10 @@ def main(work, deployment):
             click(ui("安装完成后自动启动", Atspi.Role.CHECK_BOX))
             press("开始安装")
             confirm()
-            wait_for("installer completion after isolated trial", lambda: any(
-                subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "^" + title + "$"],
-                               capture_output=True).returncode == 0 for title in ("完成", "失败")),
-                timeout=140)
-            if subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "^失败$"],
-                              capture_output=True).stdout:
-                with sqlite3.connect(str(server_home / "catalog.db")) as db:
-                    jobs = db.execute("SELECT status,report FROM jobs").fetchall()
-                raise AssertionError("remote installation failed: " + str(jobs))
+            verify_install(process, "installation after isolated trial")
             press("共享安装指纹")
+            wait_for("fingerprint publication", lambda: find_window("^(已共享|共享失败)( — ExeHarbor)?$"))
+            assert not find_window("^共享失败( — ExeHarbor)?$"), "Qt could not publish the installation fingerprint"
             dismiss_dialog("已共享", "Return")
 
         rows = command(client_home, "list")
@@ -94,6 +97,7 @@ def main(work, deployment):
         sha = hashlib.sha256(sample.read_bytes()).hexdigest()
         shared = command(second_home, "prepare", "--remote-url", url, "--expected-sha", sha, "--", sample)
         assert shared["plan"]["backend"] == "remote+fingerprint" and shared["plan"]["fingerprint_id"], shared
+        assert not shared.get("skip_trial"), "remote advice must not replace local validation"
         with sqlite3.connect(str(client_home / "manager.db")) as db:
             proof = json.loads(db.execute(
                 "SELECT detail_json FROM audit WHERE action='preinstall.remote' AND result='ok'"
@@ -105,6 +109,10 @@ def main(work, deployment):
         plan = {"job_id": proof["job_id"], "plan_hash": "a" * 64, "artifacts": [], "verbs": [],
                 "trial": {"sha256": sha, "installer": "nsis", "args": ["/S"],
                           "environment": {"arch": "x86", "win_version": "win10", "wine": wine}}}
+        other_env = dict(plan["trial"]["environment"], win_version="win7")
+        other_plan = dict(plan, trial=dict(plan["trial"], environment=other_env))
+        denied = http_request(url, "plans/approve", other_plan, server_key)[1]
+        assert denied["decision"] == "deny" and denied["reason"] == "matching_trial_required"
         assert http_request(url, "plans/approve", dict(plan, artifacts=[digest]), server_key)[1]["decision"] == "need_review"
         issued = http_request(url, "plans/approve", plan, server_key)[1]
         assert issued["decision"] == "allow"
@@ -120,13 +128,11 @@ def main(work, deployment):
             wait_window("^下载远程依赖$", process)
             type_text(digest)
             subprocess.run(["xdotool", "key", "Return"], check=True)
-            wait_for("downloaded dependency in Qt", lambda: not subprocess.run(
-                ["xdotool", "search", "--onlyvisible", "--name", "^下载远程依赖$"], capture_output=True,
-            ).stdout)
+            ui("本地依赖清单")
             click(ui("安装完成后自动启动", Atspi.Role.CHECK_BOX))
             press("开始安装")
             press("确认安装")
-            wait_window("^完成$", process)
+            verify_install(process, "installation with downloaded dependency")
         added = next(row for row in command(client_home, "list") if row["name"] == portable.stem)
         assert (Path(added["entry"]).parent / dll.name).read_bytes() == dll.read_bytes()
 
@@ -139,8 +145,13 @@ def main(work, deployment):
             press("应用设置")
             ui("当前使用离线分析。")
         assert command(client_home, "analysis-provider")["provider"] == "offline"
-        offline = command(client_home, "prepare", "--offer-remote", "--", payload)
-        assert offline["remote_offer"] is None
+        # The original payload is byte-identical to the installed portable app.
+        # A fresh digest exercises offline preparation instead of an installed hit.
+        fresh = boot / "offline.exe"
+        fresh.write_bytes(payload.read_bytes() + b"offline")
+        offline = command(client_home, "prepare", "--offer-remote", "--", fresh)
+        assert offline["analysis_provider"] == "offline" and offline["remote_offer"] is None
+        assert offline["hit"] == "signature" and offline["plan"]["backend"] == "rules+signature"
     finally:
         if server.poll() is None:
             server.terminate()

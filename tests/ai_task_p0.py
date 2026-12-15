@@ -1,5 +1,11 @@
-"""Drive the native task stream with a model protocol fixture and a real Wine installer."""
+"""Exercise task-stream via loopback Ollama.
 
+Run with WORK DEPLOYMENT --protocol-only for the offline protocol suite. The
+desktop session runner supplies an isolated display for --handoff-only or for
+each --wine-phase. With no mode, run the complete desktop + Wine scenario.
+"""
+
+import argparse
 from contextlib import contextmanager
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -8,18 +14,45 @@ import os
 from pathlib import Path
 import select
 import sqlite3
+import struct
 import subprocess
-import sys
+from tempfile import TemporaryDirectory
 from threading import Event, Thread
 import time
+import traceback
 from unittest.mock import patch
 
-from desktop_p0 import Atspi, build_fixture, click, wait_for
 from gui_p0 import desktop, find_window, wait_window
-from management_p1 import press, ui
+
+
+AI_WINDOW = "^AI 智能安装"
+
+
+class ModelServer(ThreadingHTTPServer):
+    # Join handlers on close. Otherwise failed request assertions can disappear
+    # into stderr while the backend recovers successfully with local rules.
+    daemon_threads = False
+
+    def __init__(self):
+        super().__init__(("127.0.0.1", 0), Model)
+        self.requests = []
+        self.cancellation_waiting = Event()
+        self.cancellation_release = Event()
+        self.failures = []
+
+    def handle_error(self, request, client_address):
+        self.failures.append(traceback.format_exc())
 
 
 class Model(BaseHTTPRequestHandler):
+    def respond(self, status, body):
+        response = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(response)))
+        self.end_headers()
+        self.wfile.write(response)
+
     def do_POST(self):
         assert self.path == "/api/chat"
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -29,6 +62,18 @@ class Model(BaseHTTPRequestHandler):
         if message["stage"] in {"diagnose_trial", "diagnose_formal"}:
             assert message["case_policy"]["category"] and message["case_policy"]["handling"]
         self.server.requests.append((request["model"], history))
+        model = request["model"]
+        if model in {"recover", "bad-content", "http-error", "cancel-backoff"}:
+            assert request["stream"] is False and request["format"] == "json"
+            assert request["options"] == {"num_predict": 350, "temperature": 0}
+            attempt = sum(name == model for name, _ in self.server.requests)
+            if model == "http-error":
+                return self.respond(401, {"error": "fixture HTTP error"})
+            if model == "cancel-backoff" or (model == "recover" and attempt == 1):
+                return self.respond(503, {"error": "fixture transient error"})
+            if model == "bad-content" or attempt == 2:
+                return self.respond(200, {"message": {"content": '{"action":'}})
+            return self.respond(200, {"message": {"content": '{"action":"cancel"}'}})
         if request["model"] == "held-cancellation":
             self.server.cancellation_waiting.set()
             self.server.cancellation_release.wait(15)
@@ -38,18 +83,19 @@ class Model(BaseHTTPRequestHandler):
             and message["evidence"]["installer_exit_code"] == 2
         )
         choice = "run_command" if invalid else message["allowed_actions"][0]
+        if not invalid and message["stage"] == "diagnose_trial":
+            # Exercise the intended recovery even if the engine also offers generic recipes.
+            for recovery in ("retry_timeout", "retry_x64", "confirm_window_title", "retry_win10", "stop_trial"):
+                if recovery in message["allowed_actions"]:
+                    choice = recovery
+                    break
         if request["model"] in {"inspect-trial-plan", "inspect-compatibility-leads"} and message["stage"] == "trial":
             choice = "cancel"
         reply = {"action": choice}
         if request["model"] == "inspect-compatibility-leads" and message["stage"] == "review_dependencies":
             lead, = message["evidence"]["compatibility_evidence"]["appdb_leads"]
             reply["appdb_review_sources"] = [lead["source_url"], lead["source_url"], "https://example.invalid"]
-        response = json.dumps({"message": {"content": json.dumps(reply)}}).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(response)))
-        self.end_headers()
-        self.wfile.write(response)
+        self.respond(200, {"message": {"content": json.dumps(reply)}})
 
     def log_message(self, *_):
         pass
@@ -77,7 +123,8 @@ def task(cli, source, home, model="task-model", title="", env=None, require_logi
             while True:
                 while b"\n" not in pending:
                     left = deadline - time.monotonic()
-                    assert left > 0 and select.select([process.stdout], [], [], left)[0], events
+                    assert left > 0 and select.select([process.stdout], [], [], left)[0], (
+                        kind, job, [(e["type"], e["stage"]) for e in events[-6:]])
                     chunk = os.read(process.stdout.fileno(), 65536)
                     assert chunk, (events, process.stderr.read().decode(errors="replace"))
                     pending += chunk
@@ -114,7 +161,7 @@ def verify_trial_source(work, cli, sample):
 
     plan = cli_json("--json", "prepare", "--", sample)["plan"]
     wine = cli_json("wine-runtime", "status")["version"]
-    assert plan["win_version"] == "win7" and wine
+    assert plan["win_version"] in {"win7", "win10"} and wine
     url = "https://appdb.winehq.org/objectManager.php?sClass=version&iId=11&iTestingId=12"
     report = dict(source_url=url, product="Source choice fixture", rating="silver",
                   artifact_url="https://example.org/installer.exe", sha256=plan["sha256"],
@@ -148,7 +195,7 @@ def verify_trial_source(work, cli, sample):
                 assert len(trials) == 1
                 assert trials[0]["plan_source"] == (selection or "builtin")
                 assert ("tahoma" in trials[0]["runtime_verbs"]) == (selection == "appdb")
-                assert trials[0]["windows_target"] == ("win10" if selection == "appdb" else "win7")
+                assert trials[0]["windows_target"] == ("win10" if selection == "appdb" else plan["win_version"])
             if selection is None:
                 assert not any(e["type"] == "input_required" for e in events)
     with sqlite3.connect(home / "manager.db") as db:
@@ -174,7 +221,92 @@ def verify_cancellation(work, cli, sample, server):
         assert db.execute("SELECT count(*) FROM apps").fetchone() == (0,)
 
 
-def verify_compatibility_leads(work, cli, original):
+def verify_gui_cancellation(work, app, sample, server):
+    from desktop_p0 import Atspi, click, wait_for
+    from management_p1 import press, ui
+
+    home = work / "ui-cancellation"
+    (home / "config").mkdir(parents=True)
+    (home / "config/ai-profile.json").write_text(json.dumps({
+        "provider": "ollama", "models": {"ollama": "held-cancellation"},
+    }))
+    server.cancellation_waiting.clear()
+    server.cancellation_release.clear()
+    try:
+        with patch.dict(os.environ, EXE_MANAGER_HOME=str(home)), desktop(app, str(sample)) as process:
+            wait_window(AI_WINDOW, process)
+            press("查看详细过程日志 ▸")
+            ui("AI 安装任务对话")
+            press("收起详细过程日志 ▾")
+            login = ui("必须验证登录输入框", Atspi.Role.CHECK_BOX)
+            click(login)
+            wait_for("login selected", lambda: login.get_state_set().contains(Atspi.StateType.CHECKED))
+            # Qt5 can expose the selected item as the combo name instead of its label.
+            parent = login.get_parent()
+            fields = [parent.get_child_at_index(i) for i in range(parent.get_child_count())]
+            combos = [field for field in fields if field.get_role() == Atspi.Role.COMBO_BOX]
+            assert len(combos) == 2, [(field.get_role_name(), field.get_name()) for field in fields]
+            click(combos[-1])
+            subprocess.run(["xdotool", "key", "End", "Return"], check=True)
+            wait_for("headless target disabled login", lambda: not login.get_state_set().contains(Atspi.StateType.SENSITIVE))
+            assert not login.get_state_set().contains(Atspi.StateType.CHECKED)
+            press("开始 AI 分析")
+            assert server.cancellation_waiting.wait(8), "GUI did not reach the loopback model"
+            assert json.loads(server.requests[-1][1][-1]["content"])["acceptance_target"] == "component"
+            press("取消安装")
+            press("关闭")
+            wait_for("closed AI dialog", lambda: not find_window(AI_WINDOW), timeout=5)
+    finally:
+        server.cancellation_release.set()
+    with sqlite3.connect(home / "manager.db") as db:
+        result, = db.execute("SELECT detail_json FROM audit WHERE action='ai.task.result'").fetchall()
+        assert json.loads(result[0])["payload"]["status"] == "cancelled"
+        assert db.execute("SELECT count(*) FROM apps").fetchone() == (0,)
+        assert db.execute("SELECT count(*) FROM installation_failures").fetchone() == (0,)
+    print("AI task passed: Qt log toggle, target selection, in-flight cancellation and close.", flush=True)
+
+
+def verify_protocol_errors(work, cli, sample, server):
+    home = work / "bad-frame"
+    for data, reason in ((b'{"schema_version":2}\n', "invalid_frame"),
+                         (b'{"schema_version":1}', "invalid_frame"),
+                         (b'{"schema_version":1,"type":"approve"}\n', "invalid_start")):
+        result = subprocess.run([cli, "--home", home, "task-stream"], input=data,
+                                capture_output=True, timeout=10)
+        assert result.returncode == 1, result
+        event = json.loads(result.stdout)
+        assert event["type"] == "error" and event["payload"]["reason"] == reason, event
+
+    for model, expected_retries in (("http-error", []), ("bad-content", [10, 20]),
+                                    ("recover", [10, 20]), ("cancel-backoff", [5000])):
+        home = work / model
+        env = os.environ.copy()
+        if model == "cancel-backoff":
+            env["EXEHARBOR_AI_RETRY_BASE_MS"] = "5000"
+        with task(cli, sample, home, model=model, env=env) as (send, until, events, process):
+            assert until("progress")["status"] == "awaiting_model"
+            for number, delay in enumerate(expected_retries, 1):
+                retry = until("progress")
+                assert retry["status"] == "retrying_model" and retry["attempt"] == number, retry
+                assert retry["delay_ms"] == delay, retry
+            if model == "cancel-backoff":
+                send("cancel")
+                assert process.wait(timeout=3) == 0
+            if model in {"http-error", "bad-content"}:
+                assert until("error")["reason"] == "model_request_failed"
+                assert process.wait(timeout=5) == 1
+            else:
+                assert until("result")["status"] == "cancelled" and process.wait(timeout=5) == 0
+            assert not any(e["type"] in {"tool", "approval_required"} for e in events)
+        requests = [history for name, history in server.requests if name == model]
+        assert len(requests) == (1 if model == "cancel-backoff" else 1 + len(expected_retries))
+        assert all(history == requests[0] for history in requests)
+        with sqlite3.connect(home / "manager.db") as db:
+            assert db.execute("SELECT count(*) FROM apps").fetchone() == (0,)
+            assert db.execute("SELECT count(*) FROM verified_installations").fetchone() == (0,)
+
+
+def verify_compatibility_leads(work, cli, original, server):
     home = work / "compatibility-leads"
     sample = work / "Example Editor-2.1-x86.exe"
     sample.write_bytes(original.read_bytes())
@@ -194,11 +326,66 @@ def verify_compatibility_leads(work, cli, original):
         turns = [json.loads(e["payload"]["content"])["evidence"] for e in events
                  if e["stage"] == "trial" and e["type"] == "dialogue" and e["payload"]["role"] == "user"]
         trial, = turns
-        assert trial["plan_source"] == "builtin" and trial["windows_target"] == "win7"
+        plan, = [e["payload"]["plan"] for e in events if e["type"] == "evidence" and e["stage"] == "analyze"]
+        assert trial["plan_source"] == "builtin" and trial["windows_target"] == plan["win_version"]
         assert "dotnet48" not in trial["runtime_verbs"]
         assert "Fixture raw report text" not in json.dumps(events)
+        histories = [history for name, history in server.requests if name == "inspect-compatibility-leads"]
+        assert [json.loads(history[-1]["content"])["stage"] for history in histories] == [
+            "fingerprint", "analyze", "review_dependencies", "trial"]
+        assert [len(history) for history in histories] == [2, 4, 6, 8]
+        assert histories[0][0]["role"] == "system"
+        assert all(earlier == later[:-2] for earlier, later in zip(histories, histories[1:]))
+        assert str(work) not in json.dumps(histories, ensure_ascii=False)
+        assert "Fixture raw report text" not in json.dumps(histories)
     with sqlite3.connect(home / "manager.db") as db:
         assert db.execute("SELECT count(*) FROM verified_installations").fetchone()[0] == 0
+
+
+def verify_approval_guards(work, cli, sample, server):
+    home = work / "reuse-results"
+    verify_cached_trial_results(home, cli, sample)
+    before = len(server.requests)
+    with task(cli, sample, home, model="invalid-tool") as (send, until, events, process):
+        approval = until("approval_required")
+        assert approval["plan_token"]
+        assert any(e["stage"] == "reuse_trial" and e["type"] == "tool" for e in events)
+        send("approve", plan_token="wrong-token")
+        assert until("error")["reason"] == "approval_mismatch"
+        assert process.wait(timeout=5) == 1 and len(server.requests) == before
+        job = events[0]["task_id"]
+    exported = work / "review.json"
+    subprocess.run([cli, "--home", home, "export-task", job, exported],
+                   check=True, capture_output=True, timeout=10)
+    transcript = json.loads(exported.read_text())
+    assert transcript["task_id"] == job and transcript["events"][-1]["type"] == "error"
+    assert approval["plan_token"] not in exported.read_text()
+    with sqlite3.connect(home / "manager.db") as db:
+        assert db.execute("SELECT count(*) FROM apps").fetchone() == (0,)
+        assert db.execute("SELECT count(*) FROM containers").fetchone() == (0,)
+        for detail, in db.execute("SELECT detail_json FROM audit WHERE target=?", (job,)):
+            assert approval["plan_token"] not in detail
+
+    home = work / "retry-decision"
+    subprocess.run([cli, "--home", home, "--json", "prepare", "--", sample],
+                   check=True, capture_output=True, timeout=15)
+    with task(cli, sample, home, model="invalid-tool") as (_, until, events, process):
+        assert until("error")["reason"] == "model_invalid_action" and process.wait(timeout=5) == 1
+        failed = events[0]["task_id"]
+    before = len(server.requests)
+    for retry in (False, True):
+        with task(cli, sample, home, model="invalid-tool") as (send, until, events, process):
+            offer = until("input_required")
+            assert offer["field"] == "retry" and offer["previous"]["task"] == failed
+            assert offer["early_skip"] and len(server.requests) == before
+            send("input", retry=retry)
+            if retry:
+                assert until("error")["reason"] == "model_invalid_action"
+                assert process.wait(timeout=5) == 1 and events[-1]["stage"] == "trial"
+                assert len(server.requests) == before + 1
+            else:
+                assert until("result")["status"] == "cancelled"
+                assert process.wait(timeout=5) == 0 and len(server.requests) == before
 
 
 def verify_cached_trial_results(home, cli, sample):
@@ -207,9 +394,9 @@ def verify_cached_trial_results(home, cli, sample):
     proof = {"status": "ok", "formal_launch_verified": True, "window_observed": True, "mode": "main",
              "window": {"stable_samples": 3, "stable_ms": 3200},
              "verified_entry": "drive_c/Program Files/Fixture.exe", "entry_sha256": "1" * 64}
-    def expect_fresh_trial(env=None):
-        with task(cli, sample, home, model="invalid-tool", env=env) as (_, until, events, process):
-            assert "不可用" in until("error")["message"]
+    def expect_fresh_trial(env=None, require_login=False):
+        with task(cli, sample, home, model="invalid-tool", env=env, require_login=require_login) as (_, until, events, process):
+            assert until("error")["reason"] == "model_invalid_action"
             assert any(event["stage"] == "trial" and event["type"] == "progress" for event in events)
             assert not any(event["stage"] == "reuse_trial" for event in events)
             task_id = events[0]["task_id"]
@@ -232,7 +419,10 @@ def verify_cached_trial_results(home, cli, sample):
     assert expect_fresh_trial() == key
     cache(key, {**proof, "formal_verification_skipped": True})
     assert expect_fresh_trial() == key
+    cache(key, {**proof, "formal_launch_verified": False})
+    assert expect_fresh_trial() == key
     cache(key, proof)
+    assert expect_fresh_trial(require_login=True) != key
     changed_environment = {**os.environ, "WINEDLLOVERRIDES": "version=b"}
     assert expect_fresh_trial(changed_environment) != key
     with task(cli, sample, home, model="invalid-tool") as (send, until, events, process):
@@ -247,6 +437,8 @@ def verify_cached_trial_results(home, cli, sample):
 
 
 def verify_cached_results(work, cli, app, sample):
+    from desktop_p0 import wait_for
+    from management_p1 import press, ui
     home = work / "reuse-results"
     prepared, wine = verify_cached_trial_results(home, cli, sample)
     plan = prepared["plan"]
@@ -274,10 +466,10 @@ def verify_cached_results(work, cli, app, sample):
         "provider": "ollama", "models": {"ollama": "invalid-tool"},
     }))
     with patch.dict(os.environ, EXE_MANAGER_HOME=str(home)), desktop(app, str(sample)) as process:
-        wait_window("^AI 安装", process)
+        wait_window(AI_WINDOW, process)
         press("开始 AI 分析")
-        modal = wait_window("^是否重试安装$", process)
-        subprocess.run(["xdotool", "windowactivate", "--sync", modal, "key", "Return"], check=True)
+        ui("重新尝试安装")
+        press("取消")
         def cancelled():
             with sqlite3.connect(home / "manager.db") as db:
                 return db.execute("SELECT 1 FROM audit WHERE action='ai.task.input_received' "
@@ -302,7 +494,7 @@ def verify_cached_results(work, cli, app, sample):
         assert until("error")["reason"] == "model_invalid_action"
         assert any(event["type"] == "progress" and event["stage"] == "reuse_installed" for event in events)
         assert process.wait(timeout=5) == 1
-    print("AI cached results passed: trial proof, installed result, historic retry, and Qt decline.", flush=True)
+    print("AI cached results passed: trial proof, login isolation, installed result, historic retry, and Qt decline.", flush=True)
 
 
 def verify_failure_recovery(work, cli, slow, aborted):
@@ -361,102 +553,26 @@ def verify_failure_recovery(work, cli, slow, aborted):
     print(f"AI failure recovery passed: delayed startup, reviewed NSIS handoff {job} and Win10 login.", flush=True)
 
 
-def main(work, deployment, handoff_only=False):
-    sample = build_fixture(work)
-    rea = work / "rea-fixture"
-    rea.write_text("""#!/bin/sh
-case "$1" in
-    analyze) printf '%s\\n' '{"dependencies":[]}' ;;
-    inspect-pe-imports) printf '%s\\n' '{"normalized_result":{"imports":[],"delay_imports":[]}}' ;;
-    *) exit 2 ;;
-esac
-""")
-    rea.chmod(0o700)
-    os.environ["EXE_MANAGER_REA"] = str(rea)
-    os.environ["QT_QPA_PLATFORMTHEME"] = "generic"
-    title = "ExeHarbor P0 Windows fixture"
-    cli = deployment / "bin/exe-manager"
-    app = deployment / "bin/exeharbor"
-    with desktop(app, str(sample)) as process:
-        wait_window("^AI 安装", process)
-        assert not find_window("^首次启动")
+def verify_wine_recovery(work, cli):
+    from desktop_p0 import build_fixture
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
-    server.requests = []
-    server.cancellation_waiting = Event()
-    server.cancellation_release = Event()
-    thread = Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    os.environ["EXEHARBOR_OLLAMA_PORT"] = str(server.server_port)
+    slow_work = work / "slow-startup"
+    slow_work.mkdir()
+    slow = build_fixture(slow_work, (), ("-DLOGIN_FIELDS", "-DSTART_DELAY_MS=19000"))
+    abort_work = work / "silent-abort"
+    abort_work.mkdir()
+    aborted = build_fixture(abort_work, ("-DWIZARD", "-DSILENT_ABORT", "-DONLY_WIN10"), ("-DLOGIN_FIELDS",))
+    verify_failure_recovery(work, cli, slow, aborted)
+
+
+def verify_formal(work, cli, app, sample, server):
+    from desktop_p0 import Atspi, accessible, click, wait_for
+    from management_p1 import press, ui
+
     home = work / "task-profile"
-    try:
-        verify_cancellation(work, cli, sample, server)
-        verify_trial_source(work, cli, sample)
-        verify_compatibility_leads(work, cli, sample)
-        no_rea = dict(os.environ, EXE_MANAGER_REA=str(work / "absent"))
-        with task(cli, sample, work / "missing-rea", "missing-rea", title, no_rea) as (_, until, events, process):
-            error = until("error")
-            assert "部署 REA 和 Ghidra" in error["message"] and error["case_category"] == "analysis"
-            assert all(event["stage"] != "trial" for event in events)
-            assert process.wait(timeout=5) == 1
-        with task(cli, sample, work / "invalid-model", "invalid-tool", title) as (_, until, events, process):
-            error = until("error")
-            assert "不可用" in error["message"] and error["case_category"] == "workflow"
-            assert error["reason"] == "model_invalid_action"
-            assert all(event["type"] != "tool" for event in events)
-            assert process.wait(timeout=5) == 1
-        handoff = work / "interactive-handoff"
-        subprocess.run([cli, "--home", handoff, "--json", "prepare", "--", sample],
-                       check=True, capture_output=True, timeout=15)
-        with sqlite3.connect(handoff / "manager.db") as altered:
-            [(plan_id, data)] = altered.execute("SELECT id, plan_json FROM plans").fetchall()
-            plan = json.loads(data)
-            plan["silent_args"] = ""
-            altered.execute("UPDATE plans SET plan_json=? WHERE id=?", (json.dumps(plan), plan_id))
-        with task(cli, sample, handoff, model="handoff-model", require_login=True) as (_, until, events, process):
-            result = until("result")
-            assert result["status"] == "interactive-required" and result["require_login"] is True, result
-            assert result["reason"] == "no_silent_arguments" and result["ready_window"] == "", result
-            assert all(event["stage"] != "trial" for event in events)
-            assert process.wait(timeout=5) == 0
-
-        (handoff / "config/ai-profile.json").write_text(json.dumps({
-            "provider": "ollama", "models": {"ollama": "handoff-model"},
-        }))
-        Atspi.init()
-        with patch.dict(os.environ, EXE_MANAGER_HOME=str(handoff)), desktop(app, str(sample)) as process:
-            wait_window("^AI 安装", process)
-            click(ui("必须验证登录输入框", Atspi.Role.CHECK_BOX))
-            press("开始 AI 分析")
-            modal = wait_window("^交互安装$", process)
-            subprocess.run(["xdotool", "windowactivate", "--sync", modal, "key", "Return"], check=True)
-            wait_window("^安装 ", process)
-            automatic = ui("自动操作安装向导（协议和安装选项由你确认）", Atspi.Role.CHECK_BOX)
-            assert automatic.get_state_set().contains(Atspi.StateType.CHECKED)
-            controls = [automatic.get_parent()]
-            while controls:
-                item = controls.pop()
-                if item.get_name() == "安装后启动并验证登录输入框":
-                    state = item.get_state_set()
-                    assert state.contains(Atspi.StateType.CHECKED) and not state.contains(Atspi.StateType.SENSITIVE)
-                    break
-                controls.extend(child for i in range(item.get_child_count())
-                                if (child := item.get_child_at_index(i)) is not None)
-            else:
-                raise AssertionError("Interactive wizard lost the login requirement")
-        print("Interactive AI handoff passed: task result and Qt wizard preserve the login requirement.", flush=True)
-        verify_cached_results(work, cli, app, sample)
-        if handoff_only:
-            return
-
-        slow_work = work / "slow-startup"
-        slow_work.mkdir()
-        slow = build_fixture(slow_work, (), ("-DLOGIN_FIELDS", "-DSTART_DELAY_MS=22000"))
-        abort_work = work / "silent-abort"
-        abort_work.mkdir()
-        aborted = build_fixture(abort_work, ("-DWIZARD", "-DSILENT_ABORT", "-DONLY_WIN10"), ("-DLOGIN_FIELDS",))
-        verify_failure_recovery(work, cli, slow, aborted)
-
+    Atspi.init()
+    with patch.dict(os.environ):
+        first_offset = len(server.requests)
         with task(cli, sample, home) as (send, until, events, process):
             approval = until("approval_required")
             trial = next(item["payload"] for item in events if item["type"] == "evidence" and item["stage"] == "trial")
@@ -481,14 +597,18 @@ esac
             assert trial["report"]["verified_entry"].endswith("/HarborSample.exe")
             log = db.execute("SELECT detail_json FROM audit WHERE action='ai.task.approval_required'").fetchone()[0]
             assert "plan_token" not in json.loads(log)["payload"]
-        first = [history for model, history in server.requests if model == "task-model"]
+        first = [history for model, history in server.requests[first_offset:] if model == "task-model"]
         assert [len(history) for history in first] == [2, 4, 6, 8, 10, 12], first
         assert all(json.loads(history[-1]["content"])["acceptance_target"] == "automatic" for history in first)
         for earlier, later in zip(first, first[1:]):
             assert later[:len(earlier)] == earlier
         assert all(str(work) not in json.dumps(history) for history in first)
 
-        with task(cli, sample, home) as (send, until, events, process):
+        rejected = work / "rejected-approval"
+        rejected.mkdir()
+        with sqlite3.connect(home / "manager.db") as original, sqlite3.connect(rejected / "manager.db") as altered:
+            original.backup(altered)
+        with task(cli, sample, rejected) as (send, until, events, process):
             until("approval_required")
             assert not any(item["stage"] == "reuse_trial" and item["type"] == "tool" for item in events)
             send("approve", plan_token="wrong-token")
@@ -511,12 +631,13 @@ esac
                         return True
             return False
 
-        Atspi.init()
         with desktop(app, str(sample)) as process:
-            window = wait_window("^AI 安装", process)
+            window = wait_window(AI_WINDOW, process)
+            ui("开始 AI 分析")
             subprocess.run(["xdotool", "windowactivate", "--sync", window, "key", "End"], check=True)
             press("开始 AI 分析")
-            press("确认正式安装")
+            click(wait_for("verified trial ready for approval", lambda: accessible(
+                {"确认正式安装"}, app_name="exeharbor", role=Atspi.Role.PUSH_BUTTON), timeout=140))
             wait_for("installed Windows window", lambda: find_window("^ExeHarbor P0 Windows fixture$"), timeout=140)
             wait_for("durable formal launch result", formal_result, timeout=55)
             subprocess.run(["xdotool", "windowactivate", "--sync", window], check=True)
@@ -568,71 +689,257 @@ esac
             [failure] = db.execute("SELECT detail_json FROM audit WHERE action='app.install' AND result='failed'")
             assert json.loads(failure[0])["stage"] == "formal_entry"
 
-        login_work = work / "login-evidence"
-        login_work.mkdir()
-        login = build_fixture(login_work, ("-DREGISTER_APP",), ("-DLOGIN_FIELDS",))
-        with task(cli, login, work / "login-state") as (send, until, events, process):
-            proof = until("readiness")
-            assert proof["mode"] == "login" and proof["account"] and proof["password"]
-            assert proof["editable"] == 2 and proof["uninstall_registry_records"] == 1
-            until("approval_required")
-            send("cancel")
-            assert until("result")["status"] == "cancelled"
-            assert process.wait(timeout=5) == 0
 
-        for name, extra in (("combo-login", ()), ("combo-unrelated", ("-DUNRELATED_CAPTION",))):
-            fixture_work = work / name
-            fixture_work.mkdir()
-            form = build_fixture(fixture_work, (), ("-DLOGIN_FIELDS", "-DLOGIN_COMBO_FIELDS", *extra))
-            with task(cli, form, work / (name+"-state"), require_login=True) as (send, until, events, process):
-                if extra:
-                    assert until("diagnosis")["reason"] == "login_controls_unverified"
-                    assert not any(e["type"] == "approval_required" for e in events)
-                else:
-                    receipt = until("readiness")
-                    assert receipt["mode"] == "login" and receipt["account"] and receipt["password"]
-                    until("approval_required")
-                    send("cancel")
-                    assert until("result")["status"] == "cancelled"
+    print("AI task passed: Wine trial, Qt approval, launch, export and mismatch rollback.", flush=True)
 
-        title_work = work / "login-title-only"
-        title_work.mkdir()
-        title_only = build_fixture(title_work, (), ("-DLOGIN_TITLE_ONLY",))
-        with task(cli, title_only, work / "title-only-state") as (_, until, events, process):
-            assert "输入框" in until("error")["message"]
-            assert not any(event["type"] == "approval_required" for event in events)
-            assert process.wait(timeout=5) == 1
 
-        mixed_work = work / "mixed-architecture"
-        mixed_work.mkdir()
-        mixed = build_fixture(mixed_work, ("-DWOW64",))
-        other_home = work / "recover-trial"
-        with task(cli, mixed, other_home, title="Missing Login Window") as (send, until, events, process):
+def verify_readiness(work, cli):
+    from desktop_p0 import build_fixture
+
+    login_work = work / "login-evidence"
+    login_work.mkdir()
+    login = build_fixture(login_work, ("-DREGISTER_APP",), ("-DLOGIN_FIELDS",))
+    with task(cli, login, work / "login-state") as (send, until, events, process):
+        proof = until("readiness")
+        assert proof["mode"] == "login" and proof["account"] and proof["password"]
+        assert proof["editable"] == 2 and proof["uninstall_registry_records"] == 1
+        until("approval_required")
+        send("cancel")
+        assert until("result")["status"] == "cancelled"
+        assert process.wait(timeout=5) == 0
+
+    for name, extra in (("combo-login", ()), ("combo-unrelated", ("-DUNRELATED_CAPTION",))):
+        fixture_work = work / name
+        fixture_work.mkdir()
+        form = build_fixture(fixture_work, (), ("-DLOGIN_FIELDS", "-DLOGIN_COMBO_FIELDS", *extra))
+        with task(cli, form, work / (name+"-state"), require_login=True) as (send, until, events, process):
+            if extra:
+                assert until("diagnosis")["reason"] == "login_controls_unverified"
+                assert until("error")["reason"] == "login_controls_unverified" and process.wait(timeout=5) == 1
+                assert not any(e["type"] == "approval_required" for e in events)
+            else:
+                receipt = until("readiness")
+                assert receipt["mode"] == "login" and receipt["account"] and receipt["password"]
+                until("approval_required")
+                send("cancel")
+                assert until("result")["status"] == "cancelled" and process.wait(timeout=5) == 0
+
+    title_work = work / "login-title-only"
+    title_work.mkdir()
+    title_only = build_fixture(title_work, (), ("-DLOGIN_TITLE_ONLY",))
+    with task(cli, title_only, work / "title-only-state") as (_, until, events, process):
+        assert "输入框" in until("error")["message"]
+        assert not any(event["type"] == "approval_required" for event in events)
+        assert process.wait(timeout=5) == 1
+
+    print("AI task passed: login, combo fields, unrelated labels, registry and title-only rejection.", flush=True)
+
+
+def verify_profile_entry(work, cli):
+    from desktop_p0 import build_fixture
+
+    title = "ExeHarbor P0 Windows fixture"
+    mixed_work = work / "mixed-architecture"
+    mixed_work.mkdir()
+    mixed = build_fixture(mixed_work, ("-DWOW64",))
+    other_home = work / "recover-trial"
+    runtime = json.loads(subprocess.check_output(
+        [cli, "--home", other_home, "wine-runtime", "status"], timeout=15))
+    # The unified WoW64 runtime already supplies SysWOW64 in an x86 plan.
+    # A legacy win32 prefix needs a second, x64 trial to expose the payload.
+    expected_arch = "x86" if runtime["wow64"] else "x64"
+    with task(cli, mixed, other_home, title="Missing Login Window") as (send, until, events, process):
+        if not runtime["wow64"]:
             missing_entry = until("diagnosis")
-            assert missing_entry["reason"] == "no_program_entry" and missing_entry["action"] == "retry_x64"
-            mismatch = until("diagnosis")
-            assert mismatch["reason"] == "window_title_mismatch" and mismatch["action"] == "confirm_window_title"
-            assert until("input_required")["observed_window_titles"] == [title]
-            assert not any(event["type"] == "approval_required" for event in events)
-            send("input", ready_window=title)
-            approval = until("approval_required")
-            assert approval["plan"]["arch"] == "x64"
-            send("approve", plan_token=approval["plan_token"])
-            assert until("result")["window_verified"] is True
+            assert missing_entry["reason"] == "no_program_entry" and missing_entry["action"] == "retry_x64", missing_entry
+        mismatch = until("diagnosis")
+        assert mismatch["reason"] == "window_title_mismatch" and mismatch["action"] == "confirm_window_title", mismatch
+        assert until("input_required")["observed_window_titles"] == [title]
+        assert not any(event["type"] == "approval_required" for event in events)
+        send("input", ready_window=title)
+        approval = until("approval_required")
+        assert approval["plan"]["arch"] == expected_arch
+        send("approve", plan_token=approval["plan_token"])
+        assert until("result")["window_verified"] is True
+        assert process.wait(timeout=5) == 0
+    with sqlite3.connect(other_home / "manager.db") as db:
+        [(proof,)] = db.execute("SELECT result_json FROM verified_installations").fetchall()
+        assert json.loads(proof)["profile_entry"].endswith("/HarborSample.exe")
+        [(entry, arch)] = db.execute("SELECT entry,arch FROM apps JOIN containers ON containers.id=apps.container_id")
+        # WoW64's shared prefix is x64 even when the application plan is x86.
+        assert arch == "x64" and "/AppData/Local/" in entry and Path(entry).is_file(), (entry, arch)
+    subprocess.run([cli, "--home", other_home, "stop", "--all", "--yes"], check=True, timeout=30)
+
+    print(f"AI task passed: title correction, {expected_arch} plan, x64 prefix and profile entry.", flush=True)
+
+
+def main(work, deployment, handoff_only=False, protocol_only=False, wine_phase=None):
+    if protocol_only:
+        os.environ["EXE_MANAGER_WIN_VERSION"] = "win7"
+        sample = work / "Fixture.exe"
+        # Same non-executable PE32 header fixture as minimalPe in tst_backend.cpp.
+        image = bytearray(384)
+        image[:2] = b"MZ"
+        struct.pack_into("<I4sH", image, 60, 64, b"PE", 0x014C)
+        struct.pack_into("<HHH", image, 84, 96, 2, 0x10B)
+        struct.pack_into("<H", image, 156, 2)
+        sample.write_bytes(image)
+        # Catch accidental Wine invocations before the user approves an installation.
+        runtime = work / "wine-fixture"
+        for name in ("bin", "lib/wine/x86_64-unix", "lib/wine/x86_64-windows", "lib/wine/i386-windows"):
+            (runtime / name).mkdir(parents=True)
+        for name in ("wine", "wineboot", "wineserver"):
+            stub = runtime / "bin" / name
+            stub.write_text("""#!/bin/sh
+if [ "$1" = --version ]; then echo wine-11.23; exit 0; fi
+touch "$HOME/unexpected-wine"
+exit 1
+""")
+            stub.chmod(0o700)
+        os.environ["EXEHARBOR_BUNDLED_WINE"] = str(runtime)
+    else:
+        from desktop_p0 import Atspi, build_fixture, click, wait_for
+        from management_p1 import press, ui
+        sample = build_fixture(work)
+    rea = work / "rea-fixture"
+    rea.write_text("""#!/bin/sh
+case "$1" in
+    analyze) printf '%s\\n' '{"dependencies":[]}' ;;
+    inspect-pe-imports) printf '%s\\n' '{"normalized_result":{"imports":[],"delay_imports":[]}}' ;;
+    *) exit 2 ;;
+esac
+""")
+    rea.chmod(0o700)
+    os.environ["EXE_MANAGER_REA"] = str(rea)
+    os.environ["QT_QPA_PLATFORMTHEME"] = "generic"
+    title = "ExeHarbor P0 Windows fixture"
+    cli = deployment / "bin/exe-manager"
+    app = deployment / "bin/exeharbor"
+    if not protocol_only and not wine_phase:
+        Atspi.init()
+        with desktop(app, str(sample)) as process:
+            wait_window(AI_WINDOW, process)
+            assert not find_window("^首次启动")
+            consent = ui("允许向 DeepSeek 发送脱敏后的分析摘要", Atspi.Role.CHECK_BOX)
+            assert consent.get_state_set().contains(Atspi.StateType.CHECKED)
+            click(consent)
+            wait_for("summary disabled", lambda: not consent.get_state_set().contains(Atspi.StateType.CHECKED))
+
+    server = ModelServer()
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    os.environ["EXEHARBOR_OLLAMA_PORT"] = str(server.server_port)
+    os.environ["EXEHARBOR_AI_MAX_RETRIES"] = "2"
+    os.environ["EXEHARBOR_AI_RETRY_BASE_MS"] = "10"
+    try:
+        if wine_phase == "recovery":
+            return verify_wine_recovery(work, cli)
+        if wine_phase == "formal":
+            return verify_formal(work, cli, app, sample, server)
+        if wine_phase == "readiness":
+            return verify_readiness(work, cli)
+        if wine_phase == "profile":
+            return verify_profile_entry(work, cli)
+        verify_cancellation(work, cli, sample, server)
+        verify_trial_source(work, cli, sample)
+        verify_compatibility_leads(work, cli, sample, server)
+        no_rea = dict(os.environ, EXE_MANAGER_REA=str(work / "absent"))
+        with task(cli, sample, work / "missing-rea", "missing-rea", title, no_rea) as (_, until, events, process):
+            error = until("error")
+            assert "部署 REA 和 Ghidra" in error["message"] and error["case_category"] == "analysis"
+            assert all(event["stage"] != "trial" for event in events)
+            assert process.wait(timeout=5) == 1
+        with task(cli, sample, work / "invalid-model", "invalid-tool", title) as (_, until, events, process):
+            error = until("error")
+            assert "不可用" in error["message"] and error["case_category"] == "workflow"
+            assert error["reason"] == "model_invalid_action"
+            assert all(event["type"] != "tool" for event in events)
+            assert process.wait(timeout=5) == 1
+        if protocol_only:
+            verify_protocol_errors(work, cli, sample, server)
+            verify_approval_guards(work, cli, sample, server)
+            assert not (work / "unexpected-wine").exists()
+            print("AI task protocol passed (loopback Ollama, stub REA and Wine).", flush=True)
+            return
+        verify_gui_cancellation(work, app, sample, server)
+        handoff = work / "interactive-handoff"
+        subprocess.run([cli, "--home", handoff, "--json", "prepare", "--", sample],
+                       check=True, capture_output=True, timeout=15)
+        with sqlite3.connect(handoff / "manager.db") as altered:
+            [(plan_id, data)] = altered.execute("SELECT id, plan_json FROM plans").fetchall()
+            plan = json.loads(data)
+            plan["silent_args"] = ""
+            altered.execute("UPDATE plans SET plan_json=? WHERE id=?", (json.dumps(plan), plan_id))
+        with task(cli, sample, handoff, model="handoff-model", require_login=True) as (_, until, events, process):
+            result = until("result")
+            assert result["status"] == "interactive-required" and result["require_login"] is True, result
+            assert result["reason"] == "no_silent_arguments" and result["ready_window"] == "", result
+            assert all(event["stage"] != "trial" for event in events)
             assert process.wait(timeout=5) == 0
-        with sqlite3.connect(other_home / "manager.db") as db:
-            [(proof,)] = db.execute("SELECT result_json FROM verified_installations").fetchall()
-            assert json.loads(proof)["profile_entry"].endswith("/HarborSample.exe")
-            [(entry, arch)] = db.execute("SELECT entry,arch FROM apps JOIN containers ON containers.id=apps.container_id")
-            assert arch == "x64" and "/AppData/Local/" in entry and Path(entry).is_file()
-        subprocess.run([cli, "--home", other_home, "stop", "--all", "--yes"], check=True, timeout=30)
+
+        (handoff / "config/ai-profile.json").write_text(json.dumps({
+            "provider": "ollama", "models": {"ollama": "handoff-model"},
+        }))
+        Atspi.init()
+        with patch.dict(os.environ, EXE_MANAGER_HOME=str(handoff)), desktop(app, str(sample)) as process:
+            wait_window(AI_WINDOW, process)
+            click(ui("必须验证登录输入框", Atspi.Role.CHECK_BOX))
+            press("开始 AI 分析")
+            modal = wait_window("^交互安装$", process)
+            subprocess.run(["xdotool", "windowactivate", "--sync", modal, "key", "Return"], check=True)
+            wait_window("^安装 ", process)
+            automatic = ui("自动操作安装向导（协议和安装选项由你确认）", Atspi.Role.CHECK_BOX)
+            assert automatic.get_state_set().contains(Atspi.StateType.CHECKED)
+            controls = [automatic.get_parent()]
+            while controls:
+                item = controls.pop()
+                if item.get_name() == "安装后启动并验证登录输入框":
+                    state = item.get_state_set()
+                    assert state.contains(Atspi.StateType.CHECKED) and not state.contains(Atspi.StateType.SENSITIVE)
+                    break
+                controls.extend(child for i in range(item.get_child_count())
+                                if (child := item.get_child_at_index(i)) is not None)
+            else:
+                raise AssertionError("Interactive wizard lost the login requirement")
+        print("Interactive AI handoff passed: task result and Qt wizard preserve the login requirement.", flush=True)
+        verify_cached_results(work, cli, app, sample)
+        if handoff_only:
+            return
+
+        verify_wine_recovery(work, cli)
+        verify_formal(work, cli, app, sample, server)
+        verify_readiness(work, cli)
+        verify_profile_entry(work, cli)
     finally:
+        server.cancellation_release.set()
         server.shutdown()
         thread.join(timeout=5)
         server.server_close()
+        if server.failures:
+            raise AssertionError("Loopback model handler failed:\n" + "\n".join(server.failures))
     print("AI task passed: saved model settings, required REA, uniform per-task dialogue, Qt export, "
           "trial and formal Wine windows, mismatch rollback and durable redacted audit.")
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), Path(sys.argv[2]), "--handoff-only" in sys.argv[3:])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("work", type=Path)
+    parser.add_argument("deployment", type=Path)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--protocol-only", action="store_true")
+    modes.add_argument("--handoff-only", action="store_true")
+    modes.add_argument("--wine-phase", choices=["recovery", "formal", "readiness", "profile"])
+    args = parser.parse_args()
+    if args.protocol_only:
+        with TemporaryDirectory(prefix="ai-protocol-", dir=args.work) as directory:
+            root = Path(directory).resolve()
+            os.environ["HOME"] = str(root)
+            for key in ("XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME",
+                        "TMPDIR", "EXE_MANAGER_HOME", "EXEHARBOR_RUNTIME_CACHE"):
+                (root / key).mkdir(mode=0o700)
+                os.environ[key] = str(root / key)
+            os.environ.pop("WINEDLLOVERRIDES", None)
+            os.environ["EXEHARBOR_LANG"] = "zh_CN"
+            main(root, args.deployment.resolve(), protocol_only=True)
+    else:
+        main(args.work, args.deployment, handoff_only=args.handoff_only, wine_phase=args.wine_phase)

@@ -443,7 +443,9 @@ PackageDebDialog::PackageDebDialog(const QJsonArray &installedApps,
 
 PackageDebDialog::~PackageDebDialog()
 {
-    for (QProcess *p : {inspectProc, buildProc}) {
+    // A rapid selection change can leave a killed inspection waiting for
+    // its finished signal even after the next one has started.
+    for (auto *p : findChildren<QProcess *>(QString(), Qt::FindDirectChildrenOnly)) {
         if (p) {
             p->disconnect(this);
             if (p->state() != QProcess::NotRunning) {
@@ -549,9 +551,13 @@ void PackageDebDialog::inspectSelection()
 {
     if (inspectProc) {
         inspectProc->disconnect(this);
-        if (inspectProc->state() != QProcess::NotRunning)
+        if (inspectProc->state() != QProcess::NotRunning) {
+            connect(inspectProc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+                    inspectProc, &QObject::deleteLater);
             inspectProc->kill();
-        inspectProc->deleteLater();
+        } else {
+            inspectProc->deleteLater();
+        }
         inspectProc = nullptr;
     }
     const QStringList ids = selectedAppIds();

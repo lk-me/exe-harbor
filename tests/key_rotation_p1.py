@@ -25,7 +25,7 @@ def main(deployment):
 
     def open_settings(process):
         manager_focus()
-        click(ui("设置"))
+        subprocess.run(["xdotool", "key", "alt+s"], check=True)
         click(ui("更换本机 API Key…"))
         return wait_window(settings_title, process)
 
@@ -47,6 +47,11 @@ def main(deployment):
         ui("本机 API Key 校验失败。")
         assert key("show")["key"] == old_key, "Rejected rotation modified the credential"
 
+        press("关闭")
+        wait_for("rejected rotation dialog to close", lambda: not find_window(settings_title))
+        assert verify(old_key), "Cancel after rejection invalidated original Key"
+        window = open_settings(process)
+        assert key("show")["key"] == old_key
         clipboard_marker = "untouched clipboard"
         subprocess.run(["xclip", "-selection", "clipboard"], input=clipboard_marker,
                        text=True, check=True)

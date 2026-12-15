@@ -2008,12 +2008,17 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
                 needWin10 = true;
         }
         if (!needWin10 && !blob.isEmpty()) {
-            // Respect official Windows 10 supportedOS manifest GUID as well as explicit Win10 text.
-            bool hasWin10Guid = blob.contains("8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a");
+            // NSIS, among others, declares both Win7 and Win10 compatibility.
+            // Do not treat that list as a minimum OS requirement.
+            const auto win10Only = [](const auto &data) {
+                return data.contains("8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a")
+                    && !data.contains("35138b9a-5d96-4fbd-8e2d-a2440225f93a");
+            };
+            bool hasWin10Guid = win10Only(blob);
             if (!hasWin10Guid && pe && image.size() > 2 * 1024 * 1024) {
                 const quint64 tailSize = std::min<quint64>(image.size(), 512 * 1024);
                 const auto tail = image.slice(image.size() - tailSize, tailSize).toLower();
-                hasWin10Guid = tail.contains("8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a");
+                hasWin10Guid = win10Only(tail);
             }
             if (hasWin10Guid
                     || blob.contains("windows 10 or later") || blob.contains("windows 10 or newer")

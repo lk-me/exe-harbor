@@ -19,6 +19,7 @@ def install_sample(run_directory, name, backend):
     program = (sources / "program.c").read_text().replace("ExeHarbor P0 Windows fixture", name)
     (work / "program.c").write_text(program)
     installer = (sources / "setup.nsi").read_text().replace("ExeHarbor P0", name)
+    installer = installer.replace("HarborSample.exe", name.replace(" ", "") + ".exe")
     (work / "setup.nsi").write_text(installer)
     subprocess.run(["i686-w64-mingw32-gcc", "-Os", "-mwindows", "program.c", "-o", "payload.exe"],
                    cwd=work, check=True)
@@ -53,7 +54,6 @@ def manager_focus():
 
 def select_app(name):
     manager_focus()
-    ui("安装 EXE…", Atspi.Role.PUSH_BUTTON)
     click(ui(name))
 
     def selected():
@@ -80,15 +80,17 @@ def wait_closed(title):
 
 
 def windows_app(title):
-    return titled_windows(r"^harborsample\.exe$", title)
+    return titled_windows("^" + title.replace(" ", "") + r"\.exe$", title)
 
 
 def titled_windows(window_class, title):
     result = subprocess.run(["xdotool", "search", "--onlyvisible", "--class", window_class],
                             capture_output=True, text=True)
+    # Qt 5 appends the application name to dialog titles on some desktops.
+    titles = {title, title + " — ExeHarbor"}
     return [window for window in result.stdout.split()
             if subprocess.run(["xdotool", "getwindowname", window], capture_output=True,
-                              text=True).stdout.strip() == title]
+                              text=True).stdout.strip() in titles]
 
 
 def dismiss_dialog(title, key):
@@ -99,7 +101,7 @@ def dismiss_dialog(title, key):
 
 def check_log_export(run_directory, state, expected_actions):
     manager_focus()
-    click(ui("工具"))
+    subprocess.run(["xdotool", "key", "alt+t"], check=True)
     click(ui("审计与日志…"))
     click(ui("app.uninstall"))
     detail = Atspi.Text.get_text(ui("所选记录详情"), 0, -1)
@@ -142,7 +144,10 @@ def main(run_directory, deployment):
     alpha = "Harbor Alpha"
     bravo = "Harbor Bravo"
     first = install_sample(run_directory, alpha, backend)
+    # The next installer snapshots the shared prefix, so stop the first wineserver.
+    command("stop", "--yes", first["appid"])
     second = install_sample(run_directory, bravo, backend)
+    assert first["container_path"] == second["container_path"]
     first_id, second_id = first["appid"], second["appid"]
     key = command("key", "init")["key"]
     subprocess.run([backend, "key", "verify"], input=key + "\n", text=True, check=True)
@@ -157,22 +162,39 @@ def main(run_directory, deployment):
 
     Atspi.init()
     subprocess.Popen([app], env=dict(os.environ, QT_QPA_PLATFORMTHEME="generic"))
-    select_app(alpha + " Setup")
-    open_and_check("打开程序目录", alpha)
-    open_and_check("打开 C 盘", "drive_c")
+    select_app(first["name"])
+    shortcut = Path(os.environ["XDG_DESKTOP_DIR"]) / Path(first["desktop_file"]).name
+    assert shortcut.is_file()
+    shortcut.unlink()
+    press("发送到桌面")
+    wait_for("desktop shortcut restored", shortcut.is_file)
+    assert shortcut.read_bytes() == Path(first["desktop_file"]).read_bytes()
+    open_and_check("程序目录", alpha)
+    select_app(second["name"])
+    open_and_check("程序目录", bravo)
+    select_app(first["name"])
 
     press("启动")
     wait_started(alpha)
-    select_app(bravo + " Setup")
+    select_app(second["name"])
     press("启动")
     wait_started(bravo)
     assert rows()[first_id]["container_running"] and rows()[second_id]["container_running"]
 
-    select_app(alpha + " Setup")
-    press("查看进程")
-    click(ui("services.exe"))
+    select_app(first["name"])
+    press("进程")
+    system = ui("services.exe", Atspi.Role.TABLE_CELL)
+    click(system)
+    wait_for("system process selected", lambda: system.get_state_set().contains(Atspi.StateType.SELECTED))
     assert not accessible({"结束进程"}, app_name="exeharbor", role=Atspi.Role.PUSH_BUTTON)
-    click(ui("HarborSample.exe"))
+    # Wine's process list can exceed the viewport. Keyboard selection scrolls
+    # the table, unlike a mouse click on a row outside the dialog.
+    target = ui("HarborAlpha.exe", Atspi.Role.TABLE_CELL)
+    table = target.get_parent().get_table_iface()
+    row = table.get_row_at_index(target.get_index_in_parent())
+    assert row >= 0
+    subprocess.run(["xdotool", "key", "ctrl+Home", *(["Down"] * row)], check=True)
+    wait_for("app process selected", lambda: target.get_state_set().contains(Atspi.StateType.SELECTED))
     press("结束进程")
     confirm()
     wait_closed(alpha)
@@ -181,45 +203,68 @@ def main(run_directory, deployment):
     subprocess.run(["xdotool", "key", "Escape"], check=True)
     print("Management passed: opened both real folders and ended only the selected application.", flush=True)
 
-    select_app(alpha + " Setup")
+    select_app(first["name"])
+    press("启动")
+    wait_started(alpha)
+    manager_focus()
+    press("关闭应用")
+    wait_closed(alpha)
+    assert windows_app(bravo)
+    assert rows()[second_id]["container_running"]
+
+    select_app(first["name"])
     press("启动")
     wait_started(alpha)
     manager_focus()
     press("关闭容器")
     confirm()
     wait_closed(alpha)
-    assert windows_app(bravo)
-    assert rows()[first_id]["container_running"] is False
+    wait_closed(bravo)
+    wait_for("the shared container to stop", lambda: not rows()[first_id]["container_running"])
 
-    manager_focus()
+    select_app(second["name"])
+    press("启动")
+    wait_started(bravo)
+    select_app(first["name"])
     press("启动")
     wait_started(alpha)
     manager_focus()
-    click(ui("工具"))
+    subprocess.run(["xdotool", "key", "alt+t"], check=True)
     click(ui("关闭全部容器"))
     confirm()
     wait_closed(alpha)
     wait_closed(bravo)
-    assert all(row["container_running"] is False for row in rows().values())
+    wait_for("all containers stopped", lambda: all(row["container_running"] is False for row in rows().values()))
 
-    select_app(alpha + " Setup")
+    select_app(first["name"])
     press("卸载")
-    dismiss_dialog("确认卸载", "Escape")
+    dismiss_dialog("确认卸载 · " + first["name"], "Escape")
     assert set(rows()) == {first_id, second_id}
+    assert Path(first["entry"]).is_file() and shortcut.is_file()
     press("卸载")
-    keep_option = ui("同时删除 Wine 容器及其中的数据", Atspi.Role.CHECK_BOX)
-    assert not keep_option.get_state_set().contains(Atspi.StateType.CHECKED)
+
+    def purge_checkbox(appid):
+        row = rows()[appid]
+        label = f"同时彻底删除所属 Wine 容器（{row['win_version']}-{row['arch']}）及其中的全部数据"
+        checkbox = wait_for("Wine container deletion option", lambda: accessible(
+            {label}, app_name="exeharbor", role=Atspi.Role.CHECK_BOX, require_sensitive=False))
+        assert not checkbox.get_state_set().contains(Atspi.StateType.CHECKED)
+        return checkbox
+
+    assert not purge_checkbox(first_id).get_state_set().contains(Atspi.StateType.SENSITIVE)
     press("确认卸载")
-    dismiss_dialog("卸载完成", "Return")
+    dismiss_dialog("卸载完成", "Escape")
     assert first_id not in rows() and second_id in rows()
     assert not Path(first["entry"]).parent.exists() and Path(first["container_path"]).is_dir()
     assert Path(second["entry"]).is_file() and Path(second["desktop_file"]).is_file()
 
-    select_app(bravo + " Setup")
+    select_app(second["name"])
     press("卸载")
-    click(ui("同时删除 Wine 容器及其中的数据", Atspi.Role.CHECK_BOX))
+    purge = purge_checkbox(second_id)
+    assert purge.get_state_set().contains(Atspi.StateType.SENSITIVE)
+    click(purge)
     press("确认卸载")
-    dismiss_dialog("卸载完成", "Return")
+    dismiss_dialog("卸载完成", "Escape")
     assert not rows() and not Path(second["container_path"]).exists()
     for item in (first, second):
         shortcut = Path(item["desktop_file"])
@@ -233,7 +278,8 @@ def main(run_directory, deployment):
         audited = connection.execute("SELECT action FROM audit WHERE result='ok' ORDER BY id").fetchall()
     actions = [row[0] for row in audited]
     assert actions.count("app.uninstall") == 2 and "container.stop_all" in actions
-    assert "container.stop" in actions and "process.terminate" in actions
+    assert actions.count("container.stop") >= 2 and "process.terminate" in actions
+    assert "app.stop" in actions and "app.send_desktop" in actions
     print("Management passed: stopped one/all, canceled uninstall, kept/deleted the intended prefix, and verified audit.")
     check_log_export(run_directory, state, actions)
 

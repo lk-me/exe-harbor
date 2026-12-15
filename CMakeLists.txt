@@ -27,6 +27,7 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    include(tests/integration.cmake)
     find_package(Qt5 5.11 REQUIRED COMPONENTS Test)
     add_subdirectory(tests/backend)
     add_test(NAME exe_manager_version COMMAND exe-manager --version)

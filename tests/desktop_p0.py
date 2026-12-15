@@ -31,7 +31,7 @@ def wait_for(description, check, timeout=20):
     raise AssertionError("Timed out waiting for " + description)
 
 
-def accessible(names, *, app_name, role=None):
+def accessible(names, *, app_name, role=None, require_sensitive=True):
     desktop = Atspi.get_desktop(0)
     nodes = [desktop.get_child_at_index(i) for i in range(desktop.get_child_count())]
     nodes = [node for node in nodes if node and node.get_name().lower() == app_name]
@@ -40,7 +40,7 @@ def accessible(names, *, app_name, role=None):
         state = node.get_state_set()
         if (node.get_name() in names and (role is None or node.get_role() == role)
                 and state.contains(Atspi.StateType.SHOWING)
-                and state.contains(Atspi.StateType.SENSITIVE)):
+                and (not require_sensitive or state.contains(Atspi.StateType.SENSITIVE))):
             return node
         nodes.extend(child for index in range(node.get_child_count())
                      if (child := node.get_child_at_index(index)) is not None)
@@ -140,8 +140,21 @@ def main(run_directory, prefix, model):
     button = wait_for("the analyzed install plan",
                       lambda: accessible({"开始安装"}, app_name="exeharbor",
                                          role=Atspi.Role.PUSH_BUTTON), timeout=420)
+
+    def control(label, role=None):
+        return wait_for(label, lambda: accessible({label}, app_name="exeharbor", role=role))
+
+    click(control("查看详细分析计划 ▸", Atspi.Role.PUSH_BUTTON))
+    detail = Atspi.Text.get_text(control("安装计划"), 0, -1)
+    assert str(sample) in detail and digest in detail
+    assert "nsis" in detail.lower()
+    click(control("收起详细分析计划 ▾", Atspi.Role.PUSH_BUTTON))
+    wait_for("details collapsed", lambda: not accessible({"安装计划"}, app_name="exeharbor"))
+    for label in ("先在独立 Wine 沙箱中试装验证（推荐）", "安装完成后自动启动"):
+        option = control(label, Atspi.Role.CHECK_BOX)
+        assert option.get_state_set().contains(Atspi.StateType.CHECKED), label
     click(button)
-    print("Confirmed installation with the default trial and launch options.", flush=True)
+    print("Verified the plan and confirmed installation with trial and launch enabled.", flush=True)
 
     def installed_window():
         if find_window("^失败$"):

@@ -115,6 +115,8 @@ To include the REA/Ghidra reverse-engineering runtime:
 ./scripts/deploy-debian --with-analysis
 ```
 
+Run `./tests/run-p0.sh --all` to exercise Qt 5 interactions, the AI dialogue protocol, the C++ backend, and installation and launch under Wine. See the [test setup and cases](tests/README.md).
+
 ## CLI Quick Reference
 
 ```bash

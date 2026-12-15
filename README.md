@@ -115,6 +115,8 @@ cd exe-harbor
 ./scripts/deploy-debian --with-analysis
 ```
 
+运行 `./tests/run-p0.sh --all` 可在临时目录验证 Qt 5 连续点击、AI 对话协议、C++ 后端、Wine 安装和启动。详见[测试环境与用例](tests/README.md)。
+
 ## 常用命令行速查
 
 ```bash

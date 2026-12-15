@@ -118,7 +118,31 @@ def main(work, deployment):
     subprocess.run([backend, "key", "verify"], input=key + "\n", text=True, check=True)
     Atspi.init()
     subprocess.Popen([app, sample], env=dict(os.environ, QT_QPA_PLATFORMTHEME="generic"))
+    # Removing an unapproved interactive runtime must restore the trial option.
+    trial_label = "先在独立 Wine 沙箱中试装验证（推荐）"
+
+    def trial_checkbox():
+        return accessible({trial_label}, app_name="exeharbor", role=Atspi.Role.CHECK_BOX)
+
+    def interactive_runtime():
+        return accessible({"交互运行库将在正式安装时运行，跳过试装"},
+                          app_name="exeharbor", role=Atspi.Role.CHECK_BOX,
+                          require_sensitive=False)
+
+    approvals = len(audited("deps.custom.approve"))
     select_file(runtime)
+    interactive = wait_for("interactive runtime suspends trial", interactive_runtime)
+    assert not interactive.get_state_set().contains(Atspi.StateType.SENSITIVE)
+    press("移除依赖")
+    wait_for("trial restored after removal", trial_checkbox)
+    assert len(audited("deps.custom.approve")) == approvals
+    assert not accessible({"设置安装参数…"}, app_name="exeharbor", role=Atspi.Role.PUSH_BUTTON)
+    select_file(runtime)
+    press("设置安装参数…")
+    window("运行库安装参数")
+    subprocess.run(["xdotool", "type", "--clearmodifiers", "/discard"], check=True)
+    close_dialog("运行库安装参数")
+    wait_for("canceled edit keeps interactive runtime", interactive_runtime)
     press("设置安装参数…")
     parameters = window("运行库安装参数")
     subprocess.run(["xdotool", "windowactivate", "--sync", parameters], check=True)
@@ -126,13 +150,14 @@ def main(work, deployment):
     press({"OK", "确定", "确定(O)"})
     wait_for("parameter editor closed", lambda: not titled_windows(r"^exeharbor$", "运行库安装参数"))
     select_file(library)
-    wait_for("silent trial available", lambda: accessible(
-        {"使用临时 Wine 前缀试装"}, app_name="exeharbor", role=Atspi.Role.CHECK_BOX))
-    approvals = len(audited("deps.custom.approve"))
+    trial = wait_for("silent trial available", trial_checkbox)
+    assert trial.get_state_set().contains(Atspi.StateType.CHECKED)
+    assert not accessible({"设置安装参数…"}, app_name="exeharbor", role=Atspi.Role.PUSH_BUTTON)
     press("开始安装")
     close_dialog("确认本地依赖")
     assert len(audited("deps.custom.approve")) == approvals
     assert command("list") == []
+    assert wait_for("trial preserved after cancel", trial_checkbox).get_state_set().contains(Atspi.StateType.CHECKED)
 
     press("开始安装")
     press("确认安装")
@@ -146,7 +171,9 @@ def main(work, deployment):
     assert (drive / "ExeHarbor Runtime.ready").read_text() == "ready"
     assert (drive / "ExeHarbor P0 launches.txt").read_text().splitlines() == ["started"]
     assert (entry.parent / library.name).read_bytes() == library.read_bytes()
-    assert not (drive / "Program Files/AAA Runtime Helper" / library.name).exists()
+    # A 32-bit installer in WoW64 writes to Program Files (x86).
+    [helper] = drive.glob("Program Files*/AAA Runtime Helper/HarborSample.exe")
+    assert helper.is_file() and not (helper.parent / library.name).exists()
 
     successes = [detail for status, detail in audited("deps.custom.install") if status == "ok"]
     assert [(item["phase"], item["name"], item["status"]) for item in successes] == [
@@ -163,7 +190,7 @@ def main(work, deployment):
         sha = hashlib.sha256(source.read_bytes()).hexdigest()
         assert artifacts[sha].read_bytes() == source.read_bytes()
     assert len(artifacts) == 3
-    print("Local dependencies passed: Qt review, cancel, trial, install, real DLL load and local audit.")
+    print("Local dependencies passed: Qt remove/re-add, cancel edit and approval, trial, install, DLL load and audit.")
 
 
 if __name__ == "__main__":

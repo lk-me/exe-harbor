@@ -3419,6 +3419,10 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
         return *nativePlan;
     };
     const auto outdated = [&](const QJsonObject &plan) {
+        if (plan["installer_rules_revision"].toInt()<11
+                && plan["evidence"].toArray().contains("installer:minimum-windows=win10")
+                && version=="win7" && localRules().plan["win_version"]!="win10")
+            return true;
         if (plan["application_windows"].toObject()!=installerApplicationWindows(hash))
             return true;
         if (!nativeMessagingContract(hash).isEmpty() && plan["readiness_hint"]!="native_messaging_host")
@@ -3620,11 +3624,19 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
                 return res;
             }
         }
-        const auto stored = db.all("SELECT * FROM plans WHERE binary_id=? AND windows_version=? "
-                                   "AND COALESCE(source,'') NOT LIKE 'remote:%' AND COALESCE(source,'')<>'verified_recipe' ORDER BY id DESC",{id,version});
+        // A static minimum OS can raise the effective target above the configured
+        // default. Reuse only local evidence of that requirement, never an arbitrary
+        // Win10 preference or a verified result from another environment.
+        const auto stored = db.all("SELECT * FROM plans WHERE binary_id=? "
+                                   "AND (windows_version=? OR (?='win7' AND windows_version='win10' AND source='local')) "
+                                   "AND COALESCE(source,'') NOT LIKE 'remote:%' AND COALESCE(source,'')<>'verified_recipe' "
+                                   "ORDER BY (windows_version=?) DESC,id DESC",{id,version,version,version});
         for (const auto &item : stored) {
             const auto row = item.toObject();
             const auto plan = exactPlan(row);
+            if (row["windows_version"]!=version && (plan["win_version"]!="win10"
+                    || !plan["evidence"].toArray().contains("installer:minimum-windows=win10")))
+                continue;
             if (!plan.isEmpty()) {
                 auto res = prepared(plan,"sha256",identifier(row));
                 res["skip_analysis"] = true;

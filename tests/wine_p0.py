@@ -49,9 +49,13 @@ def verify_interactive_wizard(run_directory: Path, backend: str, fixture: Path, 
     log = logs.read_text()
     for action in ("next", "install", "finish"):
         assert log.count(f"wizard action={action}") >= 2, log[-2400:]
+    # The successful login leaves its application running. Use an independent
+    # prefix so the options case exercises the wizard, not the shared-app lock.
+    state = run_directory / "state" / "wizard-options"
+    env["EXE_MANAGER_HOME"] = str(state)
     options = run_install(False, has_options=True)
-    paused = logs.read_text()[len(log):]
-    assert options.returncode == 1 and "安装程序执行超时" in options.stderr, options
+    paused = (state / "logs" / "container.log").read_text()
+    assert options.returncode == 1 and "等待确认安装选项" in options.stderr, options
     assert "wizard paused=manual_input" in paused and "wizard action=install" not in paused, paused
     print("Interactive wizard passed: automated navigation, manual options, and strict login verification.")
 
@@ -89,9 +93,12 @@ def main(run_directory: Path, backend: str) -> None:
     if alternate:
         original_version = subprocess.check_output(["wine", "--version"], env=env, text=True).strip()
         original_path = env["PATH"]
+        original_bundle = env.get("EXEHARBOR_BUNDLED_WINE")
         env["PATH"] = alternate + os.pathsep + original_path
+        env["EXEHARBOR_BUNDLED_WINE"] = str(Path(alternate).resolve().parent)
         alternate_version = subprocess.check_output(["wine", "--version"], env=env, text=True).strip()
         assert alternate_version != original_version, alternate_version
+        assert execute("wine-runtime", "status")["version"] == alternate_version
         upgraded = execute(*install_options)
         assert upgraded["status"] == "installed" and upgraded["appid"] == first["appid"], upgraded
         assert upgraded["plan"]["win_version"] == "win10", upgraded
@@ -102,6 +109,10 @@ def main(run_directory: Path, backend: str) -> None:
         assert repeated_upgrade["preinstall"]["status"] == "reused", repeated_upgrade
         execute("uninstall", "--yes", "--purge", repeated_upgrade["appid"])
         env["PATH"] = original_path
+        if original_bundle is None:
+            del env["EXEHARBOR_BUNDLED_WINE"]
+        else:
+            env["EXEHARBOR_BUNDLED_WINE"] = original_bundle
         print("Wine version change passed: %s -> %s." % (original_version, alternate_version))
 
     env["EXE_MANAGER_WIN_VERSION"] = "win7"

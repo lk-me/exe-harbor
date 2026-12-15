@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "rules_revision": 1,
+  "rules_revision": 2,
   "macros": {
     "startup_visual": {
       "field": "reason",
@@ -639,6 +639,19 @@
         ]
       },
       "fallback_action": "$first_action"
+    },
+    {
+      "id": "fb_aborted_nsis_wizard",
+      "priority": 50,
+      "when": {
+        "all": [
+          { "ref": "aborted_nsis" },
+          { "field": "win_version", "eq": "win10" },
+          { "field": "first_action", "eq": "apply_recipe" },
+          { "field": "flag_offer_wizard", "truthy": true }
+        ]
+      },
+      "fallback_action": "open_interactive"
     }
   ]
 }

@@ -7,11 +7,12 @@ import os
 from pathlib import Path
 import re
 import select
+import sqlite3
 import subprocess
 import sys
 from urllib.parse import urlsplit
 
-from desktop_p0 import Atspi, accessible, click
+from desktop_p0 import Atspi, accessible
 from gui_p0 import desktop, find_window, wait_window
 from management_p1 import manager_focus, press, ui
 
@@ -21,10 +22,8 @@ def type_text(text):
 
 
 def settings():
-    ui("安装 EXE…", Atspi.Role.PUSH_BUTTON)
     manager_focus()
-    click(ui("设置"))
-    click(ui("分析后端…"))
+    press("  分析后端设置…")
 
 
 def http_request(url, route, body=None, token=""):
@@ -63,6 +62,7 @@ def main(work, deployment):
                 {"远程分析失败，已改用本地分析。无法连接远程分析服务或读取有效响应。"},
                 app_name="exeharbor",
             )
+            press("查看详细分析计划 ▸")
             return Atspi.Text.get_text(ui("安装计划"), 0, -1), bool(notice)
 
     fixture = Path(__file__).parent / "fixtures/p0/program.c"
@@ -116,7 +116,7 @@ def main(work, deployment):
             press("关闭")
 
         detail, notice = open_plan(samples["declined"], "仅本地分析")
-        assert "分析：rules /" in detail and not notice
+        assert "分析：rules /" in detail and not notice, detail
         assert command("analysis-provider")["provider"] == "remote"
 
         detail, notice = open_plan(samples["remote"], "发送特征")
@@ -126,6 +126,10 @@ def main(work, deployment):
         assert cached["hit"] == "sha256" and cached["remote_offer"] is None
         assert cached["plan"]["analysis_id"] == match[1]
         assert cached["sha256"] == hashlib.sha256(samples["remote"].read_bytes()).hexdigest()
+        # No fingerprint lookup for declined metadata, or for the repeat cache hit.
+        with sqlite3.connect((server_home / "catalog.db").as_uri() + "?mode=ro", uri=True) as db:
+            queries = db.execute("SELECT target,result FROM audit WHERE action='fingerprint.query'").fetchall()
+        assert queries == [(cached["sha256"], "miss")], queries
     finally:
         if server.poll() is None:
             server.terminate()
@@ -143,7 +147,8 @@ def main(work, deployment):
     assert notice and "分析：rules /" in detail and "远程分析编号" not in detail, detail
     assert command("analysis-provider")["provider"] == "local"
     detail, notice = open_plan(samples["after"])
-    assert "分析：rules /" in detail and not notice
+    # Different bytes, same imports: the local service can reuse dependencies.
+    assert "分析：rules+signature / signature" in detail and "远程分析编号" not in detail and not notice, detail
     with desktop(app) as process:
         wait_window("^ExeHarbor$", process)
         settings()

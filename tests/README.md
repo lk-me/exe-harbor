@@ -1,46 +1,68 @@
-# 测试
+# ExeHarbor 自动化测试
 
 ## 自动回归
 
-在仓库根目录使用统一入口。每轮会建立独有的 `exeharbor-p0.*` 临时目录，把构建、部署、运行数据、样例和临时文件都放在该目录。成功、失败或常规中断退出时自动清理。可以用 `EXEHARBOR_TEST_PARENT` 指定临时目录的父目录。
+在仓库根目录运行。默认构建并部署 Qt 5 客户端、C++ 后端和 Windows 探针，再运行 Qt Test、版本检查和原生 CLI 冒烟测试。全量模式会把安装后的集成场景逐项注册到 CTest。
 
 ```bash
 ./tests/run-p0.sh
-./tests/run-p0.sh --gui
-./tests/run-p0.sh --desktop
-./tests/run-p0.sh --ai-task
-./tests/run-p0.sh --wine
-./tests/run-p0.sh --analysis
-./tests/run-p0.sh --management
-./tests/run-p0.sh --dependencies
-./tests/run-p0.sh --key-rotation
-./tests/run-p0.sh --remote-analysis
-./tests/run-p0.sh --remote-install
+./tests/run-p0.sh --all
+./tests/run-p0.sh --ai-protocol --ai-task
+./tests/run-p0.sh --gui --desktop --management --dependencies --key-rotation
+./tests/run-p0.sh --analysis --rea --snapshots --wine --msi --probes --wizard
+./tests/run-p0.sh --remote-analysis --remote-install
 ```
 
-默认运行 CMake 构建与隔离安装、Qt Test/CTest，以及原生 CLI 的部署检查。正式程序与默认回归仅需 C++/Qt 构建依赖。可选桌面和协议驱动在 `tests/` 内使用 Python 进行外部操作。`--gui` 使用 Xvfb 和 xdotool 验证首次 Key 校验与重启。`--wine` 使用 Xvfb、Wine（含 32 位支持）、MinGW-w64 i686 编译器和 NSIS 验证同配置缓存复用以及切换 Windows 目标后的重新试装。`--analysis` 使用 MinGW-w64 x86_64 样例、模拟 REA/Ghidra 和回环 Ollama 协议服务，验证组件部署回滚与发现、建议过滤和降级。选项可合并使用，也可在末尾追加 CMake 参数。
+## 环境和运行方式
 
-为 `--wine` 设置 `EXEHARBOR_TEST_ALT_WINE_BIN` 可以额外验收 Wine 版本变化。将其设为包含另一个版本的 `wine`、`wineboot` 和 `wineserver` 的绝对目录。
-
-`--desktop` 使用本地规则回归 Dolphin 双击 EXE、Qt 首次校验、临时试装、正式安装和实际启动。它使用下文桌面驱动和相同的隔离目录，仅省去分析组件的预部署与模型配置。
-
-`--ai-handoff` 用回环模型桩和 Qt 桌面检查 AI 任务转交交互安装时保留登录验收。`--wine` 还使用真实 NSIS 样例验证自动推进下一步、安装和完成，遇到安装选项时暂停，以及登录验收失败时回滚。
-
-`--ai-task` 使用模拟 Ollama 策略服务和真实 NSIS、Wine 窗口执行统一任务流。它需要 `--desktop` 的隔离会话工具、`prlimit` 和 `x11-utils`，并检查同一模型对话、Qt 补充输入和正式确认、缓存命中及验证失败。AppDB 回归同时检查精确绑定的方案选择，以及文件名线索仅进入现有模型请求，模型返回的重复或未提供的来源会被过滤，当前 Windows 目标与运行库配置保持内置方案。
-
-MSI 重启回归使用 `wixl`、`msibuild` 和 x86_64 MinGW。在一次性构建目录内，先用 `-DLOGIN_FIELDS -mwindows` 将 `fixtures/p0/program.c` 编译为 `RestartLogin.exe`，再用 `wixl -a x64 -o normal.msi restart.wxs` 构建普通对照包。复制为 `Restart Login with spaces.msi`，执行以下命令加入 Windows Installer 的重启动作。
+- 编译需要 CMake、C++17 编译器、Qt 5 Core/Widgets/Network/SQL/Test 开发文件、Qt SQLite 驱动、zlib、Binutils 和 MinGW-w64。Windows 夹具使用 i686 和 x86_64 C 编译器及 x86_64 C++ 编译器。构建参数可以跟在测试选项后，例如 `--all -G Ninja`。
+- 测试驱动使用 Python 3.10+ 和 PyGObject。正式安装目录只部署原生程序和资源。桌面测试需要 Bubblewrap、Xvfb、Openbox、D-Bus、AT-SPI 2、Dolphin、xdotool、xclip、xdg-utils、x11-utils、prlimit，以及可用的非特权用户命名空间。
+- 安装测试需要支持 x86 和 x64 的 Wine、NSIS、wixl 和 msibuild。默认使用系统中已部署的 ExeHarbor Wine 或系统 Wine。可用 `EXEHARBOR_BUNDLED_WINE` 指定含 `bin/wine` 的完整目录。可选的跨版本复测再设置 `EXEHARBOR_TEST_ALT_WINE_BIN` 为另一套 Wine 的 `bin` 目录。
+- `--rea` 使用带有 `runtime.json`、Node.js、JDK、REA 和 Ghidra 的运行时。默认位置为 `/usr/lib/exeharbor/analysis-runtime`，可用 `EXEHARBOR_TEST_ANALYSIS_RUNTIME` 覆盖。缺少必需组件会使对应测试失败。
+- AI 自动测试只向回环地址的 Ollama 协议测试服务发送夹具数据，无需个人 API Key。真实 REA/Ghidra 分析独立验收。真实大模型的推理效果需按下文单独联调。
+- 每轮的构建、部署、桌面、前缀、数据库和模型测试数据均位于独立的 `exeharbor-p0.*` 目录，正常完成、失败或收到常规中断信号后清理。每个桌面场景还拥有私有 X11、D-Bus 和进程命名空间。只运行仓库夹具。
+- `EXEHARBOR_TEST_PARENT` 指定临时目录的父目录。编译并行度由 `CMAKE_BUILD_PARALLEL_LEVEL` 控制，默认 2。测试默认串行。多组 Wine 并发时先确认临时盘空间充足。若用解包的 Debian 测试工具，可指定 `EXEHARBOR_TEST_TOOL_ROOT` 指向含 `usr/bin` 的目录。补充系统缺失的 Qt SQL 库时需 Bubblewrap 支持只读 overlay。
+- 单个场景失败后 CTest 继续执行其余场景，最终返回非零状态。用 `EXEHARBOR_TEST_VERBOSE=1` 查看成功用例的检查点、任务号和 Qt Test 明细。
 
 ```bash
-msibuild 'Restart Login with spaces.msi' -q "INSERT INTO InstallExecuteSequence (Action, \`Condition\`, Sequence) VALUES ('ScheduleReboot', 'NOT Installed', 6600)"
+CMAKE_BUILD_PARALLEL_LEVEL=6 EXEHARBOR_TEST_JOBS=4 EXEHARBOR_TEST_VERBOSE=1 ./tests/run-p0.sh --all
 ```
 
-对两个样本使用独立测试资料，勾选登录验收后分别完成试装和正式安装。普通包应返回 0 并直接验收。重启包应记录原生码 3010，当前 Wine 前缀完成重启后再验证账号和密码控件，两次验收都通过后才登记应用。
+## 用例索引
+
+默认 Qt 测试和版本检查共 4 个入口。`--all` 增加以下 21 个集成入口，其中 `native` 默认也执行。表中名称对应 CTest 的 `installed_<名称>`。使用 `--ai-task` 可一次运行 5 个桌面与 Wine 任务场景，协议异常另用 `--ai-protocol`。
+
+| 入口 | 关键断言 |
+| --- | --- |
+| native | 部署 ELF 后端，禁止调用 Python 时仍能初始化本机凭证和查询空应用列表 |
+| snapshots | 校验三份 SQLite 完整性，逐条比对 AppDB 公开导出及原因码，离线回放历史证据，阻止新增缺失、动作漂移和通过转失败 |
+| analysis | 组件部署失败回滚、导入表、建议过滤、断线降级、SHA-256 和依赖签名复用 |
+| rea | 真实 Ghidra 分析本地编译的 PE，核对函数数目、导入库和二次命中同一计划 |
+| ai-protocol | 同一对话的阶段、无效模型动作、HTTP 401/503、错误 JSON、退避与取消、审批令牌、AppDB 来源选择、失败重试及复用边界 |
+| ai-handoff | 切换脱敏授权、展开和折叠日志、修改验收目标、请求中取消、拒绝重试、转人工后锁定登录要求 |
+| ai-recovery | 延迟启动后重试，静默中止且模型建议无效时转人工，核对恢复任务和登录输入框 |
+| ai-formal | 试装后取消、错误确认令牌、Qt 确认后正式启动、对话导出与脱敏、入口不一致回滚 |
+| ai-readiness | 登录控件、可编辑组合框、无关标签和只有登录标题的窗口 |
+| ai-profile | 更正窗口标题、WoW64 的计划与前缀架构、用户目录内的程序入口 |
+| wine | NSIS 初次试装、重复利用、目标 Windows 切换、自动向导与人工选项等待 |
+| msi | 普通包与请求重启的 MSI，分别核对试装和正式阶段、原生码 0/3010、重启、入口、快捷方式和登录证据 |
+| probes | 真实 Win32 账号密码、服务器地址、白屏、安装向导，以及有效、缺失和无效的 MSI 宿主声明 |
+| wizard | 8 个用户范围、4 个完成页和 4 个 Windows 版本提示变体，分别断言点击动作和退出码 |
+| gui | 取消首次启动，先输入错误 Key，再正确验证，重启后保持状态 |
+| desktop | Dolphin 双击中文路径 EXE，展开和收起方案，核对摘要、试装和正式启动标记 |
+| management | 共享容器、终止单个应用、恢复快捷方式、取消与确认卸载、最后一个应用清理、审计 ZIP |
+| dependencies | 添加、删除、重选、编辑和取消，拒绝确认时不写批准记录，批准后验证 DLL 实际加载 |
+| key-rotation | 错误旧 Key、关闭重开、轮换与复制，新旧 Key 立即验证和重启验证 |
+| remote-analysis | 同意前不上传、回环服务、拒绝、断线回退、重启和本地缓存 |
+| remote-install | 远程试装、不同环境拒绝、一次性放行、断点续传、共享指纹和离线复用 |
+
+Qt Test 的复杂点击用例还覆盖 Ctrl 多选、输入搜索、切换侧栏、清空搜索、打开打包对话框、清空再全选、立即取消。逐步核对可见行、实际应用 ID、卸载按钮状态和后端调用。测试双击时会在隔离桌面注册临时 MIME 关联。
 
 ### P1 应用管理和卸载
 
 `--management` 在私有 X11、D-Bus 和 Wine 运行目录内安装两个 NSIS 样例，再操作原生 Qt 管理窗口。需要 Bubblewrap、Openbox、Dolphin、Python GObject 和 AT-SPI 2，以及 `--gui`、`--wine` 所需的工具。如果测试工具从 `/tmp` 下的外部前缀运行，可通过 `EXEHARBOR_TEST_TOOL_ROOT` 将该前缀按原路径只读挂载。
 
-测试检查目录打开、应用启动、受保护进程、关闭单个和全部容器、取消卸载、保留或删除专用前缀，以及后续应用、快捷方式和审计记录。窗口会话、Wine 套接字和生成文件都在本轮临时目录内，并随测试退出清理。
+测试检查目录打开、应用启动、受保护进程、关闭单个应用、所属容器和全部容器、取消卸载、保留共享前缀或在卸载最后一个应用时删除前缀，以及后续应用、快捷方式和审计记录。窗口会话、Wine 套接字和生成文件都在本轮临时目录内，并随测试退出清理。
 
 测试还会在原生审计窗口查看卸载详情、取消导出和保存 ZIP。解包核对完整审计记录与 SQLite 一致，运行日志与实际文件逐字节一致。
 
@@ -80,6 +102,3 @@ python3 tests/desktop_p0.py "$test_root/desktop" "$test_root/deployment" 'smollm
 4. 使用 `Fails.exe` 验证失败分支。该安装器复制文件后以 17 退出。启用试装时应在创建正式前缀前中止。关闭试装时，正式安装应报告失败并回收本次新建的前缀。程序列表和快捷方式应保持原状。
 
 完整环境矩阵和验收范围见 [测试与验收清单](../docs/05-测试与验收清单.md)。
-
-
-安装范围向导控件的隔离复验使用 `wizard_scope_fixture.cpp` 编译 8 个 `CASE_ID` 变体，再以 `wizard_scope.py --wine <wine> --probe <probe.exe> --fixtures <Windows路径>` 运行；测试需独立临时 Wine 前缀和虚拟显示。该夹具只验证控件行为，不代表真实程序安装通过。

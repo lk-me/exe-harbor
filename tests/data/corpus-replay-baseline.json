@@ -32593,12 +32593,13 @@
       "desired_repairs": [],
       "expected_failure_code": "installer_failed",
       "expected_outcome": "failed",
-      "local_fallback_action": "",
+      "local_fallback_action": "open_interactive",
       "local_fallback_recipe_id": "",
       "matched_rules": [
         "act_apply_recipe",
         "act_open_interactive",
-        "act_stop_trial"
+        "act_stop_trial",
+        "fb_aborted_nsis_wizard"
       ],
       "matches_expected": true,
       "message": "安装器执行失败。请查看诊断记录中的退出码。",
@@ -33507,12 +33508,13 @@
       "desired_repairs": [],
       "expected_failure_code": "installer_failed",
       "expected_outcome": "failed",
-      "local_fallback_action": "",
+      "local_fallback_action": "open_interactive",
       "local_fallback_recipe_id": "",
       "matched_rules": [
         "act_apply_recipe",
         "act_open_interactive",
-        "act_stop_trial"
+        "act_stop_trial",
+        "fb_aborted_nsis_wizard"
       ],
       "matches_expected": true,
       "message": "安装器执行失败。请查看诊断记录中的退出码。",

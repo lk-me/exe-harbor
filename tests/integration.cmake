@@ -1,0 +1,20 @@
+# Opt in through run-p0.sh. Plain CTest needs neither Wine nor a display.
+set(EXEHARBOR_TEST_SUITES "" CACHE STRING "Installed ExeHarbor integration tests")
+set(available native snapshots analysis rea ai-protocol ai-handoff ai-recovery ai-formal
+    ai-readiness ai-profile wine msi probes wizard gui desktop management dependencies key-rotation remote-analysis remote-install)
+set(requested ${EXEHARBOR_TEST_SUITES})
+if("all" IN_LIST requested)
+    set(requested ${available})
+elseif("ai-task" IN_LIST requested)
+    list(REMOVE_ITEM requested ai-task)
+    list(APPEND requested ai-handoff ai-recovery ai-formal ai-readiness ai-profile)
+endif()
+list(REMOVE_DUPLICATES requested)
+foreach(suite IN LISTS requested)
+    if(NOT suite IN_LIST available)
+        message(FATAL_ERROR "Unknown integration test ${suite}")
+    endif()
+    add_test(NAME installed_${suite} COMMAND bash "${PROJECT_SOURCE_DIR}/tests/run-case.sh"
+             "${suite}" "${PROJECT_BINARY_DIR}/test-install")
+    set_tests_properties(installed_${suite} PROPERTIES LABELS "integration;${suite}" TIMEOUT 1200)
+endforeach()

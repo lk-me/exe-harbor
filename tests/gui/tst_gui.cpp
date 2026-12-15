@@ -32,6 +32,7 @@
 #include <QStatusBar>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QtTest>
 #include <memory>
 
@@ -298,6 +299,7 @@ private slots:
     void orphanedAndMigratedAppsCanBeManagedAndUninstalled();
     void uninstallDialogExplainsWineContainerAndPurgeStates();
     void multiSelectPackageDebDialogReadsMetadata();
+    void clickThroughFiltersMultiSelectionAndCancelPackage();
     void installProgressWidgetStagesAndSmoothTransitions();
     void sharedContainerUninstallFailureNeverFlipsSiblingToRunning();
     void sharedContainerLaunchFailAndSuccessLinkageIsolation();
@@ -727,6 +729,100 @@ void GuiTest::multiSelectPackageDebDialogReadsMetadata()
     }()), 4000);
 
     qunsetenv("EXEHARBOR_BACKEND");
+}
+
+void GuiTest::clickThroughFiltersMultiSelectionAndCancelPackage()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const auto state = tmp.filePath("apps.json");
+    const auto log = tmp.filePath("calls.log");
+    const auto backend = writeMockBackend(tmp, state, log, 0);
+    QVERIFY(!backend.isEmpty());
+    qputenv("EXEHARBOR_BACKEND", backend.toUtf8());
+    QJsonArray apps;
+    for (const QString &id : {QStringLiteral("alpha"), QStringLiteral("bravo"), QStringLiteral("daemon")}) {
+        apps.append(QJsonObject{{"appid", id}, {"name", id}, {"entry", tmp.filePath(id + ".exe")},
+            {"entry_exists", true}, {"win_version", "win10"}, {"arch", "x64"},
+            {"container_path", tmp.path()}, {"app_type", id == "daemon" ? "service" : "gui"}});
+    }
+    writeAppsState(state, apps);
+    ExeHarborGui::MainWindow window;
+    window.setSuppressDialogs(true);
+    window.show();
+    window.refresh();
+    auto *table = window.appTable();
+    QTRY_VERIFY(!window.isBusy() && table->rowCount() == 3);
+    const auto button = [](QWidget *parent, const QString &text) -> QPushButton * {
+        for (auto *b : parent->findChildren<QPushButton *>())
+            if (b->text().trimmed().section(" (", 0, 0) == text) return b;
+        return nullptr;
+    };
+    const auto clickRow = [table](const QString &id, Qt::KeyboardModifiers modifiers) {
+        const auto row = findRow(table, id);
+        QVERIFY(row >= 0 && !table->isRowHidden(row));
+        const QRect cell = table->visualItemRect(table->item(row, 0));
+        QVERIFY(table->viewport()->rect().contains(cell.center()));
+        QTest::mouseClick(table->viewport(), Qt::LeftButton, modifiers, cell.center());
+    };
+    auto *desktop = button(&window, "桌面应用");
+    auto *services = button(&window, "工具与服务");
+    QVERIFY(desktop && services);
+    QTest::mouseClick(desktop, Qt::LeftButton);
+    QCOMPARE(visibleRowCount(table), 2);
+    clickRow("alpha", Qt::NoModifier);
+    clickRow("bravo", Qt::ControlModifier);
+    QCOMPARE(window.selectedAppIds().size(), 2);
+    QVERIFY(!window.uninstallButton()->isEnabled());
+
+    auto *search = window.searchInput();
+    QTest::mouseClick(search, Qt::LeftButton);
+    QTest::keyClicks(search, "brav");
+    QCOMPARE(visibleRowCount(table), 1);
+    QCOMPARE(window.selectedAppIds(), QStringList{"bravo"});
+    QVERIFY(window.uninstallButton()->isEnabled());
+    QTest::mouseClick(services, Qt::LeftButton);
+    QCOMPARE(visibleRowCount(table), 0);
+    QVERIFY(window.selectedAppIds().isEmpty());
+    QVERIFY(!window.uninstallButton()->isEnabled());
+    QTest::keyClick(search, Qt::Key_A, Qt::ControlModifier);
+    QTest::keyClick(search, Qt::Key_Backspace);
+    QCOMPARE(visibleRowCount(table), 1);
+    QTest::mouseClick(desktop, Qt::LeftButton);
+    QVERIFY(window.selectedAppIds().isEmpty());
+
+    clickRow("bravo", Qt::NoModifier);
+    clickRow("alpha", Qt::ControlModifier);
+    const auto selection = window.selectedAppIds();
+    QCOMPARE(selection.size(), 2);
+    bool cancelled = false;
+    QTimer::singleShot(0, &window, [&] {
+        auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        QVERIFY(modal);
+        // Always unwind the modal event loop, including on an assertion failure.
+        QTimer::singleShot(5000, modal, &QDialog::reject);
+        auto *dlg = dynamic_cast<PackageDebDialog *>(modal);
+        QVERIFY(dlg);
+        auto *clear = button(dlg, "清空");
+        auto *all = button(dlg, "全选");
+        auto *buttons = dlg->findChild<QDialogButtonBox *>();
+        QVERIFY(clear && all && buttons && buttons->button(QDialogButtonBox::Cancel));
+        QCOMPARE(dlg->buildSpec()["app_ids"].toArray().size(), 2);
+        QTest::mouseClick(clear, Qt::LeftButton);
+        QVERIFY(dlg->buildSpec()["app_ids"].toArray().isEmpty());
+        QVERIFY(!dlg->buildButton()->isEnabled());
+        QTest::mouseClick(all, Qt::LeftButton);
+        QCOMPARE(dlg->buildSpec()["app_ids"].toArray().size(), 3);
+        QTest::mouseClick(buttons->button(QDialogButtonBox::Cancel), Qt::LeftButton);
+        cancelled = !dlg->isVisible();
+    });
+    QTest::mouseClick(window.packageButton(), Qt::LeftButton);
+    QVERIFY(cancelled);
+    QCOMPARE(window.selectedAppIds(), selection);
+    QFile calls(log);
+    QVERIFY(calls.open(QIODevice::ReadOnly));
+    const auto history = calls.readAll();
+    QVERIFY(!history.contains("package-deb build") && !history.contains("uninstall"));
 }
 
 void GuiTest::installProgressWidgetStagesAndSmoothTransitions()

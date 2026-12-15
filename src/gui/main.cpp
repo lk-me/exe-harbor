@@ -3067,6 +3067,16 @@ void MainWindow::applyFilter(const QString &query)
         }
         table->setRowHidden(row, !(categoryMatch && textMatch));
     }
+    // QTableWidget keeps hidden rows selected. Drop them as a single change
+    // so toolbar actions and the package dialog only target visible apps.
+    auto *selection = table->selectionModel();
+    QItemSelection hidden;
+    for (const auto &index : selection->selectedRows(0)) {
+        if (table->isRowHidden(index.row()))
+            hidden.select(index, index);
+    }
+    if (!hidden.isEmpty())
+        selection->select(hidden, QItemSelectionModel::Deselect | QItemSelectionModel::Rows);
 }
 
 void MainWindow::showTableContextMenu(const QPoint &pos)
