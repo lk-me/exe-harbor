@@ -1413,7 +1413,11 @@ private:
                     throw Error(bi("AI 提出的修复配方未通过白名单校验。",
                                    "The recipe proposed by AI failed whitelist validation."),1,{{"reason","model_invalid_action"}});
                 const auto previousRecipe=plan["recipe"].toObject();
-                const auto nextRecipe=mergeRecipes(previousRecipe,checked.recipe);
+                auto nextRecipe=mergeRecipes(previousRecipe,checked.recipe);
+                if (checked.recipe.contains("win_version")
+                        && checked.recipe["win_version"].toString()!=value(plan,"win_version")
+                        && !checked.recipe.contains("auto_wizard"))
+                    nextRecipe.remove("auto_wizard");
                 const auto fp=recipeFingerprint(nextRecipe);
                 if (fp.isEmpty() || triedRecipes.contains(fp))
                     throw Error(message,1,{{"reason",reason}});

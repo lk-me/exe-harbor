@@ -828,7 +828,9 @@ QStringList installerArguments(const QJsonObject &plan)
 
 QSet<QString> allowedRuntimes()
 {
-    QSet<QString> runtimes{"dotnet40","dotnet48","wine-mono",PowerShellRuntime,LocalPackagesFolder,DeveloperMode,"corefonts","d3dcompiler_47"};
+    QSet<QString> runtimes{"dotnet40","dotnet48","wine-mono",
+                           "dotnetdesktop6","dotnetdesktop8","dotnetdesktop9","dotnetdesktop10",
+                           PowerShellRuntime,LocalPackagesFolder,DeveloperMode,"corefonts","d3dcompiler_47"};
     for (const auto &verb : offlineRuntimeCatalog().keys())
         if (const auto kind=offlineRuntimeCatalog().value(verb).toObject().value("kind").toString();
                 kind!="user-bootstrap-cache" && kind!="console-bootstrap-cache" && kind!="installer-payload" && kind!="verification-host")
@@ -969,6 +971,14 @@ QStringList resolveOfflineStartupRepairs(const QJsonObject &failure,const QStrin
     }
     if (reason=="installer_framework_missing" || reason=="installer_msi_framework_required" || reason=="managed_entry_framework_required") {
         const auto log=failure["installer_log_evidence"].toObject();
+        const int modernMajor=log["modern_dotnet_major"].toInt();
+        if (modernMajor>=6) {
+            const auto verb=QStringLiteral("dotnetdesktop%1").arg(modernMajor);
+            if (allowedRuntimes().contains(verb)
+                    && (pure ? (wildcard || availableCache->contains(verb)) : !cachedDotnetDesktop(modernMajor,arch).isEmpty()))
+                return {verb};
+            return {};
+        }
         if (reason=="installer_framework_missing" && log["msi_mono_certificate_store_unimplemented"]==true)
             return hasVerb("dotnet48")?QStringList{"dotnet48"}:QStringList{};
         const auto required=classicFrameworkVersion(log);

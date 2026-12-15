@@ -1113,8 +1113,11 @@ QJsonObject runLocalModelTrial(const QString &file, const QJsonObject &plan, con
     if (acceptInstallerLicense)
         request["accept_installer_license"]=true;
     try {
+        const QString effectiveOverlay = !wineOverlayDir.isEmpty()
+            ? wineOverlayDir
+            : qEnvironmentVariable("EXEHARBOR_WINE_OVERLAY").trimmed();
         return sandbox(file,suffix,spec(request,true),xvfb,expectedWindow,runtimeVerbs(plan),extension,snapshotDir,
-                       wineOverlayDir,extraWineDebug);
+                       effectiveOverlay,extraWineDebug);
     } catch (const Error &error) {
         throw Error(QStringLiteral("无法运行隔离试装。%1").arg(QString::fromUtf8(error.what())));
     }
@@ -1182,9 +1185,13 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
     QJsonObject diff;
     QJsonArray risks;
     const auto keys=outcome["diff"].toObject();
+    const auto diffCounts=outcome["diff_counts"].toObject();
+    if (outcome["diff_risk_startup_or_driver"].toBool() && !risks.contains("startup_or_driver_path"))
+        risks.append("startup_or_driver_path");
     for (auto it=keys.constBegin();it!=keys.constEnd();++it) {
         const auto list=it.value().toArray();
-        if (list.size()>=2000 && !risks.contains("diff_limit"))
+        const qsizetype totalCount=diffCounts.contains(it.key()) ? diffCounts[it.key()].toInt() : list.size();
+        if (totalCount>=50000 && !risks.contains("diff_limit"))
             risks.append("diff_limit");
         QJsonArray limited;
         for (const auto &item : list) {

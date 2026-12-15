@@ -6897,6 +6897,73 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
             QVERIFY(gitSt.output.trimmed().isEmpty());
         }
     }
+
+    void popular60GeneralFixes()
+    {
+        // 1. Modern .NET Desktop verbs allowed & recognized as offline dotnet
+        const auto allowed = allowedRuntimes();
+        for (const auto *v : {"dotnetdesktop6", "dotnetdesktop8", "dotnetdesktop9", "dotnetdesktop10"})
+            QVERIFY2(allowed.contains(QString::fromLatin1(v)), v);
+        QVERIFY(hasOfflineDotnet({QStringLiteral("dotnetdesktop10")}));
+        QVERIFY(!hasOfflineDotnet({QStringLiteral("corefonts")}));
+
+        // 2. Timed-out Inno Setup .NET 10 prerequisite dialog maps to installer_framework_missing -> dotnetdesktop10
+        {
+            const QByteArray log =
+                "2026-12-15 11:25:11.774   No .NET 10.x runtime found (checked registry + folder + dotnet CLI)\r\n"
+                "2026-12-15 11:25:11.774   Message box (Yes/No):\r\n"
+                "                          Subtitle Edit requires the .NET 10 Runtime, which is not installed on this computer.\r\n";
+            const auto ev = installerLogEvidence(log, {}, true, {});
+            QCOMPARE(ev["framework_installer_missing"].toBool(), true);
+            QCOMPARE(ev["modern_dotnet_major"].toInt(), 10);
+            const auto fail = installerExecutionFailure(true, -1, ev, {});
+            QCOMPARE(value(fail, "reason"), QStringLiteral("installer_framework_missing"));
+            const QJsonObject repairInput{{"reason", "installer_framework_missing"}, {"installer_log_evidence", ev}};
+            const auto repairs = offlineStartupRepairsForCache(repairInput, QStringLiteral("x86"), {},
+                                                               QStringLiteral("wine-11.23"),
+                                                               {QStringLiteral("dotnetdesktop10")}, true);
+            QCOMPARE(repairs, QStringList{QStringLiteral("dotnetdesktop10")});
+            const auto missing = offlineStartupRepairsForCache(repairInput, QStringLiteral("x86"), {},
+                                                               QStringLiteral("wine-11.23"), {}, true);
+            QVERIFY(missing.isEmpty());
+        }
+
+        // 3. Inno Setup isxdl prerequisite downloader abort in InitializeSetup triggers wine-mono retry
+        {
+            const QByteArray log =
+                "2026-12-15 11:25:10.908   Function name: isxdl_DownloadFiles\r\n"
+                "2026-12-15 11:25:10.908   DLL name: files:isxdl.dll\r\n"
+                "2026-12-15 11:25:10.909   InitializeSetup raised an exception (fatal).\r\n"
+                "2026-12-15 11:25:10.909   Unknown custom message name \"lcid\"\r\n";
+            const auto ev = installerLogEvidence(log, {}, false, {});
+            QCOMPARE(ev["framework_installer_missing"].toBool(), true);
+            QCOMPARE(ev["inno_prerequisite_abort"].toBool(), true);
+            const auto fail = installerExecutionFailure(false, 1, ev, {});
+            QCOMPARE(value(fail, "reason"), QStringLiteral("installer_framework_missing"));
+
+            TrialActionInput in;
+            in.reason = QStringLiteral("installer_framework_missing");
+            in.plan = QJsonObject{{QStringLiteral("installer"), QStringLiteral("inno")},
+                                  {QStringLiteral("kind"), QStringLiteral("installer")},
+                                  {QStringLiteral("win_version"), QStringLiteral("win10")}};
+            in.evidence = QJsonObject{{QStringLiteral("installer_log_evidence"), ev}};
+            in.canReinstall = true;
+            in.cachedWineMonoAvailable = true;
+            const auto dec = selectTrialActions(in);
+            QVERIFY(dec.actions.contains(QStringLiteral("retry_cached_mono")));
+            QCOMPARE(dec.localFallbackAction, QStringLiteral("retry_cached_mono"));
+        }
+
+        // 4. Subcommand-style "version" console probe (e.g. Go / Git / Docker CLIs)
+        {
+            QCOMPARE(consoleProbeOutput("version", "go version go1.24.2 windows/amd64\n"), QStringLiteral("version"));
+            QVERIFY(consoleProbeOutput("version", "unknown command 'version'\n").isEmpty());
+            QVERIFY(consoleProof({{"mode", "console"},
+                                  {"console_probe", QJsonObject{{"argument", "version"}, {"evidence", "version"}, {"exit_code", 0}}}}));
+            QVERIFY(!consoleProof({{"mode", "console"},
+                                   {"console_probe", QJsonObject{{"argument", "version"}, {"evidence", "version"}, {"exit_code", 2}}}}));
+        }
+    }
 };
 
 QTEST_GUILESS_MAIN(BackendTest)

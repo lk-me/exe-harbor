@@ -1050,7 +1050,7 @@ bool consoleProof(const QJsonObject &proof)
     }
     return proof["mode"]=="console" && probe["exit_code"]==0
         && (((argument=="--help" || argument=="/?") && (probe["evidence"]=="help" || probe["evidence"]=="menu"))
-            || (argument=="--version" && probe["evidence"]=="version")
+            || ((argument=="--version" || argument=="version") && probe["evidence"]=="version")
             || (argument=="--list-runtimes" && probe["evidence"]=="runtime_inventory" && !probe["frameworks"].toArray().isEmpty()));
 }
 
@@ -1129,7 +1129,11 @@ QString consoleProbeOutput(const QString &argument,const QByteArray &output)
         if (winExeSyntax.match(text).hasMatch() && bracketParam.match(text).hasMatch())
             return QStringLiteral("help");
     }
-    if (argument=="--version" && version.match(text).hasMatch())
+    static const QRegularExpression subcmdVersion(
+        R"((?:^|\n)[ \t]*[A-Za-z][A-Za-z0-9._-]{0,30}[ \t]+version[ \t]+[A-Za-z]{0,12}\d+\.\d+(?:[.\-]\w+)*(?:[ \t]+[A-Za-z0-9/_.-]{1,40})?[ \t]*(?:\r?\n|$))",
+        QRegularExpression::CaseInsensitiveOption);
+    if ((argument=="--version" || argument=="version")
+            && (version.match(text).hasMatch() || subcmdVersion.match(text).hasMatch()))
         return QStringLiteral("version");
     if (help && prompt.match(text).hasMatch()) {
         QSet<QString> options;
@@ -1713,6 +1717,19 @@ QJsonObject installerLogEvidence(const QByteArray &log,const QByteArray &diagnos
                 evidence["framework_installer_missing"] = true;
                 evidence["framework_version"] = ver + QStringLiteral(".0");
                 evidence["modern_dotnet_major"] = maj;
+                evidence["inno_prerequisite_abort"] = true;
+                static const QRegularExpression blockingMsgBox(
+                    R"rea(\bMessage box \((?:OK|Yes/No|OK/Cancel)\):)rea",
+                    QRegularExpression::CaseInsensitiveOption);
+                if (timedOut && blockingMsgBox.match(text).hasMatch())
+                    evidence["inno_framework_wait"] = true;
+            }
+        } else {
+            static const QRegularExpression isxdlAbort(
+                R"rea(\bisxdl_(?:AddFile|DownloadFiles)\b[\s\S]{0,4000}\bInitializeSetup (?:raised an exception \(fatal\)|returned False; aborting)\.)rea",
+                QRegularExpression::CaseInsensitiveOption);
+            if (isxdlAbort.match(text).hasMatch()) {
+                evidence["framework_installer_missing"] = true;
                 evidence["inno_prerequisite_abort"] = true;
             }
         }

@@ -67,15 +67,27 @@ ExeHarbor 面向 Debian 10 及以上的 amd64 Linux 系统（100% Qt 5 前后端
 - **预安装 Wine 代码自修复（可选）**：向 AI 提供白名单逆向与源码工具（`re_analyze_binary`、`re_inspect_pe`、`wine_trace_probe`、`wine_source_search`、`wine_source_read`、`apply_and_verify_patch`），在独立镜像树打补丁并增量编译，通过 5 文件 overlay loader 隔离验收后导出 `.patch` 并绑定正式应用运行环境。
 - **WebView2 / Tauri 通用渲染优化**：内置 SwiftShader ANGLE + `--disable-direct-composition` 64/32 位 HKLM Policy 自动注入，结合 `ole32!RevokeDragDrop` 自修复补丁消除常见白屏与崩溃。
 
-## 545 样本库实测表现（Debian 12 · Wine 11.23）
+## 实测表现（Debian 12 · Wine 11.23）
 
-全部数据均来自 `debian12` 实机 Bubblewrap + Xvfb 隔离试装（严格要求非白屏主窗口稳定保持 ≥ 2.5 s 或有效登录/服务验证，零放宽判定）：
+全部数据均来自 `debian12` 实机 Bubblewrap + Xvfb 隔离试装（严格要求非白屏主窗口稳定保持 ≥ 2.5 s 或有效登录/控制台/服务验证，零放宽判定）：
+
+### 60 款热门 Windows 软件实测
+
+| 阶段 / 配置 | 全部安装包（`/ 60`） | 离线桌面/CLI 常用软件（`/ 54`，剔除 6 个在线引导器/壳层钩子/硬件驱动） |
+| --- | :---: | :---: |
+| 原生 Wine 11.23 初始基线（`0.1.0-33`） | 34 / 60（56.7%） | 34 / 54（63.0%） |
+| 通用修复后（原生 Wine 11.23，`0.1.0-34`） | **44 / 60（73.3%）** | **44 / 54（81.5%）** |
+| **开启 Wine 源码自修复 + `0.1.0-34`** | **49 / 60（81.7%）** | **49 / 54（90.7%）** |
+
+> 通过样本涵盖 VS Code、Firefox、Python 3.13、Node.js 22、Go 1.24、CMake、Neovim、7-Zip、WinRAR、Bandizip、PeaZip、Notepad++、Sublime Text 4、Geany、PotPlayer、MPC-HC、HandBrake、SubtitleEdit（.NET 10）、Flow Launcher（.NET 4.8）、qBittorrent、Transmission、LocalSend、RustDesk、AnyDesk、SumatraPDF、HeidiSQL、DB Browser、Flameshot、CopyQ、BleachBit、yt-dlp 等 49 款。
+
+### 545 样本库实测
 
 | 阶段 / 配置 | 总通过（`/ 545`） | 已试装通过（`/ 542`） | 可解决口径（`/ 479`，剔除策略/外因/损坏包） |
 | --- | :---: | :---: | :---: |
 | 原生 Wine 11.23 初始基线（`0.1.0-30`） | 236 / 545（43.3%） | 236 / 542（43.5%） | 236 / 479（49.3%） |
 | 离线缓存与沙箱修复（原生 Wine 11.23，`0.1.0-32`） | **291 / 545（53.4%）** | **291 / 542（53.7%）** | **291 / 479（60.8%）** |
-| **开启 Wine 源码自修复 + `0.1.0-33` WebView2 策略** | **349 / 545（64.0%）** | **349 / 542（64.4%）** | **349 / 479（72.9%）** |
+| **开启 Wine 源码自修复 + WebView2 策略** | **349 / 545（64.0%）** | **349 / 542（64.4%）** | **349 / 479（72.9%）** |
 
 > 另有 **22 个 `risk_review` 样本**已实测启动 `status=ok`，按安全策略保留人工风险确认；仓库中 [corpus-evidence-v1.json](tests/data/corpus-evidence-v1.json) 保持 100% 纯净原生 Wine 11.23 原始记录（922 条，291 通过）用于零回退离线门禁。详见 [09-架构演进计划](docs/09-架构演进计划.md)。
 
@@ -88,7 +100,7 @@ ExeHarbor 面向 Debian 10 及以上的 amd64 Linux 系统（100% Qt 5 前后端
 ## 安装 Debian 包
 
 ```bash
-sudo apt install ./exeharbor_0.1.0-33_amd64.deb
+sudo apt install ./exeharbor_0.1.0-34_amd64.deb
 ```
 
 安装完成后，直接双击 `.exe` 或 `.msi` 即可打开安装向导，或从应用菜单启动 **ExeHarbor**。如桌面已存在其他默认处理器，以当前桌面用户运行：

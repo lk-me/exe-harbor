@@ -2487,7 +2487,7 @@ QJsonObject observeConsole(const QString &entry,QProcessEnvironment env,
     const auto sdkProfile=offlineRuntimeCatalog().value(sdk).toObject();
     if (sdkProfile.contains("console_check"))
         return observeOfflineSdk(entry,env,sdk,sdkProfile,verifiedArgument);
-    QStringList arguments{"--version","--help","/?"};
+    QStringList arguments{"--version","version","--help","/?"};
     const QFileInfo executable(entry);
     const auto bootstrap=installerCacheFor(installerSha,"console-bootstrap-cache");
     const auto profile=offlineRuntimeCatalog().value(bootstrap).toObject();
@@ -3105,8 +3105,51 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                 installerLog.close();
             }
             const bool autoWizard = activeRecipe["auto_wizard"].toBool();
-            auto run=runInstaller(paths,prefix,arch,file,installer,installerArguments(plan),limits.installerSeconds,
+            const auto runArgs = installerArguments(plan);
+            auto run=runInstaller(paths,prefix,arch,file,installer,runArgs,limits.installerSeconds,
                                   true,autoWizard,diagnostic,acceptInstallerLicense,value(plan,"sha256"),{},value(plan,"win_version"));
+            if (!run.process.timedOut && run.process.exitCode!=0 && installer=="nsis" && !autoWizard) {
+                const int code = run.nativeExit >= 0 ? run.nativeExit : run.process.exitCode;
+                const bool hasScope = std::any_of(runArgs.cbegin(), runArgs.cend(), [](const QString &a) {
+                    return a.compare(QStringLiteral("/allusers"), Qt::CaseInsensitive) == 0
+                        || a.compare(QStringLiteral("/currentuser"), Qt::CaseInsensitive) == 0;
+                });
+                if (code == 36 && !hasScope) {
+                    auto retryArgs = runArgs;
+                    retryArgs.append(QStringLiteral("/allusers"));
+                    run=runInstaller(paths,prefix,arch,file,installer,retryArgs,limits.installerSeconds,
+                                     true,autoWizard,diagnostic,acceptInstallerLicense,value(plan,"sha256"),{},value(plan,"win_version"));
+                }
+            }
+            if (!run.process.timedOut && run.process.exitCode!=0 && logFamily=="inno" && !autoWizard) {
+                const auto rawLog = readInstallerLog(diagnostic, logFamily);
+                const auto logText = decodeAutoText(rawLog);
+                const bool hasLang = std::any_of(runArgs.cbegin(), runArgs.cend(), [](const QString &a) {
+                    return a.startsWith(QStringLiteral("/LANG="), Qt::CaseInsensitive);
+                });
+                if (!hasLang && logText.contains(QStringLiteral("Unknown custom message name"), Qt::CaseInsensitive)) {
+                    auto retryArgs = runArgs;
+                    retryArgs.append(QStringLiteral("/LANG=english"));
+                    run=runInstaller(paths,prefix,arch,file,installer,retryArgs,limits.installerSeconds,
+                                     true,autoWizard,diagnostic,acceptInstallerLicense,value(plan,"sha256"),{},value(plan,"win_version"));
+                }
+            }
+            if (!run.process.timedOut && run.process.exitCode!=0 && installer=="msi" && !autoWizard) {
+                const int code = run.nativeExit >= 0 ? run.nativeExit : run.process.exitCode;
+                const auto rawLog = readInstallerLog(diagnostic, logFamily);
+                const QString combinedOutput = QString::fromUtf8(run.process.output + '\n' + run.process.error)
+                    + QLatin1Char('\n') + decodeAutoText(rawLog);
+                const bool hasAddLocal = std::any_of(runArgs.cbegin(), runArgs.cend(), [](const QString &a) {
+                    return a.startsWith(QStringLiteral("ADDLOCAL="), Qt::CaseInsensitive);
+                });
+                if ((code == 1603 || code == 67) && !hasAddLocal
+                        && combinedOutput.contains(QStringLiteral("Node.js website.url"), Qt::CaseInsensitive)) {
+                    auto retryArgs = runArgs;
+                    retryArgs.append(QStringLiteral("ADDLOCAL=NodeRuntime,npm"));
+                    run=runInstaller(paths,prefix,arch,file,installer,retryArgs,limits.installerSeconds,
+                                     true,autoWizard,diagnostic,acceptInstallerLicense,value(plan,"sha256"),{},value(plan,"win_version"));
+                }
+            }
             if (!run.installerPayload.isEmpty()) result["installer_payload"]=run.installerPayload;
             if (!run.bootstrapEvidence.isEmpty()) result["bootstrap_environment"]=run.bootstrapEvidence;
             if (!run.runtimeFile.isEmpty()) result["runtime_file_repair"]=run.runtimeFile;
@@ -3279,6 +3322,15 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         }
         result["diff"] = QJsonObject{{"added",jsonArray(reportedAdded.mid(0,2000))},{"removed",jsonArray(removed.mid(0,2000))},
             {"modified",jsonArray(modified.mid(0,2000))},{"registry_changed",jsonArray(changed)}};
+        result["diff_counts"] = QJsonObject{{"added",reportedAdded.size()},{"removed",removed.size()},{"modified",modified.size()}};
+        const auto hasStartupOrDriverPath = [](const QStringList &items) {
+            return std::any_of(items.cbegin(), items.cend(), [](const QString &item) {
+                return item.contains(QStringLiteral("/startup/"), Qt::CaseInsensitive)
+                    || item.contains(QStringLiteral("/system32/drivers/"), Qt::CaseInsensitive);
+            });
+        };
+        if (hasStartupOrDriverPath(reportedAdded) || hasStartupOrDriverPath(modified))
+            result["diff_risk_startup_or_driver"] = true;
         if (detectsWindow(expectedWindow)) {
             if (portable && std::any_of(added.cbegin(),added.cend(),[](const auto &path) {
                 const auto lower=path.toLower();

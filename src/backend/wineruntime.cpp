@@ -557,7 +557,8 @@ const QJsonObject &offlineRuntimeCatalog()
 bool hasOfflineDotnet(const QStringList &verbs)
 {
     for (const auto &verb : verbs)
-        if (!offlineRuntimeCatalog().value(verb).toObject()["frameworks"].toArray().isEmpty())
+        if (verb.startsWith(QStringLiteral("dotnetdesktop"))
+                || !offlineRuntimeCatalog().value(verb).toObject()["frameworks"].toArray().isEmpty())
             return true;
     return false;
 }

@@ -67,15 +67,27 @@ Select one or multiple installed Windows apps to export a self-contained `.deb` 
 - **Preinstall Wine Source Self-Healing (Opt-In)**: Whitelisted reverse-engineering and Wine source tools (`re_analyze_binary`, `re_inspect_pe`, `wine_trace_probe`, `wine_source_search`, `wine_source_read`, `apply_and_verify_patch`), incremental WoW64 builds, `.patch` export, and automatic per-app runtime overlay binding.
 - **WebView2 / Tauri Rendering Fix**: Injects SwiftShader ANGLE + `--disable-direct-composition` into both 64-bit and 32-bit HKLM WebView2 policies and pairs cleanly with the `ole32!RevokeDragDrop` self-heal patch to eliminate blank windows and GPU crashes.
 
-## 545-Sample Authentic Corpus Results (Debian 12 · Wine 11.23)
+## Authentic Benchmark Results (Debian 12 · Wine 11.23)
 
-All results are strictly measured on `debian12` under Bubblewrap + Xvfb (requiring a non-blank main window stable for ≥ 2.5 s or verified login/service readiness, with zero relaxed checks):
+All results are strictly measured on `debian12` under Bubblewrap + Xvfb (requiring a non-blank main window stable for ≥ 2.5 s or verified login/console/service readiness, with zero relaxed checks):
+
+### 60 Popular Windows Installers
+
+| Stage / Configuration | All Packages (`/ 60`) | Offline Desktop / CLI Apps (`/ 54`, excl. 6 online stubs / shell hooks / HW drivers) |
+| --- | :---: | :---: |
+| Stock Wine 11.23 initial baseline (`0.1.0-33`) | 34 / 60 (56.7%) | 34 / 54 (63.0%) |
+| General ExeHarbor fixes (Stock Wine 11.23, `0.1.0-34`) | **44 / 60 (73.3%)** | **44 / 54 (81.5%)** |
+| **With Wine self-heal patches + `0.1.0-34`** | **49 / 60 (81.7%)** | **49 / 54 (90.7%)** |
+
+> Verified passing apps include VS Code, Firefox, Python 3.13, Node.js 22, Go 1.24, CMake, Neovim, 7-Zip, WinRAR, Bandizip, PeaZip, Notepad++, Sublime Text 4, Geany, PotPlayer, MPC-HC, HandBrake, SubtitleEdit (.NET 10), Flow Launcher (.NET 4.8), qBittorrent, Transmission, LocalSend, RustDesk, AnyDesk, SumatraPDF, HeidiSQL, DB Browser, Flameshot, CopyQ, BleachBit, yt-dlp, and more (49 total).
+
+### 545-Sample Corpus
 
 | Stage / Configuration | Total Passed (`/ 545`) | Tried Passed (`/ 542`) | Solvable Corpus (`/ 479`, excl. policy/external/corrupt) |
 | --- | :---: | :---: | :---: |
 | Stock Wine 11.23 initial baseline (`0.1.0-30`) | 236 / 545 (43.3%) | 236 / 542 (43.5%) | 236 / 479 (49.3%) |
 | Offline cache & sandbox fixes (Stock Wine 11.23, `0.1.0-32`) | **291 / 545 (53.4%)** | **291 / 542 (53.7%)** | **291 / 479 (60.8%)** |
-| **With Wine self-heal patches + `0.1.0-33` WebView2 policy** | **349 / 545 (64.0%)** | **349 / 542 (64.4%)** | **349 / 479 (72.9%)** |
+| **With Wine self-heal patches + WebView2 policy** | **349 / 545 (64.0%)** | **349 / 542 (64.4%)** | **349 / 479 (72.9%)** |
 
 > An additional **22 `risk_review` apps** booted cleanly (`status=ok`) and are intentionally held for user risk approval. The committed offline archive ([corpus-evidence-v1.json](tests/data/corpus-evidence-v1.json)) stays 100% pure unpatched Stock Wine 11.23 (922 authentic records, 291 passed) for zero-regression gating.
 
@@ -88,7 +100,7 @@ ExeHarbor runs locally by default. The Qt 5 desktop (`exeharbor`) communicates w
 ## Install the Debian Package
 
 ```bash
-sudo apt install ./exeharbor_0.1.0-33_amd64.deb
+sudo apt install ./exeharbor_0.1.0-34_amd64.deb
 ```
 
 Double-click any `.exe` or `.msi` to open the installation wizard, or launch **ExeHarbor** from your desktop menu. If another handler is currently registered, run as your desktop user:
