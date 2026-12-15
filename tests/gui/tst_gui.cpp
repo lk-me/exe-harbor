@@ -22,6 +22,7 @@
 #include <QListWidget>
 #include <QMenu>
 #include <QMenuBar>
+#include <QMessageBox>
 #include <QPixmap>
 #include <QPlainTextEdit>
 #include <QProcess>
@@ -311,6 +312,7 @@ private slots:
     void desktopSendToDesktopAndServiceAutostartButtons();
     void installDialogSameFileFastSkipAndPreviousFailureRetryBanner();
     void wineSelfHealDialogConfiguresLocalRemoteAndListsPatchesInBothLocales();
+    void wineSelfHealDialogBuildEnvPromptAndRuntimeLock();
 };
 
 void GuiTest::init()
@@ -1727,6 +1729,95 @@ echo '{}'
         assertNoChineseInWidgetTree(dlg.get(), "WineSelfHealDialog(en_US)");
     }
 
+    qunsetenv("EXEHARBOR_BACKEND");
+}
+
+void GuiTest::wineSelfHealDialogBuildEnvPromptAndRuntimeLock()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString mockBackend = tmp.filePath(QStringLiteral("mock-self-heal-env-lock.sh"));
+    {
+        QFile f(mockBackend);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        const QString script = QString::fromUtf8(R"MOCK(#!/usr/bin/env bash
+if [[ "$1" == "wine-self-heal" && "$2" == "status" ]]; then
+  cat <<'JSON'
+{"enabled":false,"ready":false,"source_version":"Wine version 11.16","active_wine_version":"wine-11.23","runtime_mismatch":true,"runtime_bound_to_source":false,"needs_baseline_build":true,"config":{"enabled":false,"source_mode":"local","source_dir":"/home/user/wine-11.16","remote_url":"","remote_ref":"","build_dir":"","max_iterations":4,"build_jobs":4},"toolchain":{"ready":false,"missing":["pkg-config","libgnutls28-dev"],"missing_packages":["pkg-config","libgnutls28-dev"],"install_command":"sudo apt-get update && sudo apt-get install -y pkg-config libgnutls28-dev","can_pkexec_install":true},"message":"Missing build tools"}
+JSON
+  exit 0
+fi
+if [[ "$1" == "wine-self-heal" && "$2" == "patches" ]]; then
+  echo '{"count":0,"patches":[]}'
+  exit 0
+fi
+if [[ "$1" == "wine-runtime" && "$2" == "status" ]]; then
+  cat <<'JSON'
+{"available":true,"locked_by_self_heal":true,"source":"self_heal_source","directory":"/home/user/wine-11.16-runtime","configured_directory":"/home/user/wine-11.16-runtime","version":"wine-11.16","wow64":true,"bundled_available":true}
+JSON
+  exit 0
+fi
+echo '{}'
+)MOCK");
+        f.write(script.toUtf8());
+        f.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    }
+    qputenv("EXEHARBOR_BACKEND", mockBackend.toUtf8());
+
+    // 1. Chinese locale: build env card warns + checking enableCheck triggers build env install prompt
+    {
+        qputenv("EXEHARBOR_LANG", "zh_CN");
+        std::unique_ptr<QDialog> dlg(ExeHarborGui::createWineSelfHealDialog());
+        auto *enableCheck = dlg->findChild<QCheckBox *>(QStringLiteral("enableSelfHealCheck"));
+        auto *envLabel = dlg->findChild<QLabel *>(QStringLiteral("selfHealBuildEnvLabel"));
+        auto *installBtn = dlg->findChild<QPushButton *>(QStringLiteral("selfHealInstallBuildEnvButton"));
+        auto *copyBtn = dlg->findChild<QPushButton *>(QStringLiteral("selfHealCopyBuildCmdButton"));
+        QVERIFY(enableCheck && envLabel && installBtn && copyBtn);
+        QTRY_VERIFY_WITH_TIMEOUT(envLabel->text().contains(QStringLiteral("libgnutls28-dev")), 4000);
+        QVERIFY(!installBtn->isHidden());
+        QVERIFY(!copyBtn->isHidden());
+
+        bool promptSeen = false;
+        QTimer::singleShot(150, [&] {
+            if (auto *active = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                promptSeen = active->objectName() == QLatin1String("selfHealBuildEnvPromptDialog")
+                    && active->text().contains(QStringLiteral("libgnutls28-dev"));
+                active->reject();
+            }
+        });
+        enableCheck->setChecked(true);
+        QTRY_VERIFY_WITH_TIMEOUT(promptSeen, 3000);
+
+        // WineRuntimeDialog locks editing and disables "Use Bundled Wine" when locked by self-heal
+        std::unique_ptr<QDialog> rtDlg(ExeHarborGui::createWineRuntimeDialog());
+        auto *pathEdit = rtDlg->findChild<QLineEdit *>();
+        auto *useBundled = rtDlg->findChild<QPushButton *>(QStringLiteral("useBundledWineButton"));
+        QVERIFY(pathEdit && useBundled);
+        QTRY_VERIFY_WITH_TIMEOUT(pathEdit->text() == QStringLiteral("/home/user/wine-11.16-runtime"), 4000);
+        QVERIFY(!pathEdit->isEnabled());
+        QVERIFY(!useBundled->isEnabled());
+    }
+
+    // 2. English locale: zero Chinese residue in both dialogs
+    {
+        qputenv("EXEHARBOR_LANG", "en_US");
+        std::unique_ptr<QDialog> dlg(ExeHarborGui::createWineSelfHealDialog());
+        auto *envLabel = dlg->findChild<QLabel *>(QStringLiteral("selfHealBuildEnvLabel"));
+        QVERIFY(envLabel != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(envLabel->text().contains(QStringLiteral("libgnutls28-dev")), 4000);
+        assertNoChineseInWidgetTree(dlg.get(), "WineSelfHealDialog-MissingEnv(en_US)");
+
+        std::unique_ptr<QDialog> rtDlg(ExeHarborGui::createWineRuntimeDialog());
+        auto *pathEdit = rtDlg->findChild<QLineEdit *>();
+        auto *useBundled = rtDlg->findChild<QPushButton *>(QStringLiteral("useBundledWineButton"));
+        QVERIFY(pathEdit && useBundled);
+        QTRY_VERIFY_WITH_TIMEOUT(pathEdit->text() == QStringLiteral("/home/user/wine-11.16-runtime"), 4000);
+        QVERIFY(!pathEdit->isEnabled());
+        QVERIFY(!useBundled->isEnabled());
+        assertNoChineseInWidgetTree(rtDlg.get(), "WineRuntimeDialog-Locked(en_US)");
+    }
+
+    qunsetenv("EXEHARBOR_LANG");
     qunsetenv("EXEHARBOR_BACKEND");
 }
 

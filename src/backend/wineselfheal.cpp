@@ -57,6 +57,74 @@ QString defaultMirrorRootDir(const Paths &paths)
     return paths.cache + QStringLiteral("/wine-self-heal/mirror");
 }
 
+QString defaultSourceRuntimeRootDir(const Paths &paths)
+{
+    return paths.cache + QStringLiteral("/wine-self-heal/runtime");
+}
+
+QString defaultSourceRuntimeDir(const Paths &paths, const QString &sourceCanon)
+{
+    return defaultSourceRuntimeRootDir(paths) + QLatin1Char('/') + digest(sourceCanon.toUtf8()).left(16);
+}
+
+QString parseBuildDirPrefix(const QString &buildDir)
+{
+    const QString makefile = buildDir + QStringLiteral("/Makefile");
+    if (!QFileInfo(makefile).isFile())
+        return {};
+    QFile file(makefile);
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    static const QRegularExpression re(QStringLiteral("^prefix\\s*=\\s*(.+)$"));
+    int lines = 0;
+    while (!file.atEnd() && lines++ < 140) {
+        const QString line = QString::fromUtf8(file.readLine()).trimmed();
+        const auto m = re.match(line);
+        if (m.hasMatch()) {
+            const QString raw = m.captured(1).trimmed();
+            if (raw.isEmpty() || raw.contains(QLatin1Char('$')))
+                return {};
+            const QFileInfo resolved(raw);
+            return resolved.isAbsolute() && resolved.isDir() ? resolved.canonicalFilePath() : QString{};
+        }
+    }
+    return {};
+}
+
+QString probeWineRuntimeVersion(const QString &runtimeDir)
+{
+    const QString trimmed = runtimeDir.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    const QFileInfo dirInfo(trimmed);
+    if (!dirInfo.isAbsolute() || !dirInfo.isDir())
+        return {};
+    const QString canon = dirInfo.canonicalFilePath();
+    if (canon.isEmpty() || canon == QLatin1String("/"))
+        return {};
+    for (const auto *tool : {"wine", "wineboot", "wineserver"}) {
+        const QFileInfo f(canon + QStringLiteral("/bin/") + QLatin1String(tool));
+        if (!f.isFile() || !f.isExecutable() || !containedPath(f.canonicalFilePath(), canon))
+            return {};
+    }
+    bool hasLibs = false;
+    for (const auto *lib : {"lib/wine", "lib64/wine", "lib/x86_64-linux-gnu/wine"}) {
+        const QString libPath = canon + QLatin1Char('/') + QLatin1String(lib);
+        if (QFileInfo(libPath + QStringLiteral("/x86_64-unix")).isDir()
+                && QFileInfo(libPath + QStringLiteral("/x86_64-windows")).isDir()) {
+            hasLibs = true;
+            break;
+        }
+    }
+    if (!hasLibs)
+        return {};
+    const auto res = command(canon + QStringLiteral("/bin/wine"), {QStringLiteral("--version")}, 10000);
+    const QString ver = QString::fromUtf8(res.output).trimmed();
+    if (res.exitCode != 0 || !ver.startsWith(QStringLiteral("wine-")) || ver.contains(QLatin1Char('\n')))
+        return {};
+    return ver;
+}
+
 int defaultBuildJobs()
 {
     const int cores = QThread::idealThreadCount();
@@ -75,6 +143,7 @@ QJsonObject defaultSelfHealConfig(const Paths &paths)
         {QStringLiteral("remote_ref"), QString{}},
         {QStringLiteral("remote_cache_dir"), defaultRemoteCacheDir(paths)},
         {QStringLiteral("build_dir"), QString{}},
+        {QStringLiteral("source_runtime_dir"), QString{}},
         {QStringLiteral("max_iterations"), 4},
         {QStringLiteral("build_jobs"), defaultBuildJobs()},
     };
@@ -141,27 +210,103 @@ QJsonObject inspectToolchain()
     const QString makeBin = QStandardPaths::findExecutable(QStringLiteral("make"));
     const QString gccBin = QStandardPaths::findExecutable(QStringLiteral("gcc"));
     const QString gitBin = QStandardPaths::findExecutable(QStringLiteral("git"));
+    const QString flex = QStandardPaths::findExecutable(QStringLiteral("flex"));
+    const QString bison = QStandardPaths::findExecutable(QStringLiteral("bison"));
+    const QString pkgConfig = QStandardPaths::findExecutable(QStringLiteral("pkg-config"));
     const QString mingw64 = QStandardPaths::findExecutable(QStringLiteral("x86_64-w64-mingw32-gcc"));
     const QString mingw32 = QStandardPaths::findExecutable(QStringLiteral("i686-w64-mingw32-gcc"));
     const QString ccache = QStandardPaths::findExecutable(QStringLiteral("ccache"));
-    const QString flex = QStandardPaths::findExecutable(QStringLiteral("flex"));
-    const QString bison = QStandardPaths::findExecutable(QStringLiteral("bison"));
+    const QString pkexec = QStandardPaths::findExecutable(QStringLiteral("pkexec"));
+    const QString aptGet = QStandardPaths::findExecutable(QStringLiteral("apt-get"));
     const QString objdump = !QStandardPaths::findExecutable(QStringLiteral("x86_64-w64-mingw32-objdump")).isEmpty()
         ? QStandardPaths::findExecutable(QStringLiteral("x86_64-w64-mingw32-objdump"))
         : QStandardPaths::findExecutable(QStringLiteral("objdump"));
-    QStringList missing;
-    if (makeBin.isEmpty()) missing.append(QStringLiteral("make"));
-    if (gccBin.isEmpty()) missing.append(QStringLiteral("gcc"));
-    if (gitBin.isEmpty()) missing.append(QStringLiteral("git"));
-    if (mingw64.isEmpty()) missing.append(QStringLiteral("x86_64-w64-mingw32-gcc"));
-    if (flex.isEmpty()) missing.append(QStringLiteral("flex"));
-    if (bison.isEmpty()) missing.append(QStringLiteral("bison"));
+
+    QSet<QString> simulatedMissing;
+    const QString simEnv = qEnvironmentVariable("EXEHARBOR_TEST_MISSING_BUILD_PKGS").trimmed();
+    if (!simEnv.isEmpty()) {
+        for (const QString &tok : simEnv.split(QLatin1Char(','), QString::SkipEmptyParts))
+            simulatedMissing.insert(tok.trimmed());
+    }
+
+    QStringList missingTools;
+    QStringList missingDevLibs;
+    QStringList missingPackages;
+    auto addPackage = [&](const QString &pkg) {
+        if (!pkg.isEmpty() && !missingPackages.contains(pkg))
+            missingPackages.append(pkg);
+    };
+    auto checkTool = [&](const QString &label, const QString &foundPath, const QString &debPkg) {
+        if (foundPath.isEmpty() || simulatedMissing.contains(label) || simulatedMissing.contains(debPkg)) {
+            missingTools.append(label);
+            addPackage(debPkg);
+        }
+    };
+    checkTool(QStringLiteral("make"), makeBin, QStringLiteral("make"));
+    checkTool(QStringLiteral("gcc"), gccBin, QStringLiteral("gcc"));
+    checkTool(QStringLiteral("git"), gitBin, QStringLiteral("git"));
+    checkTool(QStringLiteral("flex"), flex, QStringLiteral("flex"));
+    checkTool(QStringLiteral("bison"), bison, QStringLiteral("bison"));
+    checkTool(QStringLiteral("pkg-config"), pkgConfig, QStringLiteral("pkg-config"));
+    checkTool(QStringLiteral("x86_64-w64-mingw32-gcc"), mingw64, QStringLiteral("gcc-mingw-w64-x86-64"));
+    checkTool(QStringLiteral("i686-w64-mingw32-gcc"), mingw32, QStringLiteral("gcc-mingw-w64-i686"));
+
+    struct DevLibCheck {
+        const char *pcModule;
+        const char *headerPath;
+        const char *debPackage;
+    };
+    static const DevLibCheck DevLibs[] = {
+        {"freetype2",  "/usr/include/freetype2/ft2build.h",      "libfreetype-dev"},
+        {"fontconfig", "/usr/include/fontconfig/fontconfig.h",   "libfontconfig-dev"},
+        {"x11",        "/usr/include/X11/Xlib.h",                "libx11-dev"},
+        {"xext",       "/usr/include/X11/extensions/Xext.h",     "libxext-dev"},
+        {"xrender",    "/usr/include/X11/extensions/Xrender.h",  "libxrender-dev"},
+        {"xrandr",     "/usr/include/X11/extensions/Xrandr.h",   "libxrandr-dev"},
+        {"gnutls",     "/usr/include/gnutls/gnutls.h",           "libgnutls28-dev"},
+        {"gl",         "/usr/include/GL/gl.h",                   "libgl-dev"},
+    };
+    for (const auto &lib : DevLibs) {
+        const QString pkg = QString::fromLatin1(lib.debPackage);
+        const QString mod = QString::fromLatin1(lib.pcModule);
+        bool present = false;
+        if (!simulatedMissing.contains(pkg) && !simulatedMissing.contains(mod)) {
+            if (!pkgConfig.isEmpty()) {
+                const auto res = command(pkgConfig, {QStringLiteral("--exists"), mod}, 3000);
+                present = (res.exitCode == 0);
+            } else {
+                present = QFileInfo(QString::fromLatin1(lib.headerPath)).isFile();
+            }
+        }
+        if (!present) {
+            missingDevLibs.append(pkg);
+            addPackage(pkg);
+        }
+    }
+
+    QStringList missing = missingTools;
+    for (const QString &d : missingDevLibs)
+        if (!missing.contains(d))
+            missing.append(d);
+
+    const QString installCommand = missingPackages.isEmpty()
+        ? QString{}
+        : QStringLiteral("sudo apt-get update && sudo apt-get install -y %1").arg(missingPackages.join(QLatin1Char(' ')));
+
     return QJsonObject{
         {QStringLiteral("ready"), missing.isEmpty()},
         {QStringLiteral("missing"), jsonArray(missing)},
+        {QStringLiteral("missing_tools"), jsonArray(missingTools)},
+        {QStringLiteral("missing_dev_libs"), jsonArray(missingDevLibs)},
+        {QStringLiteral("missing_packages"), jsonArray(missingPackages)},
+        {QStringLiteral("install_command"), installCommand},
+        {QStringLiteral("can_pkexec_install"), !pkexec.isEmpty() && !aptGet.isEmpty()},
         {QStringLiteral("make"), makeBin},
         {QStringLiteral("gcc"), gccBin},
         {QStringLiteral("git"), gitBin},
+        {QStringLiteral("flex"), flex},
+        {QStringLiteral("bison"), bison},
+        {QStringLiteral("pkg_config"), pkgConfig},
         {QStringLiteral("mingw64"), mingw64},
         {QStringLiteral("mingw32"), mingw32},
         {QStringLiteral("ccache"), ccache},
@@ -685,6 +830,94 @@ QJsonObject inspectWineSourceTree(const QString &sourceDir)
     return result;
 }
 
+QString parseWineMajorMinor(const QString &versionText)
+{
+    static const QRegularExpression re(QStringLiteral("\\b(\\d+\\.\\d+)\\b"));
+    const auto m = re.match(versionText);
+    return m.hasMatch() ? m.captured(1) : QString{};
+}
+
+bool wineVersionsMatch(const QString &a, const QString &b)
+{
+    const QString ma = parseWineMajorMinor(a);
+    const QString mb = parseWineMajorMinor(b);
+    return !ma.isEmpty() && !mb.isEmpty() && ma == mb;
+}
+
+QJsonObject inspectWineBuildEnvironment()
+{
+    return inspectToolchain();
+}
+
+namespace {
+
+QString resolveSourceBaselineRuntime(const Paths &paths, const QJsonObject &config,
+                                     const QString &sourceCanon, const QString &sourceVersion,
+                                     QString *detectedVersionOut = nullptr)
+{
+    if (detectedVersionOut)
+        detectedVersionOut->clear();
+    if (sourceCanon.isEmpty())
+        return {};
+    QStringList candidates;
+    auto addCand = [&](const QString &raw) {
+        const QString trimmed = raw.trimmed();
+        if (trimmed.isEmpty())
+            return;
+        const QString canon = QFileInfo(trimmed).canonicalFilePath();
+        if (!canon.isEmpty() && !candidates.contains(canon))
+            candidates.append(canon);
+    };
+    addCand(value(config, "source_runtime_dir"));
+    addCand(defaultSourceRuntimeDir(paths, sourceCanon));
+    const QString buildDir = value(config, "build_dir").trimmed();
+    if (!buildDir.isEmpty()) {
+        const QString buildCanon = QFileInfo(buildDir).canonicalFilePath();
+        if (!buildCanon.isEmpty() && parseBuildDirSrcdir(buildCanon) == sourceCanon)
+            addCand(parseBuildDirPrefix(buildCanon));
+    }
+    const QString srcVerMajorMinor = parseWineMajorMinor(sourceVersion);
+    for (const QString &cand : candidates) {
+        const QString ver = probeWineRuntimeVersion(cand);
+        if (ver.isEmpty())
+            continue;
+        if (srcVerMajorMinor.isEmpty() || wineVersionsMatch(sourceVersion, ver)) {
+            if (detectedVersionOut)
+                *detectedVersionOut = ver;
+            return cand;
+        }
+    }
+    return {};
+}
+
+QString detectLibDirName(const QString &runtimeDir)
+{
+    for (const auto *lib : {"lib/wine", "lib64/wine", "lib/x86_64-linux-gnu/wine"}) {
+        const QString rel = QString::fromLatin1(lib);
+        const QString full = runtimeDir + QLatin1Char('/') + rel;
+        if (QFileInfo(full + QStringLiteral("/x86_64-unix")).isDir()
+                && QFileInfo(full + QStringLiteral("/x86_64-windows")).isDir())
+            return rel;
+    }
+    return QStringLiteral("lib/wine");
+}
+
+} // namespace
+
+QString boundWineSelfHealRuntimeDirectory(const Paths &paths)
+{
+    const auto config = loadWineSelfHealConfig(paths);
+    if (config[QStringLiteral("enabled")] != true)
+        return {};
+    const QString sourceCanon = resolvedSourceDirFromConfig(paths, config);
+    if (sourceCanon.isEmpty())
+        return {};
+    const auto source = inspectWineSourceTree(sourceCanon);
+    if (source[QStringLiteral("valid")] != true)
+        return {};
+    return resolveSourceBaselineRuntime(paths, config, sourceCanon, value(source, "version"));
+}
+
 QJsonObject saveWineSelfHealConfig(const Paths &paths, const QJsonObject &config)
 {
     auto next = loadWineSelfHealConfig(paths);
@@ -717,27 +950,258 @@ QJsonObject saveWineSelfHealConfig(const Paths &paths, const QJsonObject &config
     }
     if (config.contains(QStringLiteral("build_dir")))
         next[QStringLiteral("build_dir")] = value(config, "build_dir").trimmed();
+    if (config.contains(QStringLiteral("source_runtime_dir")))
+        next[QStringLiteral("source_runtime_dir")] = value(config, "source_runtime_dir").trimmed();
     if (config.contains(QStringLiteral("max_iterations")))
         next[QStringLiteral("max_iterations")] = qBound(MinIterations, config[QStringLiteral("max_iterations")].toInt(4), MaxIterations);
     if (config.contains(QStringLiteral("build_jobs")))
         next[QStringLiteral("build_jobs")] = qBound(1, config[QStringLiteral("build_jobs")].toInt(defaultBuildJobs()), 16);
 
+    QString boundRuntime;
     if (next[QStringLiteral("enabled")].toBool()) {
         const QString mode = value(next, "source_mode");
+        QString sourceCanon;
+        QString sourceVersion;
         if (mode == QLatin1String("local")) {
             const auto inspected = inspectWineSourceTree(value(next, "source_dir"));
             if (inspected[QStringLiteral("valid")] != true)
                 throw Error(value(inspected, "message"), 1);
-            next[QStringLiteral("source_dir")] = value(inspected, "canonical_path");
+            sourceCanon = value(inspected, "canonical_path");
+            sourceVersion = value(inspected, "version");
+            next[QStringLiteral("source_dir")] = sourceCanon;
         } else {
             if (value(next, "remote_url").isEmpty())
                 throw Error(bi("启用远程服务器 Wine 源码模式时必须填写源码地址。",
                                "Remote Wine source URL is required when remote source mode is enabled."), 2);
+            sourceCanon = resolvedSourceDirFromConfig(paths, next);
+            if (!sourceCanon.isEmpty()) {
+                const auto inspected = inspectWineSourceTree(sourceCanon);
+                if (inspected[QStringLiteral("valid")] == true)
+                    sourceVersion = value(inspected, "version");
+            }
+        }
+        if (!sourceCanon.isEmpty()) {
+            boundRuntime = resolveSourceBaselineRuntime(paths, next, sourceCanon, sourceVersion);
+            next[QStringLiteral("source_runtime_dir")] = boundRuntime;
+        } else {
+            next[QStringLiteral("source_runtime_dir")] = QString{};
         }
     }
     makeDirectory(paths.config);
     writeFile(configFilePath(paths), compact(next).toUtf8());
+    if (next[QStringLiteral("enabled")].toBool() && !boundRuntime.isEmpty()) {
+        saveWineRuntime(paths, boundRuntime, false);
+        loadWineRuntime(paths);
+    } else if (!next[QStringLiteral("enabled")].toBool() && config[QStringLiteral("restore_bundled_wine")].toBool()) {
+        try {
+            useBundledWineRuntime(paths);
+            loadWineRuntime(paths);
+        } catch (const Error &) {
+        }
+    }
     return wineSelfHealStatus(paths);
+}
+
+QJsonObject installWineBuildDependencies(const Paths &paths)
+{
+    Q_UNUSED(paths);
+    const auto before = inspectToolchain();
+    if (before[QStringLiteral("ready")].toBool()) {
+        return QJsonObject{
+            {QStringLiteral("ok"), true},
+            {QStringLiteral("already_ready"), true},
+            {QStringLiteral("installed_packages"), QJsonArray{}},
+            {QStringLiteral("toolchain"), before},
+            {QStringLiteral("message"), bi("Wine 编译环境已完整就绪，无需重复安装。",
+                                           "Wine build environment is already ready.")},
+        };
+    }
+    const QStringList pkgs = strings(before[QStringLiteral("missing_packages")].toArray());
+    if (pkgs.isEmpty()) {
+        throw Error(bi("未解析到可安装的编译依赖包列表。", "No installable build packages resolved."), 1);
+    }
+    static const QRegularExpression safePkg(QStringLiteral("\\A[a-z0-9][a-z0-9+.-]{0,63}\\z"));
+    for (const QString &pkg : pkgs) {
+        if (!safePkg.match(pkg).hasMatch())
+            throw Error(bi("拒绝非法软件包名：%1", "Rejected invalid package name: %1").arg(pkg), 2);
+    }
+    const QString pkexec = QStandardPaths::findExecutable(QStringLiteral("pkexec"));
+    const QString aptGet = QStandardPaths::findExecutable(QStringLiteral("apt-get"));
+    if (pkexec.isEmpty() || aptGet.isEmpty()) {
+        throw Error(bi("当前系统缺少 pkexec 或 apt-get，请手动在终端执行：\n%1",
+                       "pkexec or apt-get is unavailable; please run in a terminal:\n%1")
+                        .arg(value(before, "install_command")), 1);
+    }
+    QStringList args{
+        QStringLiteral("env"),
+        QStringLiteral("DEBIAN_FRONTEND=noninteractive"),
+        QStringLiteral("sh"),
+        QStringLiteral("-c"),
+        QStringLiteral("apt-get update && apt-get install -y \"$@\""),
+        QStringLiteral("_"),
+    };
+    args << pkgs;
+    const auto res = command(pkexec, args, 900000);
+    const auto after = inspectToolchain();
+    const bool ok = (res.exitCode == 0) && after[QStringLiteral("ready")].toBool();
+    const QString outTail = QString::fromUtf8(res.error + "\n" + res.output).trimmed().right(4000);
+    if (!ok) {
+        throw Error(bi("安装编译环境失败（退出码 %1）。可在终端手动运行：\n%2\n%3",
+                       "Failed to install build environment (exit code %1). You can run manually:\n%2\n%3")
+                        .arg(res.exitCode)
+                        .arg(value(after, "install_command"), outTail.left(600)), 1);
+    }
+    return QJsonObject{
+        {QStringLiteral("ok"), true},
+        {QStringLiteral("already_ready"), false},
+        {QStringLiteral("installed_packages"), jsonArray(pkgs)},
+        {QStringLiteral("toolchain"), after},
+        {QStringLiteral("output"), outTail},
+        {QStringLiteral("message"), bi("已成功安装 Wine 编译环境（%1）。",
+                                       "Successfully installed Wine build environment (%1).")
+                                        .arg(pkgs.join(QStringLiteral(", ")))},
+    };
+}
+
+QJsonObject prepareWineSourceRuntime(const Paths &paths, const QJsonObject &configOverride)
+{
+    auto config = loadWineSelfHealConfig(paths);
+    for (auto it = configOverride.begin(); it != configOverride.end(); ++it)
+        config.insert(it.key(), it.value());
+    const QString sourceCanon = resolvedSourceDirFromConfig(paths, config);
+    const auto source = inspectWineSourceTree(sourceCanon);
+    if (source[QStringLiteral("valid")] != true)
+        throw Error(value(source, "message"), 1);
+    const QString sourceVersion = value(source, "version");
+    const bool forceRebuild = configOverride[QStringLiteral("force_rebuild")].toBool();
+
+    QString detectedVersion;
+    const QString existingRuntime = forceRebuild
+        ? QString{}
+        : resolveSourceBaselineRuntime(paths, config, sourceCanon, sourceVersion, &detectedVersion);
+    if (!existingRuntime.isEmpty()) {
+        config.remove(QStringLiteral("force_rebuild"));
+        config[QStringLiteral("enabled")] = true;
+        config[QStringLiteral("source_runtime_dir")] = existingRuntime;
+        makeDirectory(paths.config);
+        writeFile(configFilePath(paths), compact(config).toUtf8());
+        saveWineRuntime(paths, existingRuntime, false);
+        loadWineRuntime(paths);
+        return QJsonObject{
+            {QStringLiteral("ok"), true},
+            {QStringLiteral("reused"), true},
+            {QStringLiteral("runtime_dir"), existingRuntime},
+            {QStringLiteral("runtime_version"), detectedVersion},
+            {QStringLiteral("status"), wineSelfHealStatus(paths)},
+            {QStringLiteral("message"), bi("已绑定源码对应的 Wine 运行时（%1）。",
+                                           "Bound active Wine runtime to source Wine (%1).").arg(detectedVersion)},
+        };
+    }
+
+    const auto toolchain = inspectToolchain();
+    if (toolchain[QStringLiteral("ready")] != true) {
+        throw Error(bi("缺少编译 Wine 源码所需的编译环境（%1）。请先安装编译依赖：\n%2",
+                       "Missing build environment required to compile Wine source (%1). Install first:\n%2")
+                        .arg(strings(toolchain[QStringLiteral("missing")].toArray()).join(QStringLiteral(", ")),
+                             value(toolchain, "install_command")), 1);
+    }
+
+    makeDirectory(paths.cache + QStringLiteral("/wine-self-heal"));
+    const FileLock buildLock(paths.cache + QStringLiteral("/wine-self-heal/build.lock"));
+
+    const QString key = digest(sourceCanon.toUtf8()).left(16);
+    const QString runtimeDir = defaultSourceRuntimeDir(paths, sourceCanon);
+    QString buildDir;
+    const QString configuredBuild = value(config, "build_dir").trimmed();
+    if (!configuredBuild.isEmpty()) {
+        const QString absBuild = absolutePath(configuredBuild);
+        const QString mkSrc = parseBuildDirSrcdir(absBuild);
+        if (mkSrc.isEmpty() || mkSrc == sourceCanon)
+            buildDir = absBuild;
+    }
+    if (buildDir.isEmpty())
+        buildDir = defaultBuildRootDir(paths) + QLatin1Char('/') + key;
+
+    makeDirectory(buildDir);
+    makeDirectory(defaultSourceRuntimeRootDir(paths));
+
+    if (!QFileInfo(buildDir + QStringLiteral("/Makefile")).isFile()) {
+        QProcessEnvironment cfgEnv = QProcessEnvironment::systemEnvironment();
+        const QString ccache = QStandardPaths::findExecutable(QStringLiteral("ccache"));
+        if (!ccache.isEmpty()) {
+            cfgEnv.insert(QStringLiteral("CC"), QStringLiteral("ccache gcc"));
+            cfgEnv.insert(QStringLiteral("CXX"), QStringLiteral("ccache g++"));
+        }
+        QProcess cfgProc;
+        cfgProc.setWorkingDirectory(buildDir);
+        cfgProc.setProcessEnvironment(cfgEnv);
+        const QString archOpt = !QStandardPaths::findExecutable(QStringLiteral("i686-w64-mingw32-gcc")).isEmpty()
+            ? QStringLiteral("--enable-archs=i386,x86_64")
+            : QStringLiteral("--enable-archs=x86_64");
+        cfgProc.start(sourceCanon + QStringLiteral("/configure"), {
+            QStringLiteral("--prefix=") + runtimeDir,
+            archOpt,
+            QStringLiteral("--disable-tests"),
+            QStringLiteral("--without-oss"),
+        });
+        if (!cfgProc.waitForFinished(600000) || cfgProc.exitStatus() != QProcess::NormalExit || cfgProc.exitCode() != 0) {
+            if (cfgProc.state() != QProcess::NotRunning) {
+                cfgProc.kill();
+                cfgProc.waitForFinished(3000);
+            }
+            const QString out = QString::fromUtf8(cfgProc.readAllStandardError() + cfgProc.readAllStandardOutput()).right(2000);
+            throw Error(bi("配置 Wine 源码失败：%1", "Wine configure failed: %1").arg(out), 1);
+        }
+    }
+
+    const int jobs = qBound(1, config[QStringLiteral("build_jobs")].toInt(defaultBuildJobs()), 16);
+    const auto buildRes = command(QStringLiteral("make"), {
+        QStringLiteral("-C"), buildDir, QStringLiteral("-j%1").arg(jobs)
+    }, 2700000);
+    if (buildRes.exitCode != 0) {
+        const QString out = QString::fromUtf8(buildRes.error + "\n" + buildRes.output).trimmed().right(2000);
+        throw Error(bi("编译 Wine 源码失败（退出码 %1）：%2", "Compiling Wine source failed (exit code %1): %2")
+                        .arg(buildRes.exitCode).arg(out), 1);
+    }
+
+    QDir(runtimeDir).removeRecursively();
+    const auto instRes = command(QStringLiteral("make"), {
+        QStringLiteral("-C"), buildDir, QStringLiteral("install"), QStringLiteral("prefix=") + runtimeDir
+    }, 600000);
+    if (instRes.exitCode != 0) {
+        QDir(runtimeDir).removeRecursively();
+        const QString out = QString::fromUtf8(instRes.error + "\n" + instRes.output).trimmed().right(2000);
+        throw Error(bi("安装编译后的 Wine 运行时失败（退出码 %1）：%2", "Installing built Wine runtime failed (exit code %1): %2")
+                        .arg(instRes.exitCode).arg(out), 1);
+    }
+
+    const QString builtVersion = probeWineRuntimeVersion(runtimeDir);
+    if (builtVersion.isEmpty() || (!parseWineMajorMinor(sourceVersion).isEmpty() && !wineVersionsMatch(sourceVersion, builtVersion))) {
+        QDir(runtimeDir).removeRecursively();
+        throw Error(bi("编译产物校验失败：预期 %1，实际 %2。", "Built Wine runtime verification failed: expected %1, got %2.")
+                        .arg(sourceVersion, builtVersion), 1);
+    }
+
+    const QString canonRuntime = QFileInfo(runtimeDir).canonicalFilePath();
+    config.remove(QStringLiteral("force_rebuild"));
+    config[QStringLiteral("enabled")] = true;
+    config[QStringLiteral("build_dir")] = QFileInfo(buildDir).canonicalFilePath();
+    config[QStringLiteral("source_runtime_dir")] = canonRuntime;
+    makeDirectory(paths.config);
+    writeFile(configFilePath(paths), compact(config).toUtf8());
+    saveWineRuntime(paths, canonRuntime, false);
+    loadWineRuntime(paths);
+
+    return QJsonObject{
+        {QStringLiteral("ok"), true},
+        {QStringLiteral("reused"), false},
+        {QStringLiteral("runtime_dir"), canonRuntime},
+        {QStringLiteral("runtime_version"), builtVersion},
+        {QStringLiteral("build_dir"), value(config, "build_dir")},
+        {QStringLiteral("status"), wineSelfHealStatus(paths)},
+        {QStringLiteral("message"), bi("已完成源码 Wine 编译并自动切换运行环境（%1）。",
+                                       "Built source Wine and automatically switched active runtime (%1).").arg(builtVersion)},
+    };
 }
 
 QJsonObject syncRemoteWineSource(const Paths &paths, const QJsonObject &configOverride)
@@ -823,7 +1287,35 @@ QJsonObject wineSelfHealStatus(const Paths &paths)
     const bool enabled = config[QStringLiteral("enabled")].toBool();
     const bool sourceValid = source[QStringLiteral("valid")].toBool();
     const bool toolchainReady = toolchain[QStringLiteral("ready")].toBool();
-    const bool ready = enabled && sourceValid && toolchainReady;
+    const QString sourceVersion = value(source, "version");
+
+    QString sourceRuntimeVersion;
+    const QString sourceRuntimeDir = sourceValid
+        ? resolveSourceBaselineRuntime(paths, config, resolvedSource, sourceVersion, &sourceRuntimeVersion)
+        : QString{};
+    const bool sourceRuntimeReady = !sourceRuntimeDir.isEmpty();
+
+    const auto activeStatus = wineRuntimeStatus(paths);
+    const QString activeWineDir = value(activeStatus, "directory");
+    const QString activeWineVersion = value(activeStatus, "version");
+
+    bool runtimeBoundToSource = false;
+    if (sourceValid) {
+        if (sourceRuntimeReady) {
+            const QString activeCanon = activeWineDir.isEmpty() ? QString{} : QFileInfo(activeWineDir).canonicalFilePath();
+            runtimeBoundToSource = (!activeCanon.isEmpty() && activeCanon == sourceRuntimeDir);
+        } else if (!parseWineMajorMinor(sourceVersion).isEmpty()) {
+            runtimeBoundToSource = !activeWineVersion.isEmpty() && wineVersionsMatch(sourceVersion, activeWineVersion);
+        } else {
+            runtimeBoundToSource = activeStatus[QStringLiteral("available")].toBool();
+        }
+    }
+    const bool runtimeMismatch = enabled && sourceValid && !runtimeBoundToSource;
+    const bool needsBaselineBuild = enabled && sourceValid && !sourceRuntimeReady
+        && !parseWineMajorMinor(sourceVersion).isEmpty()
+        && !wineVersionsMatch(sourceVersion, activeWineVersion);
+    const bool ready = enabled && sourceValid && toolchainReady && !runtimeMismatch;
+
     QString message;
     if (!enabled) {
         message = bi("Wine 代码自修复已关闭。可在「设置 → Wine 代码自修复」中启用并提供 Wine 源码。",
@@ -834,11 +1326,20 @@ QJsonObject wineSelfHealStatus(const Paths &paths)
                  "Remote Wine source mode is selected; sync the remote Wine source to local cache first.")
             : value(source, "message");
     } else if (!toolchainReady) {
-        message = bi("缺少 Wine 编译工具链：%1", "Missing Wine build tools: %1")
+        message = bi("缺少 Wine 编译环境：%1（请点击「安装编译环境」或在终端安装）。",
+                     "Missing Wine build environment: %1 (click Install Build Tools or install via terminal).")
             .arg(strings(toolchain[QStringLiteral("missing")].toArray()).join(QStringLiteral(", ")));
+    } else if (runtimeMismatch) {
+        message = bi("源码版本（%1）与当前 Wine 运行时（%2）不一致。启用源码修复时必须使用源码对应的 Wine，请点击「编译并绑定源码 Wine」。",
+                     "Wine source (%1) does not match active Wine runtime (%2). Self-healing requires running the source's Wine — click Build & Bind Source Wine.")
+            .arg(sourceVersion.isEmpty() ? QStringLiteral("Wine") : sourceVersion,
+                 activeWineVersion.isEmpty() ? bi("未检测到", "unknown") : activeWineVersion);
     } else {
-        message = bi("Wine 代码自修复已就绪（%1）。", "Wine source self-healing is ready (%1).")
-            .arg(value(source, "version").isEmpty() ? QStringLiteral("Wine") : value(source, "version"));
+        const QString verDisplay = !sourceRuntimeVersion.isEmpty() ? sourceRuntimeVersion
+            : (!sourceVersion.isEmpty() ? sourceVersion : QStringLiteral("Wine"));
+        message = bi("Wine 代码自修复已就绪，当前运行环境已锁定为源码 Wine（%1）。",
+                     "Wine source self-healing is ready; active runtime is locked to source Wine (%1).")
+            .arg(verDisplay);
     }
     return QJsonObject{
         {QStringLiteral("enabled"), enabled},
@@ -846,6 +1347,15 @@ QJsonObject wineSelfHealStatus(const Paths &paths)
         {QStringLiteral("config"), config},
         {QStringLiteral("resolved_source_dir"), resolvedSource},
         {QStringLiteral("source"), source},
+        {QStringLiteral("source_version"), sourceVersion},
+        {QStringLiteral("source_runtime_dir"), sourceRuntimeDir},
+        {QStringLiteral("source_runtime_version"), sourceRuntimeVersion},
+        {QStringLiteral("source_runtime_ready"), sourceRuntimeReady},
+        {QStringLiteral("active_wine_dir"), activeWineDir},
+        {QStringLiteral("active_wine_version"), activeWineVersion},
+        {QStringLiteral("runtime_bound_to_source"), runtimeBoundToSource},
+        {QStringLiteral("runtime_mismatch"), runtimeMismatch},
+        {QStringLiteral("needs_baseline_build"), needsBaselineBuild},
         {QStringLiteral("toolchain"), toolchain},
         {QStringLiteral("patch_count"), patches.size()},
         {QStringLiteral("message"), message},
@@ -1260,10 +1770,24 @@ WineBuildResult applyAndBuildWinePatch(const Paths &paths, const QJsonObject &co
         return result;
     }
 
-    // Materialize runtime overlay directory from base Wine + freshly built patched artifacts.
-    const QString baseRuntime = wineRuntimeDirectory();
+    // Materialize runtime overlay directory from the source's baseline Wine + freshly built patched artifacts.
+    const auto srcInfo = inspectWineSourceTree(srcCanon);
+    const QString srcVersion = value(srcInfo, "version");
+    QString baseRuntimeVersion;
+    QString baseRuntime = resolveSourceBaselineRuntime(paths, config, srcCanon, srcVersion, &baseRuntimeVersion);
+    if (baseRuntime.isEmpty()) {
+        baseRuntime = wineRuntimeDirectory();
+        baseRuntimeVersion = probeWineRuntimeVersion(baseRuntime);
+    }
     if (baseRuntime.isEmpty()) {
         result.error = bi("未检测到基础 Wine 运行时目录，无法构建补丁叠加层。", "Base Wine runtime directory not found; cannot build patched overlay.");
+        return result;
+    }
+    if (!parseWineMajorMinor(srcVersion).isEmpty() && !parseWineMajorMinor(baseRuntimeVersion).isEmpty()
+            && !wineVersionsMatch(srcVersion, baseRuntimeVersion)) {
+        result.error = bi("源码版本（%1）与基础 Wine 运行时（%2）不一致，已拒绝混合叠加；请先编译并绑定源码对应的 Wine 运行时。",
+                          "Wine source (%1) does not match base Wine runtime (%2); refusing mixed-version overlay. Build and bind the source Wine runtime first.")
+            .arg(srcVersion, baseRuntimeVersion);
         return result;
     }
     QDir(overlayOutputDir).removeRecursively();
@@ -1273,7 +1797,7 @@ WineBuildResult applyAndBuildWinePatch(const Paths &paths, const QJsonObject &co
         return result;
     }
 
-    const QString libDirName = wineRuntimeLibrary().isEmpty() ? QStringLiteral("lib/wine") : wineRuntimeLibrary();
+    const QString libDirName = detectLibDirName(baseRuntime);
     QStringList copiedArtifacts;
     for (const QString &target : makeTargets) {
         const QString builtPath = buildDir + QLatin1Char('/') + target;
@@ -1467,6 +1991,24 @@ WineSelfHealOutcome runPreinstallWineSelfHeal(const Paths &paths, Database *db,
     if (sourceInfo[QStringLiteral("valid")] != true) {
         outcome.failureSummary = value(sourceInfo, "message");
         return outcome;
+    }
+    if (!callbacks.buildPatch) {
+        const auto tc = inspectToolchain();
+        if (tc[QStringLiteral("ready")] != true) {
+            outcome.failureSummary = bi("缺少 Wine 编译环境（%1），请先安装编译依赖：%2",
+                                        "Missing Wine build environment (%1). Install first: %2")
+                .arg(strings(tc[QStringLiteral("missing")].toArray()).join(QStringLiteral(", ")),
+                     value(tc, "install_command"));
+            return outcome;
+        }
+        const QString srcVer = value(sourceInfo, "version");
+        if (!parseWineMajorMinor(srcVer).isEmpty() && !parseWineMajorMinor(request.wineVersion).isEmpty()
+                && !wineVersionsMatch(srcVer, request.wineVersion)) {
+            outcome.failureSummary = bi("已启用 Wine 源码自修复（%1），但当前运行的 Wine 为 %2；请先在「设置 → Wine 代码自修复」中编译并绑定源码对应的 Wine。",
+                                        "Wine source self-heal is configured for %1, but active Wine is %2. Build and bind the source Wine runtime first.")
+                .arg(srcVer, request.wineVersion);
+            return outcome;
+        }
     }
 
     const int maxPatchRounds = qBound(MinIterations, config[QStringLiteral("max_iterations")].toInt(4), MaxIterations);

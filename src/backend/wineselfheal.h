@@ -62,8 +62,14 @@ struct WineSelfHealOutcome {
 QJsonObject loadWineSelfHealConfig(const Paths &paths);
 QJsonObject saveWineSelfHealConfig(const Paths &paths, const QJsonObject &config);
 QJsonObject inspectWineSourceTree(const QString &sourceDir);
+QJsonObject inspectWineBuildEnvironment();
+QJsonObject installWineBuildDependencies(const Paths &paths);
+QJsonObject prepareWineSourceRuntime(const Paths &paths, const QJsonObject &configOverride = {});
 QJsonObject syncRemoteWineSource(const Paths &paths, const QJsonObject &configOverride = {});
 QJsonObject wineSelfHealStatus(const Paths &paths);
+QString parseWineMajorMinor(const QString &versionText);
+bool wineVersionsMatch(const QString &a, const QString &b);
+QString boundWineSelfHealRuntimeDirectory(const Paths &paths);
 
 // Safety validators and helpers.
 bool validateWinePatchPath(const QString &relativePath);

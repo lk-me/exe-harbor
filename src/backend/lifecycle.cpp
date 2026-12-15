@@ -8,6 +8,7 @@
 #include "browserreadiness.h"
 #include "pluginhost.h"
 #include "wineruntime.h"
+#include "wineselfheal.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -4121,6 +4122,15 @@ QJsonObject Lifecycle::install(const QString &source, const InstallOptions &opti
 {
     const QString validOverride = validatedWineOverlayDir(paths, options.wineRuntimeOverride);
     ScopedWineRuntimeOverride runtimeOverrideGuard(validOverride);
+    if (validOverride.isEmpty()) {
+        const auto shPrecheck = wineSelfHealStatus(paths);
+        if (shPrecheck[QStringLiteral("enabled")] == true && shPrecheck[QStringLiteral("runtime_mismatch")] == true) {
+            throw Error(value(shPrecheck, "message"), 1,
+                        {{QStringLiteral("reason"), QStringLiteral("wine_self_heal_runtime_mismatch")},
+                         {QStringLiteral("source_version"), shPrecheck[QStringLiteral("source_version")]},
+                         {QStringLiteral("active_wine_version"), shPrecheck[QStringLiteral("active_wine_version")]}});
+        }
+    }
     // The AI task stream records its own formal attempt with task context.
     const bool record=!options.reviewed.modelOperated;
     AttemptRecord formal;

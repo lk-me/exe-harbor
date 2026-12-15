@@ -205,6 +205,14 @@ int dispatch(const QCommandLineParser &parser)
             print(syncRemoteWineSource(paths), true);
             return 0;
         }
+        if (target=="prepare-runtime" && args.size()==1) {
+            print(prepareWineSourceRuntime(paths), true);
+            return 0;
+        }
+        if (target=="install-build-deps" && args.size()==1) {
+            print(installWineBuildDependencies(paths), true);
+            return 0;
+        }
         if (target=="patches" && (args.size()==1 || args.size()==2)) {
             const QString shaFilter = args.size()==2 ? args[1] : QString{};
             const auto patches = listWineSelfHealPatches(paths, shaFilter);
@@ -216,8 +224,8 @@ int dispatch(const QCommandLineParser &parser)
             print(exported, true);
             return 0;
         }
-        throw Error(bi("用法为 wine-self-heal status | inspect <源码目录> | configure --spec-stdin | sync-remote | patches [sha256] | export-patch <id|task|sha256> <dest.patch>。",
-                       "Usage: wine-self-heal status | inspect <source-dir> | configure --spec-stdin | sync-remote | patches [sha256] | export-patch <id|task|sha256> <dest.patch>."),2);
+        throw Error(bi("用法为 wine-self-heal status | inspect <源码目录> | configure --spec-stdin | sync-remote | prepare-runtime | install-build-deps | patches [sha256] | export-patch <id|task|sha256> <dest.patch>。",
+                       "Usage: wine-self-heal status | inspect <source-dir> | configure --spec-stdin | sync-remote | prepare-runtime | install-build-deps | patches [sha256] | export-patch <id|task|sha256> <dest.patch>."),2);
     }
 
     if (operation=="_trial-worker")

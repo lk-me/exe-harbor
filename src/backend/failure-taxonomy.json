@@ -840,6 +840,13 @@
       "owner": "wine_code",
       "retryable": false
     },
+    "wine_self_heal_runtime_mismatch": {
+      "category": "environment",
+      "owner": "user_configuration",
+      "retryable": false,
+      "message": "已启用 Wine 源码自修复，但当前 Wine 运行时与源码版本不一致。请先编译并绑定源码对应的 Wine 运行时。",
+      "message_en": "Wine source self-healing is enabled, but the active Wine runtime does not match the configured source version. Build and bind the source Wine runtime first."
+    },
     "wine_unavailable": {
       "category": "environment",
       "owner": "exeharbor",

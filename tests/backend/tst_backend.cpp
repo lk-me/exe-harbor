@@ -6964,6 +6964,114 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
                                    {"console_probe", QJsonObject{{"argument", "version"}, {"evidence", "version"}, {"exit_code", 2}}}}));
         }
     }
+
+    void wineSelfHealSourceRuntimeBindingAndToolchainCheck()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        paths.ensure();
+
+        // 1. Version parsing and matching
+        QCOMPARE(parseWineMajorMinor(QStringLiteral("Wine version 11.16")), QStringLiteral("11.16"));
+        QCOMPARE(parseWineMajorMinor(QStringLiteral("wine-11.16-5-g432e2cc0")), QStringLiteral("11.16"));
+        QVERIFY(wineVersionsMatch(QStringLiteral("Wine version 11.16"), QStringLiteral("wine-11.16-5-g432e2cc0")));
+        QVERIFY(!wineVersionsMatch(QStringLiteral("Wine version 11.16"), QStringLiteral("wine-11.23")));
+
+        // 2. Build environment detection surfaces missing tools, dev libs, and apt install command
+        {
+            qputenv("EXEHARBOR_TEST_MISSING_BUILD_PKGS", "pkg-config,libgnutls28-dev,i686-w64-mingw32-gcc");
+            const auto tc = inspectWineBuildEnvironment();
+            qunsetenv("EXEHARBOR_TEST_MISSING_BUILD_PKGS");
+            QCOMPARE(tc["ready"].toBool(), false);
+            const auto missingTools = strings(tc["missing_tools"].toArray());
+            const auto missingDevLibs = strings(tc["missing_dev_libs"].toArray());
+            const auto missingPkgs = strings(tc["missing_packages"].toArray());
+            QVERIFY(missingTools.contains(QStringLiteral("pkg-config")));
+            QVERIFY(missingTools.contains(QStringLiteral("i686-w64-mingw32-gcc")));
+            QVERIFY(missingDevLibs.contains(QStringLiteral("libgnutls28-dev")));
+            QVERIFY(missingPkgs.contains(QStringLiteral("pkg-config")));
+            QVERIFY(missingPkgs.contains(QStringLiteral("gcc-mingw-w64-i686")));
+            QVERIFY(missingPkgs.contains(QStringLiteral("libgnutls28-dev")));
+            const QString cmd = value(tc, "install_command");
+            QVERIFY(cmd.startsWith(QStringLiteral("sudo apt-get update && sudo apt-get install -y ")));
+            QVERIFY(cmd.contains(QStringLiteral("libgnutls28-dev")));
+        }
+
+        // Helper to fabricate minimal valid Wine runtime dirs
+        auto makeFakeRuntime = [&](const QString &name, const QString &ver) {
+            const QString dir = temp.filePath(name);
+            makeDirectory(dir + QStringLiteral("/bin"));
+            makeDirectory(dir + QStringLiteral("/lib/wine/x86_64-unix"));
+            makeDirectory(dir + QStringLiteral("/lib/wine/x86_64-windows"));
+            makeDirectory(dir + QStringLiteral("/lib/wine/i386-windows"));
+            auto writeExec = [](const QString &p, const QByteArray &body) {
+                writeFile(p, body);
+                QFile::setPermissions(p, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner
+                                         | QFile::ReadGroup | QFile::ExeGroup);
+            };
+            writeExec(dir + QStringLiteral("/bin/wine"),
+                      QStringLiteral("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '%1'; exit 0; fi\nexit 0\n").arg(ver).toUtf8());
+            writeExec(dir + QStringLiteral("/bin/wineboot"), "#!/bin/sh\nexit 0\n");
+            writeExec(dir + QStringLiteral("/bin/wineserver"), "#!/bin/sh\nexit 0\n");
+            return QFileInfo(dir).canonicalFilePath();
+        };
+
+        const QString rt1123 = makeFakeRuntime(QStringLiteral("wine-11.23-rt"), QStringLiteral("wine-11.23"));
+        const QString rt1116 = makeFakeRuntime(QStringLiteral("wine-11.16-rt"), QStringLiteral("wine-11.16"));
+
+        const QString src1116 = temp.filePath(QStringLiteral("wine-11.16-src"));
+        makeDirectory(src1116 + QStringLiteral("/dlls/ntdll"));
+        makeDirectory(src1116 + QStringLiteral("/server"));
+        writeFile(src1116 + QStringLiteral("/configure"), "#!/bin/sh\nexit 0\n");
+        writeFile(src1116 + QStringLiteral("/VERSION"), "Wine version 11.16\n");
+        writeFile(src1116 + QStringLiteral("/dlls/ntdll/loader.c"), "int stub(void) { return 0; }\n");
+
+        const QString build1116 = temp.filePath(QStringLiteral("wine-11.16-build"));
+        makeDirectory(build1116);
+        writeFile(build1116 + QStringLiteral("/Makefile"),
+                  QStringLiteral("srcdir = ../wine-11.16-src\nprefix = %1\n").arg(rt1116).toUtf8());
+
+        // 3. Active runtime starts on 11.23 -> enabling 11.16 source without baseline build reports mismatch
+        saveWineRuntime(paths, rt1123);
+        loadWineRuntime(paths);
+        const auto rtStBefore = wineRuntimeStatus(paths);
+        QCOMPARE(value(rtStBefore, "version"), QStringLiteral("wine-11.23"));
+        QCOMPARE(rtStBefore["locked_by_self_heal"].toBool(), false);
+
+        const auto stMismatch = saveWineSelfHealConfig(paths, QJsonObject{
+            {"enabled", true}, {"source_mode", "local"}, {"source_dir", src1116}, {"build_dir", ""}
+        });
+        QCOMPARE(stMismatch["runtime_mismatch"].toBool(), true);
+        QCOMPARE(stMismatch["needs_baseline_build"].toBool(), true);
+        QCOMPARE(stMismatch["ready"].toBool(), false);
+
+        // 4. Pointing build_dir to pre-built 11.16 automatically binds and locks active Wine to wine-11.16!
+        const auto stBound = saveWineSelfHealConfig(paths, QJsonObject{
+            {"enabled", true}, {"source_mode", "local"}, {"source_dir", src1116}, {"build_dir", build1116}
+        });
+        QCOMPARE(stBound["source_runtime_ready"].toBool(), true);
+        QCOMPARE(stBound["source_runtime_dir"].toString(), rt1116);
+        QCOMPARE(stBound["runtime_bound_to_source"].toBool(), true);
+        QCOMPARE(stBound["runtime_mismatch"].toBool(), false);
+        QCOMPARE(stBound["active_wine_version"].toString(), QStringLiteral("wine-11.16"));
+
+        const auto rtStLocked = wineRuntimeStatus(paths);
+        QCOMPARE(rtStLocked["locked_by_self_heal"].toBool(), true);
+        QCOMPARE(value(rtStLocked, "source"), QStringLiteral("self_heal_source"));
+        QCOMPARE(value(rtStLocked, "directory"), rt1116);
+        QCOMPARE(value(rtStLocked, "version"), QStringLiteral("wine-11.16"));
+
+        // 5. While self-heal is enabled, switching to another Wine runtime (11.23) is blocked
+        QVERIFY_EXCEPTION_THROWN(saveWineRuntime(paths, rt1123), Error);
+
+        // 6. Disabling self-heal unlocks runtime switching cleanly
+        saveWineSelfHealConfig(paths, QJsonObject{{"enabled", false}});
+        const auto rtStUnlocked = wineRuntimeStatus(paths);
+        QCOMPARE(rtStUnlocked["locked_by_self_heal"].toBool(), false);
+        saveWineRuntime(paths, rt1123);
+        QCOMPARE(value(wineRuntimeStatus(paths), "version"), QStringLiteral("wine-11.23"));
+    }
 };
 
 QTEST_GUILESS_MAIN(BackendTest)

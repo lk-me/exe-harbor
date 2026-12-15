@@ -402,6 +402,29 @@ public:
             if (wine.isEmpty())
                 throw Error(bi("本机分析已完成。请在「设置 → Wine 运行时」中选用自带 Wine 或指定 Wine 路径，再启动试装。",
                                "Local analysis completed. Choose Bundled Wine or specify a Wine path in Settings → Wine Runtime before running the trial."),1,{{"reason","wine_unavailable"}});
+            {
+                const auto shPrecheck = wineSelfHealStatus(paths);
+                if (shPrecheck[QStringLiteral("enabled")] == true) {
+                    if (shPrecheck[QStringLiteral("runtime_mismatch")] == true) {
+                        throw Error(value(shPrecheck, "message"), 1,
+                                    {{QStringLiteral("reason"), QStringLiteral("wine_self_heal_runtime_mismatch")},
+                                     {QStringLiteral("source_version"), shPrecheck[QStringLiteral("source_version")]},
+                                     {QStringLiteral("active_wine_version"), shPrecheck[QStringLiteral("active_wine_version")]}});
+                    }
+                    const auto tc = shPrecheck[QStringLiteral("toolchain")].toObject();
+                    if (tc[QStringLiteral("ready")] != true) {
+                        publish("progress", "wine_self_heal", {
+                            {"status", "warning"},
+                            {"step", "toolchain_missing"},
+                            {"missing", tc[QStringLiteral("missing")]},
+                            {"install_command", tc[QStringLiteral("install_command")]},
+                            {"message", bi("已启用 Wine 代码自修复，但本机缺少编译环境（%1）。如需触发源码修复，请先在「设置 → Wine 代码自修复」中安装编译环境。",
+                                           "Wine source self-healing is enabled, but build tools are missing (%1). Install build environment in Settings → Wine Self-Heal before patching.")
+                                            .arg(strings(tc[QStringLiteral("missing")].toArray()).join(QStringLiteral(", ")))},
+                        });
+                    }
+                }
+            }
             if (needsWizard)
                 throw interactiveHandoff(plan,window,QStringLiteral("no_silent_arguments"));
             const auto payloadKey=installerCacheFor(scan.expectedSha,"installer-payload",value(plan,"arch"));

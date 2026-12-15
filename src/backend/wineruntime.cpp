@@ -1,4 +1,5 @@
 #include "wineruntime.h"
+#include "wineselfheal.h"
 #include <QCoreApplication>
 #include "network.h"
 
@@ -95,7 +96,9 @@ QString bundledWineDirectory()
 QJsonObject wineRuntimeStatus(const Paths &paths)
 {
     const auto configuration=readObject(setting(paths));
-    const auto custom=value(configuration,"directory");
+    const QString selfHealBound=boundWineSelfHealRuntimeDirectory(paths);
+    const bool lockedBySelfHeal=!selfHealBound.isEmpty();
+    const auto custom=lockedBySelfHeal ? selfHealBound : value(configuration,"directory");
     const auto bundled=bundledWineDirectory();
     const bool bundledAvailable=QFileInfo(bundled+QStringLiteral("/bin/wine")).isFile();
     QJsonObject status{
@@ -103,13 +106,15 @@ QJsonObject wineRuntimeStatus(const Paths &paths)
         {"configured_directory",custom},
         {"bundled_directory",bundled},
         {"bundled_available",bundledAvailable},
+        {"locked_by_self_heal",lockedBySelfHeal},
         {"available",false}
     };
     try {
-        const auto runtime=selectedRuntime(configuration);
+        const auto runtime=lockedBySelfHeal ? inspectRuntime(selfHealBound) : selectedRuntime(configuration);
         status["directory"]=runtime.directory;
-        status["source"]=!custom.isEmpty()?QStringLiteral("custom"):
-            runtime.directory.isEmpty()?QStringLiteral("system"):QStringLiteral("bundled");
+        status["source"]=lockedBySelfHeal ? QStringLiteral("self_heal_source")
+            : !custom.isEmpty() ? QStringLiteral("custom")
+            : runtime.directory.isEmpty() ? QStringLiteral("system") : QStringLiteral("bundled");
         status["executable"]=runtime.directory.isEmpty()?QStandardPaths::findExecutable("wine"):runtime.directory+"/bin/wine";
         status["version"]=detectVersion(runtime);
         status["wow64"]=runtime.wow64;
@@ -125,6 +130,11 @@ QJsonObject wineRuntimeStatus(const Paths &paths)
 
 void useBundledWineRuntime(const Paths &paths)
 {
+    const QString selfHealBound=boundWineSelfHealRuntimeDirectory(paths);
+    if (!selfHealBound.isEmpty())
+        throw Error(bi("当前已启用 Wine 代码自修复并锁定为源码 Wine（%1），请先在「设置 → Wine 代码自修复」中关闭自修复后再切换回自带 Wine。",
+                       "Wine source self-healing is enabled and locks runtime to source Wine (%1). Disable self-healing before switching back to bundled Wine.")
+                        .arg(selfHealBound));
     const QString bundled=bundledWineDirectory();
     if (!QFileInfo(bundled+QStringLiteral("/bin/wine")).isFile())
         throw Error(bi("未检测到 ExeHarbor 安装包自带的 Wine 运行时（%1）。",
@@ -136,7 +146,12 @@ void useBundledWineRuntime(const Paths &paths)
 
 void saveWineRuntime(const Paths &paths, const QString &directory, bool system)
 {
+    const QString selfHealBound=boundWineSelfHealRuntimeDirectory(paths);
     const auto runtime=inspectRuntime(directory);
+    if (!selfHealBound.isEmpty() && runtime.directory!=selfHealBound)
+        throw Error(bi("当前已启用 Wine 代码自修复，Wine 运行时必须保持为源码对应的 Wine（%1）。如需更换，请先在「设置 → Wine 代码自修复」中更换源码或关闭自修复。",
+                       "Wine source self-healing is enabled, so the Wine runtime is locked to the source Wine (%1). Change the source or disable self-healing first.")
+                        .arg(selfHealBound));
     if (!runtime.directory.isEmpty())
         detectVersion(runtime);
     writeFile(setting(paths),compact(QJsonObject{{"directory",runtime.directory},{"system",system}}).toUtf8());
@@ -147,7 +162,11 @@ void loadWineRuntime(const Paths &paths)
     activeRuntime={};
     runtimeError.clear();
     try {
-        activeRuntime=selectedRuntime(readObject(setting(paths)));
+        const QString selfHealBound=boundWineSelfHealRuntimeDirectory(paths);
+        if (!selfHealBound.isEmpty())
+            activeRuntime=inspectRuntime(selfHealBound);
+        else
+            activeRuntime=selectedRuntime(readObject(setting(paths)));
     } catch (const Error &error) {
         runtimeError=QString::fromUtf8(error.what());
     }
