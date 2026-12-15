@@ -1,5 +1,6 @@
 #include "wineselfheal_internal.h"
 #include "i18n.h"
+#include "loongarch_runtime.h"
 #include "wineruntime.h"
 
 #include <QDir>
@@ -95,13 +96,17 @@ QString probeWineRuntimeVersion(const QString &runtimeDir)
             return {};
     }
     bool hasLibs = false;
-    for (const auto *lib : {"lib/wine", "lib64/wine", "lib/x86_64-linux-gnu/wine"}) {
-        const QString libPath = canon + QLatin1Char('/') + QLatin1String(lib);
-        if (QFileInfo(libPath + QStringLiteral("/x86_64-unix")).isDir()
-                && QFileInfo(libPath + QStringLiteral("/x86_64-windows")).isDir()) {
-            hasLibs = true;
-            break;
+    for (const QString &lib : wineLibraryRelativeCandidates()) {
+        const QString libPath = canon + QLatin1Char('/') + lib;
+        for (const QString &arch : wineNativeArchCandidates()) {
+            if (QFileInfo(libPath + QLatin1Char('/') + arch + QStringLiteral("-unix")).isDir()
+                    && QFileInfo(libPath + QLatin1Char('/') + arch + QStringLiteral("-windows")).isDir()) {
+                hasLibs = true;
+                break;
+            }
         }
+        if (hasLibs)
+            break;
     }
     if (!hasLibs)
         return {};
@@ -194,20 +199,42 @@ QString resolvedSourceDirFromConfig(const Paths &paths, const QJsonObject &confi
 
 QJsonObject inspectToolchain()
 {
-    const QString makeBin = QStandardPaths::findExecutable(QStringLiteral("make"));
-    const QString gccBin = QStandardPaths::findExecutable(QStringLiteral("gcc"));
-    const QString gitBin = QStandardPaths::findExecutable(QStringLiteral("git"));
-    const QString flex = QStandardPaths::findExecutable(QStringLiteral("flex"));
-    const QString bison = QStandardPaths::findExecutable(QStringLiteral("bison"));
-    const QString pkgConfig = QStandardPaths::findExecutable(QStringLiteral("pkg-config"));
-    const QString mingw64 = QStandardPaths::findExecutable(QStringLiteral("x86_64-w64-mingw32-gcc"));
-    const QString mingw32 = QStandardPaths::findExecutable(QStringLiteral("i686-w64-mingw32-gcc"));
-    const QString ccache = QStandardPaths::findExecutable(QStringLiteral("ccache"));
+    const bool loongHost = isLoongArchHost();
+    const QJsonObject loongTc = loongHost ? detectLoongArchToolchain() : QJsonObject{};
+    const QString depsRoot = value(loongTc, "deps_root");
+    const QProcessEnvironment probeEnv = loongHost
+        ? loongArchBuildEnvironment(loongTc) : QProcessEnvironment::systemEnvironment();
+    auto findHostTool = [&](const QString &name) -> QString {
+        const QString sys = QStandardPaths::findExecutable(name);
+        if (!sys.isEmpty())
+            return sys;
+        if (!depsRoot.isEmpty()) {
+            const QFileInfo cand(depsRoot + QStringLiteral("/usr/bin/") + name);
+            if (cand.isFile() && cand.isExecutable())
+                return cand.canonicalFilePath();
+        }
+        return {};
+    };
+    const QString makeBin = findHostTool(QStringLiteral("make"));
+    const QString gccBin = findHostTool(QStringLiteral("gcc"));
+    const QString gitBin = findHostTool(QStringLiteral("git"));
+    const QString flex = findHostTool(QStringLiteral("flex"));
+    const QString bison = findHostTool(QStringLiteral("bison"));
+    const QString pkgConfig = findHostTool(QStringLiteral("pkg-config"));
+    const QString mingw64 = loongHost
+        ? value(loongTc, "loongarch_pe_cc")
+        : QStandardPaths::findExecutable(QStringLiteral("x86_64-w64-mingw32-gcc"));
+    const QString mingw32 = loongHost
+        ? value(loongTc, "i386_pe_cc")
+        : QStandardPaths::findExecutable(QStringLiteral("i686-w64-mingw32-gcc"));
+    const QString ccache = findHostTool(QStringLiteral("ccache"));
     const QString pkexec = QStandardPaths::findExecutable(QStringLiteral("pkexec"));
     const QString aptGet = QStandardPaths::findExecutable(QStringLiteral("apt-get"));
-    const QString objdump = !QStandardPaths::findExecutable(QStringLiteral("x86_64-w64-mingw32-objdump")).isEmpty()
-        ? QStandardPaths::findExecutable(QStringLiteral("x86_64-w64-mingw32-objdump"))
-        : QStandardPaths::findExecutable(QStringLiteral("objdump"));
+    const QString objdump = loongHost
+        ? value(loongTc, "objdump")
+        : (!QStandardPaths::findExecutable(QStringLiteral("x86_64-w64-mingw32-objdump")).isEmpty()
+            ? QStandardPaths::findExecutable(QStringLiteral("x86_64-w64-mingw32-objdump"))
+            : QStandardPaths::findExecutable(QStringLiteral("objdump")));
 
     QSet<QString> simulatedMissing;
     const QString simEnv = qEnvironmentVariable("EXEHARBOR_TEST_MISSING_BUILD_PKGS").trimmed();
@@ -224,7 +251,7 @@ QJsonObject inspectToolchain()
             missingPackages.append(pkg);
     };
     auto checkTool = [&](const QString &label, const QString &foundPath, const QString &debPkg) {
-        if (foundPath.isEmpty() || simulatedMissing.contains(label) || simulatedMissing.contains(debPkg)) {
+        if (foundPath.isEmpty() || simulatedMissing.contains(label) || (!debPkg.isEmpty() && simulatedMissing.contains(debPkg))) {
             missingTools.append(label);
             addPackage(debPkg);
         }
@@ -235,8 +262,13 @@ QJsonObject inspectToolchain()
     checkTool(QStringLiteral("flex"), flex, QStringLiteral("flex"));
     checkTool(QStringLiteral("bison"), bison, QStringLiteral("bison"));
     checkTool(QStringLiteral("pkg-config"), pkgConfig, QStringLiteral("pkg-config"));
-    checkTool(QStringLiteral("x86_64-w64-mingw32-gcc"), mingw64, QStringLiteral("gcc-mingw-w64-x86-64"));
-    checkTool(QStringLiteral("i686-w64-mingw32-gcc"), mingw32, QStringLiteral("gcc-mingw-w64-i686"));
+    if (loongHost) {
+        checkTool(QStringLiteral("loongarch64-w64-mingw32-clang"), mingw64, QString{});
+        checkTool(QStringLiteral("i386-pe-cc"), mingw32, QString{});
+    } else {
+        checkTool(QStringLiteral("x86_64-w64-mingw32-gcc"), mingw64, QStringLiteral("gcc-mingw-w64-x86-64"));
+        checkTool(QStringLiteral("i686-w64-mingw32-gcc"), mingw32, QStringLiteral("gcc-mingw-w64-i686"));
+    }
 
     struct DevLibCheck {
         const char *pcModule;
@@ -259,10 +291,13 @@ QJsonObject inspectToolchain()
         bool present = false;
         if (!simulatedMissing.contains(pkg) && !simulatedMissing.contains(mod)) {
             if (!pkgConfig.isEmpty()) {
-                const auto res = command(pkgConfig, {QStringLiteral("--exists"), mod}, 3000);
+                const auto res = command(pkgConfig, {QStringLiteral("--exists"), mod}, 3000, probeEnv);
                 present = (res.exitCode == 0);
-            } else {
-                present = QFileInfo(QString::fromLatin1(lib.headerPath)).isFile();
+            }
+            if (!present) {
+                const QString hdr = QString::fromLatin1(lib.headerPath);
+                present = QFileInfo(hdr).isFile()
+                    || (!depsRoot.isEmpty() && QFileInfo(depsRoot + hdr).isFile());
             }
         }
         if (!present) {
@@ -280,7 +315,8 @@ QJsonObject inspectToolchain()
         ? QString{}
         : QStringLiteral("sudo apt-get update && sudo apt-get install -y %1").arg(missingPackages.join(QLatin1Char(' ')));
 
-    return QJsonObject{
+    QJsonObject result{
+        {QStringLiteral("host_arch"), hostWineArch()},
         {QStringLiteral("ready"), missing.isEmpty()},
         {QStringLiteral("missing"), jsonArray(missing)},
         {QStringLiteral("missing_tools"), jsonArray(missingTools)},
@@ -299,6 +335,9 @@ QJsonObject inspectToolchain()
         {QStringLiteral("ccache"), ccache},
         {QStringLiteral("objdump"), objdump},
     };
+    if (loongHost)
+        result[QStringLiteral("loongarch_toolchain")] = loongTc;
+    return result;
 }
 
 
@@ -428,12 +467,13 @@ QString resolveSourceBaselineRuntime(const Paths &paths, const QJsonObject &conf
 
 QString detectLibDirName(const QString &runtimeDir)
 {
-    for (const auto *lib : {"lib/wine", "lib64/wine", "lib/x86_64-linux-gnu/wine"}) {
-        const QString rel = QString::fromLatin1(lib);
+    for (const QString &rel : wineLibraryRelativeCandidates()) {
         const QString full = runtimeDir + QLatin1Char('/') + rel;
-        if (QFileInfo(full + QStringLiteral("/x86_64-unix")).isDir()
-                && QFileInfo(full + QStringLiteral("/x86_64-windows")).isDir())
-            return rel;
+        for (const QString &arch : wineNativeArchCandidates()) {
+            if (QFileInfo(full + QLatin1Char('/') + arch + QStringLiteral("-unix")).isDir()
+                    && QFileInfo(full + QLatin1Char('/') + arch + QStringLiteral("-windows")).isDir())
+                return rel;
+        }
     }
     return QStringLiteral("lib/wine");
 }
@@ -660,8 +700,15 @@ QJsonObject prepareWineSourceRuntime(const Paths &paths, const QJsonObject &conf
     makeDirectory(buildDir);
     makeDirectory(defaultSourceRuntimeRootDir(paths));
 
+    const bool loongHost = isLoongArchHost();
+    const QJsonObject loongTc = loongHost ? detectLoongArchToolchain() : QJsonObject{};
+    if (loongHost)
+        ensureLoongArchCrtSysroot(loongTc);
+    QProcessEnvironment buildEnv = loongHost
+        ? loongArchBuildEnvironment(loongTc) : QProcessEnvironment::systemEnvironment();
+
     if (!QFileInfo(buildDir + QStringLiteral("/Makefile")).isFile()) {
-        QProcessEnvironment cfgEnv = QProcessEnvironment::systemEnvironment();
+        QProcessEnvironment cfgEnv = buildEnv;
         const QString ccache = QStandardPaths::findExecutable(QStringLiteral("ccache"));
         if (!ccache.isEmpty()) {
             cfgEnv.insert(QStringLiteral("CC"), QStringLiteral("ccache gcc"));
@@ -670,9 +717,16 @@ QJsonObject prepareWineSourceRuntime(const Paths &paths, const QJsonObject &conf
         QProcess cfgProc;
         cfgProc.setWorkingDirectory(buildDir);
         cfgProc.setProcessEnvironment(cfgEnv);
-        const QString archOpt = !QStandardPaths::findExecutable(QStringLiteral("i686-w64-mingw32-gcc")).isEmpty()
-            ? QStringLiteral("--enable-archs=i386,x86_64")
-            : QStringLiteral("--enable-archs=x86_64");
+        QString archOpt;
+        if (loongHost) {
+            archOpt = !value(loongTc, "i386_pe_cc").isEmpty()
+                ? QStringLiteral("--enable-archs=i386,loongarch64")
+                : QStringLiteral("--enable-archs=loongarch64");
+        } else {
+            archOpt = !QStandardPaths::findExecutable(QStringLiteral("i686-w64-mingw32-gcc")).isEmpty()
+                ? QStringLiteral("--enable-archs=i386,x86_64")
+                : QStringLiteral("--enable-archs=x86_64");
+        }
         cfgProc.start(sourceCanon + QStringLiteral("/configure"), {
             QStringLiteral("--prefix=") + runtimeDir,
             archOpt,
@@ -688,11 +742,13 @@ QJsonObject prepareWineSourceRuntime(const Paths &paths, const QJsonObject &conf
             throw Error(bi("配置 Wine 源码失败：%1", "Wine configure failed: %1").arg(out), 1);
         }
     }
+    if (loongHost)
+        applyLoongArchMakefileFixes(buildDir);
 
     const int jobs = qBound(1, config[QStringLiteral("build_jobs")].toInt(defaultBuildJobs()), 16);
     const auto buildRes = command(QStringLiteral("make"), {
         QStringLiteral("-C"), buildDir, QStringLiteral("-j%1").arg(jobs)
-    }, 2700000);
+    }, 2700000, buildEnv);
     if (buildRes.exitCode != 0) {
         const QString out = QString::fromUtf8(buildRes.error + "\n" + buildRes.output).trimmed().right(2000);
         throw Error(bi("编译 Wine 源码失败（退出码 %1）：%2", "Compiling Wine source failed (exit code %1): %2")
@@ -702,12 +758,37 @@ QJsonObject prepareWineSourceRuntime(const Paths &paths, const QJsonObject &conf
     QDir(runtimeDir).removeRecursively();
     const auto instRes = command(QStringLiteral("make"), {
         QStringLiteral("-C"), buildDir, QStringLiteral("install"), QStringLiteral("prefix=") + runtimeDir
-    }, 600000);
+    }, 600000, buildEnv);
     if (instRes.exitCode != 0) {
         QDir(runtimeDir).removeRecursively();
         const QString out = QString::fromUtf8(instRes.error + "\n" + instRes.output).trimmed().right(2000);
         throw Error(bi("安装编译后的 Wine 运行时失败（退出码 %1）：%2", "Installing built Wine runtime failed (exit code %1): %2")
                         .arg(instRes.exitCode).arg(out), 1);
+    }
+
+    if (loongHost) {
+        const QString libDirName = detectLibDirName(runtimeDir);
+        const QString dstDll = runtimeDir + QLatin1Char('/') + libDirName + QStringLiteral("/loongarch64-windows/wow64cpu.dll");
+        if (!QFileInfo(dstDll).isFile()) {
+            QString srcDll;
+            const QString builtWow = QDir::homePath() + QStringLiteral("/loongarch-wine/build-wowbox64/wowbox64.dll");
+            if (QFileInfo(builtWow).isFile())
+                srcDll = builtWow;
+            if (srcDll.isEmpty()) {
+                for (const QString &rt : discoverLoongArchWineRuntimes()) {
+                    const auto tl = inspectTranslationLayer(rt, detectLibDirName(rt), QStringLiteral("loongarch64"));
+                    const QString cand = value(tl, "wow64cpu_path");
+                    if (!cand.isEmpty() && QFileInfo(cand).isFile()) {
+                        srcDll = cand;
+                        break;
+                    }
+                }
+            }
+            if (!srcDll.isEmpty()) {
+                makeDirectory(QFileInfo(dstDll).absolutePath());
+                QFile::copy(srcDll, dstDll);
+            }
+        }
     }
 
     const QString builtVersion = probeWineRuntimeVersion(runtimeDir);

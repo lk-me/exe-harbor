@@ -12,6 +12,43 @@ add_custom_command(OUTPUT "${bundled_winetricks_bin}"
 add_custom_target(exeharbor_bundled_winetricks ALL DEPENDS "${bundled_winetricks_bin}")
 install(PROGRAMS "${bundled_winetricks_src}" DESTINATION "${CMAKE_INSTALL_LIBEXECDIR}/exeharbor/tools")
 
+set(loongarch_assets_root "${PROJECT_SOURCE_DIR}/third_party/loongarch")
+set(loongarch_asset_relpaths
+    "crt/crt0.S"
+    "crt/empty.S"
+    "wowbox64.cmake-args"
+    "build-wowbox64.sh"
+    "build-loongarch-wine.sh"
+    "start-wine.sh"
+    "README.md"
+)
+set(loongarch_assets_outputs)
+foreach(asset_rel IN LISTS loongarch_asset_relpaths)
+    set(asset_src "${loongarch_assets_root}/${asset_rel}")
+    set(asset_dst "${PROJECT_BINARY_DIR}/tools/loongarch/${asset_rel}")
+    get_filename_component(asset_dst_dir "${asset_dst}" DIRECTORY)
+    add_custom_command(OUTPUT "${asset_dst}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${asset_dst_dir}"
+        COMMAND ${CMAKE_COMMAND} -E copy "${asset_src}" "${asset_dst}"
+        DEPENDS "${asset_src}"
+        VERBATIM)
+    list(APPEND loongarch_assets_outputs "${asset_dst}")
+endforeach()
+add_custom_target(exeharbor_loongarch_assets ALL DEPENDS ${loongarch_assets_outputs})
+install(FILES
+    "${loongarch_assets_root}/crt/crt0.S"
+    "${loongarch_assets_root}/crt/empty.S"
+    DESTINATION "${CMAKE_INSTALL_LIBEXECDIR}/exeharbor/loongarch/crt")
+install(FILES
+    "${loongarch_assets_root}/wowbox64.cmake-args"
+    "${loongarch_assets_root}/README.md"
+    DESTINATION "${CMAKE_INSTALL_LIBEXECDIR}/exeharbor/loongarch")
+install(PROGRAMS
+    "${loongarch_assets_root}/build-wowbox64.sh"
+    "${loongarch_assets_root}/build-loongarch-wine.sh"
+    "${loongarch_assets_root}/start-wine.sh"
+    DESTINATION "${CMAKE_INSTALL_LIBEXECDIR}/exeharbor/loongarch")
+
 file(GLOB bundled_font_files CONFIGURE_DEPENDS
     "${PROJECT_SOURCE_DIR}/third_party/fonts/*.ttf"
     "${PROJECT_SOURCE_DIR}/third_party/fonts/*.TTF"

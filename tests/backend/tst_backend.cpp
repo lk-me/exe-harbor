@@ -10,6 +10,7 @@
 #include "appdb.h"
 #include "appdbsync.h"
 #include "lifecycle.h"
+#include "loongarch_runtime.h"
 #include "remote.h"
 #include "readiness.h"
 #include "recipe.h"
@@ -7008,7 +7009,11 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
 
         // 2. Build environment detection surfaces missing tools, dev libs, and apt install command
         {
-            qputenv("EXEHARBOR_TEST_MISSING_BUILD_PKGS", "pkg-config,libgnutls28-dev,i686-w64-mingw32-gcc");
+            const bool loongHost = isLoongArchHost();
+            const QByteArray simMissing = loongHost
+                ? QByteArray("pkg-config,libgnutls28-dev,loongarch64-w64-mingw32-clang")
+                : QByteArray("pkg-config,libgnutls28-dev,i686-w64-mingw32-gcc");
+            qputenv("EXEHARBOR_TEST_MISSING_BUILD_PKGS", simMissing);
             const auto tc = inspectWineBuildEnvironment();
             qunsetenv("EXEHARBOR_TEST_MISSING_BUILD_PKGS");
             QCOMPARE(tc["ready"].toBool(), false);
@@ -7016,11 +7021,15 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
             const auto missingDevLibs = strings(tc["missing_dev_libs"].toArray());
             const auto missingPkgs = strings(tc["missing_packages"].toArray());
             QVERIFY(missingTools.contains(QStringLiteral("pkg-config")));
-            QVERIFY(missingTools.contains(QStringLiteral("i686-w64-mingw32-gcc")));
             QVERIFY(missingDevLibs.contains(QStringLiteral("libgnutls28-dev")));
             QVERIFY(missingPkgs.contains(QStringLiteral("pkg-config")));
-            QVERIFY(missingPkgs.contains(QStringLiteral("gcc-mingw-w64-i686")));
             QVERIFY(missingPkgs.contains(QStringLiteral("libgnutls28-dev")));
+            if (loongHost) {
+                QVERIFY(missingTools.contains(QStringLiteral("loongarch64-w64-mingw32-clang")));
+            } else {
+                QVERIFY(missingTools.contains(QStringLiteral("i686-w64-mingw32-gcc")));
+                QVERIFY(missingPkgs.contains(QStringLiteral("gcc-mingw-w64-i686")));
+            }
             const QString cmd = value(tc, "install_command");
             QVERIFY(cmd.startsWith(QStringLiteral("sudo apt-get update && sudo apt-get install -y ")));
             QVERIFY(cmd.contains(QStringLiteral("libgnutls28-dev")));
@@ -7225,6 +7234,103 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
         for (const auto &c : qtRecipes)
             qtIds.append(c.toObject()["id"].toString());
         QVERIFY(qtIds.contains(QStringLiteral("qt_software_opengl")));
+    }
+
+    void loongArchRuntimeAndTranslationLayerSupport()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        paths.ensure();
+
+        // 1. Extracted LoongArch assets are staged and discoverable
+        const QString assets = loongArchAssetsDirectory();
+        QVERIFY2(!assets.isEmpty(), "Expected staged third_party/loongarch assets");
+        QVERIFY(QFileInfo(assets + QStringLiteral("/wowbox64.cmake-args")).isFile());
+        QVERIFY(QFileInfo(assets + QStringLiteral("/crt/crt0.S")).isFile());
+        QVERIFY(QFileInfo(assets + QStringLiteral("/build-wowbox64.sh")).isFile());
+        QVERIFY(QFileInfo(assets + QStringLiteral("/build-loongarch-wine.sh")).isFile());
+        QVERIFY(QFileInfo(assets + QStringLiteral("/start-wine.sh")).isFile());
+
+        // 2. Fake LoongArch64 Wine + WowBox64 runtime layout inspection & probe fallback
+        const QString loongWine = temp.filePath(QStringLiteral("loong-wine-11.16"));
+        makeDirectory(loongWine + QStringLiteral("/bin"));
+        makeDirectory(loongWine + QStringLiteral("/lib/wine/loongarch64-unix"));
+        makeDirectory(loongWine + QStringLiteral("/lib/wine/loongarch64-windows"));
+        makeDirectory(loongWine + QStringLiteral("/lib/wine/i386-windows"));
+        const auto execPerm = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner
+            | QFile::ReadGroup | QFile::ExeGroup;
+        writeFile(loongWine + QStringLiteral("/bin/wine"), "#!/bin/sh\necho wine-11.16\n", execPerm);
+        writeFile(loongWine + QStringLiteral("/bin/wineboot"), "#!/bin/sh\nexit 0\n", execPerm);
+        writeFile(loongWine + QStringLiteral("/bin/wineserver"), "#!/bin/sh\nexit 0\n", execPerm);
+        const QByteArray fakeWow64("MZ-FAKE-WOWBOX64-PAYLOAD-123456");
+        writeFile(loongWine + QStringLiteral("/lib/wine/loongarch64-windows/wow64cpu.dll"), fakeWow64);
+
+        const auto tl = inspectTranslationLayer(loongWine, QStringLiteral("lib/wine"), QStringLiteral("loongarch64"));
+        QCOMPARE(tl["available"].toBool(), true);
+        QCOMPARE(value(tl, "backend"), QStringLiteral("wowbox64"));
+        QCOMPARE(tl["supports_i386"].toBool(), true);
+        QCOMPARE(tl["supports_x86_64"].toBool(), false);
+        QCOMPARE(value(tl, "wow64cpu_sha256"), digest(fakeWow64));
+
+        // Save/load LoongArch runtime and verify ScopedWineRuntimeOverride + windowProbePath("x64") fallback
+        const QString prevArch = wineRuntimeNativeArch();
+        const bool prevX64 = wineRuntimeSupportsX64Pe();
+        {
+            ScopedWineRuntimeOverride guard(loongWine);
+            QVERIFY(guard.active());
+            QCOMPARE(wineRuntimeNativeArch(), QStringLiteral("loongarch64"));
+            QCOMPARE(wineRuntimeSupportsX64Pe(), false);
+            QVERIFY(wineRuntimeWow64());
+            const QString probeForX64 = windowProbePath(QStringLiteral("x64"));
+            if (!probeForX64.isEmpty())
+                QVERIFY2(probeForX64.endsWith(QStringLiteral("window-probe-x86.exe")), qPrintable(probeForX64));
+        }
+        QCOMPARE(wineRuntimeNativeArch(), prevArch);
+        QCOMPARE(wineRuntimeSupportsX64Pe(), prevX64);
+
+        saveWineRuntime(paths, loongWine);
+        const auto rtStatus = wineRuntimeStatus(paths);
+        QCOMPARE(rtStatus["available"].toBool(), true);
+        QCOMPARE(value(rtStatus, "version"), QStringLiteral("wine-11.16"));
+        QCOMPARE(value(rtStatus, "native_arch"), QStringLiteral("loongarch64"));
+        QCOMPARE(rtStatus["supports_x86_64_pe"].toBool(), false);
+        QCOMPARE(rtStatus["wow64"].toBool(), true);
+        QCOMPARE(value(rtStatus["translation_layer"].toObject(), "backend"), QStringLiteral("wowbox64"));
+
+        // 3. syncTranslationLayerIntoPrefix copies wow64cpu.dll & rejects symlink escape
+        const QString prefix = temp.filePath(QStringLiteral("prefix"));
+        makeDirectory(prefix + QStringLiteral("/drive_c/windows/system32"));
+        QVERIFY(syncTranslationLayerIntoPrefix(prefix, loongWine, QStringLiteral("lib/wine"), QStringLiteral("loongarch64")));
+        const QString syncedDll = prefix + QStringLiteral("/drive_c/windows/system32/wow64cpu.dll");
+        QVERIFY(QFileInfo(syncedDll).isFile());
+        QCOMPARE(readFile(syncedDll), fakeWow64);
+        // Second call is idempotent
+        QVERIFY(syncTranslationLayerIntoPrefix(prefix, loongWine, QStringLiteral("lib/wine"), QStringLiteral("loongarch64")));
+        // Non-loongarch returns false cleanly
+        QVERIFY(!syncTranslationLayerIntoPrefix(prefix, loongWine, QStringLiteral("lib/wine"), QStringLiteral("x86_64")));
+        // Symlinked target is refused
+        QFile::remove(syncedDll);
+        QVERIFY(::symlink("/etc/hosts", QFile::encodeName(syncedDll).constData()) == 0);
+        QVERIFY(!syncTranslationLayerIntoPrefix(prefix, loongWine, QStringLiteral("lib/wine"), QStringLiteral("loongarch64")));
+
+        // 4. applyLoongArchMakefileFixes patches empty COMPILER_RT_PE_LIBS when libcompiler-rt.a exists
+        const QString fakeBuild = temp.filePath(QStringLiteral("wine-build"));
+        makeDirectory(fakeBuild + QStringLiteral("/libs/compiler-rt/loongarch64-windows"));
+        const QString fakeCrt = fakeBuild + QStringLiteral("/libs/compiler-rt/loongarch64-windows/libcompiler-rt.a");
+        writeFile(fakeCrt, "!<arch>\n");
+        writeFile(fakeBuild + QStringLiteral("/Makefile"), "prefix = /tmp/w\nCOMPILER_RT_PE_LIBS = \nall:\n");
+        applyLoongArchMakefileFixes(fakeBuild);
+        const QString patchedMk = QString::fromUtf8(readFile(fakeBuild + QStringLiteral("/Makefile")));
+        QVERIFY(patchedMk.contains(QStringLiteral("COMPILER_RT_PE_LIBS = ") + fakeCrt));
+
+        // 5. buildPrefixFontsRegistry registers BOTH 64-bit and WOW6432Node font keys for 32-bit DirectWrite
+        const QString fontsDir = temp.filePath(QStringLiteral("fonts"));
+        makeDirectory(fontsDir);
+        writeFile(fontsDir + QStringLiteral("/simsun.ttc"), "fakefont");
+        const QString reg = buildPrefixFontsRegistry(fontsDir);
+        QVERIFY(reg.contains(QStringLiteral("[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts]")));
+        QVERIFY(reg.contains(QStringLiteral("[HKEY_LOCAL_MACHINE\\Software\\WOW6432Node\\Microsoft\\Windows NT\\CurrentVersion\\Fonts]")));
     }
 };
 

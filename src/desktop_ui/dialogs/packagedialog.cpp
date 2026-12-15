@@ -270,7 +270,7 @@ PackageDebDialog::PackageDebDialog(const QJsonArray &installedApps,
 
     auto *archSecRow = new QHBoxLayout;
     archCombo = new QComboBox(rightBox);
-    archCombo->addItems({QStringLiteral("amd64"), QStringLiteral("arm64"), QStringLiteral("loong64"), QStringLiteral("i386"), QStringLiteral("all")});
+    archCombo->addItems({QStringLiteral("amd64"), QStringLiteral("arm64"), QStringLiteral("loongarch64"), QStringLiteral("loong64"), QStringLiteral("i386"), QStringLiteral("all")});
     sectionCombo = new QComboBox(rightBox);
     sectionCombo->setEditable(true);
     sectionCombo->addItems({QStringLiteral("utils"), QStringLiteral("editors"), QStringLiteral("net"),

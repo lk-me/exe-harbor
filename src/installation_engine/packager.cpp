@@ -11,6 +11,7 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QStandardPaths>
+#include <QSysInfo>
 #include <QTemporaryDir>
 #include <QtEndian>
 
@@ -808,13 +809,30 @@ QJsonObject inspectPackageDeb(const Paths &paths, const QStringList &appIds)
     if (!wineVer.isEmpty())
         descLines << QStringLiteral("Bundled Wine runtime: %1").arg(wineVer);
 
+    const auto defaultDebArch = []() -> QString {
+        const QString dpkg = QStandardPaths::findExecutable(QStringLiteral("dpkg"));
+        if (!dpkg.isEmpty()) {
+            const auto res = command(dpkg, {QStringLiteral("--print-architecture")}, 5000);
+            const QString out = QString::fromUtf8(res.output).trimmed();
+            static const QRegularExpression validArch(QStringLiteral("^(amd64|arm64|loong64|loongarch64|i386)$"));
+            if (res.exitCode == 0 && validArch.match(out).hasMatch())
+                return out;
+        }
+        const QString cpu = QSysInfo::currentCpuArchitecture().trimmed().toLower();
+        if (cpu == QLatin1String("loong64") || cpu == QLatin1String("loongarch64"))
+            return QStringLiteral("loongarch64");
+        if (cpu == QLatin1String("arm64") || cpu == QLatin1String("aarch64"))
+            return QStringLiteral("arm64");
+        return QStringLiteral("amd64");
+    };
+
     return QJsonObject{
         {"package", defaultPkg},
         {"version", defaultVer},
         {"publisher", defaultPub},
         {"maintainer_email", QStringLiteral("packager@exeharbor.local")},
         {"maintainer", formatDebianMaintainer(defaultPub)},
-        {"architecture", QStringLiteral("amd64")},
+        {"architecture", defaultDebArch()},
         {"section", QStringLiteral("utils")},
         {"homepage", homepages.isEmpty() ? QString() : homepages.first()},
         {"summary", defaultSummary},
@@ -838,7 +856,9 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
     const QString pkg = value(spec, "package").trimmed();
     const QString ver = value(spec, "version").trimmed();
     const QString arch = value(spec, "architecture").trimmed().isEmpty()
-        ? QStringLiteral("amd64") : value(spec, "architecture").trimmed();
+        ? (QSysInfo::currentCpuArchitecture().trimmed().toLower().startsWith(QStringLiteral("loong"))
+            ? QStringLiteral("loongarch64") : QStringLiteral("amd64"))
+        : value(spec, "architecture").trimmed();
     const QString section = value(spec, "section").trimmed().isEmpty()
         ? QStringLiteral("utils") : value(spec, "section").trimmed();
     const QString publisher = value(spec, "publisher").trimmed();
@@ -867,7 +887,7 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
     if (!isValidDebianVersion(ver))
         throw Error(bi("版本号格式不合法（必须以数字开头，仅允许字母、数字和 . + ~ : -）：%1",
                        "Invalid Debian version (must start with a digit; allowed: alphanumerics and . + ~ : -): %1").arg(ver));
-    static const QRegularExpression archRe(QStringLiteral("^(amd64|arm64|loong64|i386|all)$"));
+    static const QRegularExpression archRe(QStringLiteral("^(amd64|arm64|loong64|loongarch64|i386|all)$"));
     if (!archRe.match(arch).hasMatch())
         throw Error(bi("不支持的目标架构：%1", "Unsupported target architecture: %1").arg(arch));
     static const QRegularExpression secRe(QStringLiteral("^[a-z0-9][a-z0-9/-]{0,31}$"));
@@ -1298,11 +1318,12 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
     const QString debName = QStringLiteral("%1_%2_%3.deb").arg(pkg, ver, arch);
     const QString tmpDeb = work.filePath(debName);
     const QString finalDeb = QDir(outDir).filePath(debName);
-    const auto built = command(dpkgDeb,
-                               {QStringLiteral("--root-owner-group"), QStringLiteral("-Zxz"),
-                                QStringLiteral("-z1"), QStringLiteral("--threads-max=4"),
-                                QStringLiteral("--build"), stageRoot, tmpDeb},
-                               600000);
+    QStringList dpkgArgs{QStringLiteral("--root-owner-group"), QStringLiteral("-Zxz"), QStringLiteral("-z1")};
+    const auto helpRes = command(dpkgDeb, {QStringLiteral("--help")}, 5000);
+    if (helpRes.exitCode == 0 && helpRes.output.contains("--threads-max"))
+        dpkgArgs << QStringLiteral("--threads-max=4");
+    dpkgArgs << QStringLiteral("--build") << stageRoot << tmpDeb;
+    const auto built = command(dpkgDeb, dpkgArgs, 600000);
     if (built.exitCode != 0 || !QFileInfo(tmpDeb).isFile())
         throw Error(bi("dpkg-deb 构建失败：%1", "dpkg-deb build failed: %1").arg(QString::fromUtf8(built.error + built.output).trimmed()));
 

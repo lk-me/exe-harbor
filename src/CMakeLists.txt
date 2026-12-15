@@ -52,7 +52,7 @@ add_library(exeharbor_backend STATIC
     $<TARGET_OBJECTS:exeharbor_installation_engine>
     $<TARGET_OBJECTS:exeharbor_ai_agent>
 )
-add_dependencies(exeharbor_backend exeharbor_window_probes exeharbor_bundled_winetricks)
+add_dependencies(exeharbor_backend exeharbor_window_probes exeharbor_bundled_winetricks exeharbor_loongarch_assets)
 if(TARGET exeharbor_bundled_fonts)
     add_dependencies(exeharbor_backend exeharbor_bundled_fonts)
 endif()

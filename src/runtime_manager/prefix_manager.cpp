@@ -1,5 +1,6 @@
 #include "prefix_manager.h"
 #include "lifecycle.h"
+#include "loongarch_runtime.h"
 #include "readiness.h"
 #include "wineruntime.h"
 
@@ -240,6 +241,7 @@ void initialize(const QString &prefix, const QString &arch, const QString &versi
     checkedCommand(wineTool("wineserver",prefix), {"-w"}, 60000, env);
     if (!healthy(prefix))
         throw Error(QStringLiteral("Wine 前缀初始化不完整。"));
+    syncTranslationLayerIntoPrefix(prefix, wineRuntimeDirectory(prefix), wineRuntimeLibrary(), wineRuntimeNativeArch());
     checkedCommand(wineTool("wine",prefix), {"reg","add",R"(HKCU\Software\Wine)","/v","Version","/d",version,"/f"}, 120000, env);
     seedPrefixFonts(prefix, arch, true);
     // Wine can flush the initialized prefix and registry after the command exits.

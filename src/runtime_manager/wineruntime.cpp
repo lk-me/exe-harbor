@@ -1,4 +1,5 @@
 #include "wineruntime.h"
+#include "loongarch_runtime.h"
 #include "wineselfheal.h"
 #include <QCoreApplication>
 #include "network.h"
@@ -18,7 +19,9 @@ namespace {
 struct Runtime {
     QString directory;
     QString library;
+    QString nativeArch;
     bool wow64 = false;
+    bool supportsX64Pe = false;
 };
 
 Runtime activeRuntime;
@@ -46,14 +49,20 @@ Runtime inspectRuntime(const QString &selection)
             throw Error(bi("Wine 安装目录缺少可执行的 bin/%1。",
                            "The Wine installation directory is missing an executable bin/%1.").arg(QString::fromLatin1(tool)));
     }
-    for (const auto *name : {"lib/wine","lib64/wine","lib/x86_64-linux-gnu/wine"}) {
-        const auto library=QString::fromLatin1(name);
-        const auto path=directory+'/'+library;
-        const auto native=QFileInfo(path+"/x86_64-unix").canonicalFilePath();
-        if (!native.isEmpty() && containedPath(native,path) && QFileInfo(path+"/x86_64-unix").isDir()
-                && QFileInfo(path+"/x86_64-windows").isDir()) {
-            const bool wow64=QFileInfo(path+"/i386-windows").isDir() && !QFileInfo(path+"/i386-unix").isDir();
-            return {directory,library,wow64};
+    for (const QString &library : wineLibraryRelativeCandidates()) {
+        const auto path = directory + QLatin1Char('/') + library;
+        for (const QString &arch : wineNativeArchCandidates()) {
+            const auto unixDir = path + QLatin1Char('/') + arch + QStringLiteral("-unix");
+            const auto winDir = path + QLatin1Char('/') + arch + QStringLiteral("-windows");
+            const auto native = QFileInfo(unixDir).canonicalFilePath();
+            if (!native.isEmpty() && containedPath(native, path)
+                    && QFileInfo(unixDir).isDir() && QFileInfo(winDir).isDir()) {
+                const bool wow64 = QFileInfo(path + QStringLiteral("/i386-windows")).isDir()
+                    && !QFileInfo(path + QStringLiteral("/i386-unix")).isDir();
+                const auto tl = inspectTranslationLayer(directory, library, arch);
+                const bool supportsX64Pe = tl[QStringLiteral("supports_x86_64")] == true;
+                return {directory, library, arch, wow64, supportsX64Pe};
+            }
         }
     }
     throw Error(bi("请选择包含 64 位 Wine 库的完整安装目录。",
@@ -68,6 +77,17 @@ Runtime selectedRuntime(const QJsonObject &configuration)
     const QString bundled=bundledWineDirectory();
     if (configuration["system"]!=true && QFileInfo(bundled+QStringLiteral("/bin/wine")).isFile())
         return inspectRuntime(bundled);
+    if (isLoongArchHost() && configuration["system"]!=true) {
+        const bool explicitLoongEnv = !qEnvironmentVariable("EXEHARBOR_LOONGARCH_WINE").trimmed().isEmpty();
+        if (explicitLoongEnv || QStandardPaths::findExecutable(QStringLiteral("wine")).isEmpty()) {
+            for (const QString &discovered : discoverLoongArchWineRuntimes()) {
+                try {
+                    return inspectRuntime(discovered);
+                } catch (const Error &) {
+                }
+            }
+        }
+    }
     return {};
 }
 
@@ -111,13 +131,23 @@ QJsonObject wineRuntimeStatus(const Paths &paths)
     };
     try {
         const auto runtime=lockedBySelfHeal ? inspectRuntime(selfHealBound) : selectedRuntime(configuration);
+        const QString bundledCanon = QFileInfo(bundled).canonicalFilePath();
+        const bool isBundled = !runtime.directory.isEmpty()
+            && (runtime.directory == bundled || (!bundledCanon.isEmpty() && runtime.directory == bundledCanon));
+        const QString resolvedArch = runtime.nativeArch.isEmpty() ? hostWineArch() : runtime.nativeArch;
+        const bool resolvedX64Pe = runtime.directory.isEmpty() ? (resolvedArch == QLatin1String("x86_64")) : runtime.supportsX64Pe;
         status["directory"]=runtime.directory;
         status["source"]=lockedBySelfHeal ? QStringLiteral("self_heal_source")
             : !custom.isEmpty() ? QStringLiteral("custom")
-            : runtime.directory.isEmpty() ? QStringLiteral("system") : QStringLiteral("bundled");
+            : runtime.directory.isEmpty() ? QStringLiteral("system")
+            : isBundled ? QStringLiteral("bundled") : QStringLiteral("discovered_loongarch");
         status["executable"]=runtime.directory.isEmpty()?QStandardPaths::findExecutable("wine"):runtime.directory+"/bin/wine";
         status["version"]=detectVersion(runtime);
         status["wow64"]=runtime.wow64;
+        status["native_arch"]=resolvedArch;
+        status["supports_x86_64_pe"]=resolvedX64Pe;
+        if (!runtime.directory.isEmpty())
+            status["translation_layer"]=inspectTranslationLayer(runtime.directory, runtime.library, resolvedArch);
         status["available"]=true;
         const auto mono = cachedWineMono(status["version"].toString());
         status["wine_mono"] = mono;
@@ -181,7 +211,9 @@ void loadTrialWineRuntime()
 ScopedWineRuntimeOverride::ScopedWineRuntimeOverride(const QString &directory)
     : previousDirectory(activeRuntime.directory),
       previousLibrary(activeRuntime.library),
+      previousNativeArch(activeRuntime.nativeArch),
       previousWow64(activeRuntime.wow64),
+      previousSupportsX64Pe(activeRuntime.supportsX64Pe),
       previousError(runtimeError)
 {
     const QString trimmed = directory.trimmed();
@@ -205,7 +237,9 @@ ScopedWineRuntimeOverride::~ScopedWineRuntimeOverride()
         return;
     activeRuntime.directory = previousDirectory;
     activeRuntime.library = previousLibrary;
+    activeRuntime.nativeArch = previousNativeArch;
     activeRuntime.wow64 = previousWow64;
+    activeRuntime.supportsX64Pe = previousSupportsX64Pe;
     runtimeError = previousError;
 }
 
@@ -227,6 +261,18 @@ QString wineRuntimeDirectory(const QString &prefix)
 }
 
 QString wineRuntimeLibrary() { return activeRuntime.library; }
+
+QString wineRuntimeNativeArch()
+{
+    return activeRuntime.nativeArch.isEmpty() ? hostWineArch() : activeRuntime.nativeArch;
+}
+
+bool wineRuntimeSupportsX64Pe()
+{
+    if (!activeRuntime.directory.isEmpty())
+        return activeRuntime.supportsX64Pe;
+    return hostWineArch() == QLatin1String("x86_64");
+}
 
 bool wineRuntimeWow64(const QString &prefix) { return activeRuntime.wow64 && winePrefixArchitecture(prefix) == "win64"; }
 
@@ -528,9 +574,11 @@ QString cachedDotnetDesktop(int major, const QString &arch)
     const QFileInfo dirInfo(subdir);
     if (!dirInfo.isDir() || dirInfo.isSymLink() || !containedPath(dirInfo.canonicalFilePath(), cache))
         return {};
-    const QString primary = arch == QLatin1String("x86") ? QStringLiteral("x86") : QStringLiteral("x64");
+    const bool allowX64 = wineRuntimeSupportsX64Pe();
+    const QString primary = (!allowX64 || arch == QLatin1String("x86"))
+        ? QStringLiteral("x86") : QStringLiteral("x64");
     QStringList archOrder{primary};
-    if (primary == QLatin1String("x86") && wineRuntimeWow64())
+    if (primary == QLatin1String("x86") && allowX64 && wineRuntimeWow64())
         archOrder.append(QStringLiteral("x64"));
     const QString prefix = QStringLiteral("windowsdesktop-runtime-%1.").arg(major);
     for (const auto &a : archOrder) {

@@ -1,4 +1,6 @@
 add_library(exeharbor_runtime_manager OBJECT
+    loongarch_runtime.cpp
+    loongarch_runtime.h
     wineruntime.cpp
     wineruntime.h
     prefix_manager.cpp

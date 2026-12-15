@@ -16,6 +16,7 @@
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include <QStandardPaths>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -586,11 +587,16 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
             args << "--setenv" << "EXEHARBOR_SELF_HEAL_WINEDEBUG" << extraWineDebug;
     }
     if (kind=="msi" || detectsWindow(window)) {
+        QSet<QString> boundProbes;
         for (const auto *arch : {"x86","x64"}) {
             const auto probe=windowProbePath(QString::fromLatin1(arch));
             if (probe.isEmpty())
                 throw Error(QStringLiteral("安装缺少 Windows 窗口探针。"));
-            args << "--ro-bind" << probe << "/opt/probes/"+QFileInfo(probe).fileName();
+            const QString fileName = QFileInfo(probe).fileName();
+            if (boundProbes.contains(fileName))
+                continue;
+            boundProbes.insert(fileName);
+            args << "--ro-bind" << probe << "/opt/probes/"+fileName;
         }
     }
     if (!snapshotDir.isEmpty()) {

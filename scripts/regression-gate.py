@@ -10,6 +10,8 @@
                    (requires --accept-regressions / --allow-action-changes on regressions/drift).
   - report       : Query `attempts` table via `exe-manager report-attempts` (Markdown / JSON).
 """
+from __future__ import annotations
+
 import argparse
 import json
 import os

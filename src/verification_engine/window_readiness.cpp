@@ -20,9 +20,11 @@ namespace ExeHarbor {
 
 QString windowProbePath(const QString &arch)
 {
-    const auto file=QStringLiteral("window-probe-%1.exe").arg(arch);
+    const QString requested = (arch == QLatin1String("x64") && !wineRuntimeSupportsX64Pe())
+        ? QStringLiteral("x86") : arch;
+    const auto file=QStringLiteral("window-probe-%1.exe").arg(requested);
     const QDir directory(QCoreApplication::applicationDirPath());
-    for (const auto &base : {"probes","../probes","../libexec/exeharbor/probes"}) {
+    for (const auto &base : {"probes","../probes","../../probes","../libexec/exeharbor/probes"}) {
         const auto path=directory.absoluteFilePath(QString::fromLatin1(base)+'/'+file);
         if (QFileInfo(path).isFile())
             return QDir::cleanPath(path);

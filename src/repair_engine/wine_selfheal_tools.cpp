@@ -1,6 +1,7 @@
 #include "wineselfheal_internal.h"
 #include "analysis.h"
 #include "i18n.h"
+#include "loongarch_runtime.h"
 #include "wineruntime.h"
 
 #include <QDir>
@@ -43,9 +44,14 @@ QString resolveTargetBinaryPath(const WineSelfHealRequest &request, const QStrin
             : preferredArch.trimmed().toLower();
         const bool prefer32 = (archHint == QLatin1String("win32") || archHint == QLatin1String("x86")
                                || archHint == QLatin1String("i386"));
-        const QStringList subdirs = prefer32
-            ? QStringList{QStringLiteral("i386-windows"), QStringLiteral("x86_64-windows")}
-            : QStringList{QStringLiteral("x86_64-windows"), QStringLiteral("i386-windows")};
+        const QString nativeWin = wineRuntimeNativeArch() + QStringLiteral("-windows");
+        QStringList subdirs;
+        if (prefer32) {
+            subdirs << QStringLiteral("i386-windows") << nativeWin << QStringLiteral("x86_64-windows");
+        } else {
+            subdirs << nativeWin << QStringLiteral("x86_64-windows") << QStringLiteral("i386-windows");
+        }
+        subdirs.removeDuplicates();
         for (const QString &sub : subdirs) {
             const QString cand = libDir + QLatin1Char('/') + sub + QLatin1Char('/') + clean;
             if (QFileInfo(cand).isFile())
@@ -214,9 +220,13 @@ QJsonObject toolInspectBinaryPe(const QString &binaryPath, const QString &faultR
         {QStringLiteral("file"), QFileInfo(canon).fileName()},
         {QStringLiteral("size"), double(QFileInfo(canon).size())},
     };
-    const QString objdump = !QStandardPaths::findExecutable(QStringLiteral("x86_64-w64-mingw32-objdump")).isEmpty()
-        ? QStandardPaths::findExecutable(QStringLiteral("x86_64-w64-mingw32-objdump"))
-        : QStandardPaths::findExecutable(QStringLiteral("objdump"));
+    QString objdump = QStandardPaths::findExecutable(QStringLiteral("x86_64-w64-mingw32-objdump"));
+    if (objdump.isEmpty() && isLoongArchHost())
+        objdump = value(detectLoongArchToolchain(), "objdump");
+    if (objdump.isEmpty())
+        objdump = QStandardPaths::findExecutable(QStringLiteral("llvm-objdump"));
+    if (objdump.isEmpty())
+        objdump = QStandardPaths::findExecutable(QStringLiteral("objdump"));
     if (objdump.isEmpty()) {
         out[QStringLiteral("note")] = QStringLiteral("objdump_unavailable");
         return out;

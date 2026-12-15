@@ -5,6 +5,7 @@
 #include "attempts.h"
 #include "installpipeline.h"
 #include "lifecycle.h"
+#include "loongarch_runtime.h"
 #include "packager.h"
 #include "remote.h"
 #include "replay.h"
@@ -132,7 +133,7 @@ void setupParser(QCommandLineParser &parser)
     parser.addVersionOption();
     parser.addPositionalArgument("command", "analyze, prepare, inspect-dependencies, install, list, run, stop-app, send-to-desktop, set-autostart, uninstall, processes, terminate, stop, "
         "open, key, mime, gui, audit, export-logs, setup-analysis, doctor, analysis-provider, serve-analysis, "
-        "remote-artifact, publish-fingerprint, ai-profile, wine-runtime, wine-self-heal, task-stream, export-task, export-data, import-data, "
+        "remote-artifact, publish-fingerprint, ai-profile, wine-runtime, translation-layer, wine-self-heal, task-stream, export-task, export-data, import-data, "
         "import-appdb, export-appdb, appdb-match, appdb-bind, appdb-sync, appdb-classify, appdb-status, repair-shortcuts, package-deb, "
         "export-evidence, replay, replay-gate, report-attempts, install-tasks");
     parser.addPositionalArgument("arguments",bi("命令的文件、应用 ID 或其他位置参数。", "File path, app ID, or positional command arguments."),"[arguments...]");
@@ -145,7 +146,8 @@ void setupParser(QCommandLineParser &parser)
     parser.addOption(QCommandLineOption(QStringList{"y","yes"},bi("确认执行命令", "Confirm command execution")));
     const QStringList values{"home","remote-url","expected-state","expected-sha","reviewed-plan","remote-trial-url","recovery-task",
        "expected-url","ghidra-dir","ghidra-archive","gui","db","stage","source","wine-version","rules-version","sha256","task","limit","cache",
-       "resume","stop-after-stage","task-status"};
+       "resume","stop-after-stage","task-status",
+       "box64-src","wine-src","wine-build-include","output","install-wine"};
     for (const auto &name : values)
         parser.addOption(QCommandLineOption(name,name,bi("值", "value")));
     parser.addOption(QCommandLineOption("port",bi("回环服务端口", "Loopback service port"),"port","8765"));
@@ -182,6 +184,26 @@ int dispatch(const QCommandLineParser &parser)
                            "Usage: wine-runtime status | set <path> | bundled | reset | system."),2);
         print(wineRuntimeStatus(paths),true);
         return 0;
+    }
+
+    if (operation=="translation-layer") {
+        if (target=="status" && args.size()==1) {
+            print(translationLayerStatus(paths), true);
+            return 0;
+        }
+        if (target=="build" && args.size()==1) {
+            const QString box64Src = parser.value("box64-src");
+            const QString wineSrc = parser.value("wine-src");
+            const QString wineInc = parser.value("wine-build-include");
+            if (box64Src.isEmpty() || wineSrc.isEmpty() || wineInc.isEmpty())
+                throw Error(bi("用法为 translation-layer build --box64-src <目录> --wine-src <目录> --wine-build-include <目录> [--output <目录>] [--install-wine <目录>]。",
+                               "Usage: translation-layer build --box64-src <dir> --wine-src <dir> --wine-build-include <dir> [--output <dir>] [--install-wine <dir>]."), 2);
+            print(buildWowBox64TranslationLayer(paths, box64Src, wineSrc, wineInc,
+                                                parser.value("output"), parser.value("install-wine")), true);
+            return 0;
+        }
+        throw Error(bi("用法为 translation-layer status 或 translation-layer build --box64-src <目录> --wine-src <目录> --wine-build-include <目录> [--output <目录>] [--install-wine <目录>]。",
+                       "Usage: translation-layer status | build --box64-src <dir> --wine-src <dir> --wine-build-include <dir> [--output <dir>] [--install-wine <dir>]."), 2);
     }
 
     if (operation=="wine-self-heal") {

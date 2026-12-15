@@ -200,6 +200,15 @@ QString buildPrefixFontsRegistry(const QString &fontsDir)
     }
     lines << QString();
 
+    // 32-bit DirectWrite apps under WoW64 (especially on LoongArch64 + WowBox64) read WOW6432Node\Fonts.
+    lines << QStringLiteral("[HKEY_LOCAL_MACHINE\\Software\\WOW6432Node\\Microsoft\\Windows NT\\CurrentVersion\\Fonts]");
+    for (auto it = present.constBegin(); it != present.constEnd(); ++it) {
+        const auto displayName = knownDisplayNames.value(
+            it.key(), QFileInfo(it.value()).completeBaseName() + QStringLiteral(" (TrueType)"));
+        lines << QStringLiteral("\"%1\"=\"%2\"").arg(escapeRegString(displayName), escapeRegString(it.value()));
+    }
+    lines << QString();
+
     QMap<QString, QString> substitutes;
     auto addSub = [&](const QString &from, const QString &to) {
         if (!from.isEmpty() && !to.isEmpty() && from != to)

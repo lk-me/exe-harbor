@@ -21,13 +21,17 @@ public:
 private:
     QString previousDirectory;
     QString previousLibrary;
+    QString previousNativeArch;
     bool previousWow64 = false;
+    bool previousSupportsX64Pe = false;
     QString previousError;
     bool applied = false;
 };
 QString winePrefixArchitecture(const QString &prefix);
 QString wineRuntimeDirectory(const QString &prefix = {});
 QString wineRuntimeLibrary();
+QString wineRuntimeNativeArch();
+bool wineRuntimeSupportsX64Pe();
 // Empty when this host and its Wine execution environment cannot be identified for proof reuse.
 QString wineProofRuntimeIdentity(const QString &prefix = {});
 bool wineRuntimeWow64(const QString &prefix = {});

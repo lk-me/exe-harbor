@@ -1,5 +1,6 @@
 #include "wineselfheal_internal.h"
 #include "i18n.h"
+#include "loongarch_runtime.h"
 #include "wineruntime.h"
 
 #include <QDir>
@@ -61,7 +62,13 @@ bool createSymlinkOverlayTree(const QString &baseDir, const QString &targetDir)
             if (rel == QLatin1String("bin/wine") || rel == QLatin1String("bin/wineserver")
                     || rel.endsWith(QStringLiteral("/x86_64-unix/wine"))
                     || rel.endsWith(QStringLiteral("/x86_64-unix/wine-preloader"))
-                    || rel.endsWith(QStringLiteral("/x86_64-unix/ntdll.so"))) {
+                    || rel.endsWith(QStringLiteral("/x86_64-unix/ntdll.so"))
+                    || rel.endsWith(QStringLiteral("/loongarch64-unix/wine"))
+                    || rel.endsWith(QStringLiteral("/loongarch64-unix/wine-preloader"))
+                    || rel.endsWith(QStringLiteral("/loongarch64-unix/ntdll.so"))
+                    || rel.endsWith(QStringLiteral("/aarch64-unix/wine"))
+                    || rel.endsWith(QStringLiteral("/aarch64-unix/wine-preloader"))
+                    || rel.endsWith(QStringLiteral("/aarch64-unix/ntdll.so"))) {
                 // Copy loader binaries, wine-preloader, and ntdll.so into the overlay so /proc/self/exe
                 // and ntdll.so's dladdr()+realpath() stay inside the overlay instead of jumping back
                 // to the base Wine runtime directory.
@@ -195,7 +202,7 @@ QStringList discoverWineMakeTargets(const QString &buildDir, const QStringList &
 
     if (!moduleSet.isEmpty() && makefile.open(QIODevice::ReadOnly)) {
         static const QRegularExpression winTargetRe(
-            QStringLiteral("\\A((?:dlls|programs)/[A-Za-z0-9_.-]+)/(x86_64-windows|i386-windows)/([^/:\\s]+\\.(?:dll|drv|ocx|cpl|sys|acm|ax|ds|exe|com)):"));
+            QStringLiteral("\\A((?:dlls|programs)/[A-Za-z0-9_.-]+)/(x86_64-windows|loongarch64-windows|aarch64-windows|i386-windows)/([^/:\\s]+\\.(?:dll|drv|ocx|cpl|sys|acm|ax|ds|exe|com)):"));
         static const QRegularExpression unixTargetRe(
             QStringLiteral("\\A(dlls/[A-Za-z0-9_.-]+)/([^/:\\s]+\\.so):"));
         while (!makefile.atEnd()) {
@@ -226,16 +233,17 @@ QStringList discoverWineMakeTargets(const QString &buildDir, const QStringList &
         }
         if (hasAny)
             continue;
+        const QString nativeWinDir = hostWineArch() + QStringLiteral("-windows");
         if (mod.startsWith(QStringLiteral("dlls/"))) {
             const QString dll = mod.mid(5);
             const QString file = dll.contains(QLatin1Char('.')) ? dll : (dll + QStringLiteral(".dll"));
-            addTarget(QStringLiteral("%1/x86_64-windows/%2").arg(mod, file));
+            addTarget(QStringLiteral("%1/%2/%3").arg(mod, nativeWinDir, file));
             if (QFileInfo(buildDir + QStringLiteral("/%1/i386-windows").arg(mod)).isDir())
                 addTarget(QStringLiteral("%1/i386-windows/%2").arg(mod, file));
         } else if (mod.startsWith(QStringLiteral("programs/"))) {
             const QString prog = mod.mid(9);
             const QString file = prog.contains(QLatin1Char('.')) ? prog : (prog + QStringLiteral(".exe"));
-            addTarget(QStringLiteral("%1/x86_64-windows/%2").arg(mod, file));
+            addTarget(QStringLiteral("%1/%2/%3").arg(mod, nativeWinDir, file));
         }
     }
     return targets;
@@ -497,8 +505,15 @@ WineBuildResult applyAndBuildWinePatch(const Paths &paths, const QJsonObject &co
 
     // Configure out-of-tree build directory if not yet configured.
     makeDirectory(buildDir);
+    const bool loongHost = isLoongArchHost();
+    const QJsonObject loongTc = loongHost ? detectLoongArchToolchain() : QJsonObject{};
+    if (loongHost)
+        ensureLoongArchCrtSysroot(loongTc);
+    const QProcessEnvironment buildEnv = loongHost
+        ? loongArchBuildEnvironment(loongTc) : QProcessEnvironment::systemEnvironment();
+
     if (!QFileInfo(buildDir + QStringLiteral("/Makefile")).isFile()) {
-        QProcessEnvironment cfgEnv = QProcessEnvironment::systemEnvironment();
+        QProcessEnvironment cfgEnv = buildEnv;
         const QString ccache = QStandardPaths::findExecutable(QStringLiteral("ccache"));
         if (!ccache.isEmpty()) {
             cfgEnv.insert(QStringLiteral("CC"), QStringLiteral("ccache gcc"));
@@ -507,9 +522,16 @@ WineBuildResult applyAndBuildWinePatch(const Paths &paths, const QJsonObject &co
         QProcess cfgProc;
         cfgProc.setWorkingDirectory(buildDir);
         cfgProc.setProcessEnvironment(cfgEnv);
-        const QString archOpt = !QStandardPaths::findExecutable(QStringLiteral("i686-w64-mingw32-gcc")).isEmpty()
-            ? QStringLiteral("--enable-archs=i386,x86_64")
-            : QStringLiteral("--enable-archs=x86_64");
+        QString archOpt;
+        if (loongHost) {
+            archOpt = !value(loongTc, "i386_pe_cc").isEmpty()
+                ? QStringLiteral("--enable-archs=i386,loongarch64")
+                : QStringLiteral("--enable-archs=loongarch64");
+        } else {
+            archOpt = !QStandardPaths::findExecutable(QStringLiteral("i686-w64-mingw32-gcc")).isEmpty()
+                ? QStringLiteral("--enable-archs=i386,x86_64")
+                : QStringLiteral("--enable-archs=x86_64");
+        }
         cfgProc.start(workSrc + QStringLiteral("/configure"), {
             archOpt,
             QStringLiteral("--disable-tests"),
@@ -521,6 +543,8 @@ WineBuildResult applyAndBuildWinePatch(const Paths &paths, const QJsonObject &co
             return result;
         }
     }
+    if (loongHost)
+        applyLoongArchMakefileFixes(buildDir);
 
     QStringList modules = inferWineModulesFromPaths(touchedFiles);
     static const QRegularExpression validModRe(QStringLiteral("\\A(?:(?:dlls|programs)/[A-Za-z0-9_.-]+|server|loader)\\z"));
@@ -545,7 +569,7 @@ WineBuildResult applyAndBuildWinePatch(const Paths &paths, const QJsonObject &co
     const int jobs = qBound(1, config[QStringLiteral("build_jobs")].toInt(defaultBuildJobs()), 16);
     QStringList makeArgs{QStringLiteral("-C"), buildDir, QStringLiteral("-j%1").arg(jobs)};
     makeArgs << makeTargets;
-    const auto makeRes = command(QStringLiteral("make"), makeArgs, 600000);
+    const auto makeRes = command(QStringLiteral("make"), makeArgs, 600000, buildEnv);
     result.buildOutput = QString::fromUtf8(makeRes.error + "\n" + makeRes.output).trimmed().right(6000);
     if (makeRes.exitCode != 0) {
         result.error = bi("Wine 模块增量编译失败（退出码 %1）。", "Incremental Wine module compilation failed (exit code %1).").arg(makeRes.exitCode);
@@ -580,6 +604,13 @@ WineBuildResult applyAndBuildWinePatch(const Paths &paths, const QJsonObject &co
     }
 
     const QString libDirName = detectLibDirName(baseRuntime);
+    QString runtimeNativeArch = hostWineArch();
+    for (const QString &candArch : wineNativeArchCandidates()) {
+        if (QFileInfo(baseRuntime + QLatin1Char('/') + libDirName + QLatin1Char('/') + candArch + QStringLiteral("-unix")).isDir()) {
+            runtimeNativeArch = candArch;
+            break;
+        }
+    }
     QStringList copiedArtifacts;
     for (const QString &target : makeTargets) {
         const QString builtPath = buildDir + QLatin1Char('/') + target;
@@ -596,8 +627,8 @@ WineBuildResult applyAndBuildWinePatch(const Paths &paths, const QJsonObject &co
                 // dlls|programs/<mod>/<arch>/<file> -> <lib/wine>/<arch>/<file>
                 destRel = libDirName + QLatin1Char('/') + parts[2] + QLatin1Char('/') + parts[3];
             } else if (parts.size() == 3 && parts[2].endsWith(QStringLiteral(".so"))) {
-                // dlls/<mod>/<name>.so -> <lib/wine>/x86_64-unix/<name>.so
-                destRel = libDirName + QStringLiteral("/x86_64-unix/") + parts[2];
+                // dlls/<mod>/<name>.so -> <lib/wine>/<nativeArch>-unix/<name>.so
+                destRel = libDirName + QLatin1Char('/') + runtimeNativeArch + QStringLiteral("-unix/") + parts[2];
             }
         }
         if (!destRel.isEmpty() && replaceOverlayFile(overlayOutputDir, destRel, builtPath))
@@ -609,7 +640,7 @@ WineBuildResult applyAndBuildWinePatch(const Paths &paths, const QJsonObject &co
     // If we used user's pre-warmed buildDir directly, rebuild the clean baseline object after copying
     // artifacts so future clean builds never inherit stale patched binaries.
     if (usingUserSrcDirectly)
-        command(QStringLiteral("make"), QStringList{QStringLiteral("-C"), buildDir, QStringLiteral("-j%1").arg(jobs)} + makeTargets, 300000);
+        command(QStringLiteral("make"), QStringList{QStringLiteral("-C"), buildDir, QStringLiteral("-j%1").arg(jobs)} + makeTargets, 300000, buildEnv);
 
     if (copiedArtifacts.isEmpty()) {
         QDir(overlayOutputDir).removeRecursively();
