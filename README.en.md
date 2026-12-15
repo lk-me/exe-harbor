@@ -62,7 +62,7 @@ Select one or multiple installed Windows apps to export a self-contained `.deb` 
   - **L1 Exact File Hit**: Skips reverse engineering and preinstall trial for previously verified packages (and surfaces a one-click retry card for previously failed packages).
   - **L2 Same-Framework Hit**: Skips reverse engineering and runs isolated preinstall verification directly.
   - **L3 Full Pipeline (`Resolve → Plan → Approve → Trial → Provision → Formal → Verify → Register`)**: Checkpointed in SQLite with `--resume` / `--resume-latest` and rollback safety guards.
-- **Declarative Rules, Empirical Ranking & Zero-Wine Regression Gate**: Failure taxonomy ([failure-taxonomy.json](src/backend/failure-taxonomy.json)) and retry recipes ([trial-rules.json](src/backend/trial-rules.json)) are pure data, ranked empirically by historical `attempts` win rates and guarded by an offline 545-sample replay gate ([regression-gate.py](scripts/regression-gate.py)).
+- **Declarative Rules, Empirical Ranking & Zero-Wine Regression Gate**: Failure taxonomy ([failure-taxonomy.json](src/core/resources/failure-taxonomy.json)) and retry recipes ([trial-rules.json](src/core/resources/trial-rules.json)) are pure data, ranked empirically by historical `attempts` win rates and guarded by an offline 545-sample replay gate ([regression-gate.py](scripts/regression-gate.py)).
 - **Unlimited AI Network Retry**: Automatically retries transient network drops, timeouts, HTTP 429/5xx, and truncated JSON with capped exponential backoff while failing fast on permanent auth errors (HTTP 400/401/403) and honoring Cancel within `<100 ms`.
 - **Preinstall Wine Source Self-Healing (Opt-In)**: Whitelisted reverse-engineering and Wine source tools (`re_analyze_binary`, `re_inspect_pe`, `wine_trace_probe`, `wine_source_search`, `wine_source_read`, `apply_and_verify_patch`), incremental WoW64 builds, `.patch` export, and automatic per-app runtime overlay binding.
 - **WebView2 / Tauri Rendering Fix**: Injects SwiftShader ANGLE + `--disable-direct-composition` into both 64-bit and 32-bit HKLM WebView2 policies and pairs cleanly with the `ole32!RevokeDragDrop` self-heal patch to eliminate blank windows and GPU crashes.
@@ -95,7 +95,19 @@ All results are strictly measured on `debian12` under Bubblewrap + Xvfb (requiri
 
 ![ExeHarbor architecture. The Qt desktop, CLI and optional HTTP API share a C++ backend that integrates binary analysis tools, model providers, Wine and SQLite.](docs/images/architecture.svg)
 
-ExeHarbor runs locally by default. The Qt 5 desktop (`exeharbor`) communicates with the C++ backend (`exe-manager`) via JSON Lines. The backend handles fingerprint matching, dependency analysis, AI tasks, Wine source self-healing, container lifecycle, standalone DEB packaging, and SQLite persistence (storing local verification evidence separately from WineHQ AppDB reports).
+ExeHarbor runs locally by default. The Qt 5 desktop (`exeharbor`) communicates with the C++ backend (`exe-manager`) via JSON Lines. The codebase is organized into 8 focused engine modules (plus shared primitives in `src/core` and the thin CLI entrypoint in `src/cli`):
+
+```text
+ExeHarbor (src/)
+├── desktop_ui/           Desktop UI           Qt 5 desktop UI (main window, dialogs, wizard, tray, single-instance)
+├── ai_agent/             AI Agent             Dialogue session, decision rules, recipes, budgets, offline replay
+├── knowledge_engine/     Knowledge Engine     Fingerprints, WineHQ AppDB, attempt history, remote knowledge service
+├── analysis_engine/      Analysis Engine      PE inspection, installer profiles, REA & Ghidra orchestration
+├── installation_engine/  Installation Engine  Preinstall trial, 8-stage formal install, resume/rollback, DEB packager
+├── verification_engine/  Verification Engine  Window/login/console/service/registry/file checks & MinGW probes
+├── repair_engine/        Repair Engine        Offline runtime dependency repair & Wine source self-healing
+└── runtime_manager/      Runtime Manager      Wine runtimes, prefixes, snapshots, fonts, and prefix processes
+```
 
 ## Install the Debian Package
 

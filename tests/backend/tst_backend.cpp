@@ -21,6 +21,7 @@
 #include "wineselfheal.h"
 
 #include <QDir>
+#include <QDirIterator>
 #include <QFileInfo>
 #include <QHostAddress>
 #include <QRegularExpression>
@@ -182,9 +183,17 @@ private slots:
             QRegularExpression(QStringLiteral(R"re(\breason\s*=\s*QStringLiteral\("([a-z0-9_]+)"\))re")),
             QRegularExpression(QStringLiteral(R"re(\["reason"\]\s*=\s*(?:QStringLiteral\()?"([a-z0-9_]+)")re")),
         };
-        const QDir sources(QString::fromUtf8(EXEHARBOR_SOURCE_DIR)+"/src/backend");
-        const auto files=sources.entryList({"*.cpp"},QDir::Files);
-        QVERIFY(files.contains("taskstream.cpp"));
+        const QDir sources(QString::fromUtf8(EXEHARBOR_SOURCE_DIR)+"/src");
+        QStringList files;
+        QDirIterator walk(sources.absolutePath(), {"*.cpp"}, QDir::Files, QDirIterator::Subdirectories);
+        while (walk.hasNext()) {
+            const auto rel=sources.relativeFilePath(walk.next());
+            if (rel.startsWith("desktop_ui/") || rel.startsWith("verification_engine/probes/"))
+                continue;
+            files.append(rel);
+        }
+        QVERIFY(files.contains("ai_agent/task_session.cpp"));
+        QVERIFY(files.contains("installation_engine/formal_stages_exec.cpp"));
         QStringList missing;
         for (const auto &file : files) {
             const auto text=QString::fromUtf8(readFile(sources.filePath(file)));

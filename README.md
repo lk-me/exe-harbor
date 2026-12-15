@@ -62,7 +62,7 @@ ExeHarbor 面向 Debian 10 及以上的 amd64 Linux 系统（100% Qt 5 前后端
   - **L1 同文件命中**：历史验证成功直接跳过逆向分析与隔离试装，直达安装并复用启动路径/应用类型；历史失败提供重试确认卡。
   - **L2 同框架命中**：跳过逆向分析，直走隔离预安装验证。
   - **L3 完整流程与 8 阶段状态机**：`Resolve → Plan → Approve → Trial → Provision → Formal → Verify → Register` 全阶段检查点落库，支持 `--resume` / `--resume-latest` 安全续跑与回滚保护。
-- **声明式规则表与胜率驱动排序**：故障分类（[failure-taxonomy.json](src/backend/failure-taxonomy.json)）与重试配方（[trial-rules.json](src/backend/trial-rules.json)）完全数据驱动，结合 `attempts` 历史成功率自动提升高胜率配方优先级，并配套 545 样本零 Wine 毫秒级离线回归门禁（[regression-gate.py](scripts/regression-gate.py)）。
+- **声明式规则表与胜率驱动排序**：故障分类（[failure-taxonomy.json](src/core/resources/failure-taxonomy.json)）与重试配方（[trial-rules.json](src/core/resources/trial-rules.json)）完全数据驱动，结合 `attempts` 历史成功率自动提升高胜率配方优先级，并配套 545 样本零 Wine 毫秒级离线回归门禁（[regression-gate.py](scripts/regression-gate.py)）。
 - **AI 对话无限网络重试**：网络波动、连接中断、HTTP 429/5xx 与响应截断自动封顶指数退避无限重试（仅对 400/401/403 永久错误快速失败），随时毫秒级响应取消。
 - **预安装 Wine 代码自修复（可选）**：向 AI 提供白名单逆向与源码工具（`re_analyze_binary`、`re_inspect_pe`、`wine_trace_probe`、`wine_source_search`、`wine_source_read`、`apply_and_verify_patch`），在独立镜像树打补丁并增量编译，通过 5 文件 overlay loader 隔离验收后导出 `.patch` 并绑定正式应用运行环境。
 - **WebView2 / Tauri 通用渲染优化**：内置 SwiftShader ANGLE + `--disable-direct-composition` 64/32 位 HKLM Policy 自动注入，结合 `ole32!RevokeDragDrop` 自修复补丁消除常见白屏与崩溃。
@@ -95,7 +95,19 @@ ExeHarbor 面向 Debian 10 及以上的 amd64 Linux 系统（100% Qt 5 前后端
 
 ![ExeHarbor 总体架构：Qt 桌面、命令行和可选 HTTP 接口共用 C++ 后端，后端连接二进制分析工具、模型服务、Wine 和 SQLite。](docs/images/architecture.svg)
 
-默认部署在本机。Qt 5 桌面端（`exeharbor`）通过 JSON Lines 协议调用 C++ 后端（`exe-manager`），后端统一管理指纹匹配、依赖分析、AI 任务流、Wine 源码自修复、容器生命周期、独立 DEB 打包与 SQLite 知识库（本机验收记录与 WineHQ AppDB 报告分表存储）。
+默认部署在本机。Qt 5 桌面端（`exeharbor`）通过 JSON Lines 协议调用 C++ 后端（`exe-manager`），源码按职责拆分为八大独立引擎模块（辅以共享基础层 `src/core` 与命令行入口 `src/cli`）：
+
+```text
+ExeHarbor (src/)
+├── desktop_ui/           Desktop UI           Qt 5 桌面交互（主窗口、弹窗、向导、托盘、单例）
+├── ai_agent/             AI Agent             多轮对话状态机、决策、配方 DSL、预算、离线回放
+├── knowledge_engine/     Knowledge Engine     本地指纹、WineHQ AppDB、历史尝试、远程共享服务
+├── analysis_engine/      Analysis Engine      PE 静态检查、安装器画像、REA 与 Ghidra 编排
+├── installation_engine/  Installation Engine  预装试装、8 阶段正式安装、断点续跑、回滚、DEB 打包
+├── verification_engine/  Verification Engine  窗口/登录/控制台/服务/注册表/文件验收与 MinGW 探针
+├── repair_engine/        Repair Engine        离线运行库依赖修复、Wine 源码自修复与补丁构建
+└── runtime_manager/      Runtime Manager      Wine 运行时、容器前缀、快照、字体与进程管理
+```
 
 ## 安装 Debian 包
 

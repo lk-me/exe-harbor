@@ -13,12 +13,13 @@ option(EXEHARBOR_BUILD_GUI "Build the Qt 5 desktop frontend" ON)
 set(EXEHARBOR_PREBUILT_GUI "" CACHE FILEPATH "Optional prebuilt Qt 5 desktop frontend executable")
 find_package(Qt5 5.11 REQUIRED COMPONENTS Core Network Sql)
 find_package(ZLIB REQUIRED)
-
-add_subdirectory(src/backend)
 if(EXEHARBOR_BUILD_GUI)
     find_package(Qt5 5.11 REQUIRED COMPONENTS Widgets)
-    add_subdirectory(src/gui)
-elseif(EXEHARBOR_PREBUILT_GUI AND EXISTS "${EXEHARBOR_PREBUILT_GUI}")
+endif()
+
+add_subdirectory(src)
+
+if(NOT EXEHARBOR_BUILD_GUI AND EXEHARBOR_PREBUILT_GUI AND EXISTS "${EXEHARBOR_PREBUILT_GUI}")
     install(PROGRAMS "${EXEHARBOR_PREBUILT_GUI}" DESTINATION "${CMAKE_INSTALL_BINDIR}" RENAME exeharbor)
     install(FILES "${PROJECT_SOURCE_DIR}/scripts/exe-manager.desktop" DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
     install(FILES "${PROJECT_SOURCE_DIR}/assets/exeharbor.svg" DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps")
