@@ -33,6 +33,7 @@ bool recipeRequiresReinstall(const QJsonObject &previous, const QJsonObject &nex
 QJsonObject mergeRecipes(const QJsonObject &base, const QJsonObject &patch);
 void applyRecipeToEnvironment(QProcessEnvironment &env, const QJsonObject &recipe);
 void applyRecipeToEntryArguments(QStringList &arguments, const QJsonObject &recipe);
+void applyRecipeToInstallerArguments(QStringList &arguments, const QJsonObject &recipe);
 QJsonArray rankCandidateRecipes(const QJsonArray &candidates,
                                 const QHash<QString, RecipeEffectiveness> &stats);
 QJsonArray suggestFrameworkRecipes(const QString &framework, const QString &reason,

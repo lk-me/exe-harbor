@@ -11,10 +11,12 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QStandardPaths>
+#include <QSysInfo>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QUrl>
 #include <algorithm>
+#include <unistd.h>
 
 namespace ExeHarbor {
 
@@ -480,20 +482,27 @@ QString selfHealSystemPrompt()
         "     Runs bundled REA/Ghidra reverse analysis on the installer or installed Windows entrypoint.\n"
         "  2. {\"action\":\"re_inspect_pe\",\"target\":\"installer\"|\"entry\"|\"wine_dll\",\"dll_name\":\"ole32.dll\",\"fault_rva\":\"0x3bf18\",\"symbol_filter\":\"RevokeDragDrop\"}\n"
         "     Disassembles around fault_rva or inspects PE imports/exports.\n"
-        "  3. {\"action\":\"wine_trace_probe\",\"channels\":\"+ole,+seh\"}\n"
-        "     Runs a bounded isolated Wine probe with extra WINEDEBUG channels and returns focused trace output.\n"
-        "  4. {\"action\":\"wine_source_search\",\"query\":\"RevokeDragDrop\",\"subdir\":\"dlls/ole32\"}\n"
-        "     Searches the Wine source tree for symbols, stubs, or FIXME lines.\n"
-        "  5. {\"action\":\"wine_source_read\",\"file\":\"dlls/ole32/ole2.c\",\"start_line\":620,\"line_count\":80}\n"
+        "  3. {\"action\":\"wine_trace_probe\",\"channels\":\"+server,+virtual,+file\"}\n"
+        "     Runs a fast isolated Wine probe reusing the installed snapshot with extra WINEDEBUG channels and returns ~180 focused trace lines immediately before the crash/FATAL anchor (filters dump_view and lock/TLS/heap relay spam; restarts wineserver -d when +server is included).\n"
+        "  4. {\"action\":\"inspect_snapshot_path\",\"path\":\"drive_c/Program Files (x86)/App\"}\n"
+        "     Read-only inspection of a file or directory inside the installed Wine prefix snapshot (directory listing with byte sizes, or file size, permissions, first 64-byte hex header, and SHA-256).\n"
+        "  5. {\"action\":\"wine_source_search\",\"query\":\"RevokeDragDrop\",\"subdir\":\"dlls/ole32\"}\n"
+        "     Searches the Wine source tree for symbols, stubs, or FIXME lines (subdir may be a directory or a single relative file path).\n"
+        "  6. {\"action\":\"wine_source_read\",\"file\":\"dlls/ole32/ole2.c\",\"start_line\":620,\"line_count\":80}\n"
         "     Reads numbered source lines from the Wine source tree.\n"
-        "  6. {\"action\":\"apply_and_verify_patch\",\"summary\":\"...\",\"modules\":[\"dlls/ole32\"],"
+        "  7. {\"action\":\"apply_and_verify_patch\",\"summary\":\"...\",\"modules\":[\"dlls/ole32\"],"
         "\"edits\":[{\"file\":\"dlls/ole32/ole2.c\",\"target\":\"exact old lines\",\"replacement\":\"exact new lines\"}]}\n"
         "     Applies minimal safe C/H edits in an isolated Wine source tree, incrementally compiles only affected modules,\n"
         "     overlays the rebuilt DLLs/binaries onto a temporary Wine runtime, and re-runs full preinstall verification\n"
         "     (strictly checking main window or login input controls when require_login=true).\n"
-        "  7. {\"action\":\"stop_self_heal\",\"summary\":\"reason why no safe Wine patch applies\"}\n\n"
-        "Safety & quality rules:\n"
-        "- Always inspect the faulting DLL/source before proposing edits; make minimal, upstream-quality Wine fixes.\n"
+        "  8. {\"action\":\"stop_self_heal\",\"summary\":\"reason why no safe Wine patch applies\"}\n\n"
+        "Diagnostic workflow & safety rules:\n"
+        "- Step 1 (Pinpoint before reading): Check host_arch, host_page_size, target_arch, windows_version, and launch_log_tail first. Run targeted wine_trace_probe BEFORE browsing many source files so you observe the exact failing API/syscall and exact NTSTATUS right before the crash.\n"
+        "  - For file/section/mapping/memory/V8/process failures, use \"+server,+virtual,+file\" (or \"+relay,+file,+seh\" when you need exact Win32/NT API return values — high-frequency lock/TLS/heap spam is filtered automatically!).\n"
+        "  - Use inspect_snapshot_path to verify installed file sizes/presence/headers if a data/snapshot/DLL file is suspected.\n"
+        "  - For missing DLL/COM/font/UI/network failures, use narrow channels such as \"+loaddll,+module,+seh\", \"+ole,+combase,+seh\", \"+dwrite,+font,+seh\", or \"+winhttp,+winsock,+seh\".\n"
+        "- Step 2 (Read only the failing path): Once the trace identifies the exact failing syscall/API/handler/stub, inspect that exact Wine function. Never waste turns on unrelated paths (e.g. 16KB-page code when host_page_size is 4096) or repeat the same probe/search.\n"
+        "- Step 3 (Act decisively): Propose a minimal, upstream-quality Wine patch with apply_and_verify_patch while turns_remaining still allows compile/verify iteration. If trace evidence proves the root cause is not a Wine source bug (e.g. missing/corrupt app file, DRM/anti-cheat, host constraint), call stop_self_heal with exact syscall/NTSTATUS evidence.\n"
         "- Never hardcode app names, fake window handles, bypass login/license checks, or modify build scripts.\n"
         "- If compilation fails, read the compiler error carefully and fix the patch on the next turn.\n"
         "- Preserve all JSON keys and tool names in exact English; write concise, factual summary text.\n");
@@ -633,7 +642,7 @@ QJsonObject summarizeTrialEvidenceForAi(const QJsonObject &ev)
         out["installer_log_evidence"] = ev["installer_log_evidence"];
     const QString tail = value(ev, "launch_log_tail");
     if (!tail.isEmpty())
-        out["launch_log_tail"] = tail.right(2400);
+        out["launch_log_tail"] = tail.right(14000);
     const QString detail = value(ev, "detail");
     if (!detail.isEmpty())
         out["detail"] = detail.right(1200);
@@ -691,14 +700,27 @@ bool validateWineDebugChannels(const QString &channels)
     static const QSet<QString> allowedChannels{
         QStringLiteral("all"), QStringLiteral("seh"), QStringLiteral("ole"), QStringLiteral("loaddll"),
         QStringLiteral("fixme"), QStringLiteral("err"), QStringLiteral("warn"), QStringLiteral("tid"),
-        QStringLiteral("relay"), QStringLiteral("ntdll"), QStringLiteral("kernelbase"), QStringLiteral("user32"),
-        QStringLiteral("gdi32"), QStringLiteral("win32u"), QStringLiteral("combase"), QStringLiteral("d3d11"),
-        QStringLiteral("dxgi"), QStringLiteral("winhttp"), QStringLiteral("winsock"), QStringLiteral("msi"),
-        QStringLiteral("rpc"), QStringLiteral("shell"), QStringLiteral("crypt"), QStringLiteral("netapi"),
-        QStringLiteral("secur32"), QStringLiteral("schannel"), QStringLiteral("mshtml"), QStringLiteral("wined3d"),
-        QStringLiteral("winmm"), QStringLiteral("dsound"), QStringLiteral("avrt"), QStringLiteral("mfplat"),
-        QStringLiteral("module"), QStringLiteral("mscoree"), QStringLiteral("winediag"), QStringLiteral("reg"),
-        QStringLiteral("file"), QStringLiteral("process"), QStringLiteral("sync"), QStringLiteral("virtual"),
+        QStringLiteral("pid"), QStringLiteral("timestamp"), QStringLiteral("relay"), QStringLiteral("server"),
+        QStringLiteral("ntdll"), QStringLiteral("kernelbase"), QStringLiteral("kernel32"), QStringLiteral("advapi32"),
+        QStringLiteral("user32"), QStringLiteral("gdi32"), QStringLiteral("win32u"), QStringLiteral("combase"),
+        QStringLiteral("ole32"), QStringLiteral("oleaut"), QStringLiteral("d3d11"), QStringLiteral("dxgi"),
+        QStringLiteral("opengl"), QStringLiteral("vulkan"), QStringLiteral("dwrite"), QStringLiteral("font"),
+        QStringLiteral("winhttp"), QStringLiteral("wininet"), QStringLiteral("urlmon"), QStringLiteral("winsock"),
+        QStringLiteral("msi"), QStringLiteral("rpc"), QStringLiteral("shell"), QStringLiteral("shlwapi"),
+        QStringLiteral("shdocvw"), QStringLiteral("crypt"), QStringLiteral("bcrypt"), QStringLiteral("ncrypt"),
+        QStringLiteral("netapi"), QStringLiteral("secur32"), QStringLiteral("schannel"), QStringLiteral("sec"),
+        QStringLiteral("security"), QStringLiteral("mshtml"), QStringLiteral("wined3d"), QStringLiteral("winmm"),
+        QStringLiteral("dsound"), QStringLiteral("avrt"), QStringLiteral("mfplat"), QStringLiteral("module"),
+        QStringLiteral("mscoree"), QStringLiteral("winediag"), QStringLiteral("reg"), QStringLiteral("file"),
+        QStringLiteral("process"), QStringLiteral("thread"), QStringLiteral("sync"), QStringLiteral("ntsync"),
+        QStringLiteral("esync"), QStringLiteral("fsync"), QStringLiteral("virtual"), QStringLiteral("heap"),
+        QStringLiteral("wow"), QStringLiteral("wow64"), QStringLiteral("environ"), QStringLiteral("debugstr"),
+        QStringLiteral("msvcrt"), QStringLiteral("ucrtbase"), QStringLiteral("msvcp"), QStringLiteral("comctl32"),
+        QStringLiteral("comdlg32"), QStringLiteral("uxtheme"), QStringLiteral("dwmapi"), QStringLiteral("imm"),
+        QStringLiteral("win"), QStringLiteral("msg"), QStringLiteral("event"), QStringLiteral("clipboard"),
+        QStringLiteral("exec"), QStringLiteral("actctx"), QStringLiteral("sxs"), QStringLiteral("ver"),
+        QStringLiteral("version"), QStringLiteral("psapi"), QStringLiteral("dbghelp"), QStringLiteral("toolhelp"),
+        QStringLiteral("wer"),
     };
     static const QRegularExpression itemRe(QStringLiteral("\\A(?:(fixme|err|warn|trace))?([+-])([a-z0-9_]+)\\z"));
     const QStringList parts = trimmed.split(QLatin1Char(','), QString::SkipEmptyParts);
@@ -1382,21 +1404,29 @@ QJsonObject toolSearchWineSource(const QString &sourceRoot, const QString &query
         searchBase = cand;
     }
     const int limit = qBound(1, maxResults, 60);
+    const bool singleFile = QFileInfo(searchBase).isFile();
     QJsonArray matches;
+    bool truncated = false;
     const QString rgBin = QStandardPaths::findExecutable(QStringLiteral("rg"));
     if (!rgBin.isEmpty()) {
-        const auto res = command(rgBin, {
-            QStringLiteral("--no-heading"), QStringLiteral("--line-number"),
-            QStringLiteral("--fixed-strings"), QStringLiteral("--max-count"), QStringLiteral("8"),
-            QStringLiteral("--glob"), QStringLiteral("!*tests*"),
-            QStringLiteral("--glob"), QStringLiteral("*.{c,h,cpp,hpp,idl,spec}"),
-            QStringLiteral("--"), trimmedQuery, searchBase
-        }, 15000);
+        QStringList rgArgs{
+            QStringLiteral("--with-filename"), QStringLiteral("--no-heading"),
+            QStringLiteral("--line-number"), QStringLiteral("--fixed-strings"),
+            QStringLiteral("--max-count"), singleFile ? QStringLiteral("30") : QStringLiteral("8"),
+        };
+        if (!singleFile) {
+            rgArgs << QStringLiteral("--glob") << QStringLiteral("!*tests*")
+                   << QStringLiteral("--glob") << QStringLiteral("*.{c,h,cpp,hpp,idl,spec}");
+        }
+        rgArgs << QStringLiteral("--") << trimmedQuery << searchBase;
+        const auto res = command(rgBin, rgArgs, 15000);
         int totalBytes = 0;
         const QString out = QString::fromUtf8(res.output);
         for (const QString &line : out.split(QLatin1Char('\n'), QString::SkipEmptyParts)) {
-            if (matches.size() >= limit || totalBytes >= MaxSearchOutputBytes)
+            if (matches.size() >= limit || totalBytes >= MaxSearchOutputBytes) {
+                truncated = true;
                 break;
+            }
             const int firstColon = line.indexOf(QLatin1Char(':'));
             const int secondColon = firstColon > 0 ? line.indexOf(QLatin1Char(':'), firstColon + 1) : -1;
             if (firstColon <= 0 || secondColon <= firstColon)
@@ -1413,19 +1443,18 @@ QJsonObject toolSearchWineSource(const QString &sourceRoot, const QString &query
             totalBytes += rel.size() + snippet.size() + 16;
         }
     } else {
-        QDirIterator it(searchBase, QStringList{QStringLiteral("*.c"), QStringLiteral("*.h"), QStringLiteral("*.idl"), QStringLiteral("*.spec")},
-                        QDir::Files | QDir::NoSymLinks, QDirIterator::Subdirectories);
         int totalBytes = 0;
-        while (it.hasNext() && matches.size() < limit && totalBytes < MaxSearchOutputBytes) {
-            const QString fp = it.next();
-            if (fp.contains(QStringLiteral("/tests/")))
-                continue;
+        auto scanFile = [&](const QString &fp, int perFileCap) {
             QFile f(fp);
             if (!f.open(QIODevice::ReadOnly))
-                continue;
+                return;
             int lineNo = 0;
             int perFile = 0;
-            while (!f.atEnd() && perFile < 5 && matches.size() < limit && totalBytes < MaxSearchOutputBytes) {
+            while (!f.atEnd() && perFile < perFileCap) {
+                if (matches.size() >= limit || totalBytes >= MaxSearchOutputBytes) {
+                    truncated = true;
+                    break;
+                }
                 ++lineNo;
                 const QString line = QString::fromUtf8(f.readLine());
                 if (line.contains(trimmedQuery)) {
@@ -1440,12 +1469,25 @@ QJsonObject toolSearchWineSource(const QString &sourceRoot, const QString &query
                     ++perFile;
                 }
             }
+        };
+        if (singleFile) {
+            scanFile(searchBase, 30);
+        } else {
+            QDirIterator it(searchBase, QStringList{QStringLiteral("*.c"), QStringLiteral("*.h"), QStringLiteral("*.idl"), QStringLiteral("*.spec")},
+                            QDir::Files | QDir::NoSymLinks, QDirIterator::Subdirectories);
+            while (it.hasNext() && matches.size() < limit && totalBytes < MaxSearchOutputBytes) {
+                const QString fp = it.next();
+                if (fp.contains(QStringLiteral("/tests/")))
+                    continue;
+                scanFile(fp, 5);
+            }
         }
     }
     return QJsonObject{
         {QStringLiteral("ok"), true},
         {QStringLiteral("query"), trimmedQuery},
         {QStringLiteral("count"), matches.size()},
+        {QStringLiteral("truncated"), truncated},
         {QStringLiteral("matches"), matches},
     };
 }
@@ -1593,6 +1635,73 @@ QJsonObject toolAnalyzeBinaryRea(const Paths &paths, const QString &binaryPath)
     } catch (const Error &error) {
         return QJsonObject{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QString::fromUtf8(error.what()).left(600)}};
     }
+}
+
+QJsonObject toolInspectSnapshotPath(const QString &snapshotDir, const QString &relativePath)
+{
+    if (snapshotDir.trimmed().isEmpty())
+        return QJsonObject{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("snapshot_unavailable")}};
+    const QString prefixRoot = QFileInfo(snapshotDir + QStringLiteral("/prefix")).canonicalFilePath();
+    if (prefixRoot.isEmpty() || !QFileInfo(prefixRoot).isDir())
+        return QJsonObject{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("snapshot_prefix_not_found")}};
+    QString cleanRel = relativePath.trimmed();
+    cleanRel.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    while (cleanRel.startsWith(QStringLiteral("./")))
+        cleanRel = cleanRel.mid(2);
+    if (cleanRel.startsWith(QLatin1Char('/')) || cleanRel.contains(QStringLiteral("..")))
+        return QJsonObject{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("invalid_path")}};
+    for (QChar ch : cleanRel) {
+        if (!ch.isPrint() || ch == QLatin1Char('\n') || ch == QLatin1Char('\r'))
+            return QJsonObject{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("invalid_path")}};
+    }
+    const QString candidate = cleanRel.isEmpty() ? prefixRoot : (prefixRoot + QLatin1Char('/') + cleanRel);
+    const QFileInfo info(candidate);
+    if (!info.exists())
+        return QJsonObject{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("path_not_found")}, {QStringLiteral("path"), cleanRel}};
+    const QString canon = info.canonicalFilePath();
+    if (canon.isEmpty() || (canon != prefixRoot && !containedPath(canon, prefixRoot)))
+        return QJsonObject{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("path_outside_snapshot")}};
+    if (info.isDir()) {
+        QJsonArray entries;
+        const QDir dir(canon);
+        const auto list = dir.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot, QDir::Name);
+        int count = 0;
+        for (const QFileInfo &e : list) {
+            if (count >= 80)
+                break;
+            entries.append(QJsonObject{
+                {QStringLiteral("name"), e.fileName()},
+                {QStringLiteral("type"), e.isDir() ? QStringLiteral("dir") : QStringLiteral("file")},
+                {QStringLiteral("size"), double(e.isFile() ? e.size() : 0)},
+            });
+            ++count;
+        }
+        return QJsonObject{
+            {QStringLiteral("ok"), true},
+            {QStringLiteral("type"), QStringLiteral("dir")},
+            {QStringLiteral("path"), cleanRel},
+            {QStringLiteral("total_entries"), list.size()},
+            {QStringLiteral("truncated"), list.size() > 80},
+            {QStringLiteral("entries"), entries},
+        };
+    }
+    QJsonObject out{
+        {QStringLiteral("ok"), true},
+        {QStringLiteral("type"), QStringLiteral("file")},
+        {QStringLiteral("path"), cleanRel},
+        {QStringLiteral("size"), double(info.size())},
+        {QStringLiteral("readable"), info.isReadable()},
+        {QStringLiteral("executable"), info.isExecutable()},
+    };
+    QFile f(canon);
+    if (f.open(QIODevice::ReadOnly)) {
+        const QByteArray head = f.read(64);
+        out[QStringLiteral("head_hex")] = QString::fromLatin1(head.toHex());
+    }
+    if (info.size() >= 0 && info.size() <= 32LL * 1024 * 1024) {
+        out[QStringLiteral("sha256")] = sha256(canon);
+    }
+    return out;
 }
 
 WineBuildResult applyAndBuildWinePatch(const Paths &paths, const QJsonObject &config,
@@ -2012,7 +2121,7 @@ WineSelfHealOutcome runPreinstallWineSelfHeal(const Paths &paths, Database *db,
     }
 
     const int maxPatchRounds = qBound(MinIterations, config[QStringLiteral("max_iterations")].toInt(4), MaxIterations);
-    const int maxToolTurns = maxPatchRounds * 6;
+    const int maxToolTurns = qMax(32, maxPatchRounds * 8);
 
     QJsonArray conversation;
     const QString sysPrompt = selfHealSystemPrompt();
@@ -2020,10 +2129,17 @@ WineSelfHealOutcome runPreinstallWineSelfHeal(const Paths &paths, Database *db,
     if (callbacks.onDialogue)
         callbacks.onDialogue(QStringLiteral("system"), sysPrompt);
 
+    const long pageSize = ::sysconf(_SC_PAGESIZE);
     const QJsonObject initialPayload{
         {QStringLiteral("stage"), QStringLiteral("wine_self_heal")},
         {QStringLiteral("app_name"), request.appName},
         {QStringLiteral("sha256"), request.sha256},
+        {QStringLiteral("host_arch"), QSysInfo::currentCpuArchitecture()},
+        {QStringLiteral("host_page_size"), pageSize > 0 ? int(pageSize) : 4096},
+        {QStringLiteral("target_arch"), value(request.plan, "arch")},
+        {QStringLiteral("windows_version"), value(request.plan, "win_version")},
+        {QStringLiteral("recipe"), request.plan[QStringLiteral("recipe")].toObject()},
+        {QStringLiteral("snapshot_available"), !request.snapshotDir.isEmpty()},
         {QStringLiteral("wine_version"), request.wineVersion},
         {QStringLiteral("wine_source_version"), sourceInfo[QStringLiteral("version")]},
         {QStringLiteral("acceptance_target"), request.acceptanceTarget},
@@ -2031,6 +2147,7 @@ WineSelfHealOutcome runPreinstallWineSelfHeal(const Paths &paths, Database *db,
         {QStringLiteral("original_failure_code"), request.originalFailureCode},
         {QStringLiteral("original_failure_owner"), request.originalFailureOwner},
         {QStringLiteral("max_patch_iterations"), maxPatchRounds},
+        {QStringLiteral("max_tool_turns"), maxToolTurns},
         {QStringLiteral("evidence"), summarizeTrialEvidenceForAi(request.initialEvidence)},
     };
     const QString initialUser = compact(initialPayload);
@@ -2100,9 +2217,19 @@ WineSelfHealOutcome runPreinstallWineSelfHeal(const Paths &paths, Database *db,
                     toolResult = QJsonObject{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QString::fromUtf8(err.what()).left(600)}};
                 }
             }
+        } else if (action == QLatin1String("inspect_snapshot_path")) {
+            const QString relPath = value(reply, "path");
+            if (callbacks.onProgress)
+                callbacks.onProgress(QStringLiteral("inspect_snapshot_path"),
+                                     bi("AI 正在检查试装容器快照路径：%1", "AI inspecting installed snapshot path: %1")
+                                         .arg(relPath.isEmpty() ? QStringLiteral("/") : relPath),
+                                     {{QStringLiteral("path"), relPath}});
+            toolResult = toolInspectSnapshotPath(request.snapshotDir, relPath);
         } else if (action == QLatin1String("wine_source_search")) {
             const QString query = value(reply, "query");
-            const QString subdir = value(reply, "subdir");
+            const QString subdir = !value(reply, "subdir").trimmed().isEmpty()
+                ? value(reply, "subdir")
+                : value(reply, "file");
             if (callbacks.onProgress)
                 callbacks.onProgress(QStringLiteral("wine_source_search"),
                                      bi("AI 正在检索 Wine 源码：%1", "AI searching Wine source: %1").arg(query),
@@ -2228,7 +2355,8 @@ WineSelfHealOutcome runPreinstallWineSelfHeal(const Paths &paths, Database *db,
                 {QStringLiteral("error"), QStringLiteral("unknown_action")},
                 {QStringLiteral("allowed_actions"), QJsonArray{
                     QStringLiteral("re_analyze_binary"), QStringLiteral("re_inspect_pe"),
-                    QStringLiteral("wine_trace_probe"), QStringLiteral("wine_source_search"),
+                    QStringLiteral("wine_trace_probe"), QStringLiteral("inspect_snapshot_path"),
+                    QStringLiteral("wine_source_search"),
                     QStringLiteral("wine_source_read"), QStringLiteral("apply_and_verify_patch"),
                     QStringLiteral("stop_self_heal"),
                 }},
@@ -2238,6 +2366,7 @@ WineSelfHealOutcome runPreinstallWineSelfHeal(const Paths &paths, Database *db,
         const QString feedback = compact(QJsonObject{
             {QStringLiteral("stage"), QStringLiteral("wine_self_heal")},
             {QStringLiteral("turn"), turn},
+            {QStringLiteral("turns_remaining"), maxToolTurns - turn},
             {QStringLiteral("patch_rounds_used"), patchRounds},
             {QStringLiteral("max_patch_iterations"), maxPatchRounds},
             {QStringLiteral("tool"), action},

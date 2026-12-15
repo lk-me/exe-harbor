@@ -75,6 +75,26 @@ const QSet<QString> &allowedLaunchArgs()
     return args;
 }
 
+const QSet<QString> &allowedInstallerArgs()
+{
+    static const QSet<QString> args{
+        "/NCRC",
+        "/S",
+        "/allusers",
+        "/currentuser",
+        "/VERYSILENT",
+        "/SILENT",
+        "/SUPPRESSMSGBOXES",
+        "/NORESTART",
+        "/SP-",
+        "/LANG=english",
+        "/qn",
+        "/passive",
+        "/norestart"
+    };
+    return args;
+}
+
 bool safeEnvValue(const QString &val)
 {
     if (val.size() > 512)
@@ -135,6 +155,12 @@ QJsonObject canonicalizeRecipe(const QJsonObject &recipe)
         args.removeDuplicates();
         if (!args.isEmpty())
             out["launch_args"] = jsonArray(args);
+    }
+    if (recipe.contains("installer_args")) {
+        auto args = strings(recipe["installer_args"].toArray());
+        args.removeDuplicates();
+        if (!args.isEmpty())
+            out["installer_args"] = jsonArray(args);
     }
     if (recipe.contains("renderer") && recipe["renderer"].toString() != "default")
         out["renderer"] = recipe["renderer"];
@@ -230,6 +256,21 @@ RecipeValidation validateRecipe(const QJsonObject &raw, const QSet<QString> &all
             clean["launch_args"] = jsonArray(args);
     }
 
+    if (raw.contains("installer_args") && raw["installer_args"].isArray()) {
+        QStringList args;
+        for (const auto &item : raw["installer_args"].toArray()) {
+            const auto arg = item.toString().trimmed();
+            if (arg.isEmpty())
+                continue;
+            if (args.size() < 8 && allowedInstallerArgs().contains(arg) && !args.contains(arg))
+                args.append(arg);
+            else
+                result.rejected.append("installer_arg:" + arg);
+        }
+        if (!args.isEmpty())
+            clean["installer_args"] = jsonArray(args);
+    }
+
     if (raw.contains("renderer")) {
         const auto r = value(raw, "renderer").toLower();
         if (r == "default" || r == "gdi" || r == "gl" || r == "vulkan" || r == "software") {
@@ -293,6 +334,8 @@ bool recipeRequiresReinstall(const QJsonObject &previous, const QJsonObject &nex
         return true;
     if (a["auto_wizard"].toBool() != b["auto_wizard"].toBool())
         return true;
+    if (a["installer_args"].toArray() != b["installer_args"].toArray())
+        return true;
     if (value(a, "network_policy") != value(b, "network_policy"))
         return true;
     return false;
@@ -315,12 +358,12 @@ QJsonObject mergeRecipes(const QJsonObject &base, const QJsonObject &patch)
             for (auto pit = patchObj.constBegin(); pit != patchObj.constEnd(); ++pit)
                 obj[pit.key()] = pit.value();
             merged[it.key()] = obj;
-        } else if (it.key() == "launch_args") {
-            auto args = strings(merged["launch_args"].toArray());
+        } else if (it.key() == "launch_args" || it.key() == "installer_args") {
+            auto args = strings(merged[it.key()].toArray());
             for (const auto &a : strings(it.value().toArray()))
                 if (!args.contains(a))
                     args.append(a);
-            merged["launch_args"] = jsonArray(args);
+            merged[it.key()] = jsonArray(args);
         } else {
             merged[it.key()] = it.value();
         }
@@ -378,6 +421,34 @@ void applyRecipeToEntryArguments(QStringList &arguments, const QJsonObject &reci
     if (recipe["virtual_desktop"].toBool() && !arguments.isEmpty() && arguments.first() != "explorer") {
         arguments.prepend(QStringLiteral("/desktop=ExeHarbor,1280x800"));
         arguments.prepend(QStringLiteral("explorer"));
+    }
+}
+
+void applyRecipeToInstallerArguments(QStringList &arguments, const QJsonObject &recipe)
+{
+    if (recipe.isEmpty())
+        return;
+    const auto hasCaseInsensitive = [&](const QString &needle) {
+        return std::any_of(arguments.cbegin(), arguments.cend(), [&](const QString &existing) {
+            return existing.compare(needle, Qt::CaseInsensitive) == 0;
+        });
+    };
+    for (const auto &arg : strings(recipe["installer_args"].toArray())) {
+        if (!allowedInstallerArgs().contains(arg) || hasCaseInsensitive(arg))
+            continue;
+        if (arg.compare(QStringLiteral("/NCRC"), Qt::CaseInsensitive) == 0) {
+            arguments.prepend(arg);
+            continue;
+        }
+        // Keep NSIS /D=<dir> strictly as the final argument when present.
+        int insertAt = arguments.size();
+        for (int i = 0; i < arguments.size(); ++i) {
+            if (arguments.at(i).startsWith(QStringLiteral("/D="))) {
+                insertAt = i;
+                break;
+            }
+        }
+        arguments.insert(insertAt, arg);
     }
 }
 

@@ -996,6 +996,8 @@ private:
         QString lastOwner;
         QJsonObject lastEvidence;
         QString lastSignature;
+        QString bestLaunchLogTail;
+        QString lastSelfHealSummary;
         const auto tryPreinstallSelfHeal = [&](const QString &failReason, const QString &failOwner,
                                                const QJsonObject &failEvidence, const QString &failSig,
                                                int failAttempt) -> std::optional<QJsonObject> {
@@ -1026,13 +1028,31 @@ private:
             req.originalFailureOwner = failOwner;
             req.plan = plan;
             req.initialEvidence = failEvidence;
+            if (!bestLaunchLogTail.isEmpty()) {
+                const QString curTail = value(req.initialEvidence, "launch_log_tail");
+                const bool bestHasFatal = bestLaunchLogTail.contains(QStringLiteral("FATAL:"), Qt::CaseInsensitive);
+                const bool curHasFatal = curTail.contains(QStringLiteral("FATAL:"), Qt::CaseInsensitive);
+                if ((bestHasFatal && !curHasFatal) || bestLaunchLogTail.size() > curTail.size() + 80)
+                    req.initialEvidence["launch_log_tail"] = bestLaunchLogTail;
+            }
 
             WineSelfHealCallbacks cbs;
             cbs.askModel = healModel;
             cbs.runTrial = [&](const QString &overlayDir, const QString &extraDebug) {
-                return runLocalModelTrial(file, plan, wine, window, extension,
+                QJsonObject probePlan = plan;
+                if (!extraDebug.isEmpty()) {
+                    // Remove virtual_desktop during diagnostic trace probes so explorer.exe does not
+                    // swallow the target process's stdout/stderr or FATAL crash messages.
+                    auto rec = probePlan["recipe"].toObject();
+                    if (rec.contains("virtual_desktop")) {
+                        rec.remove("virtual_desktop");
+                        probePlan["recipe"] = rec;
+                    }
+                }
+                const bool canReuseSnap = snapshotReady && snapshotDir.isValid();
+                return runLocalModelTrial(file, probePlan, wine, window, extension,
                                           snapshotDir.isValid() ? snapshotDir.path() : QString{},
-                                          false, acceptInstallerLicense, overlayDir, extraDebug);
+                                          canReuseSnap, acceptInstallerLicense, overlayDir, extraDebug);
             };
             cbs.verifyReadiness = [&](const QJsonObject &candidateReport) -> QString {
                 const QString candidateFailure = classifyTrialFailure(candidateReport, value(plan, "name"), window, sha);
@@ -1062,6 +1082,7 @@ private:
 
             const auto outcome = runPreinstallWineSelfHeal(paths, audit ? &*audit : nullptr, req, cbs);
             if (!outcome.verified) {
+                lastSelfHealSummary = outcome.failureSummary.trimmed();
                 publish("progress", "wine_self_heal", {
                     {"status", "failed"},
                     {"step", "finished"},
@@ -1212,6 +1233,16 @@ private:
             lastOwner = actionDecision.failureOwner;
             lastEvidence = evidence;
             lastSignature = signature;
+            {
+                const QString tail = value(evidence, "launch_log_tail");
+                const bool tailHasFatal = tail.contains(QStringLiteral("FATAL:"), Qt::CaseInsensitive);
+                const bool bestHasFatal = bestLaunchLogTail.contains(QStringLiteral("FATAL:"), Qt::CaseInsensitive);
+                if (!tail.isEmpty() && (bestLaunchLogTail.isEmpty()
+                        || (tailHasFatal && !bestHasFatal)
+                        || (tailHasFatal == bestHasFatal && tail.size() > bestLaunchLogTail.size()))) {
+                    bestLaunchLogTail = tail;
+                }
+            }
             if (actionDecision.earlyStop) {
                 if (actionDecision.failureOwner=="wine_code") {
                     if (auto healed = tryPreinstallSelfHeal(reason, QStringLiteral("wine_code"), evidence, signature, attempt))
@@ -1323,7 +1354,12 @@ private:
                 {"install_observation",evidence["install_observation"]},
                 {"installer_timeout_seconds",evidence["installer_timeout_seconds"]},{"startup_timeout_seconds",evidence["startup_timeout_seconds"]},
                 {"installer_exit_code",evidence["exit_code"]},{"installer_native_exit_code",evidence["installer_native_exit_code"]},
+                {"nsis_crc_mismatch",evidence["nsis_crc_mismatch"]==true || plan["nsis_crc_mismatch"]==true},
+                {"electron_observed",evidence["electron_observed"]==true},
+                {"qt_observed",evidence["qt_observed"]==true},
+                {"webview2_process_observed",evidence["webview2_process_observed"]==true},
                 {"launch_exit_code",evidence["launch_exit_code"]},
+                {"launch_log_tail",value(evidence,"launch_log_tail").right(1200)},
                 {"startup_exception_codes",evidence["startup_exception_codes"]},
                 {"installer_log_evidence",installerLog},
                 {"assembly",evidence["assembly"]},{"assembly_version",evidence["assembly_version"]},
@@ -1376,6 +1412,7 @@ private:
                 {"installer_execution",evidence["installer_execution"]},
                 {"installer_native_exit_code",evidence["installer_native_exit_code"]},
                 {"launch_exit_code",evidence["launch_exit_code"]},
+                {"launch_log_tail",value(evidence,"launch_log_tail").right(1200)},
                 {"startup_exception_codes",evidence["startup_exception_codes"]},
                 {"observed_window_titles",titles},{"missing_dlls",missing},{"wine_missing_api",evidence["wine_missing_api"]},
                 {"missing_dll_importers",evidence["missing_dll_importers"]},{"startup_entry",evidence["startup_entry"]},
@@ -1402,6 +1439,11 @@ private:
                 invalidateSnapshot();
             } else if (action=="retry_win10") {
                 plan["win_version"]="win10";
+                auto rec=plan["recipe"].toObject();
+                if (rec.contains("virtual_desktop")) {
+                    rec.remove("virtual_desktop");
+                    plan["recipe"]=rec;
+                }
                 invalidateSnapshot();
             } else if (action=="retry_cached_runtime") {
                 addRuntimeRepairs(plan,offlineRepairs);
@@ -1438,17 +1480,25 @@ private:
                 const auto previousRecipe=plan["recipe"].toObject();
                 auto nextRecipe=mergeRecipes(previousRecipe,checked.recipe);
                 if (checked.recipe.contains("win_version")
-                        && checked.recipe["win_version"].toString()!=value(plan,"win_version")
-                        && !checked.recipe.contains("auto_wizard"))
+                        && checked.recipe["win_version"].toString()!=value(plan,"win_version")) {
+                    if (!checked.recipe.contains("auto_wizard"))
+                        nextRecipe.remove("auto_wizard");
+                    if (!checked.recipe.contains("virtual_desktop"))
+                        nextRecipe.remove("virtual_desktop");
+                }
+                if (checked.recipe.contains("installer_args") && !checked.recipe.contains("auto_wizard"))
                     nextRecipe.remove("auto_wizard");
                 const auto fp=recipeFingerprint(nextRecipe);
+                const auto candFp=recipeFingerprint(checked.recipe);
                 if (fp.isEmpty() || triedRecipes.contains(fp))
-                    throw Error(message,1,{{"reason",reason}});
+                    break;
                 triedRecipes.append(fp);
+                if (!candFp.isEmpty() && !triedRecipes.contains(candFp))
+                    triedRecipes.append(candFp);
                 const bool needsReinstall=recipeRequiresReinstall(previousRecipe,nextRecipe);
                 if (needsReinstall) {
                     if (installAttempts>=MaxInstallAttempts)
-                        throw Error(bi("已达到隔离试装次数上限。", "Maximum isolated trial attempt limit reached."),1,{{"reason","retry_limit"}});
+                        break;
                     if (nextRecipe.contains("win_version"))
                         plan["win_version"]=nextRecipe["win_version"];
                     if (nextRecipe.contains("arch"))
@@ -1472,14 +1522,26 @@ private:
             } else {
                 if (auto healed = tryPreinstallSelfHeal(reason, owner, evidence, signature, attempt))
                     return *healed;
-                throw Error(message,1,{{"reason",reason}});
+                QJsonObject errDetails{{"reason", reason}};
+                QString finalMsg = message;
+                if (!lastSelfHealSummary.isEmpty()) {
+                    errDetails["self_heal_diagnosis"] = lastSelfHealSummary;
+                    finalMsg += QStringLiteral("\n") + bi("自修复 AI 诊断结论：", "Self-heal AI diagnosis: ") + lastSelfHealSummary;
+                }
+                throw Error(finalMsg, 1, errDetails);
             }
         }
         if (!lastReason.isEmpty()) {
             if (auto healed = tryPreinstallSelfHeal(lastReason, lastOwner, lastEvidence, lastSignature, MaxTotalAttempts))
                 return *healed;
         }
-        throw Error(bi("已达到隔离试装次数上限。", "Maximum isolated trial attempt limit reached."),1,{{"reason","retry_limit"}});
+        QJsonObject limitDetails{{"reason", "retry_limit"}};
+        QString limitMsg = bi("已达到隔离试装次数上限。", "Maximum isolated trial attempt limit reached.");
+        if (!lastSelfHealSummary.isEmpty()) {
+            limitDetails["self_heal_diagnosis"] = lastSelfHealSummary;
+            limitMsg += QStringLiteral("\n") + bi("自修复 AI 诊断结论：", "Self-heal AI diagnosis: ") + lastSelfHealSummary;
+        }
+        throw Error(limitMsg, 1, limitDetails);
     }
 
     void publish(const QString &type, const QString &current, QJsonObject payload = {})

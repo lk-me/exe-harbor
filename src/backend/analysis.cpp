@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <sys/stat.h>
 #include <zlib.h>
 
@@ -1396,6 +1397,158 @@ bool isSquirrelSetup(const QString &path)
     return QFileInfo(path).suffix().compare("exe",Qt::CaseInsensitive)==0 && embeddedSquirrelInstaller(Image(path));
 }
 
+bool detectNsisCrcMismatch(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    const qint64 signedSize = file.size();
+    if (signedSize < 512 + 32)
+        return false;
+    const quint64 fileSize = static_cast<quint64>(signedSize);
+
+    const quint64 scanLen = std::min<quint64>(fileSize, 512ULL * 1024ULL);
+    const QByteArray head = file.read(static_cast<qint64>(scanLen));
+    const auto *base = reinterpret_cast<const unsigned char *>(head.constData());
+    const auto *end = base + static_cast<size_t>(head.size());
+    const quint64 headLen = static_cast<quint64>(head.size());
+
+    static const unsigned char kNsisSig[16] = {
+        0xef, 0xbe, 0xad, 0xde,
+        'N', 'u', 'l', 'l', 's', 'o', 'f', 't', 'I', 'n', 's', 't'
+    };
+
+    quint64 nsisOff = 0;
+    quint32 flags = 0;
+    quint32 dataLen = 0;
+    bool found = false;
+    for (quint64 off = 512; headLen >= off && (headLen - off) >= 28; off += 512) {
+        const auto *ptr = base + static_cast<size_t>(off);
+        if (static_cast<size_t>(end - ptr) < 28)
+            break;
+        if (std::memcmp(ptr + 4, kNsisSig, sizeof(kNsisSig)) == 0) {
+            flags = qFromLittleEndian<quint32>(ptr);
+            const quint32 hdrLen = qFromLittleEndian<quint32>(ptr + 20);
+            dataLen = qFromLittleEndian<quint32>(ptr + 24);
+            if (hdrLen >= 28 && dataLen >= 32 && fileSize >= off && (fileSize - off) >= quint64(dataLen)) {
+                nsisOff = off;
+                found = true;
+                break;
+            }
+        }
+    }
+    if (!found)
+        return false;
+    // FH_FLAGS_NO_CRC (0x4): installer explicitly disables NSIS CRC self-check.
+    if ((flags & 0x4u) != 0)
+        return false;
+
+    const quint64 crcPos = nsisOff + quint64(dataLen) - 4;
+    if (crcPos < 512 || fileSize < 4 || crcPos > fileSize - 4)
+        return false;
+
+    if (!file.seek(static_cast<qint64>(crcPos)))
+        return false;
+    unsigned char storedBuf[4] = {};
+    if (file.read(reinterpret_cast<char *>(storedBuf), 4) != 4)
+        return false;
+    const quint32 storedCrc = qFromLittleEndian<quint32>(storedBuf);
+
+    if (!file.seek(0))
+        return false;
+    uLong crc0 = crc32(0L, Z_NULL, 0);
+    uLong crc512 = crc32(0L, Z_NULL, 0);
+    unsigned char chunk[65536];
+    quint64 pos = 0;
+    while (pos < crcPos) {
+        const quint64 remain = crcPos - pos;
+        const qint64 want = static_cast<qint64>(std::min<quint64>(remain, sizeof(chunk)));
+        const qint64 got = file.read(reinterpret_cast<char *>(chunk), want);
+        if (got <= 0)
+            return false;
+        const quint64 ugot = static_cast<quint64>(got);
+        crc0 = crc32(crc0, chunk, static_cast<uInt>(ugot));
+        if (pos >= 512) {
+            crc512 = crc32(crc512, chunk, static_cast<uInt>(ugot));
+        } else if (ugot > 512 - pos) {
+            const quint64 skip = 512 - pos;
+            crc512 = crc32(crc512, chunk + skip, static_cast<uInt>(ugot - skip));
+        }
+        pos += ugot;
+    }
+    return (static_cast<quint32>(crc512 & 0xffffffffUL) != storedCrc)
+        && (static_cast<quint32>(crc0 & 0xffffffffUL) != storedCrc);
+}
+
+bool detectPeChecksumMismatch(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    const qint64 signedSize = file.size();
+    if (signedSize < 0x80 || signedSize > 0xffffffffLL)
+        return false;
+    const quint64 fileSize = static_cast<quint64>(signedSize);
+
+    unsigned char dos[64] = {};
+    if (file.read(reinterpret_cast<char *>(dos), sizeof(dos)) != qint64(sizeof(dos)))
+        return false;
+    if (dos[0] != 'M' || dos[1] != 'Z')
+        return false;
+    const quint64 peOff = quint64(qFromLittleEndian<quint32>(dos + 0x3c));
+    if (peOff > fileSize || fileSize - peOff < 24 + 68)
+        return false;
+
+    if (!file.seek(static_cast<qint64>(peOff)))
+        return false;
+    unsigned char peHdr[24 + 68] = {};
+    if (file.read(reinterpret_cast<char *>(peHdr), sizeof(peHdr)) != qint64(sizeof(peHdr)))
+        return false;
+    if (peHdr[0] != 'P' || peHdr[1] != 'E' || peHdr[2] != 0 || peHdr[3] != 0)
+        return false;
+    const quint16 optSize = qFromLittleEndian<quint16>(peHdr + 20);
+    const quint16 magic = qFromLittleEndian<quint16>(peHdr + 24);
+    if (optSize < 68 || (magic != 0x10bu && magic != 0x20bu))
+        return false;
+    const quint32 storedChecksum = qFromLittleEndian<quint32>(peHdr + 24 + 64);
+    if (storedChecksum == 0)
+        return false;
+
+    const quint64 csumOff = peOff + 24 + 64;
+    if (!file.seek(0))
+        return false;
+    unsigned char chunk[65536];
+    quint64 pos = 0;
+    quint32 sum = 0;
+    quint8 lowByte = 0;
+    while (pos < fileSize) {
+        const quint64 remain = fileSize - pos;
+        const qint64 want = static_cast<qint64>(std::min<quint64>(remain, sizeof(chunk)));
+        const qint64 got = file.read(reinterpret_cast<char *>(chunk), want);
+        if (got <= 0)
+            return false;
+        const quint64 ugot = static_cast<quint64>(got);
+        for (quint64 i = 0; i < ugot; ++i) {
+            const quint8 b = (pos >= csumOff && pos < csumOff + 4) ? 0u : chunk[i];
+            if ((pos & 1u) == 0u) {
+                lowByte = b;
+            } else {
+                sum += quint32(lowByte) | (quint32(b) << 8);
+                sum = (sum & 0xffffu) + (sum >> 16);
+            }
+            ++pos;
+        }
+    }
+    if ((pos & 1u) != 0u) {
+        sum += quint32(lowByte);
+        sum = (sum & 0xffffu) + (sum >> 16);
+    }
+    sum = (sum & 0xffffu) + (sum >> 16);
+    sum = (sum & 0xffffu) + (sum >> 16);
+    const quint32 computed = static_cast<quint32>((quint64(sum) + fileSize) & 0xffffffffULL);
+    return computed != storedChecksum;
+}
+
 bool isTaggedOmahaInstaller(const QString &path)
 {
     return taggedOmahaInstaller(Image(path));
@@ -2071,6 +2224,17 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
             }
         }
     }
+    const bool nsisCrcMismatch = (installer == QLatin1String("nsis") && !truncatedInstaller && detectNsisCrcMismatch(path));
+    const bool peChecksumMismatch = (nsisCrcMismatch && pe && detectPeChecksumMismatch(path));
+    if (nsisCrcMismatch) {
+        evidence.append(QStringLiteral("nsis:crc_mismatch"));
+        if (peChecksumMismatch) {
+            evidence.append(QStringLiteral("integrity:pe_checksum_mismatch"));
+            notes.append(QStringLiteral("检测到安装包 NSIS 内嵌 CRC32 与 PE 校验和均不一致，文件已损坏或传输不完整，请重新获取完整安装包。"));
+        } else {
+            notes.append(QStringLiteral("检测到 NSIS 安装包内嵌 CRC32 校验与数据段不一致，安装包可能已损坏或不完整。"));
+        }
+    }
     if (targetWindows!=windowsVersion(targetArch)) evidence.append("installer:minimum-windows="+targetWindows);
     const auto fileMd5 = md5(path);
     QJsonObject plan{{"schema_version",1},{"appid",slug+'-'+hash.left(8)},{"name",name},{"sha256",hash},{"md5",fileMd5},
@@ -2080,6 +2244,10 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
         {"confidence",pe ? (libraries.isEmpty() ? .6 : .85) : .4},
         {"backend","rules"},{"installer_rules_revision",InstallerRulesRevision},{"ai_rules_revision",RulesVersion},{"needs_extraction",extraction},{"needs_manual",manual || extraction},
         {"required_fonts",fontProfile["required_fonts"]},{"font_profile",fontProfile}};
+    if (nsisCrcMismatch)
+        plan["nsis_crc_mismatch"] = true;
+    if (peChecksumMismatch)
+        plan["pe_checksum_mismatch"] = true;
     if (truncatedInstaller) {
         plan["truncated_installer"] = true;
         plan["expected_size"] = double(expectedInstallerSize);

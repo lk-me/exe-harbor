@@ -31,6 +31,7 @@
 #include <QTest>
 #include <QUrlQuery>
 #include <QtEndian>
+#include <cstring>
 #include <zlib.h>
 
 using namespace ExeHarbor;
@@ -6618,6 +6619,7 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
         QVERIFY(!validateWinePatchPath(QStringLiteral(".git/config")));
 
         QVERIFY(validateWineDebugChannels(QStringLiteral("+ole,+seh")));
+        QVERIFY(validateWineDebugChannels(QStringLiteral("+server,+virtual,+file,+wow64")));
         QVERIFY(validateWineDebugChannels(QStringLiteral("-all,trace+loaddll,warn+seh")));
         QVERIFY(!validateWineDebugChannels(QStringLiteral("+ole;rm -rf /")));
         QVERIFY(!validateWineDebugChannels(QStringLiteral("+unknown_evil_channel")));
@@ -6654,6 +6656,23 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
                   "  if (drop_target) IDropTarget_Release(drop_target);\n"
                   "  return S_OK;\n"
                   "}\n");
+
+        const QJsonObject fileSearch = toolSearchWineSource(fakeWineSrc, QStringLiteral("RevokeDragDrop"),
+                                                            QStringLiteral("dlls/ole32/ole2.c"));
+        QCOMPARE(fileSearch[QStringLiteral("ok")].toBool(), true);
+        QCOMPARE(fileSearch[QStringLiteral("count")].toInt(), 1);
+        QCOMPARE(fileSearch[QStringLiteral("matches")].toArray().first().toObject()[QStringLiteral("file")].toString(),
+                 QStringLiteral("dlls/ole32/ole2.c"));
+
+        const QString fakeSnap = temp.filePath(QStringLiteral("snap"));
+        makeDirectory(fakeSnap + QStringLiteral("/prefix/drive_c/App"));
+        writeFile(fakeSnap + QStringLiteral("/prefix/drive_c/App/v8_context_snapshot.bin"), QByteArray("SNAPDATA", 8));
+        const QJsonObject snapFile = toolInspectSnapshotPath(fakeSnap, QStringLiteral("drive_c/App/v8_context_snapshot.bin"));
+        QCOMPARE(snapFile[QStringLiteral("ok")].toBool(), true);
+        QCOMPARE(snapFile[QStringLiteral("size")].toInt(), 8);
+        QCOMPARE(snapFile[QStringLiteral("head_hex")].toString(), QStringLiteral("534e415044415441"));
+        const QJsonObject snapTrav = toolInspectSnapshotPath(fakeSnap, QStringLiteral("../etc/passwd"));
+        QCOMPARE(snapTrav[QStringLiteral("ok")].toBool(), false);
 
         saveWineSelfHealConfig(paths, QJsonObject{
             {"enabled", true}, {"source_mode", "local"}, {"source_dir", fakeWineSrc}, {"max_iterations", 4}
@@ -7071,6 +7090,132 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
         QCOMPARE(rtStUnlocked["locked_by_self_heal"].toBool(), false);
         saveWineRuntime(paths, rt1123);
         QCOMPARE(value(wineRuntimeStatus(paths), "version"), QStringLiteral("wine-11.23"));
+    }
+
+    void nsisCrcMismatchAndPostInstallFrameworkRules()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        auto makeSyntheticNsis = [&](const QString &name, quint32 flags, bool corruptCrc) {
+            QByteArray blob(2048, '\0');
+            // Put NSIS firstheader at offset 512 (512-byte aligned)
+            const int nsisOff = 512;
+            const quint32 dataLen = 1024;
+            const quint32 hdrLen = 64;
+            qToLittleEndian<quint32>(flags, reinterpret_cast<uchar *>(blob.data() + nsisOff));
+            qToLittleEndian<quint32>(0xdeadbeefu, reinterpret_cast<uchar *>(blob.data() + nsisOff + 4));
+            std::memcpy(blob.data() + nsisOff + 8, "NullsoftInst", 12);
+            qToLittleEndian<quint32>(hdrLen, reinterpret_cast<uchar *>(blob.data() + nsisOff + 20));
+            qToLittleEndian<quint32>(dataLen, reinterpret_cast<uchar *>(blob.data() + nsisOff + 24));
+            // Fill payload bytes
+            for (int i = nsisOff + 28; i < nsisOff + int(dataLen) - 4; ++i)
+                blob[i] = char((i * 13 + 7) & 0xff);
+            const uLong c512 = crc32(0L, reinterpret_cast<const Bytef *>(blob.constData() + 512),
+                                     uInt((nsisOff + int(dataLen) - 4) - 512));
+            const quint32 stored = corruptCrc ? quint32((c512 ^ 0x12345678u) & 0xffffffffu) : quint32(c512 & 0xffffffffu);
+            qToLittleEndian<quint32>(stored, reinterpret_cast<uchar *>(blob.data() + nsisOff + int(dataLen) - 4));
+            const QString fp = dir.filePath(name);
+            writeFile(fp, blob);
+            return fp;
+        };
+
+        // 1. detectNsisCrcMismatch & detectPeChecksumMismatch distinguish valid, FH_FLAGS_NO_CRC, corrupted, and truncated files
+        const QString goodNsis = makeSyntheticNsis(QStringLiteral("good.exe"), 0x0u, false);
+        const QString noCrcNsis = makeSyntheticNsis(QStringLiteral("nocrc.exe"), 0x4u, true);
+        const QString badNsis = makeSyntheticNsis(QStringLiteral("bad.exe"), 0x0u, true);
+        const QString tinyFile = dir.filePath(QStringLiteral("tiny.exe"));
+        writeFile(tinyFile, QByteArray("MZ\x90\x00", 4));
+        QCOMPARE(detectNsisCrcMismatch(goodNsis), false);
+        QCOMPARE(detectNsisCrcMismatch(noCrcNsis), false);
+        QCOMPARE(detectNsisCrcMismatch(badNsis), true);
+        QCOMPARE(detectNsisCrcMismatch(tinyFile), false);
+
+        auto makeSyntheticPe = [&](const QString &name, bool writeValidChecksum, bool corruptPayload) {
+            QByteArray pe(512, '\0');
+            pe[0] = 'M'; pe[1] = 'Z';
+            const quint32 peOff = 0x80;
+            qToLittleEndian<quint32>(peOff, reinterpret_cast<uchar *>(pe.data() + 0x3c));
+            pe[int(peOff)] = 'P'; pe[int(peOff) + 1] = 'E';
+            qToLittleEndian<quint16>(0xe0, reinterpret_cast<uchar *>(pe.data() + peOff + 20));
+            qToLittleEndian<quint16>(0x10b, reinterpret_cast<uchar *>(pe.data() + peOff + 24));
+            for (int i = 0x140; i < pe.size(); ++i)
+                pe[i] = char((i * 7 + 3) & 0xff);
+            if (writeValidChecksum) {
+                quint32 sum = 0;
+                for (int i = 0; i < pe.size(); i += 2) {
+                    const quint32 word = quint8(pe[i]) | (quint32(quint8(pe[i + 1])) << 8);
+                    sum += word;
+                    sum = (sum & 0xffffu) + (sum >> 16);
+                }
+                sum = (sum & 0xffffu) + (sum >> 16);
+                sum = (sum & 0xffffu) + (sum >> 16);
+                const quint32 csum = sum + quint32(pe.size());
+                qToLittleEndian<quint32>(csum, reinterpret_cast<uchar *>(pe.data() + peOff + 24 + 64));
+            }
+            if (corruptPayload)
+                pe[pe.size() - 1] = char(pe.at(pe.size() - 1) ^ 0x5a);
+            const QString fp = dir.filePath(name);
+            writeFile(fp, pe);
+            return fp;
+        };
+        QCOMPARE(detectPeChecksumMismatch(makeSyntheticPe(QStringLiteral("pe_zero.exe"), false, true)), false);
+        QCOMPARE(detectPeChecksumMismatch(makeSyntheticPe(QStringLiteral("pe_good.exe"), true, false)), false);
+        QCOMPARE(detectPeChecksumMismatch(makeSyntheticPe(QStringLiteral("pe_bad.exe"), true, true)), true);
+        QCOMPARE(detectPeChecksumMismatch(tinyFile), false);
+
+        // 2. Whitelisted recipe.installer_args validation, reinstall check, and /D= ordering
+        const auto valid = validateRecipe(QJsonObject{{"installer_args", QJsonArray{"/NCRC", "/allusers"}}}, allowedRuntimes());
+        QVERIFY(valid.ok);
+        QCOMPARE(strings(valid.recipe["installer_args"].toArray()), QStringList({"/NCRC", "/allusers"}));
+        const auto rejected = validateRecipe(QJsonObject{{"installer_args", QJsonArray{"/D=C:\\evil", "&& rm -rf /"}}}, allowedRuntimes());
+        QVERIFY(!rejected.ok);
+        QVERIFY(recipeRequiresReinstall(QJsonObject{}, valid.recipe));
+        QStringList args{"/S", "/D=C:\\Program Files\\Demo"};
+        applyRecipeToInstallerArguments(args, valid.recipe);
+        QCOMPARE(args, QStringList({"/NCRC", "/S", "/allusers", "/D=C:\\Program Files\\Demo"}));
+
+        // 3. Declarative rule early_corrupted_package stops cleanly as owner=package when NSIS exit 2 + CRC mismatch
+        TrialActionInput inBad;
+        inBad.reason = QStringLiteral("installer_failed");
+        inBad.plan = QJsonObject{{"installer", "nsis"}, {"framework", "Win32/C++"}, {"kind", "installer"}, {"win_version", "win7"}, {"nsis_crc_mismatch", true}};
+        inBad.evidence = QJsonObject{{"exit_code", 2}, {"nsis_crc_mismatch", true}};
+        inBad.canReinstall = true;
+        inBad.canAttemptMore = true;
+        const auto decBad = evaluateTrialActionRules(inBad);
+        QCOMPARE(decBad.earlyAction, QStringLiteral("stop_trial"));
+        QCOMPARE(decBad.failureOwner, QStringLiteral("package"));
+        QVERIFY(decBad.matchedRuleIds.contains(QStringLiteral("early_corrupted_package")));
+
+        TrialActionInput inNormal = inBad;
+        inNormal.plan.remove("nsis_crc_mismatch");
+        inNormal.evidence.remove("nsis_crc_mismatch");
+        const auto decNormal = evaluateTrialActionRules(inNormal);
+        QVERIFY(decNormal.earlyAction != QLatin1String("stop_trial"));
+        QVERIFY(!decNormal.matchedRuleIds.contains(QStringLiteral("early_corrupted_package")));
+
+        // 4. Post-install Electron & Qt detection from diff.added even when static stub framework is Win32/C++
+        const QJsonObject electronEv{{"diff", QJsonObject{{"added", QJsonArray{"drive_c/Program Files (x86)/Kingsoft/WOA/resources/app.asar", "drive_c/Program Files (x86)/Kingsoft/WOA/chrome_100_percent.pak"}}}}};
+        const auto elRecipes = evaluateRecipeRules(QStringLiteral("Win32/C++"), QStringLiteral("blank_window"), electronEv, QStringLiteral("win10"), {});
+        QStringList elIds;
+        for (const auto &c : elRecipes)
+            elIds.append(c.toObject()["id"].toString());
+        QVERIFY(elIds.contains(QStringLiteral("electron_software_nosandbox")));
+        QVERIFY(elIds.contains(QStringLiteral("electron_swiftshader_desktop")));
+
+        const auto elExitRecipes = evaluateRecipeRules(QStringLiteral("Win32/C++"), QStringLiteral("application_exited"), electronEv, QStringLiteral("win7"), {});
+        QStringList elExitIds;
+        for (const auto &c : elExitRecipes)
+            elExitIds.append(c.toObject()["id"].toString());
+        QVERIFY(elExitIds.contains(QStringLiteral("electron_observed_startup_nosandbox")));
+        QVERIFY(elExitIds.contains(QStringLiteral("electron_observed_swiftshader")));
+
+        const QJsonObject qtEv{{"diff", QJsonObject{{"added", QJsonArray{"drive_c/Program Files/App/platforms/qwindows.dll"}}}}};
+        const auto qtRecipes = evaluateRecipeRules(QStringLiteral("Win32/C++"), QStringLiteral("blank_window"), qtEv, QStringLiteral("win10"), {});
+        QStringList qtIds;
+        for (const auto &c : qtRecipes)
+            qtIds.append(c.toObject()["id"].toString());
+        QVERIFY(qtIds.contains(QStringLiteral("qt_software_opengl")));
     }
 };
 

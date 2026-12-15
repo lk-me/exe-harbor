@@ -452,9 +452,14 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
             diskWorkDir.reset();
         }
     }
+    const bool largeInstaller = QFileInfo(path).size() > 100LL * 1024 * 1024;
     const QString cpuLimit = (webview || classicFramework || dotnet) ? QStringLiteral("--cpu=300")
-        : !verbs.isEmpty() ? QStringLiteral("--cpu=180") : QStringLiteral("--cpu=60");
-    QStringList args{cpuLimit,webview?"--fsize=1073741824":"--fsize=268435456",
+        : (!verbs.isEmpty() || largeInstaller || !extraWineDebug.isEmpty()) ? QStringLiteral("--cpu=180")
+        : QStringLiteral("--cpu=60");
+    const QString fsizeLimit = webview ? QStringLiteral("--fsize=1073741824")
+        : largeInstaller ? QStringLiteral("--fsize=536870912")
+        : QStringLiteral("--fsize=268435456");
+    QStringList args{cpuLimit,fsizeLimit,
         "--nofile="+QString::number(qulonglong(descriptors)),"--",
         launcher,"--unshare-user","--unshare-pid","--unshare-net","--unshare-ipc","--unshare-uts",
         "--disable-userns","--die-with-parent","--new-session","--clearenv"};
@@ -1231,6 +1236,7 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
                                "declared_entry_scan","products","architecture_exclusions","verified_product_count","verified_registry_files","framework_sdk","msbuild_tools",
                                "fault_module","fault_module_kind","fault_symbol","fault_offset","fixme_stubs","known_wine_bug","failure_owner",
                                "recipe","snapshot_saved","snapshot_reused",
+                               "nsis_crc_mismatch","pe_checksum_mismatch","electron_observed","qt_observed","webview2_process_observed",
                                "installer_log_evidence"})
             if (outcome.contains(key))
                 result[key]=outcome[key];

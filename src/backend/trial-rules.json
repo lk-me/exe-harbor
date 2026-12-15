@@ -70,6 +70,26 @@
       "local_fallback_action": "stop_trial"
     },
     {
+      "id": "early_corrupted_package",
+      "priority": 15,
+      "when": {
+        "any": [
+          { "field": "reason", "eq": "corrupted_or_truncated_installer" },
+          {
+            "all": [
+              { "field": "reason", "eq": "installer_failed" },
+              { "field": "installer", "eq": "nsis" },
+              { "field": "exit_code", "eq": 2 },
+              { "field": "nsis_crc_mismatch", "truthy": true }
+            ]
+          }
+        ]
+      },
+      "early_action": "stop_trial",
+      "failure_owner": "package",
+      "local_fallback_action": "stop_trial"
+    },
+    {
       "id": "early_user_configuration",
       "priority": 20,
       "when": {
@@ -195,6 +215,41 @@
       }
     },
     {
+      "id": "electron_observed_startup_nosandbox",
+      "priority": 25,
+      "summary": "Disable Electron/Chromium sandbox and GPU acceleration on startup exit (keeps direct stdout/stderr)",
+      "when": {
+        "all": [
+          { "field": "electron_observed", "truthy": true },
+          { "field": "reason", "eq": "application_exited" }
+        ]
+      },
+      "recipe": {
+        "env_vars": {
+          "ELECTRON_DISABLE_GPU": "1",
+          "LIBGL_ALWAYS_SOFTWARE": "1"
+        },
+        "launch_args": ["--no-sandbox", "--disable-gpu", "--disable-gpu-compositing", "--disable-gpu-sandbox"]
+      }
+    },
+    {
+      "id": "electron_observed_swiftshader",
+      "priority": 35,
+      "summary": "Run Electron/Chromium with SwiftShader ANGLE and in-process GPU without sandbox",
+      "when": {
+        "all": [
+          { "field": "electron_observed", "truthy": true },
+          { "field": "reason", "eq": "application_exited" }
+        ]
+      },
+      "recipe": {
+        "env_vars": {
+          "LIBGL_ALWAYS_SOFTWARE": "1"
+        },
+        "launch_args": ["--no-sandbox", "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--in-process-gpu"]
+      }
+    },
+    {
       "id": "electron_software_nosandbox",
       "priority": 30,
       "summary": "Disable Chromium/Electron GPU acceleration and sandbox",
@@ -204,7 +259,8 @@
             "any": [
               { "field": "framework", "contains_ci": "electron" },
               { "field": "framework", "contains_ci": "cef" },
-              { "field": "framework", "contains_ci": "chromium" }
+              { "field": "framework", "contains_ci": "chromium" },
+              { "field": "electron_observed", "truthy": true }
             ]
           },
           { "ref": "startup_visual" }
@@ -229,7 +285,8 @@
             "any": [
               { "field": "framework", "contains_ci": "electron" },
               { "field": "framework", "contains_ci": "cef" },
-              { "field": "framework", "contains_ci": "chromium" }
+              { "field": "framework", "contains_ci": "chromium" },
+              { "field": "electron_observed", "truthy": true }
             ]
           },
           { "ref": "startup_visual" }
@@ -246,7 +303,12 @@
       "summary": "Force Qt software OpenGL and Qt Quick software backend",
       "when": {
         "all": [
-          { "field": "framework", "contains_ci": "qt" },
+          {
+            "any": [
+              { "field": "framework", "contains_ci": "qt" },
+              { "field": "qt_observed", "truthy": true }
+            ]
+          },
           { "ref": "startup_visual" }
         ]
       },

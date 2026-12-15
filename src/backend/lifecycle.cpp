@@ -2178,6 +2178,112 @@ QByteArray startupLogSample(QFile &file,qint64 limit=16*1024)
     return text+"\n[...]\n"+file.read(limit/2);
 }
 
+QByteArray extractFocusedSelfHealTrace(QFile &errors, QFile &output, int maxBytes = 14000)
+{
+    auto readTail = [](QFile &f, qint64 cap) -> QByteArray {
+        const qint64 sz = f.size();
+        if (sz <= 0 || cap <= 0)
+            return {};
+        const qint64 start = sz > cap ? (sz - cap) : 0;
+        if (!f.seek(start))
+            return {};
+        return f.read(sz - start);
+    };
+    auto isVerboseTraceNoise = [](const QByteArray &ln) -> bool {
+        if (ln.contains("trace:virtual:dump_view") && !ln.contains("View:"))
+            return true;
+        if (ln.contains("trace:seh:dump_unwind_info") || ln.contains("trace:seh:dwarf_virtual_unwind"))
+            return true;
+        if (ln.contains(":Call ") || ln.contains(":Ret  ")) {
+            static const char *const RelayNoise[] = {
+                "RtlTryAcquireSRWLock", "RtlAcquireSRWLock", "RtlReleaseSRWLock",
+                "RtlEnterCriticalSection", "RtlLeaveCriticalSection", "RtlTryEnterCriticalSection",
+                "RtlWakeAllConditionVariable", "RtlWakeConditionVariable",
+                "FlsGetValue", "RtlFlsGetValue", "TlsGetValue", "GetLastError",
+                "RtlAllocateHeap", "RtlFreeHeap", "RtlSizeHeap", "RtlReAllocateHeap",
+                "HeapAlloc", "HeapFree", "QueryPerformanceCounter", "RtlQueryPerformanceCounter",
+                "GetTickCount", "NtQuerySystemTime", "RtlSystemTimeToLocalTime",
+                "RtlTimeToTimeFields", "GetLocalTime",
+            };
+            for (const char *tok : RelayNoise) {
+                if (ln.contains(tok))
+                    return true;
+            }
+        }
+        return false;
+    };
+    const QByteArray errData = readTail(errors, 4 * 1024 * 1024);
+    const QByteArray outData = readTail(output, 256 * 1024);
+    const QList<QByteArray> lines = errData.split('\n');
+    int primaryAnchor = -1;
+    int secondaryAnchor = -1;
+    for (int i = 0; i < lines.size(); ++i) {
+        const QByteArray &ln = lines.at(i);
+        if (primaryAnchor < 0 && (ln.contains("FATAL:") || ln.contains("Unhandled page fault")
+                || ln.contains("Unhandled exception") || ln.contains("Unimplemented function")
+                || ln.contains("wine: Call from") || ln.contains("Assertion failed")
+                || ln.contains("assertion failed"))) {
+            primaryAnchor = i;
+            break;
+        }
+        if (secondaryAnchor < 0 && (ln.contains("EXCEPTION_BREAKPOINT")
+                || ln.contains("EXCEPTION_ACCESS_VIOLATION")
+                || ln.contains("STATUS_ASSERTION_FAILURE"))) {
+            secondaryAnchor = i;
+        }
+    }
+    const int anchor = primaryAnchor >= 0 ? primaryAnchor : secondaryAnchor;
+    QByteArray focused;
+    if (anchor >= 0 && anchor < lines.size()) {
+        QList<QByteArray> preLines;
+        preLines.reserve(180);
+        for (int i = anchor - 1; i >= 0 && preLines.size() < 180; --i) {
+            const QByteArray &ln = lines.at(i);
+            if (!isVerboseTraceNoise(ln))
+                preLines.append(ln);
+        }
+        for (int i = preLines.size() - 1; i >= 0; --i) {
+            focused += preLines.at(i);
+            focused += '\n';
+        }
+        focused += lines.at(anchor);
+        focused += '\n';
+        int postCount = 0;
+        for (int i = anchor + 1; i < lines.size() && postCount < 25; ++i) {
+            const QByteArray &ln = lines.at(i);
+            if (!isVerboseTraceNoise(ln)) {
+                focused += ln;
+                focused += '\n';
+                ++postCount;
+            }
+        }
+        if (focused.size() > maxBytes)
+            focused = focused.right(maxBytes);
+    } else {
+        QList<QByteArray> tailLines;
+        tailLines.reserve(200);
+        for (int i = lines.size() - 1; i >= 0 && tailLines.size() < 200; --i) {
+            const QByteArray &ln = lines.at(i);
+            if (!isVerboseTraceNoise(ln))
+                tailLines.append(ln);
+        }
+        for (int i = tailLines.size() - 1; i >= 0; --i) {
+            focused += tailLines.at(i);
+            focused += '\n';
+        }
+        if (focused.size() > maxBytes)
+            focused = focused.right(maxBytes);
+    }
+    if (!outData.trimmed().isEmpty()) {
+        const QByteArray outTail = outData.trimmed().right(1200);
+        if (!focused.contains(outTail.left(80))) {
+            focused += "\n--- stdout ---\n";
+            focused += outTail;
+        }
+    }
+    return focused.trimmed().right(maxBytes);
+}
+
 void refineDirectWriteFailure(QJsonObject &failure,QFile &log,bool traced)
 {
     if (!traced || failure.value("reason")!="launch_error_log" || failure.value("exception_code")!="0x0eedfade")
@@ -2260,12 +2366,23 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
         debug+=",trace+loaddll";
     if (traceDirectWrite)
         debug+=",trace+dwrite,trace+seh";
+    const QString extraSelfHealDebug = qEnvironmentVariable("EXEHARBOR_SELF_HEAL_WINEDEBUG").trimmed();
+    static const QRegularExpression validSelfHealDebug(QStringLiteral("\\A[A-Za-z0-9_,+-]{1,128}\\z"));
+    const bool hasSelfHealDebug = !extraSelfHealDebug.isEmpty() && validSelfHealDebug.match(extraSelfHealDebug).hasMatch();
+    if (hasSelfHealDebug)
+        debug += ',' + extraSelfHealDebug.toLatin1();
     logging.insert("WINEDEBUG",QString::fromLatin1(debug));
     const auto activeRecipe=plan["recipe"].toObject();
     applyRecipeToEnvironment(logging,activeRecipe);
     applyRecipeWebView2Policy(prefix,entry,logging,activeRecipe);
     auto launchArgs=entryArguments(prefix,entry);
     applyRecipeToEntryArguments(launchArgs,activeRecipe);
+    if (hasSelfHealDebug && extraSelfHealDebug.contains(QStringLiteral("server"))) {
+        // Wine's +server channel is only activated when ntdll's start_server(TRUE) spawns a fresh
+        // wineserver -d that inherits this process's stderr; stop any lingering silent wineserver first.
+        command(wineTool("wineserver", prefix), {QStringLiteral("-k")}, 10000, env);
+        command(wineTool("wineserver", prefix), {QStringLiteral("-w")}, 10000, env);
+    }
     application.setProcessEnvironment(logging);
     application.setWorkingDirectory(QFileInfo(entry).absolutePath());
     application.setStandardInputFile(QProcess::nullDevice());
@@ -2340,7 +2457,9 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
         if (exited)
             readiness["launch_exit_code"]=exitCode;
         if (readiness["window_observed"]!=true) {
-            readiness["launch_log_tail"]=QString::fromUtf8(startup).trimmed().right(1200);
+            readiness["launch_log_tail"]=hasSelfHealDebug
+                ? QString::fromUtf8(extractFocusedSelfHealTrace(errors, output, 14000))
+                : QString::fromUtf8(startup).trimmed().right(1200);
             if (readiness["reason"]=="application_exited") {
                 const auto codes=startupExceptionCodes(startup);
                 if (!codes.isEmpty())
@@ -3106,7 +3225,12 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                 installerLog.close();
             }
             const bool autoWizard = activeRecipe["auto_wizard"].toBool();
-            const auto runArgs = installerArguments(plan);
+            auto runArgs = installerArguments(plan);
+            applyRecipeToInstallerArguments(runArgs, activeRecipe);
+            if (plan["nsis_crc_mismatch"] == true)
+                result["nsis_crc_mismatch"] = true;
+            if (plan["pe_checksum_mismatch"] == true)
+                result["pe_checksum_mismatch"] = true;
             auto run=runInstaller(paths,prefix,arch,file,installer,runArgs,limits.installerSeconds,
                                   true,autoWizard,diagnostic,acceptInstallerLicense,value(plan,"sha256"),{},value(plan,"win_version"));
             if (!run.process.timedOut && run.process.exitCode!=0 && installer=="nsis" && !autoWizard) {
@@ -3332,6 +3456,29 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         };
         if (hasStartupOrDriverPath(reportedAdded) || hasStartupOrDriverPath(modified))
             result["diff_risk_startup_or_driver"] = true;
+        {
+            bool electronObs = false;
+            bool qtObs = false;
+            bool webviewObs = false;
+            for (const auto &p : reportedAdded) {
+                if (!webviewObs && (p.contains(QStringLiteral("EBWebView"), Qt::CaseInsensitive)
+                        || p.contains(QStringLiteral("WebView2Loader"), Qt::CaseInsensitive)))
+                    webviewObs = true;
+                if (!electronObs && (p.endsWith(QStringLiteral("app.asar"), Qt::CaseInsensitive)
+                        || p.contains(QStringLiteral("LICENSE.electron.txt"), Qt::CaseInsensitive)
+                        || p.contains(QStringLiteral("chrome_100_percent.pak"), Qt::CaseInsensitive)
+                        || p.contains(QStringLiteral("v8_context_snapshot.bin"), Qt::CaseInsensitive)
+                        || p.endsWith(QStringLiteral("libcef.dll"), Qt::CaseInsensitive)))
+                    electronObs = true;
+                if (!qtObs && (p.endsWith(QStringLiteral("qwindows.dll"), Qt::CaseInsensitive)
+                        || p.endsWith(QStringLiteral("Qt5Core.dll"), Qt::CaseInsensitive)
+                        || p.endsWith(QStringLiteral("Qt6Core.dll"), Qt::CaseInsensitive)))
+                    qtObs = true;
+            }
+            if (electronObs) result["electron_observed"] = true;
+            if (qtObs) result["qt_observed"] = true;
+            if (webviewObs) result["webview2_process_observed"] = true;
+        }
         if (detectsWindow(expectedWindow)) {
             if (portable && std::any_of(added.cbegin(),added.cend(),[](const auto &path) {
                 const auto lower=path.toLower();
@@ -3377,6 +3524,15 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
             result["failure_stage"]="installer";
             for (auto it=failure.constBegin();it!=failure.constEnd();++it)
                 result.insert(it.key(),it.value());
+            if (!execution.timedOut && installer==QLatin1String("nsis") && plan["nsis_crc_mismatch"]==true) {
+                const int code = result.contains("installer_native_exit_code")
+                    ? jsonInt(result["installer_native_exit_code"], execution.exitCode)
+                    : execution.exitCode;
+                if (code == 2) {
+                    result["reason"] = QStringLiteral("corrupted_or_truncated_installer");
+                    result["failure_owner"] = QStringLiteral("package");
+                }
+            }
         }
         if (installCompleted && logFamily=="installshield" && result["reason"]=="no_program_entry") {
             const auto failure=installShieldPrerequisiteFailure(installerLogData);
@@ -3475,6 +3631,9 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
         if (plan["installer_rules_revision"].toInt()<11
                 && plan["evidence"].toArray().contains("installer:minimum-windows=win10")
                 && version=="win7" && localRules().plan["win_version"]!="win10")
+            return true;
+        if (plan["installer"]=="nsis" && plan["installer_rules_revision"].toInt()<12
+                && localRules().plan["nsis_crc_mismatch"]==true)
             return true;
         if (plan["application_windows"].toObject()!=installerApplicationWindows(hash))
             return true;
@@ -4547,6 +4706,12 @@ void Lifecycle::stagePlan(InstallContext &ctx)
             1, {{"reason", "corrupted_or_truncated_installer"},
                 {"actual_size", ctx.plan["size"]}, {"expected_size", ctx.plan["expected_size"]}});
     }
+    if (ctx.plan["nsis_crc_mismatch"].toBool() && ctx.plan["pe_checksum_mismatch"].toBool()) {
+        throw Error(bi("安装包完整性校验失败（NSIS 内嵌 CRC32 与 PE 校验和均与文件数据不一致），文件可能已损坏或传输不完整，请重新获取完整安装包。",
+                       "Installer integrity check failed (both embedded NSIS CRC32 and PE checksum mismatch). The file appears corrupted or incomplete; please obtain a fresh copy."),
+            1, {{"reason", "corrupted_or_truncated_installer"},
+                {"nsis_crc_mismatch", true}, {"pe_checksum_mismatch", true}});
+    }
     ctx.custom = reviewDependencies(options.custom, ctx.arch);
     if (!ctx.strictTarget.isEmpty()) ctx.plan["expected_state"] = ctx.requestedState;
     if (!ctx.custom.isEmpty())
@@ -4580,6 +4745,11 @@ void Lifecycle::stagePlan(InstallContext &ctx)
         ctx.markStageRunning(db, InstallStage::Plan);
 
     ctx.args = options.forceInstaller ? QStringList{} : installerArguments(ctx.plan);
+    const auto activeRecipeForInstall = !options.recipe.isEmpty() ? options.recipe : ctx.plan["recipe"].toObject();
+    if (!options.forceInstaller)
+        applyRecipeToInstallerArguments(ctx.args, activeRecipeForInstall);
+    else if (ctx.installer == "nsis" && ctx.plan["nsis_crc_mismatch"] == true)
+        ctx.args.prepend(QStringLiteral("/NCRC"));
     ctx.applicationWindows = installerApplicationWindows(ctx.hash);
     ctx.shared = wineRuntimeWow64() && options.remoteTrialUrl.isEmpty();
     ctx.owner = ctx.shared ? QStringLiteral("shared-wow64") : ctx.appid;

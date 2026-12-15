@@ -370,21 +370,43 @@ QJsonArray evaluateCompiledRecipeRules(const CompiledTrialRules &compiled,
                 || logTail.contains(QStringLiteral("WebView2"), Qt::CaseInsensitive))
             webviewObserved = true;
     }
-    if (!webviewObserved) {
-        const auto added = strings(evidence.value(QStringLiteral("diff")).toObject().value(QStringLiteral("added")).toArray());
-        for (const auto &path : added) {
-            if (path.contains(QStringLiteral("EBWebView"), Qt::CaseInsensitive)
-                    || path.contains(QStringLiteral("WebView2Loader"), Qt::CaseInsensitive)) {
+    bool electronObserved = evidence.value(QStringLiteral("electron_observed")) == true;
+    bool qtObserved = evidence.value(QStringLiteral("qt_observed")) == true;
+    const auto addedPaths = strings(evidence.value(QStringLiteral("diff")).toObject().value(QStringLiteral("added")).toArray());
+    if (!webviewObserved || !electronObserved || !qtObserved) {
+        for (const auto &path : addedPaths) {
+            if (!webviewObserved && (path.contains(QStringLiteral("EBWebView"), Qt::CaseInsensitive)
+                    || path.contains(QStringLiteral("WebView2Loader"), Qt::CaseInsensitive)))
                 webviewObserved = true;
-                break;
-            }
+            if (!electronObserved && (path.endsWith(QStringLiteral("app.asar"), Qt::CaseInsensitive)
+                    || path.contains(QStringLiteral("LICENSE.electron.txt"), Qt::CaseInsensitive)
+                    || path.contains(QStringLiteral("chrome_100_percent.pak"), Qt::CaseInsensitive)
+                    || path.contains(QStringLiteral("v8_context_snapshot.bin"), Qt::CaseInsensitive)
+                    || path.endsWith(QStringLiteral("libcef.dll"), Qt::CaseInsensitive)))
+                electronObserved = true;
+            if (!qtObserved && (path.endsWith(QStringLiteral("qwindows.dll"), Qt::CaseInsensitive)
+                    || path.endsWith(QStringLiteral("Qt5Core.dll"), Qt::CaseInsensitive)
+                    || path.endsWith(QStringLiteral("Qt6Core.dll"), Qt::CaseInsensitive)))
+                qtObserved = true;
         }
+    }
+    if (!electronObserved) {
+        const auto logTail = value(evidence, "launch_log_tail");
+        if (logTail.contains(QStringLiteral("DevTools listening on"), Qt::CaseInsensitive)
+                || logTail.contains(QStringLiteral("libcef"), Qt::CaseInsensitive)
+                || logTail.contains(QStringLiteral("electron"), Qt::CaseInsensitive))
+            electronObserved = true;
     }
     const QJsonObject facts{
         {QStringLiteral("framework"), framework},
+        {QStringLiteral("installer"), value(evidence, "installer")},
+        {QStringLiteral("exit_code"), evidence.value(QStringLiteral("exit_code")).toInt(-1)},
+        {QStringLiteral("nsis_crc_mismatch"), evidence.value(QStringLiteral("nsis_crc_mismatch")) == true},
         {QStringLiteral("reason"), reason},
         {QStringLiteral("win_version"), currentWinVersion},
         {QStringLiteral("webview2_process_observed"), webviewObserved},
+        {QStringLiteral("electron_observed"), electronObserved},
+        {QStringLiteral("qt_observed"), qtObserved},
         {QStringLiteral("startup_exception_codes"), evidence.value(QStringLiteral("startup_exception_codes")).toArray()}
     };
 
@@ -427,6 +449,9 @@ TrialActionDecision evaluateCompiledActionRules(const CompiledTrialRules &compil
         {QStringLiteral("entry_managed"), evidence.value(QStringLiteral("entry_managed")) == true},
         {QStringLiteral("has_host_requirement"), evidence.value(QStringLiteral("host_requirement")).isObject()},
         {QStringLiteral("exit_code"), evidence.value(QStringLiteral("exit_code")).toInt(-1)},
+        {QStringLiteral("nsis_crc_mismatch"),
+         evidence.value(QStringLiteral("nsis_crc_mismatch")) == true
+             || plan.value(QStringLiteral("nsis_crc_mismatch")) == true},
         {QStringLiteral("installer_required_windows"), value(installerLog, "installer_required_windows")},
         {QStringLiteral("mono_store"), installerLog.value(QStringLiteral("msi_mono_certificate_store_unimplemented")) == true},
         {QStringLiteral("classic_framework"), classicFrameworkVersion(installerLog)},
@@ -464,6 +489,11 @@ TrialActionDecision evaluateCompiledActionRules(const CompiledTrialRules &compil
 
     // 2. Evaluate declarative recipe rules + empirical ranking (Step 4.3).
     QJsonObject recipeEvidence = evidence;
+    if (!recipeEvidence.contains(QStringLiteral("installer")))
+        recipeEvidence.insert(QStringLiteral("installer"), value(plan, "installer"));
+    if (recipeEvidence.value(QStringLiteral("nsis_crc_mismatch")) != true
+            && plan.value(QStringLiteral("nsis_crc_mismatch")) == true)
+        recipeEvidence.insert(QStringLiteral("nsis_crc_mismatch"), true);
     if (recipeEvidence.value(QStringLiteral("webview2_process_observed")) != true
             && input.currentVerbs.contains(QStringLiteral("webview2"), Qt::CaseInsensitive))
         recipeEvidence.insert(QStringLiteral("webview2_process_observed"), true);

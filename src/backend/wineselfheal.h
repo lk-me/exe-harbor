@@ -85,6 +85,7 @@ QJsonObject toolReadWineSource(const QString &sourceRoot, const QString &relativ
 QJsonObject toolInspectBinaryPe(const QString &binaryPath, const QString &faultRvaHex = {},
                                 const QString &symbolFilter = {});
 QJsonObject toolAnalyzeBinaryRea(const Paths &paths, const QString &binaryPath);
+QJsonObject toolInspectSnapshotPath(const QString &snapshotDir, const QString &relativePath = {});
 
 // Isolated incremental patch build & Wine runtime overlay builder.
 WineBuildResult applyAndBuildWinePatch(const Paths &paths, const QJsonObject &config,

@@ -159,7 +159,9 @@
     "corrupted_or_truncated_installer": {
       "category": "package",
       "owner": "package",
-      "retryable": false
+      "retryable": false,
+      "message": "安装包完整性校验失败（文件截断或内嵌 CRC32/PE 校验和损坏），请重新获取完整安装包后重试。",
+      "message_en": "Installer integrity check failed (file truncated or embedded CRC32/PE checksum corrupted). Please obtain a fresh complete installer and retry."
     },
     "dependencies_not_trialed": {
       "category": "acceptance",
