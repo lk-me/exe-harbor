@@ -40,6 +40,7 @@ struct InstallOptions {
     QJsonObject verifiedWindow;
     QJsonObject recipe;
     bool trustPreinstalledVerification = false;
+    QString preinstallSnapshotPath;
     QString resumeTaskId;
     bool resumeLatest = false;
     QString stopAfterStage;
@@ -109,7 +110,12 @@ QString resolveInstalledAppDisplayName(const QString &prefix, const QString &ins
                                        const QString &entry, const QString &fallbackName = {});
 QString desktopShortcutFilename(const Paths &paths, const QString &id,
                                 const QString &name, const QString &entry = {});
-QString sendAppToDesktop(const Paths &paths, const QString &id, const QString &name, const QString &entry, bool terminal);
+QByteArray extractExecutableIconPng(const QString &entry);
+QString cachedInstallerIconPath(const Paths &paths, const QString &sha);
+bool cacheInstallerIconPng(const Paths &paths, const QString &sha, const QByteArray &png);
+QByteArray loadCachedInstallerIconPng(const Paths &paths, const QString &sha);
+QString sendAppToDesktop(const Paths &paths, const QString &id, const QString &name, const QString &entry, bool terminal,
+                         const QString &installerSha = {}, const QByteArray &preloadedIconPng = {});
 QJsonObject latestFileFailure(Database &db, const QString &sha);
 QJsonArray readAudit(const Paths &paths, int limit);
 void exportLogs(const Paths &paths, const QString &destination, bool overwrite);

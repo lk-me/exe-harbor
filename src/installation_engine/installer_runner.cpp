@@ -3,6 +3,7 @@
 #include "prefix_manager.h"
 #include "prefix_process.h"
 #include "readiness.h"
+#include "recipe.h"
 #include "registry_records.h"
 #include "wineruntime.h"
 
@@ -161,12 +162,15 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
                           const QString &file, const QString &installer, const QStringList &args,
                           int timeout, bool trace, bool autoWizard,
                           const QString &diagnosticLog, bool acceptLicense, const QString &installerSha,
-                          const QJsonObject &expectedPayload, const QString &version)
+                          const QJsonObject &expectedPayload, const QString &version,
+                          const QJsonObject &recipe)
 {
     const auto wine = wineTool("wine",prefix);
     auto environment = wineEnv(prefix,arch,trace);
     if (!trace)
         environment.insert("WINEDEBUG","-all,err+module,err+msi,err+mscoree,fixme+powershell");
+    if (!recipe.isEmpty())
+        applyRecipeToEnvironment(environment, recipe);
     if (installer=="portable-python-sfx") {
         const QJsonObject failure{{"reason","installer_payload_unverified"}};
         const auto plan=analyze(paths,file,false,false).plan;

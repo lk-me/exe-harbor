@@ -1229,7 +1229,7 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
         result["startup_timeout_seconds"]=startupMilliseconds/1000;
         if (outcome["status"]!="ok")
             result["detail"]=value(outcome,"log_tail").right(1200);
-        for (const auto *key : {"verified_entry","profile_entry","entry_sha256","reason","observed_window_titles",
+        for (const auto *key : {"verified_entry","profile_entry","entry_sha256","resolved_name","icon_png_base64","reason","observed_window_titles",
                                "assembly","assembly_version","assembly_public_key_token","installer_payload",
                                "missing_dlls","wine_missing_api","dotnet_host","launch_exit_code","launch_log_tail","startup_exception_codes","attempted_entry","entry_attempts",
                                "loader_api_version","device_enumeration","probe_step","shell_handlers","shell_fixture","probe_arch","probe_exit",

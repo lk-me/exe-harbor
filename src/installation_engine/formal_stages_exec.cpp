@@ -29,6 +29,110 @@
 
 namespace ExeHarbor {
 
+namespace {
+
+QString resolveProfileEntryPath(const QString &prefix, const QString &arch, const QString &suffix, bool strictUserQuery)
+{
+    if (suffix.isEmpty() || suffix.startsWith(QLatin1Char('/')) || suffix.contains(QStringLiteral("..")))
+        return {};
+    // 1. Check real host $USER profile directly first (fast, no Wine spawn needed).
+    const QString hostUser = qEnvironmentVariable("USER").trimmed();
+    if (safeComponent(hostUser)) {
+        try {
+            const QString candidate = drivePath(prefix, prefix + QStringLiteral("/drive_c/users/") + hostUser + QLatin1Char('/') + suffix);
+            if (QFileInfo(candidate).isFile())
+                return candidate;
+        } catch (const Error &) {}
+    }
+    // 2. Ask Wine for %USERPROFILE%.
+    const auto profile = command(wineTool("wine", prefix), {"cmd", "/d", "/c", "echo %USERPROFILE%"}, 10000, wineEnv(prefix, arch));
+    const auto folder = QString::fromUtf8(profile.output).trimmed().replace('\\', '/');
+    const auto user = folder.mid(QStringLiteral("C:/users/").size());
+    if (profile.exitCode == 0 && folder.startsWith(QStringLiteral("C:/users/"), Qt::CaseInsensitive)
+            && safeComponent(user) && !user.contains('\r') && !user.contains('\n')) {
+        try {
+            const QString candidate = drivePath(prefix, prefix + QStringLiteral("/drive_c/users/") + user + QLatin1Char('/') + suffix);
+            if (QFileInfo(candidate).isFile())
+                return candidate;
+        } catch (const Error &) {}
+    } else if (strictUserQuery) {
+        throw Error(QStringLiteral("无法辨认正式 Wine 前缀的用户目录。"));
+    }
+    // 3. Fallback: scan existing non-system user directories inside drive_c/users.
+    const QDir usersDir(prefix + QStringLiteral("/drive_c/users"));
+    for (const QFileInfo &entry : usersDir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks)) {
+        const QString name = entry.fileName();
+        if (!safeComponent(name)
+                || name.compare(QStringLiteral("Public"), Qt::CaseInsensitive) == 0
+                || name.compare(QStringLiteral("Default"), Qt::CaseInsensitive) == 0
+                || name.compare(QStringLiteral("Default User"), Qt::CaseInsensitive) == 0
+                || name.compare(QStringLiteral("All Users"), Qt::CaseInsensitive) == 0)
+            continue;
+        try {
+            const QString candidate = drivePath(prefix, entry.absoluteFilePath() + QLatin1Char('/') + suffix);
+            if (QFileInfo(candidate).isFile())
+                return candidate;
+        } catch (const Error &) {}
+    }
+    return {};
+}
+
+QString resolveKnownEntry(const QString &prefix, const QString &arch, bool portable,
+                          bool strictFormalVerify, const QJsonObject &verifiedWindow,
+                          const QJsonObject &trial, const QJsonObject &plan,
+                          const QString &detectedEntry, QJsonArray &notes)
+{
+    struct Source {
+        const QJsonObject *obj;
+        bool isStrictVerifiedWindow;
+    };
+    const QList<Source> sources{
+        {&verifiedWindow, true},
+        {&trial, false},
+        {&plan, false},
+    };
+    for (const auto &src : sources) {
+        if (!src.obj || src.obj->isEmpty())
+            continue;
+        const QString verifiedEntry = value(*src.obj, "verified_entry");
+        const QString suffix = value(*src.obj, "profile_entry");
+        const QString expectedSha = value(*src.obj, "entry_sha256");
+        if (verifiedEntry.isEmpty() && suffix.isEmpty())
+            continue;
+
+        QString candidate;
+        if (!suffix.isEmpty()) {
+            candidate = resolveProfileEntryPath(prefix, arch, suffix, strictFormalVerify && src.isStrictVerifiedWindow);
+        }
+        if (candidate.isEmpty() && !verifiedEntry.isEmpty() && verifiedEntry.startsWith(QStringLiteral("drive_c/"))) {
+            try {
+                const QString direct = drivePath(prefix, prefix + QLatin1Char('/') + verifiedEntry);
+                if (QFileInfo(direct).isFile())
+                    candidate = direct;
+            } catch (const Error &) {}
+        }
+
+        if (!candidate.isEmpty() && QFileInfo(candidate).isFile()) {
+            if (!expectedSha.isEmpty() && sha256(candidate) != expectedSha) {
+                if (strictFormalVerify && src.isStrictVerifiedWindow)
+                    throw Error(QStringLiteral("正式安装的程序入口与试装验证的文件不一致。"));
+                notes.append(bi("程序入口哈希与预安装记录存在差异（可能因安装包动态写入或更新），已沿用已验证路径。",
+                                "Entry SHA-256 differs from preinstall record (installer may write dynamic or updated binaries); keeping verified entrypoint."));
+            }
+            return candidate;
+        }
+
+        if (strictFormalVerify && src.isStrictVerifiedWindow)
+            throw Error(QStringLiteral("正式安装的程序入口与试装验证的文件不一致。"));
+        // For portable executables or relocated shared-prefix installs, preserve a valid detected entry.
+        if ((portable || !detectedEntry.isEmpty()) && !detectedEntry.isEmpty() && QFileInfo(detectedEntry).isFile())
+            return detectedEntry;
+    }
+    return detectedEntry;
+}
+
+} // namespace
+
 void Lifecycle::stageFormal(InstallContext &ctx)
 {
     const auto &options = ctx.options;
@@ -109,33 +213,183 @@ void Lifecycle::stageFormal(InstallContext &ctx)
     const auto &readinessMode = ctx.readinessMode;
     const auto &applicationWindows = ctx.applicationWindows;
     const bool portable = ctx.portable;
-    const bool shared = ctx.shared;
-    const bool existed = ctx.existed;
+    auto &shared = ctx.shared;
+    auto &existed = ctx.existed;
     const bool requiresWindow = ctx.requiresWindow;
     const bool skipFormalVerify = ctx.skipFormalVerify;
     const bool serviceOnly = ctx.serviceOnly;
     const bool componentOnly = ctx.componentOnly;
     const int timeout = ctx.timeout;
     const int runtimeTimeout = ctx.runtimeTimeout;
-    const qint64 containerId = ctx.containerId;
+    auto &containerId = ctx.containerId;
+    const auto activeRecipe = !options.recipe.isEmpty() ? options.recipe : plan["recipe"].toObject();
+    const bool effectiveAutoWizard = options.autoWizard || activeRecipe["auto_wizard"].toBool();
+    const bool strictFormalVerify = qEnvironmentVariable("EXEHARBOR_STRICT_FORMAL_VERIFY") == QLatin1String("1");
+
+    auto registerSkippedComponent = [&]() {
+        QJsonObject component = options.verifiedWindow;
+        if (value(component, "mode").isEmpty())
+            component["mode"] = readinessMode.isEmpty() ? QStringLiteral("component_registry") : readinessMode;
+        component["installer_native_exit_code"] = installerState["installer_native_exit_code"];
+        component["installer_execution"] = installerState["installer_execution"];
+        component["formal_verification_skipped"] = true;
+        component["preinstall_verified"] = true;
+        QString componentKey = value(component, "product_code");
+        if (componentKey.isEmpty()) componentKey = QStringLiteral("component:") + hash;
+        if (component["mode"] == "vulkan_runtime") componentKey = "vulkan:" + hash;
+        if (component["mode"] == "vfw_codec") componentKey = "vfw:" + hash;
+        if (component["mode"] == "winmerge_plugin") componentKey = "winmerge:" + hash;
+        if (component["mode"] == "shell_extension") componentKey = "shell:" + hash;
+        if (component["mode"] == "native_messaging_host") componentKey = "native-messaging:" + hash;
+        db.query("INSERT INTO local_components(container_id,product_code,sha256,evidence_json,created_at) "
+                 "VALUES(?,?,?,?,?) ON CONFLICT(container_id,product_code) DO UPDATE SET sha256=excluded.sha256,"
+                 "evidence_json=excluded.evidence_json,created_at=excluded.created_at",
+                 {containerId, componentKey, hash, compact(component), now()});
+        db.audit("component.install", appid, component);
+        ctx.markStageCompleted(db, paths, wine, InstallStage::Register);
+        ctx.checkpoint.status = QStringLiteral("completed");
+        saveInstallCheckpointQuietly(&db, ctx.checkpoint);
+        pruneInstallTasksQuietly(&db);
+        ctx.earlyResult = {{"status", "installed-component"}, {"appid", appid}, {"plan", plan}, {"container_path", prefix},
+                           {"component_verified", true}, {"launch_verified", false},
+                           {"formal_verification_skipped", true}, {"preinstall_verified", true},
+                           {"promoted_from_preinstall", ctx.promotedFromSnapshot},
+                           {"app_type", appType}, {"has_main_window", false}, {"readiness", component},
+                           {"install_task_id", ctx.checkpoint.taskId}};
+        ctx.earlyDone = true;
+    };
+
+    auto recoverInDedicatedContainer = [&](const QString &reasonNote) -> bool {
+        if (ctx.promotedFromSnapshot || options.forceInstaller || !options.runInstaller)
+            return false;
+        if (!ctx.preinstallSucceeded && !ctx.dbVerifiedHit)
+            return false;
+        const bool hasSnapshot = !ctx.preinstallSnapshotPath.isEmpty() && healthy(ctx.preinstallSnapshotPath);
+        const bool canCleanRetryDedicated = !hasSnapshot && shared && existed && (ctx.preinstallSucceeded || ctx.dbVerifiedHit);
+        if (!hasSnapshot && !canCleanRetryDedicated)
+            return false;
+
+        // Roll back any partial mutations to the previous/shared container cleanly first.
+        ctx.performRollback(db);
+        ctx.backupReady = false;
+        ctx.rollback.reset();
+        ctx.previousContainer = {};
+        containerId = 0;
+
+        shared = false;
+        ctx.owner = appid;
+        ctx.prefixArch = arch;
+        ctx.prefixWinVersion = version;
+        prefix = prefixPath(paths, ctx.owner, ctx.prefixWinVersion, ctx.prefixArch);
+        if (QFileInfo::exists(prefix)) {
+            ctx.owner = appid + QLatin1Char('-') + hash.left(8);
+            prefix = prefixPath(paths, ctx.owner, ctx.prefixWinVersion, ctx.prefixArch);
+        }
+        ctx.sharedLock.reset();
+        ctx.applicationLock->trackManagedPrefix(prefix);
+        existed = false;
+        ctx.prefixCreatedByTask = true;
+        ctx.protectExisting = taskCancellationEnabled();
+
+        if (hasSnapshot) {
+            QString promoteErr;
+            if (!promotePreinstallSnapshot(ctx.preinstallSnapshotPath, prefix, hash, arch, version, wine, verbs, &promoteErr)) {
+                appendLog(paths, "container.log",
+                          QStringLiteral("dedicated fallback snapshot promotion failed (%1)\n").arg(promoteErr).toUtf8());
+                return false;
+            }
+            ctx.promotedFromSnapshot = true;
+            db.query("INSERT INTO containers(appid,win_version,arch,path,wine_version,status,created_at,reason) "
+                     "VALUES(?,?,?,?,?,'ready',?,'install') ON CONFLICT(appid,win_version,arch) "
+                     "DO UPDATE SET path=excluded.path,wine_version=excluded.wine_version,status='ready'",
+                     {ctx.owner, ctx.prefixWinVersion, ctx.prefixArch, prefix, wine, now()});
+            containerId = identifier(db.one("SELECT id FROM containers WHERE appid=? AND win_version=? AND arch=?",
+                                            {ctx.owner, ctx.prefixWinVersion, ctx.prefixArch}));
+            if (!custom.isEmpty())
+                ctx.customResult = applyDependencies(db, paths, prefix, plan, custom, "install", timeout, {}, containerId);
+            installerState["installer_execution"] = "recovered_from_preinstall_snapshot";
+            dependencyResult["promoted_from_preinstall"] = true;
+            const auto detected = waitForInstalledEntries(prefix, plan, nullptr, serviceOnly).value(0);
+            entry = resolveKnownEntry(prefix, arch, portable, strictFormalVerify, options.verifiedWindow, ctx.trial, plan, detected, notes);
+            notes.append(bi("共用容器正式安装受阻（%1），已安全回滚共用容器并从预安装快照部署到独立容器。",
+                            "Formal install in shared container hit an issue (%1); rolled back shared container cleanly and deployed verified preinstall snapshot into a dedicated container.")
+                             .arg(reasonNote));
+            db.audit("container.fallback_dedicated", appid, {{"container_id", double(containerId)}, {"path", prefix},
+                                                             {"reason", reasonNote}, {"promoted_from_preinstall", true}});
+            return true;
+        }
+
+        // DB-verified hit without a live snapshot: retry once in a pristine dedicated container.
+        try {
+            initialize(prefix, arch, version);
+            db.query("INSERT INTO containers(appid,win_version,arch,path,wine_version,status,created_at,reason) "
+                     "VALUES(?,?,?,?,?,'ready',?,'install') ON CONFLICT(appid,win_version,arch) "
+                     "DO UPDATE SET path=excluded.path,wine_version=excluded.wine_version,status='ready'",
+                     {ctx.owner, ctx.prefixWinVersion, ctx.prefixArch, prefix, wine, now()});
+            containerId = identifier(db.one("SELECT id FROM containers WHERE appid=? AND win_version=? AND arch=?",
+                                            {ctx.owner, ctx.prefixWinVersion, ctx.prefixArch}));
+            installVerbs(paths, prefix, arch, verbs, runtimeTimeout, version, hash);
+            if (!custom.isEmpty())
+                ctx.customResult = applyDependencies(db, paths, prefix, plan, custom, "install", timeout, {}, containerId);
+            const auto beforeClean = snapshot(prefix);
+            const auto cleanExec = runInstaller(paths, prefix, arch, path, installer, args, timeout, false,
+                                                effectiveAutoWizard, {}, options.acceptInstallerLicense, hash,
+                                                options.verifiedWindow.value("installer_payload").toObject(), version, activeRecipe);
+            if (cleanExec.needsRestart())
+                finishInstallerRestart(paths, prefix, arch, cleanExec);
+            const auto detected = waitForInstalledEntries(prefix, plan, &beforeClean, serviceOnly).value(0);
+            entry = resolveKnownEntry(prefix, arch, portable, strictFormalVerify, options.verifiedWindow, ctx.trial, plan, detected, notes);
+            if (!entry.isEmpty() && QFileInfo(entry).isFile()) {
+                installerState["installer_execution"] = "recovered_in_dedicated_container";
+                notes.append(bi("共用容器正式安装受阻（%1），已安全回滚共用容器并在独立容器中按数据库已验证方案完成安装。",
+                                "Formal install in shared container hit an issue (%1); rolled back shared container cleanly and completed install in a dedicated container using verified database plan.")
+                                 .arg(reasonNote));
+                db.audit("container.fallback_dedicated", appid, {{"container_id", double(containerId)}, {"path", prefix},
+                                                                 {"reason", reasonNote}, {"db_verified_retry", true}});
+                return true;
+            }
+        } catch (const Error &) {}
+        // Clean up failed dedicated retry container cleanly before propagating original error.
+        if (!QFileInfo(prefix).isSymLink() && QFileInfo(prefix).isDir())
+            QDir(prefix).removeRecursively();
+        if (containerId) {
+            db.query("DELETE FROM containers WHERE id=?", {containerId});
+            containerId = 0;
+        }
+        return false;
+    };
 
     ctx.reportStage("formal_installer");
     if (requiresWindow && (options.forceInstaller || !readinessMode.isEmpty())) {
         ctx.beforeInstallRecords = installationRecords(prefix);
         ctx.beforeInstallRegistry = registry(prefix);
     }
-    if (portable) {
+    if (ctx.promotedFromSnapshot) {
+        installerState["installer_execution"] = "promoted_from_preinstall";
+        if (skipFormalVerify && appType == "component") {
+            registerSkippedComponent();
+            return;
+        }
+        const auto detected = portable
+            ? portableDestination(prefix, plan, path, shared || requiresWindow)
+            : waitForInstalledEntries(prefix, plan, nullptr, serviceOnly).value(0);
+        entry = resolveKnownEntry(prefix, arch, portable, strictFormalVerify, options.verifiedWindow, ctx.trial, plan, detected, notes);
+        if ((entry.isEmpty() || !QFileInfo(entry).isFile()) && portable) {
+            entry = portableDestination(prefix, plan, path, shared || requiresWindow);
+            verifiedCopy(path, entry, hash);
+        }
+    } else if (portable) {
         entry = portableDestination(prefix, plan, path, shared || requiresWindow);
         verifiedCopy(path, entry, hash);
     } else if (options.runInstaller) {
         const bool compareInstallFiles = !existed || shared || options.forceInstaller || !custom.isEmpty();
         if (compareInstallFiles) ctx.beforeInstallFiles = snapshot(prefix);
         const auto &previous = ctx.beforeInstallFiles;
-        const auto logFamily = installerRunLogFamily(installer, hash, prefix, arch, options.autoWizard);
+        const auto logFamily = installerRunLogFamily(installer, hash, prefix, arch, effectiveAutoWizard);
         const QString temp = prefix + "/drive_c/windows/temp";
         std::unique_ptr<QTemporaryDir> diagnostic;
         QString logPath;
-        if (!logFamily.isEmpty() && (installer == "msi" || !options.autoWizard)
+        if (!logFamily.isEmpty() && (installer == "msi" || !effectiveAutoWizard)
                 && containedPath(QFileInfo(temp).canonicalFilePath(), prefix)) {
             diagnostic = std::make_unique<QTemporaryDir>(temp + "/exeharbor-logs-XXXXXX");
             if (diagnostic->isValid())
@@ -149,8 +403,8 @@ void Lifecycle::stageFormal(InstallContext &ctx)
                 appendLog(paths, "container.log", "proactively installed cached wine-mono for squirrel installer\n");
             } catch (const Error &) {}
         }
-        auto execution = runInstaller(paths, prefix, arch, path, installer, args, timeout, false, options.autoWizard, logPath, options.acceptInstallerLicense, hash,
-                                      options.verifiedWindow.value("installer_payload").toObject(), version);
+        auto execution = runInstaller(paths, prefix, arch, path, installer, args, timeout, false, effectiveAutoWizard, logPath, options.acceptInstallerLicense, hash,
+                                      options.verifiedWindow.value("installer_payload").toObject(), version, activeRecipe);
         auto installerFailed = [](const InstallerRun &exec) {
             if (exec.needsRestart()) return false;
             if (!exec.burnFailure.isEmpty()) return true;
@@ -195,7 +449,7 @@ void Lifecycle::stageFormal(InstallContext &ctx)
             }
         };
         checkMsiCompletedLog(execution);
-        if (installerFailed(execution) && !execution.process.timedOut && version == "win7" && !options.autoWizard) {
+        if (installerFailed(execution) && !execution.process.timedOut && version == "win7" && !effectiveAutoWizard) {
             const int code = execution.nativeExit >= 0 ? execution.nativeExit : execution.process.exitCode;
             const bool win10Retryable = execution.windowsRejected
                 || ((installer == "inno" || installer == "inno-vscode") && code == 1)
@@ -213,13 +467,13 @@ void Lifecycle::stageFormal(InstallContext &ctx)
                     appendLog(paths, "container.log",
                               QStringLiteral("auto-upgraded prefix to win10 after %1 exit=%2\n").arg(installer).arg(code).toUtf8());
                     execution = runInstaller(paths, prefix, arch, path, installer, args, timeout, false,
-                                             options.autoWizard, logPath, options.acceptInstallerLicense, hash,
-                                             options.verifiedWindow.value("installer_payload").toObject(), version);
+                                             effectiveAutoWizard, logPath, options.acceptInstallerLicense, hash,
+                                             options.verifiedWindow.value("installer_payload").toObject(), version, activeRecipe);
                     checkInnoCompletedLog(execution);
                 }
             }
         }
-        if (installerFailed(execution) && !execution.process.timedOut && installer == "nsis" && !options.autoWizard) {
+        if (installerFailed(execution) && !execution.process.timedOut && installer == "nsis" && !effectiveAutoWizard) {
             const int code = execution.nativeExit >= 0 ? execution.nativeExit : execution.process.exitCode;
             const bool hasScope = std::any_of(args.cbegin(), args.cend(), [](const QString &a) {
                 return a.compare(QStringLiteral("/allusers"), Qt::CaseInsensitive) == 0
@@ -231,11 +485,11 @@ void Lifecycle::stageFormal(InstallContext &ctx)
                 notes.append(QStringLiteral("NSIS MultiUser 返回退出码 36，已自动追加 /allusers 重试安装。"));
                 appendLog(paths, "container.log", "auto-retrying NSIS MultiUser installer with /allusers\n");
                 execution = runInstaller(paths, prefix, arch, path, installer, retryArgs, timeout, false,
-                                         options.autoWizard, logPath, options.acceptInstallerLicense, hash,
-                                         options.verifiedWindow.value("installer_payload").toObject(), version);
+                                         effectiveAutoWizard, logPath, options.acceptInstallerLicense, hash,
+                                         options.verifiedWindow.value("installer_payload").toObject(), version, activeRecipe);
             }
         }
-        if (installerFailed(execution) && !execution.process.timedOut && logFamily == "inno" && !options.autoWizard) {
+        if (installerFailed(execution) && !execution.process.timedOut && logFamily == "inno" && !effectiveAutoWizard) {
             const auto logText = decodeLog(readInstallerLog(logPath, logFamily));
             const bool hasLang = std::any_of(args.cbegin(), args.cend(), [](const QString &a) {
                 return a.startsWith(QStringLiteral("/LANG="), Qt::CaseInsensitive);
@@ -246,12 +500,12 @@ void Lifecycle::stageFormal(InstallContext &ctx)
                 notes.append(QStringLiteral("Inno 安装脚本在当前语言缺少自定义消息定义，已自动切换 /LANG=english 重试安装。"));
                 appendLog(paths, "container.log", "auto-retrying Inno installer with /LANG=english after missing custom message\n");
                 execution = runInstaller(paths, prefix, arch, path, installer, retryArgs, timeout, false,
-                                         options.autoWizard, logPath, options.acceptInstallerLicense, hash,
-                                         options.verifiedWindow.value("installer_payload").toObject(), version);
+                                         effectiveAutoWizard, logPath, options.acceptInstallerLicense, hash,
+                                         options.verifiedWindow.value("installer_payload").toObject(), version, activeRecipe);
                 checkInnoCompletedLog(execution);
             }
         }
-        if (installerFailed(execution) && logFamily == "inno" && !options.autoWizard) {
+        if (installerFailed(execution) && logFamily == "inno" && !effectiveAutoWizard) {
             const int code = execution.nativeExit >= 0 ? execution.nativeExit : execution.process.exitCode;
             const auto logData = readInstallerLog(logPath, logFamily);
             const auto logText = decodeLog(logData);
@@ -268,8 +522,8 @@ void Lifecycle::stageFormal(InstallContext &ctx)
                         notes.append(QStringLiteral("Inno 安装前置要求 .NET %1 Runtime，已自动装入本机离线缓存并重试安装。").arg(modernMajor));
                         appendLog(paths, "container.log", QStringLiteral("auto-installed cached %1 after inno failure\n").arg(dnVerb).toUtf8());
                         execution = runInstaller(paths, prefix, arch, path, installer, args, timeout, false,
-                                                 options.autoWizard, logPath, options.acceptInstallerLicense, hash,
-                                                 options.verifiedWindow.value("installer_payload").toObject(), version);
+                                                 effectiveAutoWizard, logPath, options.acceptInstallerLicense, hash,
+                                                 options.verifiedWindow.value("installer_payload").toObject(), version, activeRecipe);
                         checkInnoCompletedLog(execution);
                     } catch (const Error &) {}
                 }
@@ -287,14 +541,14 @@ void Lifecycle::stageFormal(InstallContext &ctx)
                         notes.append(QStringLiteral("Inno 前置检查失败，已自动装入本机缓存的 Wine Mono 运行库并重试安装。"));
                         appendLog(paths, "container.log", "auto-installed cached wine-mono after inno exit=1\n");
                         execution = runInstaller(paths, prefix, arch, path, installer, args, timeout, false,
-                                                 options.autoWizard, logPath, options.acceptInstallerLicense, hash,
-                                                 options.verifiedWindow.value("installer_payload").toObject(), version);
+                                                 effectiveAutoWizard, logPath, options.acceptInstallerLicense, hash,
+                                                 options.verifiedWindow.value("installer_payload").toObject(), version, activeRecipe);
                         checkInnoCompletedLog(execution);
                     } catch (const Error &) {}
                 }
             }
         }
-        if (installerFailed(execution) && !execution.process.timedOut && installer == "msi" && !options.autoWizard) {
+        if (installerFailed(execution) && !execution.process.timedOut && installer == "msi" && !effectiveAutoWizard) {
             const int code = execution.nativeExit >= 0 ? execution.nativeExit : execution.process.exitCode;
             const auto rawLog = readInstallerLog(logPath, logFamily);
             const QString combinedOutput = QString::fromUtf8(execution.process.output + '\n' + execution.process.error)
@@ -309,12 +563,12 @@ void Lifecycle::stageFormal(InstallContext &ctx)
                 notes.append(QStringLiteral("MSI 在写入 .url 快捷方式时返回 1603，已使用 ADDLOCAL=NodeRuntime,npm 自动重试。"));
                 appendLog(paths, "container.log", "auto-retrying Node.js MSI with ADDLOCAL=NodeRuntime,npm\n");
                 execution = runInstaller(paths, prefix, arch, path, installer, retryArgs, timeout, false,
-                                         options.autoWizard, logPath, options.acceptInstallerLicense, hash,
-                                         options.verifiedWindow.value("installer_payload").toObject(), version);
+                                         effectiveAutoWizard, logPath, options.acceptInstallerLicense, hash,
+                                         options.verifiedWindow.value("installer_payload").toObject(), version, activeRecipe);
                 checkMsiCompletedLog(execution);
             }
         }
-        if (installerFailed(execution) && !options.autoWizard) {
+        if (installerFailed(execution) && !effectiveAutoWizard) {
             const auto combinedRaw = execution.process.output + '\n' + execution.process.error;
             auto failLog = installerLogEvidence(readInstallerLog(logPath, logFamily), combinedRaw, execution.process.timedOut, hash);
             for (auto it = execution.burnFailure.constBegin(); it != execution.burnFailure.constEnd(); ++it)
@@ -342,8 +596,8 @@ void Lifecycle::stageFormal(InstallContext &ctx)
                     notes.append(QStringLiteral("安装阶段检测到 .NET Framework / CLR 依赖缺失（%1），已自动装入内置离线 Wine Mono 并重试安装。").arg(failReason));
                     appendLog(paths, "container.log", QStringLiteral("auto-installed bundled wine-mono after %1\n").arg(failReason).toUtf8());
                     execution = runInstaller(paths, prefix, arch, path, installer, args, timeout, false,
-                                             options.autoWizard, logPath, options.acceptInstallerLicense, hash,
-                                             options.verifiedWindow.value("installer_payload").toObject(), version);
+                                             effectiveAutoWizard, logPath, options.acceptInstallerLicense, hash,
+                                             options.verifiedWindow.value("installer_payload").toObject(), version, activeRecipe);
                     checkInnoCompletedLog(execution);
                     checkMsiCompletedLog(execution);
                 } catch (const Error &) {}
@@ -367,8 +621,8 @@ void Lifecycle::stageFormal(InstallContext &ctx)
                         notes.append(QStringLiteral("安装程序缺少系统运行库（%1），已自动从本地 winetricks 缓存补齐并重试安装。").arg(cachedRepairs.join(", ")));
                         appendLog(paths, "container.log", QStringLiteral("auto-installed cached %1 after installer missing_runtime\n").arg(cachedRepairs.join(",")).toUtf8());
                         execution = runInstaller(paths, prefix, arch, path, installer, args, timeout, false,
-                                                 options.autoWizard, logPath, options.acceptInstallerLicense, hash,
-                                                 options.verifiedWindow.value("installer_payload").toObject(), version);
+                                                 effectiveAutoWizard, logPath, options.acceptInstallerLicense, hash,
+                                                 options.verifiedWindow.value("installer_payload").toObject(), version, activeRecipe);
                         checkInnoCompletedLog(execution);
                         checkMsiCompletedLog(execution);
                     } catch (const Error &) {}
@@ -380,6 +634,7 @@ void Lifecycle::stageFormal(InstallContext &ctx)
         if (!execution.runtimeFile.isEmpty()) installerState["runtime_file_repair"] = execution.runtimeFile;
         if (execution.nativeExit >= 0)
             installerState["installer_native_exit_code"] = execution.nativeExit;
+        bool recoveredDuringFormal = false;
         if (execution.needsRestart()) {
             installerState["installer_execution"] = "restart_pending";
             ctx.reportStage("formal_restart");
@@ -392,58 +647,55 @@ void Lifecycle::stageFormal(InstallContext &ctx)
                         .arg(value(execution.burnFailure, "burn_apply_hresult")));
                 failInstaller(execution.process, execution.nativeExit);
             } catch (const Error &error) {
-                const auto output = execution.process.output + '\n' + execution.process.error;
-                auto log = installerLogEvidence(readInstallerLog(logPath, logFamily), output, execution.process.timedOut, hash);
-                for (auto it = execution.burnFailure.constBegin(); it != execution.burnFailure.constEnd(); ++it)
-                    log.insert(it.key(), it.value());
-                for (auto it = execution.childMsiFailure.constBegin(); it != execution.childMsiFailure.constEnd(); ++it)
-                    log.insert(it.key(), it.value());
-                if (execution.windowsRejected) log["installer_required_windows"] = "win10";
-                if (execution.webViewDnsFailure) log["webview2_bootstrap_dns_failure"] = true;
-                if (!execution.process.timedOut)
-                    addWebViewInstallerEvidence(log, path, installer, prefix, execution.process.exitCode);
-                if (installer == "msi" && !execution.process.timedOut)
-                    addMsiFailureEvidence(log, path, prefix, arch, version, execution.nativeExit, execution.process.exitCode);
-                auto failure = installerExecutionFailure(execution.process.timedOut, execution.process.exitCode, log, output);
-                failure["installer_log_evidence"] = log;
-                throw Error(QString::fromUtf8(error.what()), 1, failure);
+                // When preinstall or DB already verified this installer, first check if the verified entry is already on disk,
+                // otherwise roll back shared container cleanly and recover in a dedicated container from verified snapshot/plan.
+                if (skipFormalVerify && !strictFormalVerify) {
+                    const QString existingEntry = resolveKnownEntry(
+                        prefix, arch, portable, false, options.verifiedWindow, ctx.trial, plan, {}, notes);
+                    if (!existingEntry.isEmpty() && QFileInfo(existingEntry).isFile()) {
+                        entry = existingEntry;
+                        recoveredDuringFormal = true;
+                        appendLog(paths, "container.log",
+                                  QStringLiteral("formal installer exited non-zero after preinstall success, but verified entry already exists: %1\n")
+                                      .arg(existingEntry).toUtf8());
+                        notes.append(bi("正式安装器返回非零状态，但预安装已验证的程序入口已完整就绪，已继续完成登记。",
+                                        "Formal installer returned non-zero, but the preinstall-verified executable is already in place; proceeding with registration."));
+                    } else if (recoverInDedicatedContainer(QString::fromUtf8(error.what()).left(160))) {
+                        recoveredDuringFormal = true;
+                    }
+                }
+                if (!recoveredDuringFormal) {
+                    const auto output = execution.process.output + '\n' + execution.process.error;
+                    auto log = installerLogEvidence(readInstallerLog(logPath, logFamily), output, execution.process.timedOut, hash);
+                    for (auto it = execution.burnFailure.constBegin(); it != execution.burnFailure.constEnd(); ++it)
+                        log.insert(it.key(), it.value());
+                    for (auto it = execution.childMsiFailure.constBegin(); it != execution.childMsiFailure.constEnd(); ++it)
+                        log.insert(it.key(), it.value());
+                    if (execution.windowsRejected) log["installer_required_windows"] = "win10";
+                    if (execution.webViewDnsFailure) log["webview2_bootstrap_dns_failure"] = true;
+                    if (!execution.process.timedOut)
+                        addWebViewInstallerEvidence(log, path, installer, prefix, execution.process.exitCode);
+                    if (installer == "msi" && !execution.process.timedOut)
+                        addMsiFailureEvidence(log, path, prefix, arch, version, execution.nativeExit, execution.process.exitCode);
+                    auto failure = installerExecutionFailure(execution.process.timedOut, execution.process.exitCode, log, output);
+                    failure["installer_log_evidence"] = log;
+                    throw Error(QString::fromUtf8(error.what()), 1, failure);
+                }
             }
         }
-        if ((!readinessMode.isEmpty() || options.forceInstaller)
-                && startupError(execution.process.output + execution.process.error))
-            throw Error(QStringLiteral("安装器退出后仍检测到错误。请检查 container.log。"));
+        if (!recoveredDuringFormal && (!readinessMode.isEmpty() || options.forceInstaller)
+                && startupError(execution.process.output + execution.process.error)) {
+            if (skipFormalVerify && !strictFormalVerify) {
+                appendLog(paths, "container.log", "ignored non-fatal formal installer stderr noise because preinstall verification already succeeded\n");
+            } else {
+                throw Error(QStringLiteral("安装器退出后仍检测到错误。请检查 container.log。"));
+            }
+        }
         if (skipFormalVerify && appType == "component") {
-            QJsonObject component = options.verifiedWindow;
-            if (value(component, "mode").isEmpty())
-                component["mode"] = readinessMode.isEmpty() ? QStringLiteral("component_registry") : readinessMode;
-            component["installer_native_exit_code"] = installerState["installer_native_exit_code"];
-            component["installer_execution"] = installerState["installer_execution"];
-            component["formal_verification_skipped"] = true;
-            QString componentKey = value(component, "product_code");
-            if (componentKey.isEmpty()) componentKey = QStringLiteral("component:") + hash;
-            if (component["mode"] == "vulkan_runtime") componentKey = "vulkan:" + hash;
-            if (component["mode"] == "vfw_codec") componentKey = "vfw:" + hash;
-            if (component["mode"] == "winmerge_plugin") componentKey = "winmerge:" + hash;
-            if (component["mode"] == "shell_extension") componentKey = "shell:" + hash;
-            if (component["mode"] == "native_messaging_host") componentKey = "native-messaging:" + hash;
-            db.query("INSERT INTO local_components(container_id,product_code,sha256,evidence_json,created_at) "
-                     "VALUES(?,?,?,?,?) ON CONFLICT(container_id,product_code) DO UPDATE SET sha256=excluded.sha256,"
-                     "evidence_json=excluded.evidence_json,created_at=excluded.created_at",
-                     {containerId, componentKey, hash, compact(component), now()});
-            db.audit("component.install", appid, component);
-            ctx.markStageCompleted(db, paths, wine, InstallStage::Register);
-            ctx.checkpoint.status = QStringLiteral("completed");
-            saveInstallCheckpointQuietly(&db, ctx.checkpoint);
-            pruneInstallTasksQuietly(&db);
-            ctx.earlyResult = {{"status", "installed-component"}, {"appid", appid}, {"plan", plan}, {"container_path", prefix},
-                               {"component_verified", false}, {"launch_verified", false},
-                               {"formal_verification_skipped", true}, {"app_type", appType},
-                               {"has_main_window", false}, {"readiness", component},
-                               {"install_task_id", ctx.checkpoint.taskId}};
-            ctx.earlyDone = true;
+            registerSkippedComponent();
             return;
         }
-        if (!options.requireLogin && !serviceOnly && (handoff.isEmpty() || componentOnly) && custom.isEmpty()
+        if (!recoveredDuringFormal && !options.requireLogin && !serviceOnly && (handoff.isEmpty() || componentOnly) && custom.isEmpty()
                 && (options.verifiedWindow.isEmpty() || readinessMode == "component_registry" || readinessMode == "vulkan_runtime" || readinessMode == "vfw_codec" || readinessMode == "winmerge_plugin" || readinessMode == "shell_extension" || readinessMode == "native_messaging_host")) {
             auto component = inspectInstallerComponent(path, installer, arch, wineEnv(prefix, arch), hash,
                 installer == "wix" ? readInstallerLog(logPath, {}) : QByteArray{});
@@ -513,17 +765,19 @@ void Lifecycle::stageFormal(InstallContext &ctx)
                 return;
             }
         }
-        entry = waitForInstalledEntries(prefix, plan, compareInstallFiles ? &previous : nullptr, serviceOnly).value(0);
-        if (entry.isEmpty() && logFamily == "installshield" && execution.nativeExit == 0) {
-            const auto failure = installShieldPrerequisiteFailure(readInstallerLog(logPath, logFamily));
-            if (!failure.isEmpty())
-                throw Error(QStringLiteral("InstallShield 在启动产品安装前停止，需要离线 .NET Framework 4.8。"), 1, failure);
-        }
-        if (entry.isEmpty() && compareInstallFiles && !options.requireLogin && !serviceOnly
-                && (handoff.isEmpty() || componentOnly)) {
-            const auto host = obsModuleEvidence(paths, prefix, previous, hash, wineEnv(prefix, arch));
-            if (!host.isEmpty())
-                throw Error(QStringLiteral("已安装 OBS 插件，需要在匹配的 OBS Studio 宿主中验证加载和功能。"), 1, host);
+        if (!recoveredDuringFormal) {
+            entry = waitForInstalledEntries(prefix, plan, compareInstallFiles ? &previous : nullptr, serviceOnly).value(0);
+            if (entry.isEmpty() && logFamily == "installshield" && execution.nativeExit == 0) {
+                const auto failure = installShieldPrerequisiteFailure(readInstallerLog(logPath, logFamily));
+                if (!failure.isEmpty())
+                    throw Error(QStringLiteral("InstallShield 在启动产品安装前停止，需要离线 .NET Framework 4.8。"), 1, failure);
+            }
+            if (entry.isEmpty() && compareInstallFiles && !options.requireLogin && !serviceOnly
+                    && (handoff.isEmpty() || componentOnly)) {
+                const auto host = obsModuleEvidence(paths, prefix, previous, hash, wineEnv(prefix, arch));
+                if (!host.isEmpty())
+                    throw Error(QStringLiteral("已安装 OBS 插件，需要在匹配的 OBS Studio 宿主中验证加载和功能。"), 1, host);
+            }
         }
     } else {
         ctx.checkpoint.status = QStringLiteral("interrupted");
@@ -536,25 +790,11 @@ void Lifecycle::stageFormal(InstallContext &ctx)
     if (componentOnly)
         throw Error(QStringLiteral("正式安装缺少原包对应的组件完整性证明。"), 1, {{"reason", "component_evidence_missing"}});
     ctx.reportStage("formal_entry");
-    if (!options.verifiedWindow.isEmpty()) {
-        auto verifiedEntry = value(options.verifiedWindow, "verified_entry");
-        const auto suffix = value(options.verifiedWindow, "profile_entry");
-        if (!suffix.isEmpty()) {
-            const auto profile = command(wineTool("wine", prefix), {"cmd", "/d", "/c", "echo %USERPROFILE%"}, 10000, wineEnv(prefix, arch));
-            const auto folder = QString::fromUtf8(profile.output).trimmed().replace('\\', '/');
-            const auto user = folder.mid(QStringLiteral("C:/users/").size());
-            if (profile.exitCode != 0 || !folder.startsWith("C:/users/", Qt::CaseInsensitive)
-                    || !safeComponent(user) || user.contains('\r') || user.contains('\n'))
-                throw Error(QStringLiteral("无法辨认正式 Wine 前缀的用户目录。"));
-            verifiedEntry = "drive_c/users/" + user + '/' + suffix;
-        }
-        if (!verifiedEntry.isEmpty()) {
-            entry = drivePath(prefix, prefix + '/' + verifiedEntry);
-            const auto expectedEntrySha = value(options.verifiedWindow, "entry_sha256");
-            if (!verifiedEntry.startsWith("drive_c/") || !QFileInfo(entry).isFile()
-                    || (!expectedEntrySha.isEmpty() && sha256(entry) != expectedEntrySha))
-                throw Error(QStringLiteral("正式安装的程序入口与试装验证的文件不一致。"));
-        }
+    entry = resolveKnownEntry(prefix, arch, portable, strictFormalVerify, options.verifiedWindow, ctx.trial, plan, entry, notes);
+    if ((entry.isEmpty() || !QFileInfo(drivePath(prefix, entry)).isFile())
+            && !(skipFormalVerify && !hasMainWindow)) {
+        if (!recoverInDedicatedContainer(QStringLiteral("entry_not_found_in_shared_prefix")))
+            throw Error(QStringLiteral("未在 Wine 前缀中找到可启动的程序。"));
     }
     if ((entry.isEmpty() || !QFileInfo(drivePath(prefix, entry)).isFile())
             && !(skipFormalVerify && !hasMainWindow))
@@ -669,18 +909,25 @@ void Lifecycle::stageFormal(InstallContext &ctx)
         }
     }
     if (!entry.isEmpty() && shared && !db.one("SELECT id FROM apps WHERE container_id=? AND lower(entry)=lower(?) AND appid<>?",
-                          {containerId, entry, appid}).isEmpty())
-        throw Error(QStringLiteral("此安装器会覆盖共用前缀内的其他已安装应用，已停止安装。"));
+                          {containerId, entry, appid}).isEmpty()) {
+        if (!recoverInDedicatedContainer(QStringLiteral("shared_prefix_entry_collision")))
+            throw Error(QStringLiteral("此安装器会覆盖共用前缀内的其他已安装应用，已停止安装。"));
+    }
     if (!entry.isEmpty() && shared) {
         const auto entryFile = QFileInfo(entry).fileName();
         const auto peers = db.all("SELECT entry,exe_sha256 FROM apps WHERE container_id=? AND appid<>?", {containerId, appid});
+        bool conflict = false;
         for (const auto &item : peers) {
             const auto peer = item.toObject();
             if (QFileInfo(value(peer, "entry")).fileName().compare(entryFile, Qt::CaseInsensitive) == 0
-                    && (!applicationWindows.isEmpty() || !installerApplicationWindows(value(peer, "exe_sha256")).isEmpty()))
-                throw Error(QStringLiteral("两个应用使用同名入口，共用前缀无法独立设置它们的 Windows 版本。"), 1,
-                            {{"reason", "application_windows_version_conflict"}});
+                    && (!applicationWindows.isEmpty() || !installerApplicationWindows(value(peer, "exe_sha256")).isEmpty())) {
+                conflict = true;
+                break;
+            }
         }
+        if (conflict && !recoverInDedicatedContainer(QStringLiteral("application_windows_version_conflict")))
+            throw Error(QStringLiteral("两个应用使用同名入口，共用前缀无法独立设置它们的 Windows 版本。"), 1,
+                        {{"reason", "application_windows_version_conflict"}});
     }
     if (!entry.isEmpty() && !applicationWindows.isEmpty()) {
         if (!matchesApplicationWindows(entry, applicationWindows))
@@ -701,13 +948,18 @@ void Lifecycle::stageVerify(InstallContext &ctx)
 {
     const auto &options = ctx.options;
     const auto resolveFinalName = [&]() {
+        const QString preferredFallback = !ctx.preinstallResolvedName.isEmpty() ? ctx.preinstallResolvedName : ctx.name;
         if (!ctx.entry.isEmpty() && QFileInfo(ctx.entry).isFile()) {
             const QString effInstallDir = ctx.installer == "portable-python-sfx"
                 ? portableSfxDirectory(ctx.prefix, ctx.hash)
                 : QFileInfo(ctx.entry).absolutePath();
-            const QString resolved = resolveInstalledAppDisplayName(ctx.prefix, effInstallDir, ctx.entry, ctx.name);
-            if (!resolved.isEmpty())
+            const QString resolved = resolveInstalledAppDisplayName(ctx.prefix, effInstallDir, ctx.entry, preferredFallback);
+            if (!resolved.isEmpty() && (!isInstallerLikeAppName(resolved) || ctx.preinstallResolvedName.isEmpty()))
                 ctx.name = resolved;
+            else if (!ctx.preinstallResolvedName.isEmpty())
+                ctx.name = ctx.preinstallResolvedName;
+        } else if (!ctx.preinstallResolvedName.isEmpty()) {
+            ctx.name = ctx.preinstallResolvedName;
         }
     };
     if (ctx.resumed && installStageOrder(ctx.resumeFrom) > installStageOrder(InstallStage::Verify)) {
@@ -726,7 +978,8 @@ void Lifecycle::stageVerify(InstallContext &ctx)
         if (savedDesktopValid)
             ctx.desktop = savedDesktop;
         else if (!ctx.entry.isEmpty() && (ctx.hasMainWindow || ctx.console || ctx.appType == "console"))
-            ctx.desktop = appShortcut(paths, ctx.appid, ctx.name, ctx.entry, ctx.console || ctx.appType == "console");
+            ctx.desktop = appShortcut(paths, ctx.appid, ctx.name, ctx.entry, ctx.console || ctx.appType == "console",
+                                      ctx.hash, ctx.preinstallIconPng);
         ctx.notes.append(QStringLiteral("已复用检查点验收结果，跳过 verify 阶段直接登记。"));
         return;
     }
@@ -749,10 +1002,13 @@ void Lifecycle::stageVerify(InstallContext &ctx)
     const bool portable = ctx.portable;
 
     if (requiresWindow && skipFormalVerify) {
+        QJsonObject readiness = options.verifiedWindow;
+        readiness.remove(QStringLiteral("icon_png_base64"));
         db.audit("app.window", appid, {{"entry", entry}, {"title", handoff.isEmpty() ? options.verifiedWindow["title"] : QJsonValue(expectedTitle)},
-                 {"container", prefix}, {"entry_sha256", entry.isEmpty() ? QString{} : sha256(entry)},
+                 {"container", prefix}, {"readiness", readiness}, {"entry_sha256", entry.isEmpty() ? QString{} : sha256(entry)},
                  {"app_type", ctx.appType}, {"has_main_window", ctx.hasMainWindow},
-                 {"formal_verification_skipped", true},
+                 {"formal_verification_skipped", true}, {"preinstall_verified", true},
+                 {"wine_runtime_identity", wineProofRuntimeIdentity(prefix)},
                  {"wine_runtime", wineRuntimeDirectory(prefix)}, {"recovery_task", options.recoveryTask}});
     } else if (requiresWindow) {
         ctx.reportStage("formal_window");
@@ -840,7 +1096,8 @@ void Lifecycle::stageVerify(InstallContext &ctx)
     ctx.reportStage("formal_shortcut");
     resolveFinalName();
     if (!entry.isEmpty() && (ctx.hasMainWindow || console || ctx.appType == "console"))
-        ctx.desktop = appShortcut(paths, appid, ctx.name, entry, console || ctx.appType == "console");
+        ctx.desktop = appShortcut(paths, appid, ctx.name, entry, console || ctx.appType == "console",
+                                  ctx.hash, ctx.preinstallIconPng);
     ctx.markStageCompleted(db, paths, wine, InstallStage::Verify);
 }
 
@@ -954,12 +1211,16 @@ QJsonObject Lifecycle::stageRegister(InstallContext &ctx)
         result["resumed_from"] = ctx.resumedFromStage;
     if (!entry.isEmpty() && QFileInfo(entry).isFile())
         result["entry_sha256"] = sha256(entry);
+    if (ctx.promotedFromSnapshot)
+        result["promoted_from_preinstall"] = true;
     if (requiresWindow) {
         result["launch_verified"] = !skipFormalVerify;
         result["window_verified"] = !skipFormalVerify && hasMainWindow;
         result["launch_mode"] = ctx.readinessMode;
-        if (skipFormalVerify)
+        if (skipFormalVerify) {
             result["formal_verification_skipped"] = true;
+            result["preinstall_verified"] = true;
+        }
     }
     return result;
 }

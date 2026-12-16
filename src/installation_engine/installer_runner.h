@@ -39,7 +39,7 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
                           int timeout, bool trace = false, bool autoWizard = false,
                           const QString &diagnosticLog = {}, bool acceptLicense = false,
                           const QString &installerSha = {}, const QJsonObject &expectedPayload = {},
-                          const QString &version = {});
+                          const QString &version = {}, const QJsonObject &recipe = {});
 void finishInstallerRestart(const Paths &paths, const QString &prefix, const QString &arch,
                             const InstallerRun &run);
 void failInstaller(const CommandResult &result, qint64 nativeExit);

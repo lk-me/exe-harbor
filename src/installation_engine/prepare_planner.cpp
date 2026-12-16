@@ -249,6 +249,15 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
                 plan["profile_entry"] = storedProfileEntry;
             if (!value(proof, "entry_sha256").isEmpty())
                 plan["entry_sha256"] = value(proof, "entry_sha256");
+            const QString storedResolvedName = value(proof, "resolved_name");
+            if (!storedResolvedName.isEmpty() && !isInstallerLikeAppName(storedResolvedName))
+                plan["resolved_name"] = storedResolvedName;
+            const QString iconB64 = value(proof, "icon_png_base64");
+            if (!iconB64.isEmpty()) {
+                const QByteArray png = QByteArray::fromBase64(iconB64.toLatin1());
+                if (!png.isEmpty())
+                    cacheInstallerIconPng(paths, hash, png);
+            }
             plan["app_type"] = appType;
             plan["has_main_window"] = hasMainWindow;
             plan["verified_cache_hit"] = true;

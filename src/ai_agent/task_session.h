@@ -4,6 +4,8 @@
 #include "model_client.h"
 
 #include <QQueue>
+#include <QTemporaryDir>
+#include <memory>
 #include <optional>
 
 namespace ExeHarbor {
@@ -33,6 +35,8 @@ private:
     QString failureSha;
     QString failureEnvironment;
     QString verifiedTrialEnvironment;
+    std::unique_ptr<QTemporaryDir> verifiedSnapshotDir;
+    QString verifiedSnapshotPath;
     QString activeSelfHealOverlay;
     QJsonObject verifiedSelfHealPatch;
     bool acceptInstallerLicense = false;

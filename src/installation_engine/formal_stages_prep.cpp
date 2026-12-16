@@ -197,8 +197,39 @@ QJsonObject Lifecycle::installStages(const QString &source, const InstallOptions
     ctx.existed = QFileInfo::exists(ctx.prefix);
     ctx.requiresWindow = !ctx.strictTarget.isEmpty() || ctx.options.requireLogin
         || !ctx.options.verifiedWindow.isEmpty() || (ctx.options.forceInstaller && ctx.options.launch);
-    ctx.skipFormalVerify = ctx.options.trustPreinstalledVerification
-        && qEnvironmentVariable("EXEHARBOR_STRICT_FORMAL_VERIFY") != QLatin1String("1");
+    const bool strictFormalVerify = qEnvironmentVariable("EXEHARBOR_STRICT_FORMAL_VERIFY") == QLatin1String("1");
+    ctx.dbVerifiedHit = ctx.plan["verified_cache_hit"] == true;
+    const QString trialStatus = value(ctx.trial, "status");
+    ctx.preinstallSucceeded = ctx.options.trustPreinstalledVerification
+        || (ctx.trialPerformed && (trialStatus == QLatin1String("ok")
+            || trialStatus == QLatin1String("reused")
+            || trialStatus == QLatin1String("remote")));
+    if (ctx.preinstallSnapshotPath.isEmpty() && !ctx.options.preinstallSnapshotPath.isEmpty())
+        ctx.preinstallSnapshotPath = ctx.options.preinstallSnapshotPath;
+    for (const QString &candidateName : {
+             value(ctx.options.verifiedWindow, "resolved_name"),
+             value(ctx.trial, "resolved_name"),
+             value(ctx.plan, "resolved_name")}) {
+        if (!candidateName.isEmpty() && !isInstallerLikeAppName(candidateName)) {
+            ctx.preinstallResolvedName = candidateName;
+            break;
+        }
+    }
+    if (ctx.preinstallIconPng.isEmpty()) {
+        const QString iconB64 = value(ctx.options.verifiedWindow, "icon_png_base64");
+        if (!iconB64.isEmpty()) {
+            const QByteArray decoded = QByteArray::fromBase64(iconB64.toLatin1());
+            if (!decoded.isEmpty()) {
+                ctx.preinstallIconPng = decoded;
+                cacheInstallerIconPng(paths, ctx.hash, decoded);
+            }
+        }
+    }
+    if (ctx.preinstallIconPng.isEmpty())
+        ctx.preinstallIconPng = loadCachedInstallerIconPng(paths, ctx.hash);
+    const bool trustPreinstall = ctx.options.trustPreinstalledVerification
+        || ((ctx.preinstallSucceeded || ctx.dbVerifiedHit) && !ctx.options.requireLogin && !ctx.options.forceInstaller);
+    ctx.skipFormalVerify = trustPreinstall && !strictFormalVerify;
     ctx.readinessMode = ctx.serviceOnly ? QStringLiteral("background")
         : ctx.options.requireLogin ? QStringLiteral("login") : value(ctx.options.verifiedWindow, "mode");
     ctx.console = ctx.readinessMode == "console";
@@ -566,7 +597,8 @@ void Lifecycle::stagePlan(InstallContext &ctx)
     }
     ctx.portable = !options.forceInstaller && value(ctx.plan, "kind") == "executable"
         && (ctx.installer == "none" || ctx.installer == "pyinstaller");
-    if (!ctx.portable && options.runInstaller && ctx.args.isEmpty() && !options.interactive)
+    if (!ctx.portable && options.runInstaller && ctx.args.isEmpty() && !options.interactive
+            && !activeRecipeForInstall["auto_wizard"].toBool())
         throw Error(QStringLiteral("无已知的静默安装参数，请使用交互安装。"));
     if (!ctx.custom.isEmpty() && !options.runInstaller)
         throw Error(QStringLiteral("本地依赖只能在应用安装时添加。"));
@@ -574,7 +606,9 @@ void Lifecycle::stagePlan(InstallContext &ctx)
     ctx.hashPlan = digest(ctx.plan);
     ctx.timeout = options.timeout;
     ctx.runtimeTimeout = options.runtimeTimeout > 0 ? options.runtimeTimeout : ctx.timeout;
-    if (ctx.verbs.contains(QStringLiteral("dotnet48")) && options.offlineRetry.isEmpty() && !cachedWineMono(wine).isEmpty()) {
+    if (ctx.verbs.contains(QStringLiteral("dotnet48")) && options.offlineRetry.isEmpty()
+            && !options.reviewed.modelOperated && options.preinstallSnapshotPath.isEmpty()
+            && !cachedWineMono(wine).isEmpty()) {
         ctx.verbs.removeAll(QStringLiteral("dotnet48"));
         if (!ctx.verbs.contains(QStringLiteral("wine-mono")))
             ctx.verbs.append(QStringLiteral("wine-mono"));
@@ -701,6 +735,10 @@ void Lifecycle::stageTrial(InstallContext &ctx)
             difference.remove("environment");
             ctx.trial = {{"status", "reused"}, {"exit_code", previous["exit_code"]}, {"diff", difference},
                          {"runtime_verbs", difference["runtime_verbs"]}};
+            for (const auto *metaKey : {"verified_entry", "profile_entry", "entry_sha256", "resolved_name"}) {
+                if (!value(difference, metaKey).isEmpty())
+                    ctx.trial.insert(QLatin1String(metaKey), difference.value(QLatin1String(metaKey)));
+            }
             ctx.trialPerformed = true;
             db.audit("preinstall.cache", ctx.appid);
             {
@@ -711,13 +749,21 @@ void Lifecycle::stageTrial(InstallContext &ctx)
             }
         } else {
             const int trialTimeout = qMin(ctx.timeout, 900);
+            makeDirectory(paths.cache + QStringLiteral("/preinstall"));
+            ctx.trialSnapshotDir = std::make_unique<QTemporaryDir>(paths.cache + QStringLiteral("/preinstall/formal-snap-XXXXXX"));
+            const auto activeTrialRecipe = !options.recipe.isEmpty() ? options.recipe : ctx.plan["recipe"].toObject();
             QSet<QString> attemptedFrameworks = QSet<QString>::fromList(ctx.verbs);
             int trialNumber = 0;
             for (;;) {
                 const double trialStarted = now();
+                TrialTimeouts trialLimits{qMin(ctx.runtimeTimeout, 900), trialTimeout};
+                if (!activeTrialRecipe.isEmpty())
+                    trialLimits.recipe = activeTrialRecipe;
+                if (ctx.trialSnapshotDir && ctx.trialSnapshotDir->isValid())
+                    trialLimits.snapshotPath = ctx.trialSnapshotDir->filePath(QStringLiteral("prefix"));
                 try {
                     ctx.trial = performTrial(paths, ctx.path, ctx.plan, ctx.verbs,
-                                             {qMin(ctx.runtimeTimeout, 900), trialTimeout}, &db, ctx.custom,
+                                             trialLimits, &db, ctx.custom,
                                              ctx.strictTarget, options.acceptInstallerLicense);
                 } catch (const TaskCancelled &) {
                     auto cancelled = cliTrialAttempt(ctx.hash, ctx.plan, wine, ctx.version, ctx.arch, ctx.installer, ctx.verbs, cacheKey, ++trialNumber,
@@ -728,6 +774,14 @@ void Lifecycle::stageTrial(InstallContext &ctx)
                 }
                 if (!ctx.strictTarget.isEmpty() && ctx.trial["status"] == "ok" && !targetProof(ctx.strictTarget, ctx.trial))
                     ctx.trial["status"] = "failed";
+                if (!value(ctx.trial, "icon_png_base64").isEmpty()) {
+                    const QByteArray decoded = QByteArray::fromBase64(value(ctx.trial, "icon_png_base64").toLatin1());
+                    if (!decoded.isEmpty()) {
+                        ctx.preinstallIconPng = decoded;
+                        cacheInstallerIconPng(paths, ctx.hash, decoded);
+                    }
+                    ctx.trial.remove(QStringLiteral("icon_png_base64"));
+                }
                 {
                     const bool passed = value(ctx.trial, "status") == "ok";
                     auto failureCode = passed ? QString{} : value(ctx.trial, "reason");
@@ -742,6 +796,8 @@ void Lifecycle::stageTrial(InstallContext &ctx)
                 }
                 if (value(ctx.trial, "status") == "ok" || !options.dependencies)
                     break;
+                if (ctx.trialSnapshotDir && ctx.trialSnapshotDir->isValid())
+                    QDir(ctx.trialSnapshotDir->filePath(QStringLiteral("prefix"))).removeRecursively();
                 const auto evidence = ctx.trial["installer_log_evidence"].toObject();
                 QStringList missing;
                 for (const auto &component : strings(evidence["msi_required_components"].toArray())) {
@@ -784,6 +840,10 @@ void Lifecycle::stageTrial(InstallContext &ctx)
             difference.insert("environment", cacheKey);
             if (!ctx.trial["runtime_verbs"].toArray().isEmpty())
                 difference.insert("runtime_verbs", ctx.trial["runtime_verbs"]);
+            for (const auto *metaKey : {"verified_entry", "profile_entry", "entry_sha256", "resolved_name"}) {
+                if (!value(ctx.trial, metaKey).isEmpty())
+                    difference.insert(QLatin1String(metaKey), ctx.trial.value(QLatin1String(metaKey)));
+            }
             db.query("INSERT INTO preinstalls(binary_id,diff_json,runtime_dlls_json,exit_code,duration_ms,result,created_at) "
                      "VALUES(?,?,?,?,?,?,?)", {field(binary, "id"), compact(difference), compact(ctx.trial["runtime_dlls"].toArray()),
                     field(ctx.trial, "exit_code"), field(ctx.trial, "duration_ms"), field(ctx.trial, "status"), now()});
@@ -793,6 +853,10 @@ void Lifecycle::stageTrial(InstallContext &ctx)
                             .arg(ctx.trial["exit_code"].toInt()).arg(value(ctx.trial, "log_tail")));
             ctx.trial.remove("log_tail");
             ctx.trialPerformed = true;
+            if (ctx.trial["snapshot_saved"] == true && ctx.trialSnapshotDir && ctx.trialSnapshotDir->isValid()
+                    && healthy(ctx.trialSnapshotDir->filePath(QStringLiteral("prefix")))) {
+                ctx.preinstallSnapshotPath = ctx.trialSnapshotDir->filePath(QStringLiteral("prefix"));
+            }
         }
     } else if (options.trial && interactiveDependency) {
         ctx.notes.append(QStringLiteral("本地运行库需要交互安装，此次直接进行正式安装。"));
@@ -827,14 +891,47 @@ void Lifecycle::stageProvision(InstallContext &ctx)
         ctx.prefixCreatedByTask = !ctx.existed;
     }
 
+    const bool canPromoteSnapshot = !ctx.preinstallSnapshotPath.isEmpty()
+        && !ctx.resumed
+        && !ctx.options.forceInstaller
+        && ctx.custom.isEmpty()
+        && options.runInstaller;
+
     if (ctx.protectExisting && ctx.existed && QFileInfo::exists(ctx.prefix)) {
-        if (running(ctx.prefix, ctx.arch))
-            throw Error(QStringLiteral("请先关闭此 Wine 容器内正在运行的程序，以便安全安装和回滚。"));
-        ctx.rollback = std::make_unique<QTemporaryDir>(QFileInfo(ctx.prefix).absolutePath() + "/.install-XXXXXX");
-        if (!ctx.rollback->isValid())
-            throw Error(QStringLiteral("无法为共用容器创建安装回滚目录。"));
-        checkedCommand("cp", {"-a", "--reflink=auto", "--", ctx.prefix, ctx.rollback->filePath("saved")}, 180000);
-        ctx.backupReady = true;
+        if (running(ctx.prefix, ctx.arch)) {
+            if (ctx.shared && canPromoteSnapshot) {
+                // Shared container is actively running another app; deploy verified preinstall snapshot into a clean dedicated container instead of failing.
+                ctx.shared = false;
+                ctx.owner = ctx.appid;
+                ctx.prefixArch = ctx.arch;
+                ctx.prefixWinVersion = ctx.version;
+                ctx.prefix = prefixPath(paths, ctx.owner, ctx.prefixWinVersion, ctx.prefixArch);
+                if (QFileInfo::exists(ctx.prefix)) {
+                    ctx.owner = ctx.appid + QLatin1Char('-') + ctx.hash.left(8);
+                    ctx.prefix = prefixPath(paths, ctx.owner, ctx.prefixWinVersion, ctx.prefixArch);
+                }
+                ctx.sharedLock.reset();
+                ctx.applicationLock->trackManagedPrefix(ctx.prefix);
+                ctx.existed = QFileInfo::exists(ctx.prefix);
+                ctx.prefixCreatedByTask = !ctx.existed;
+                ctx.protectExisting = taskCancellationEnabled();
+                ctx.previousContainer = ctx.protectExisting
+                    ? db.one("SELECT * FROM containers WHERE appid=? AND win_version=? AND arch=?",
+                             {ctx.owner, ctx.prefixWinVersion, ctx.prefixArch})
+                    : QJsonObject{};
+                ctx.notes.append(bi("共用容器内有其他程序正在运行，已自动切换到独立容器并直接部署已验证的预安装快照。",
+                                    "Another app is running in the shared container; automatically deploying verified preinstall snapshot into a dedicated container."));
+            } else {
+                throw Error(QStringLiteral("请先关闭此 Wine 容器内正在运行的程序，以便安全安装和回滚。"));
+            }
+        }
+        if (ctx.protectExisting && ctx.existed && QFileInfo::exists(ctx.prefix)) {
+            ctx.rollback = std::make_unique<QTemporaryDir>(QFileInfo(ctx.prefix).absolutePath() + "/.install-XXXXXX");
+            if (!ctx.rollback->isValid())
+                throw Error(QStringLiteral("无法为共用容器创建安装回滚目录。"));
+            checkedCommand("cp", {"-a", "--reflink=auto", "--", ctx.prefix, ctx.rollback->filePath("saved")}, 180000);
+            ctx.backupReady = true;
+        }
     }
 
     if (skippingProvision) {
@@ -852,12 +949,37 @@ void Lifecycle::stageProvision(InstallContext &ctx)
                                                 {ctx.owner, ctx.prefixWinVersion, ctx.prefixArch}));
         }
         ctx.dependencyResult = ctx.loadedCheckpoint.state.value(QStringLiteral("dependency_result")).toObject();
+        ctx.promotedFromSnapshot = ctx.loadedCheckpoint.state.value(QStringLiteral("promoted_from_preinstall")).toBool();
         ctx.notes.append(QStringLiteral("已复用检查点容器与已装运行库（并已重建安全回滚备份），跳过 provision 阶段。"));
         return;
     }
 
     ctx.markStageRunning(db, InstallStage::Provision);
     ctx.reportStage("formal_prefix");
+    if (!ctx.existed && canPromoteSnapshot) {
+        QString promoteFailure;
+        if (promotePreinstallSnapshot(ctx.preinstallSnapshotPath, ctx.prefix, ctx.hash, ctx.arch,
+                                      ctx.version, wine, ctx.verbs, &promoteFailure)) {
+            ctx.promotedFromSnapshot = true;
+            db.query("INSERT INTO containers(appid,win_version,arch,path,wine_version,status,created_at,reason) "
+                     "VALUES(?,?,?,?,?,'ready',?,'install') ON CONFLICT(appid,win_version,arch) "
+                     "DO UPDATE SET path=excluded.path,wine_version=excluded.wine_version,status='ready'",
+                     {ctx.owner, ctx.prefixWinVersion, ctx.prefixArch, ctx.prefix, wine, now()});
+            ctx.containerId = identifier(db.one("SELECT id FROM containers WHERE appid=? AND win_version=? AND arch=?",
+                                                {ctx.owner, ctx.prefixWinVersion, ctx.prefixArch}));
+            db.audit("container.ensure", ctx.appid, {{"container_id", double(ctx.containerId)}, {"path", ctx.prefix},
+                                                     {"created", true}, {"promoted_from_preinstall", true}});
+            ctx.dependencyResult = {{"verbs", jsonArray(ctx.verbs)}, {"ok", true}, {"promoted_from_preinstall", true}};
+            if (options.dependencies)
+                db.audit("deps.install", ctx.appid, {{"verbs", jsonArray(ctx.verbs)}, {"promoted_from_preinstall", true}});
+            ctx.notes.append(bi("已直接复用隔离预安装验证通过的容器快照完成正式部署。",
+                                "Directly promoted verified isolated preinstall container snapshot for formal deployment."));
+            ctx.markStageCompleted(db, paths, wine, InstallStage::Provision);
+            return;
+        }
+        appendLog(paths, "container.log",
+                  QStringLiteral("preinstall snapshot promotion skipped (%1); falling back to fresh provision\n").arg(promoteFailure).toUtf8());
+    }
     if (!healthy(ctx.prefix)) {
         appendLog(paths, "container.log", ("Create prefix " + ctx.prefix + '\n').toUtf8());
         initialize(ctx.prefix, ctx.arch, ctx.version);
@@ -872,7 +994,53 @@ void Lifecycle::stageProvision(InstallContext &ctx)
                                         {ctx.owner, ctx.prefixWinVersion, ctx.prefixArch}));
     db.audit("container.ensure", ctx.appid, {{"container_id", double(ctx.containerId)}, {"path", ctx.prefix}, {"created", !ctx.existed}});
     ctx.reportStage("formal_dependencies");
-    installVerbs(paths, ctx.prefix, ctx.arch, ctx.verbs, ctx.runtimeTimeout, ctx.version, ctx.hash);
+    try {
+        installVerbs(paths, ctx.prefix, ctx.arch, ctx.verbs, ctx.runtimeTimeout, ctx.version, ctx.hash);
+    } catch (const Error &verbError) {
+        if (canPromoteSnapshot && ctx.shared && ctx.existed) {
+            // Shared container runtime setup failed, yet preinstall already succeeded with a verified snapshot:
+            // roll back shared container cleanly and promote snapshot into a dedicated container.
+            ctx.performRollback(db);
+            ctx.backupReady = false;
+            ctx.rollback.reset();
+            ctx.previousContainer = {};
+            ctx.containerId = 0;
+            ctx.shared = false;
+            ctx.owner = ctx.appid;
+            ctx.prefixArch = ctx.arch;
+            ctx.prefixWinVersion = ctx.version;
+            ctx.prefix = prefixPath(paths, ctx.owner, ctx.prefixWinVersion, ctx.prefixArch);
+            if (QFileInfo::exists(ctx.prefix)) {
+                ctx.owner = ctx.appid + QLatin1Char('-') + ctx.hash.left(8);
+                ctx.prefix = prefixPath(paths, ctx.owner, ctx.prefixWinVersion, ctx.prefixArch);
+            }
+            ctx.sharedLock.reset();
+            ctx.applicationLock->trackManagedPrefix(ctx.prefix);
+            ctx.existed = false;
+            ctx.prefixCreatedByTask = true;
+            ctx.protectExisting = taskCancellationEnabled();
+            QString promoteFailure;
+            if (promotePreinstallSnapshot(ctx.preinstallSnapshotPath, ctx.prefix, ctx.hash, ctx.arch,
+                                          ctx.version, wine, ctx.verbs, &promoteFailure)) {
+                ctx.promotedFromSnapshot = true;
+                db.query("INSERT INTO containers(appid,win_version,arch,path,wine_version,status,created_at,reason) "
+                         "VALUES(?,?,?,?,?,'ready',?,'install') ON CONFLICT(appid,win_version,arch) "
+                         "DO UPDATE SET path=excluded.path,wine_version=excluded.wine_version,status='ready'",
+                         {ctx.owner, ctx.prefixWinVersion, ctx.prefixArch, ctx.prefix, wine, now()});
+                ctx.containerId = identifier(db.one("SELECT id FROM containers WHERE appid=? AND win_version=? AND arch=?",
+                                                    {ctx.owner, ctx.prefixWinVersion, ctx.prefixArch}));
+                db.audit("container.fallback_dedicated", ctx.appid, {{"container_id", double(ctx.containerId)},
+                                                                     {"path", ctx.prefix}, {"reason", QString::fromUtf8(verbError.what()).left(200)},
+                                                                     {"promoted_from_preinstall", true}});
+                ctx.dependencyResult = {{"verbs", jsonArray(ctx.verbs)}, {"ok", true}, {"promoted_from_preinstall", true}};
+                ctx.notes.append(bi("共用容器运行库准备受阻，已安全回滚共用容器并从预安装快照部署到独立容器。",
+                                    "Runtime provisioning in shared container failed; rolled back shared container cleanly and deployed verified preinstall snapshot into a dedicated container."));
+                ctx.markStageCompleted(db, paths, wine, InstallStage::Provision);
+                return;
+            }
+        }
+        throw;
+    }
     if (options.dependencies) {
         ctx.dependencyResult = {{"verbs", jsonArray(ctx.verbs)}, {"ok", true}};
         db.audit("deps.install", ctx.appid, {{"verbs", jsonArray(ctx.verbs)}});

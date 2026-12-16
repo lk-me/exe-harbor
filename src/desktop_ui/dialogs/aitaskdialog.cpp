@@ -1057,13 +1057,16 @@ void AiTaskDialog::handleEvent(const QJsonObject &event)
                      "Component installed; MSI product registration and files verified.\n%1");
             stopWithMessage(message.arg(receipt["product_name"].toString()));
             progress->finishSuccess(bi("组件安装完成", "Component Installed"), receipt["product_name"].toString());
-        } else if (status == "installed" && (payload["launch_verified"] == true || payload["window_verified"] == true)) {
+        } else if (status == "installed" && (payload["launch_verified"] == true || payload["window_verified"] == true || payload["preinstall_verified"] == true)) {
             const auto summary = payload["launch_mode"] == "console"
                 ? bi("安装完成，已验证命令行启动并创建终端启动项。\n%1",
                      "Installation complete; console launch verified and terminal launcher created.\n%1")
                 : payload["launch_mode"] == "background"
                 ? bi("安装完成，已验证后台进程和对应的启动注册项。\n%1",
                      "Installation complete; background process and startup registration verified.\n%1")
+                : payload["preinstall_verified"] == true
+                ? bi("安装完成，已沿用预安装验证结果并创建桌面启动项。\n%1",
+                     "Installation complete; preinstall verification reused and desktop shortcut created.\n%1")
                 : bi("安装完成，已验证正式启动的目标窗口并创建桌面启动项。\n%1",
                      "Installation complete; target window verified and desktop shortcut created.\n%1");
             auto message = summary.arg(payload["entry"].toString());

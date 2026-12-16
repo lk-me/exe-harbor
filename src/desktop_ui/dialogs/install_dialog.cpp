@@ -783,12 +783,14 @@ private:
                 return;
             }
             const QString entry = value(installed, "entry");
-            if (entry.isEmpty()) {
+            const bool isServiceApp = value(installed, "app_type") == QStringLiteral("service");
+            if (entry.isEmpty() && !isServiceApp) {
                 showFailure(bi("安装服务未返回有效的程序入口。", "Backend did not return a valid application entrypoint."));
                 return;
             }
-            progress->finishSuccess(bi("安装完成 · %1 已就绪", "Installed · %1 is ready").arg(value(installed, "name")), entry);
-            QString message = bi("已安装 %1\n%2", "Installed %1\n%2").arg(value(installed, "name"), entry);
+            const QString displayTarget = entry.isEmpty() ? value(installed, "container_path") : entry;
+            progress->finishSuccess(bi("安装完成 · %1 已就绪", "Installed · %1 is ready").arg(value(installed, "name")), displayTarget);
+            QString message = bi("已安装 %1\n%2", "Installed %1\n%2").arg(value(installed, "name"), displayTarget);
             const QJsonArray results = installed.value(QStringLiteral("deps")).toObject()
                 .value(QStringLiteral("custom")).toArray();
             for (const QJsonValue &item : results) {

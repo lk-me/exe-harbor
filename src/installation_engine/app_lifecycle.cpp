@@ -65,8 +65,9 @@ QJsonObject Lifecycle::installedProof(const QString &appid,bool requireLogin)
         if (jar.isEmpty() || sha256(jar)!=proof["java_jar_sha256"].toString()) return {};
     }
     const auto runtimeIdentity = wineProofRuntimeIdentity(value(record,"path"));
+    const bool acceptedProof = detail["formal_verification_skipped"] != true || detail["preinstall_verified"] == true;
     if (runtimeIdentity.isEmpty() || detail["wine_runtime_identity"] != runtimeIdentity
-            || detail["formal_verification_skipped"] == true || value(detail,"entry_sha256").isEmpty())
+            || !acceptedProof || value(detail,"entry_sha256").isEmpty())
         return {};
     return detail["entry_sha256"] == sha256(path) ? proof : QJsonObject{};
 }
@@ -278,7 +279,8 @@ int Lifecycle::repairShortcuts()
         const QString installDir = relocateDriveSubpath(prefix, value(app, "install_dir"));
         const QString resolvedName = resolveInstalledAppDisplayName(prefix, installDir, entry, value(app, "name"));
         const QString finalName = resolvedName.isEmpty() ? value(app, "name") : resolvedName;
-        const QString newDesktop = appShortcut(paths, id, finalName, entry, consoleProof(installedProof(id, false)));
+        const QString newDesktop = appShortcut(paths, id, finalName, entry, consoleProof(installedProof(id, false)),
+                                               value(app, "exe_sha256"));
         const QString oldDesktop = value(app, "desktop_file");
         if (!oldDesktop.isEmpty() && oldDesktop != newDesktop && !QFileInfo(oldDesktop).isSymLink()) {
             const QString oldParent = QFileInfo(oldDesktop).absolutePath();
@@ -514,7 +516,8 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
             if (!resolved.isEmpty())
                 displayName = resolved;
         }
-        const QString desktopPath = sendAppToDesktop(paths, appId, displayName, program, isConsole);
+        const QString desktopPath = sendAppToDesktop(paths, appId, displayName, program, isConsole,
+                                                     value(app, "exe_sha256"));
         const QString appDesktop = paths.applications() + QLatin1Char('/') + QFileInfo(desktopPath).fileName();
         const QString oldDesktop = value(app, "desktop_file");
         if (!oldDesktop.isEmpty() && oldDesktop != appDesktop && !QFileInfo(oldDesktop).isSymLink()) {

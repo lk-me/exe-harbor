@@ -78,7 +78,14 @@ struct Lifecycle::InstallContext {
     // Trial state
     QJsonObject trial;
     bool trialPerformed = false;
+    bool preinstallSucceeded = false;
+    bool dbVerifiedHit = false;
+    bool promotedFromSnapshot = false;
     QString trialEnvSig;
+    std::unique_ptr<QTemporaryDir> trialSnapshotDir;
+    QString preinstallSnapshotPath;
+    QString preinstallResolvedName;
+    QByteArray preinstallIconPng;
     QJsonArray notes;
 
     // Formal / Provision / Verify / Register state
@@ -162,6 +169,8 @@ struct Lifecycle::InstallContext {
             if (!hashPlan.isEmpty()) snap.insert(QStringLiteral("hash_plan"), hashPlan);
             snap.insert(QStringLiteral("verbs"), jsonArray(verbs));
             snap.insert(QStringLiteral("trial_performed"), trialPerformed);
+            if (promotedFromSnapshot)
+                snap.insert(QStringLiteral("promoted_from_preinstall"), true);
             if (!trialEnvSig.isEmpty()) snap.insert(QStringLiteral("trial_env_sig"), trialEnvSig);
             if (!trial.isEmpty()) snap.insert(QStringLiteral("trial"), trial);
             if (!notes.isEmpty()) snap.insert(QStringLiteral("notes"), notes);

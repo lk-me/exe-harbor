@@ -22,7 +22,13 @@ void appendLog(const Paths &paths, const QString &filename, const QByteArray &da
 bool healthy(const QString &prefix);
 bool savePrefixSnapshot(const QString &prefix, const QString &snapshotPath,
                         const QString &installerSha, const QMap<QString, QString> &before,
-                        const QMap<QString, QString> &beforeRegistry, const QStringList &beforeRecords);
+                        const QMap<QString, QString> &beforeRegistry, const QStringList &beforeRecords,
+                        const QJsonObject &extraMeta = {});
+QJsonObject readPrefixSnapshotMeta(const QString &snapshotPath);
+bool promotePreinstallSnapshot(const QString &snapshotPath, const QString &targetPrefix,
+                               const QString &installerSha, const QString &arch,
+                               const QString &expectedWinVersion, const QString &expectedWineVersion,
+                               const QStringList &requiredVerbs, QString *failureReason = nullptr);
 bool restorePrefixSnapshot(const QString &snapshotPath, const QString &prefix,
                            const QString &installerSha, const QString &portableEntry,
                            QMap<QString, QString> &before, QMap<QString, QString> &beforeRegistry,
@@ -35,7 +41,8 @@ QString validatedWineOverlayDir(const Paths &paths, const QString &overrideDir);
 bool matchesApplicationWindows(const QString &entry, const QJsonObject &profile);
 void applyApplicationWindows(const QString &prefix, const QString &arch, const QJsonObject &profile);
 QString appShortcut(const Paths &paths, const QString &id, const QString &name,
-                    const QString &entry, bool terminal);
+                    const QString &entry, bool terminal,
+                    const QString &installerSha = {}, const QByteArray &preloadedIconPng = {});
 
 void prepareBootstrapCache(const QString &prefix, const QString &package, const QString &work,
                            const QString &root, QProcessEnvironment &env);

@@ -178,7 +178,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
             if (plan["pe_checksum_mismatch"] == true)
                 result["pe_checksum_mismatch"] = true;
             auto run=runInstaller(paths,prefix,arch,file,installer,runArgs,limits.installerSeconds,
-                                  true,autoWizard,diagnostic,acceptInstallerLicense,value(plan,"sha256"),{},value(plan,"win_version"));
+                                  true,autoWizard,diagnostic,acceptInstallerLicense,value(plan,"sha256"),{},value(plan,"win_version"),activeRecipe);
             if (!run.process.timedOut && run.process.exitCode!=0 && installer=="nsis" && !autoWizard) {
                 const int code = run.nativeExit >= 0 ? run.nativeExit : run.process.exitCode;
                 const bool hasScope = std::any_of(runArgs.cbegin(), runArgs.cend(), [](const QString &a) {
@@ -189,7 +189,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                     auto retryArgs = runArgs;
                     retryArgs.append(QStringLiteral("/allusers"));
                     run=runInstaller(paths,prefix,arch,file,installer,retryArgs,limits.installerSeconds,
-                                     true,autoWizard,diagnostic,acceptInstallerLicense,value(plan,"sha256"),{},value(plan,"win_version"));
+                                     true,autoWizard,diagnostic,acceptInstallerLicense,value(plan,"sha256"),{},value(plan,"win_version"),activeRecipe);
                 }
             }
             if (!run.process.timedOut && run.process.exitCode!=0 && logFamily=="inno" && !autoWizard) {
@@ -202,7 +202,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                     auto retryArgs = runArgs;
                     retryArgs.append(QStringLiteral("/LANG=english"));
                     run=runInstaller(paths,prefix,arch,file,installer,retryArgs,limits.installerSeconds,
-                                     true,autoWizard,diagnostic,acceptInstallerLicense,value(plan,"sha256"),{},value(plan,"win_version"));
+                                     true,autoWizard,diagnostic,acceptInstallerLicense,value(plan,"sha256"),{},value(plan,"win_version"),activeRecipe);
                 }
             }
             if (!run.process.timedOut && run.process.exitCode!=0 && installer=="msi" && !autoWizard) {
@@ -218,7 +218,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                     auto retryArgs = runArgs;
                     retryArgs.append(QStringLiteral("ADDLOCAL=NodeRuntime,npm"));
                     run=runInstaller(paths,prefix,arch,file,installer,retryArgs,limits.installerSeconds,
-                                     true,autoWizard,diagnostic,acceptInstallerLicense,value(plan,"sha256"),{},value(plan,"win_version"));
+                                     true,autoWizard,diagnostic,acceptInstallerLicense,value(plan,"sha256"),{},value(plan,"win_version"),activeRecipe);
                 }
             }
             if (!run.installerPayload.isEmpty()) result["installer_payload"]=run.installerPayload;
@@ -250,12 +250,50 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         }
         if (installedNow && !limits.snapshotPath.isEmpty() && (limits.reuseSnapshot || !healthy(limits.snapshotPath))) {
             command(wineTool("wineserver",prefix),{"-w"},30000,env);
-            if (savePrefixSnapshot(prefix,limits.snapshotPath,installerSha,before,beforeRegistry,beforeRecords))
+            const QJsonObject snapMeta{
+                {QStringLiteral("user"), env.value(QStringLiteral("USER"))},
+                {QStringLiteral("win_version"), value(plan, "win_version")},
+                {QStringLiteral("arch"), arch},
+                {QStringLiteral("wine_version"), wineVersion()},
+                {QStringLiteral("verbs"), jsonArray(required)}
+            };
+            if (savePrefixSnapshot(prefix,limits.snapshotPath,installerSha,before,beforeRegistry,beforeRecords,snapMeta))
                 result["snapshot_saved"]=true;
         }
         }
+        const auto captureEntryMetadata = [&](QJsonObject &target, const QString &entryPath, const QString &precomputedSha = {}) {
+            if (entryPath.isEmpty() || !QFileInfo(entryPath).isFile())
+                return;
+            const auto relative = QDir(prefix).relativeFilePath(entryPath);
+            if (!relative.startsWith(QStringLiteral("drive_c/")))
+                return;
+            const auto profile = QStringLiteral("drive_c/users/") + env.value(QStringLiteral("USER")) + QLatin1Char('/');
+            target["verified_entry"] = relative;
+            if (!env.value(QStringLiteral("USER")).isEmpty() && relative.startsWith(profile, Qt::CaseInsensitive))
+                target["profile_entry"] = relative.mid(profile.size());
+            const auto entryHash = precomputedSha.isEmpty() ? sha256(entryPath) : precomputedSha;
+            if (!entryHash.isEmpty())
+                target["entry_sha256"] = entryHash;
+            const QString effDir = installer == QLatin1String("portable-python-sfx")
+                ? portableSfxDirectory(prefix, installerSha)
+                : QFileInfo(entryPath).absolutePath();
+            const QString resolvedName = resolveInstalledAppDisplayName(prefix, effDir, entryPath, value(plan, "name"));
+            if (!resolvedName.isEmpty())
+                target["resolved_name"] = resolvedName;
+            const QByteArray iconPng = extractExecutableIconPng(entryPath);
+            if (!iconPng.isEmpty() && iconPng.size() <= 196 * 1024) {
+                target["icon_png_base64"] = QString::fromLatin1(iconPng.toBase64());
+                cacheInstallerIconPng(paths, installerSha, iconPng);
+            }
+        };
         const bool installCompleted=snapshotReused || (!execution.timedOut
             && (execution.exitCode==0 || result["installer_execution"]=="restart_completed"));
+        if (installCompleted && expectedWindow.isEmpty()) {
+            const auto detectedEntries = portable ? QStringList{copied}
+                : waitForInstalledEntries(prefix, plan, &before, false);
+            if (!detectedEntries.isEmpty())
+                captureEntryMetadata(result, detectedEntries.first());
+        }
         if (installCompleted && !expectedWindow.isEmpty()) {
             trialPhase="launch_unavailable";
             const auto component=(expectedWindow==DetectWindow || expectedWindow==DetectComponent)
@@ -331,11 +369,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                     attempts.append(QJsonObject{{"entry",relative},{"reason",observation["reason"]},
                         {"window_observed",observation["window_observed"]},{"mode",observation["mode"]}});
                     if (observation["window_observed"]==true || consoleProof(observation) || backgroundProof(observation)) {
-                        const auto profile="drive_c/users/"+env.value("USER")+'/';
-                        observation["verified_entry"]=relative;
-                        if (!env.value("USER").isEmpty() && relative.startsWith(profile,Qt::CaseInsensitive))
-                            observation["profile_entry"]=relative.mid(profile.size());
-                        observation["entry_sha256"]=entrySha;
+                        captureEntryMetadata(observation, entry, entrySha);
                         break;
                     }
                     const auto reason=value(observation,"reason");

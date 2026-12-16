@@ -3549,6 +3549,8 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
         makeDirectory(fakeWineRoot + QStringLiteral("/bin"));
         makeDirectory(fakeWineRoot + QStringLiteral("/lib/wine/x86_64-unix"));
         makeDirectory(fakeWineRoot + QStringLiteral("/lib/wine/x86_64-windows"));
+        makeDirectory(fakeWineRoot + QStringLiteral("/lib/wine/loongarch64-unix"));
+        makeDirectory(fakeWineRoot + QStringLiteral("/lib/wine/loongarch64-windows"));
         makeDirectory(fakeWineRoot + QStringLiteral("/lib/wine/i386-windows"));
         auto makeScript = [&](const QString &name, const QByteArray &body) {
             const auto p = fakeWineRoot + QStringLiteral("/bin/") + name;
@@ -7685,6 +7687,570 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
         QVERIFY(capturedRequest.contains("POST /v1/chat/completions "));
         QVERIFY(capturedRequest.contains("Authorization: Bearer " + geminiKey.toLatin1()));
         QVERIFY(!capturedRequest.contains("\"thinking\""));
+    }
+
+    void preinstallSnapshotDirectPromotionAndUserReconcile()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        paths.ensure();
+
+        // Build a synthetic NSIS installer so analyze() classifies kind="installer", installer="nsis", silent_args="/S".
+        const QString installerExe = temp.filePath(QStringLiteral("DemoAppSetup_1.0.exe"));
+        QByteArray nsisBytes = minimalPe(981);
+        nsisBytes.append("\xEF\xBE\xAD\xDE" "NullsoftInst");
+        writeFile(installerExe, nsisBytes);
+        const QString installerSha = sha256(installerExe);
+
+        // Fake Wine toolchain that logs every installer invocation.
+        const QString fakeWineRoot = temp.filePath(QStringLiteral("fake-wine"));
+        const QString invokeLog = temp.filePath(QStringLiteral("wine-installer-runs.log"));
+        makeDirectory(fakeWineRoot + QStringLiteral("/bin"));
+        makeDirectory(fakeWineRoot + QStringLiteral("/lib/wine/x86_64-unix"));
+        makeDirectory(fakeWineRoot + QStringLiteral("/lib/wine/x86_64-windows"));
+        makeDirectory(fakeWineRoot + QStringLiteral("/lib/wine/loongarch64-unix"));
+        makeDirectory(fakeWineRoot + QStringLiteral("/lib/wine/loongarch64-windows"));
+        makeDirectory(fakeWineRoot + QStringLiteral("/lib/wine/i386-windows"));
+        auto makeScript = [&](const QString &name, const QByteArray &body) {
+            const QString p = fakeWineRoot + QStringLiteral("/bin/") + name;
+            writeFile(p, body);
+            QFile::setPermissions(p, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        };
+        makeScript(QStringLiteral("wine"),
+                   "#!/bin/sh\n"
+                   "if [ \"$1\" = \"--version\" ]; then echo 'wine-11.23'; exit 0; fi\n"
+                   "if [ \"$1\" = \"cmd\" ]; then echo \"C:\\\\users\\\\${USER:-user}\"; exit 0; fi\n"
+                   "case \"$1\" in *DemoAppSetup*) echo \"$*\" >> \"" + invokeLog.toUtf8() + "\"; exit 99 ;; esac\n"
+                   "exit 0\n");
+        makeScript(QStringLiteral("wineboot"),
+                   "#!/bin/sh\n"
+                   "mkdir -p \"$WINEPREFIX/drive_c/windows/Fonts\" \"$WINEPREFIX/drive_c/windows/temp\" \"$WINEPREFIX/drive_c/Program Files\"\n"
+                   "touch \"$WINEPREFIX/system.reg\" \"$WINEPREFIX/user.reg\" \"$WINEPREFIX/userdef.reg\"\n"
+                   "exit 0\n");
+        makeScript(QStringLiteral("wineserver"), "#!/bin/sh\nexit 0\n");
+
+        const QByteArray oldXdgData = qgetenv("XDG_DATA_HOME");
+        const QByteArray oldFontsNoSys = qgetenv("EXE_MANAGER_FONTS_NO_SYSTEM");
+        const QByteArray oldFontsDir = qgetenv("EXE_MANAGER_FONTS_DIR");
+        const QString xdgData = temp.filePath(QStringLiteral("xdg-data"));
+        makeDirectory(xdgData + QStringLiteral("/applications"));
+        qputenv("XDG_DATA_HOME", xdgData.toUtf8());
+        qputenv("EXE_MANAGER_FONTS_NO_SYSTEM", "1");
+        qunsetenv("EXE_MANAGER_FONTS_DIR");
+        saveWineRuntime(paths, fakeWineRoot + QStringLiteral("/bin/wine"));
+        loadWineRuntime(paths);
+        const auto cleanup = makeScopeGuard([&] {
+            saveWineRuntime(paths, {});
+            loadWineRuntime(paths);
+            if (oldXdgData.isEmpty()) qunsetenv("XDG_DATA_HOME");
+            else qputenv("XDG_DATA_HOME", oldXdgData);
+            if (oldFontsNoSys.isEmpty()) qunsetenv("EXE_MANAGER_FONTS_NO_SYSTEM");
+            else qputenv("EXE_MANAGER_FONTS_NO_SYSTEM", oldFontsNoSys);
+            if (oldFontsDir.isEmpty()) qunsetenv("EXE_MANAGER_FONTS_DIR");
+            else qputenv("EXE_MANAGER_FONTS_DIR", oldFontsDir);
+        });
+
+        // Build a verified preinstall snapshot simulating bwrap sandbox user "harbor".
+        const QString rawPrefix = temp.filePath(QStringLiteral("trial-prefix"));
+        makeDirectory(rawPrefix + QStringLiteral("/drive_c/windows/Fonts"));
+        makeDirectory(rawPrefix + QStringLiteral("/drive_c/windows/temp"));
+        makeDirectory(rawPrefix + QStringLiteral("/drive_c/users/harbor/AppData/Local/DemoApp"));
+        const QString harborAppExe = rawPrefix + QStringLiteral("/drive_c/users/harbor/AppData/Local/DemoApp/DemoApp.exe");
+        writeFile(harborAppExe, minimalPe(982));
+        const QString appExeSha = sha256(harborAppExe);
+        QFile::link(QStringLiteral("/work/home/Desktop"), rawPrefix + QStringLiteral("/drive_c/users/harbor/Desktop"));
+        writeFile(rawPrefix + QStringLiteral("/system.reg"),
+                  "WINE REGISTRY Version 2\n[Software\\\\Demo]\n\"Path\"=\"C:\\\\users\\\\harbor\\\\AppData\\\\Local\\\\DemoApp\\\\DemoApp.exe\"\n");
+        writeFile(rawPrefix + QStringLiteral("/user.reg"),
+                  "WINE REGISTRY Version 2\n[Software\\\\Demo]\n\"Entry\"=\"C:\\\\users\\\\harbor\\\\AppData\\\\Local\\\\DemoApp\\\\DemoApp.exe\"\n");
+        writeFile(rawPrefix + QStringLiteral("/userdef.reg"), "WINE REGISTRY Version 2\n");
+
+        const QString snapPath = temp.filePath(QStringLiteral("snapshot/prefix"));
+        QVERIFY(savePrefixSnapshot(
+            rawPrefix, snapPath, installerSha, {},
+            {{QStringLiteral("system.reg"), sha256(rawPrefix + QStringLiteral("/system.reg"))}}, {},
+            {{QStringLiteral("user"), QStringLiteral("harbor")},
+             {QStringLiteral("win_version"), QStringLiteral("win7")},
+             {QStringLiteral("arch"), QStringLiteral("x86")},
+             {QStringLiteral("wine_version"), QStringLiteral("wine-11.23")},
+             {QStringLiteral("verbs"), QJsonArray{}}}));
+
+        // Security check: promotePreinstallSnapshot rejects SHA mismatch & unsafe escaping symlink cleanly.
+        QString rejectReason;
+        QVERIFY(!promotePreinstallSnapshot(snapPath, temp.filePath(QStringLiteral("bad-sha-prefix")),
+                                           QString(64, QLatin1Char('0')), QStringLiteral("x86"),
+                                           QStringLiteral("win7"), QStringLiteral("wine-11.23"), {}, &rejectReason));
+        QCOMPARE(rejectReason, QStringLiteral("snapshot_meta_mismatch"));
+
+        const QString evilSnap = temp.filePath(QStringLiteral("evil-snap/prefix"));
+        QVERIFY(savePrefixSnapshot(
+            rawPrefix, evilSnap, installerSha, {},
+            {{QStringLiteral("system.reg"), sha256(rawPrefix + QStringLiteral("/system.reg"))}}, {},
+            {{QStringLiteral("user"), QStringLiteral("harbor")},
+             {QStringLiteral("win_version"), QStringLiteral("win7")},
+             {QStringLiteral("wine_version"), QStringLiteral("wine-11.23")}}));
+        QFile::link(QStringLiteral("/etc/passwd"), evilSnap + QStringLiteral("/drive_c/escape.txt"));
+        QVERIFY(!promotePreinstallSnapshot(evilSnap, temp.filePath(QStringLiteral("evil-target")),
+                                           installerSha, QStringLiteral("x86"),
+                                           QStringLiteral("win7"), QStringLiteral("wine-11.23"), {}, &rejectReason));
+        QCOMPARE(rejectReason, QStringLiteral("snapshot_unsafe_symlink"));
+        QVERIFY(!QFileInfo::exists(temp.filePath(QStringLiteral("evil-target"))));
+
+        // Valid 1x1 PNG icon captured during preinstall.
+        const QByteArray samplePng = QByteArray::fromBase64(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+
+        Lifecycle lifecycle(paths);
+        PrepareOptions prepOpts;
+        prepOpts.noRea = true;
+        const auto prep = lifecycle.prepare(installerExe, prepOpts);
+        int verifyFormalCalls = 0;
+        InstallOptions opts;
+        opts.dependencies = false;
+        opts.launch = false;
+        opts.trustPreinstalledVerification = true;
+        opts.preinstallSnapshotPath = snapPath;
+        opts.reviewed.expectedSha = installerSha;
+        opts.reviewed.reviewedPlan = jsonInt(prep["plan_id"]);
+        opts.reviewed.noRea = true;
+        opts.verifiedWindow = QJsonObject{
+            {QStringLiteral("mode"), QStringLiteral("main")},
+            {QStringLiteral("arch"), QStringLiteral("x86")},
+            {QStringLiteral("win_version"), QStringLiteral("win7")},
+            {QStringLiteral("verified_entry"), QStringLiteral("drive_c/users/harbor/AppData/Local/DemoApp/DemoApp.exe")},
+            {QStringLiteral("profile_entry"), QStringLiteral("AppData/Local/DemoApp/DemoApp.exe")},
+            {QStringLiteral("entry_sha256"), appExeSha},
+            {QStringLiteral("resolved_name"), QStringLiteral("演示浏览器")},
+            {QStringLiteral("icon_png_base64"), QString::fromLatin1(samplePng.toBase64())},
+            {QStringLiteral("app_type"), QStringLiteral("gui")},
+            {QStringLiteral("has_main_window"), true},
+            {QStringLiteral("window_observed"), true},
+        };
+        opts.verifyFormal = [&](const QJsonObject &) { ++verifyFormalCalls; };
+
+        const auto installed = lifecycle.install(installerExe, opts);
+        QCOMPARE(value(installed, "status"), QStringLiteral("installed"));
+        QVERIFY(installed["promoted_from_preinstall"].toBool());
+        QVERIFY(installed["preinstall_verified"].toBool());
+        QVERIFY(installed["formal_verification_skipped"].toBool());
+        QCOMPARE(verifyFormalCalls, 0);
+        // Installer was NEVER re-executed!
+        QVERIFY(!QFileInfo::exists(invokeLog));
+        QCOMPARE(value(installed, "name"), QStringLiteral("演示浏览器"));
+
+        // Verify bwrap user profile reconciled into host user & dangling /work/home symlink cleaned.
+        const QString hostUser = qEnvironmentVariable("USER").trimmed();
+        const QString promotedPrefix = value(installed, "container_path");
+        QVERIFY(!QFileInfo(promotedPrefix + QStringLiteral("/drive_c/users/harbor/Desktop")).isSymLink());
+        if (!hostUser.isEmpty() && hostUser.compare(QStringLiteral("harbor"), Qt::CaseInsensitive) != 0) {
+            QVERIFY(value(installed, "entry").contains(QStringLiteral("/drive_c/users/") + hostUser + QStringLiteral("/AppData/Local/DemoApp/DemoApp.exe")));
+            const QString regContent = QString::fromUtf8(readFile(promotedPrefix + QStringLiteral("/user.reg")));
+            QVERIFY(regContent.contains(QStringLiteral("users\\\\") + hostUser + QStringLiteral("\\\\")));
+        }
+
+        // Verify -wine.desktop shortcut & preinstall PNG icon preserved!
+        const QString desktopPath = value(installed, "desktop_file");
+        QVERIFY(desktopPath.endsWith(QStringLiteral("演示浏览器-wine.desktop")));
+        QVERIFY(QFileInfo(desktopPath).isFile());
+        const QString iconPath = paths.root + QStringLiteral("/apps/") + value(installed, "appid") + QStringLiteral("/icon.png");
+        QVERIFY(QFileInfo(iconPath).isFile());
+        QCOMPARE(readFile(iconPath), samplePng);
+        QVERIFY(QString::fromUtf8(readFile(desktopPath)).contains(QStringLiteral("Icon=") + iconPath));
+    }
+
+    void formalInstallRecoversToDedicatedContainerWhenSharedFailsOrBusy()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        paths.ensure();
+
+        const QString fakeWineRoot = temp.filePath(QStringLiteral("fake-wine"));
+        const QString runningFlag = temp.filePath(QStringLiteral("wineserver-running.flag"));
+        const QString dirtyInstallerFlag = temp.filePath(QStringLiteral("fail-installer.flag"));
+        makeDirectory(fakeWineRoot + QStringLiteral("/bin"));
+        makeDirectory(fakeWineRoot + QStringLiteral("/lib/wine/x86_64-unix"));
+        makeDirectory(fakeWineRoot + QStringLiteral("/lib/wine/x86_64-windows"));
+        makeDirectory(fakeWineRoot + QStringLiteral("/lib/wine/loongarch64-unix"));
+        makeDirectory(fakeWineRoot + QStringLiteral("/lib/wine/loongarch64-windows"));
+        makeDirectory(fakeWineRoot + QStringLiteral("/lib/wine/i386-windows"));
+        auto makeScript = [&](const QString &name, const QByteArray &body) {
+            const QString p = fakeWineRoot + QStringLiteral("/bin/") + name;
+            writeFile(p, body);
+            QFile::setPermissions(p, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        };
+        makeScript(QStringLiteral("wine"),
+                   "#!/bin/sh\n"
+                   "if [ \"$1\" = \"--version\" ]; then echo 'wine-11.23'; exit 0; fi\n"
+                   "if [ \"$1\" = \"cmd\" ]; then echo \"C:\\\\users\\\\${USER:-user}\"; exit 0; fi\n"
+                   "if [ -f \"" + dirtyInstallerFlag.toUtf8() + "\" ]; then\n"
+                   "  echo dirty > \"$WINEPREFIX/drive_c/dirty.tmp\"\n"
+                   "  echo 'err:module:import_dll Library foo.dll not found' >&2\n"
+                   "  exit 1\n"
+                   "fi\n"
+                   "mkdir -p \"$WINEPREFIX/drive_c/Program Files/CommonApp\"\n"
+                   "cp \"$1\" \"$WINEPREFIX/drive_c/Program Files/CommonApp/common.exe\"\n"
+                   "exit 0\n");
+        makeScript(QStringLiteral("wineboot"),
+                   "#!/bin/sh\n"
+                   "mkdir -p \"$WINEPREFIX/drive_c/windows/Fonts\" \"$WINEPREFIX/drive_c/windows/temp\" \"$WINEPREFIX/drive_c/Program Files\"\n"
+                   "touch \"$WINEPREFIX/system.reg\" \"$WINEPREFIX/user.reg\" \"$WINEPREFIX/userdef.reg\"\n"
+                   "exit 0\n");
+        makeScript(QStringLiteral("wineserver"),
+                   "#!/bin/sh\n"
+                   "if [ \"$1\" = \"-k0\" ] && [ -f \"" + runningFlag.toUtf8() + "\" ]; then exit 0; fi\n"
+                   "if [ \"$1\" = \"-k0\" ]; then exit 1; fi\n"
+                   "exit 0\n");
+
+        const QByteArray oldXdgData = qgetenv("XDG_DATA_HOME");
+        const QByteArray oldFontsNoSys = qgetenv("EXE_MANAGER_FONTS_NO_SYSTEM");
+        const QByteArray oldFontsDir = qgetenv("EXE_MANAGER_FONTS_DIR");
+        const QString xdgData = temp.filePath(QStringLiteral("xdg-data"));
+        makeDirectory(xdgData + QStringLiteral("/applications"));
+        qputenv("XDG_DATA_HOME", xdgData.toUtf8());
+        qputenv("EXE_MANAGER_FONTS_NO_SYSTEM", "1");
+        qunsetenv("EXE_MANAGER_FONTS_DIR");
+        saveWineRuntime(paths, fakeWineRoot + QStringLiteral("/bin/wine"));
+        loadWineRuntime(paths);
+        const auto cleanup = makeScopeGuard([&] {
+            saveWineRuntime(paths, {});
+            loadWineRuntime(paths);
+            if (oldXdgData.isEmpty()) qunsetenv("XDG_DATA_HOME");
+            else qputenv("XDG_DATA_HOME", oldXdgData);
+            if (oldFontsNoSys.isEmpty()) qunsetenv("EXE_MANAGER_FONTS_NO_SYSTEM");
+            else qputenv("EXE_MANAGER_FONTS_NO_SYSTEM", oldFontsNoSys);
+            if (oldFontsDir.isEmpty()) qunsetenv("EXE_MANAGER_FONTS_DIR");
+            else qputenv("EXE_MANAGER_FONTS_DIR", oldFontsDir);
+        });
+
+        // Pre-populate an existing shared-wow64 container with a peer app and marker file.
+        const QString sharedPrefix = prefixPath(paths, QStringLiteral("shared-wow64"), QStringLiteral("win7"), QStringLiteral("x64"));
+        makeDirectory(sharedPrefix + QStringLiteral("/drive_c/windows/Fonts"));
+        makeDirectory(sharedPrefix + QStringLiteral("/drive_c/windows/temp"));
+        makeDirectory(sharedPrefix + QStringLiteral("/drive_c/Program Files/CommonApp"));
+        writeFile(sharedPrefix + QStringLiteral("/system.reg"), "WINE REGISTRY Version 2\n");
+        writeFile(sharedPrefix + QStringLiteral("/user.reg"), "WINE REGISTRY Version 2\n");
+        writeFile(sharedPrefix + QStringLiteral("/userdef.reg"), "WINE REGISTRY Version 2\n");
+        const QString peerMarker = sharedPrefix + QStringLiteral("/drive_c/peer_marker.txt");
+        writeFile(peerMarker, "peer-intact");
+        const QString peerEntry = sharedPrefix + QStringLiteral("/drive_c/Program Files/CommonApp/common.exe");
+        writeFile(peerEntry, minimalPe(983));
+        {
+            Database db(paths.database(), QStringLiteral(":/exeharbor/manager.sql"));
+            db.query("INSERT INTO containers(appid,win_version,arch,path,wine_version,status,created_at,reason) "
+                     "VALUES('shared-wow64','win7','x64',?,'wine-11.23','ready',1.0,'install')", {sharedPrefix});
+            const qint64 cid = identifier(db.one("SELECT id FROM containers WHERE appid='shared-wow64'"));
+            db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,source_exe,app_type,has_main_window) "
+                     "VALUES('peer-app','PeerApp',?,?,?,?,'',1.0,'','gui',1)",
+                     {QString(64, QLatin1Char('1')), cid, QFileInfo(peerEntry).absolutePath(), peerEntry});
+        }
+
+        auto makeSnapshotFor = [&](const QString &label, const QString &installerSha, const QString &relEntry, const QByteArray &entryBytes) -> QString {
+            const QString raw = temp.filePath(QStringLiteral("raw-") + label);
+            makeDirectory(raw + QStringLiteral("/drive_c/windows/Fonts"));
+            makeDirectory(raw + QStringLiteral("/drive_c/windows/temp"));
+            writeFile(raw + QStringLiteral("/system.reg"), "WINE REGISTRY Version 2\n");
+            writeFile(raw + QStringLiteral("/user.reg"), "WINE REGISTRY Version 2\n");
+            writeFile(raw + QStringLiteral("/userdef.reg"), "WINE REGISTRY Version 2\n");
+            writeFile(raw + QLatin1Char('/') + relEntry, entryBytes);
+            const QString snap = temp.filePath(QStringLiteral("snap-") + label + QStringLiteral("/prefix"));
+            const bool saved = savePrefixSnapshot(
+                raw, snap, installerSha, {},
+                {{QStringLiteral("system.reg"), sha256(raw + QStringLiteral("/system.reg"))}}, {},
+                {{QStringLiteral("win_version"), QStringLiteral("win7")},
+                 {QStringLiteral("arch"), QStringLiteral("x86")},
+                 {QStringLiteral("wine_version"), QStringLiteral("wine-11.23")},
+                 {QStringLiteral("verbs"), QJsonArray{}}});
+            return saved ? snap : QString{};
+        };
+
+        Lifecycle lifecycle(paths);
+        PrepareOptions prepOpts;
+        prepOpts.noRea = true;
+
+        // Scenario A: shared container is actively running -> auto-switches to dedicated container & promotes snapshot!
+        const QString appA = temp.filePath(QStringLiteral("AppASetup.exe"));
+        QByteArray bytesA = minimalPe(984);
+        bytesA.append("\xEF\xBE\xAD\xDE" "NullsoftInst");
+        writeFile(appA, bytesA);
+        const QString shaA = sha256(appA);
+        const QByteArray exeA = minimalPe(985);
+        const QString snapA = makeSnapshotFor(QStringLiteral("a"), shaA, QStringLiteral("drive_c/Program Files/AppA/appa.exe"), exeA);
+        QVERIFY(!snapA.isEmpty());
+        writeFile(runningFlag, "1");
+        const auto prepA = lifecycle.prepare(appA, prepOpts);
+        InstallOptions optsA;
+        optsA.dependencies = false;
+        optsA.launch = false;
+        optsA.trustPreinstalledVerification = true;
+        optsA.preinstallSnapshotPath = snapA;
+        optsA.reviewed.expectedSha = shaA;
+        optsA.reviewed.reviewedPlan = jsonInt(prepA["plan_id"]);
+        optsA.reviewed.noRea = true;
+        optsA.verifiedWindow = QJsonObject{
+            {QStringLiteral("mode"), QStringLiteral("main")},
+            {QStringLiteral("arch"), QStringLiteral("x86")},
+            {QStringLiteral("win_version"), QStringLiteral("win7")},
+            {QStringLiteral("verified_entry"), QStringLiteral("drive_c/Program Files/AppA/appa.exe")},
+            {QStringLiteral("entry_sha256"), digest(exeA)},
+            {QStringLiteral("resolved_name"), QStringLiteral("应用甲")},
+            {QStringLiteral("app_type"), QStringLiteral("gui")},
+            {QStringLiteral("has_main_window"), true},
+        };
+        const auto resA = lifecycle.install(appA, optsA);
+        QFile::remove(runningFlag);
+        QCOMPARE(value(resA, "status"), QStringLiteral("installed"));
+        QVERIFY(resA["promoted_from_preinstall"].toBool());
+        QVERIFY(value(resA, "container_path") != sharedPrefix);
+        QCOMPARE(readFile(peerMarker), QByteArray("peer-intact"));
+
+        // Scenario B: formal installer fails in existing shared container -> rolls back shared container (dirty.tmp gone!)
+        // and recovers via verified preinstall snapshot into dedicated container!
+        const QString appB = temp.filePath(QStringLiteral("AppBSetup.exe"));
+        QByteArray bytesB = minimalPe(986);
+        bytesB.append("\xEF\xBE\xAD\xDE" "NullsoftInst");
+        writeFile(appB, bytesB);
+        const QString shaB = sha256(appB);
+        const QByteArray exeB = minimalPe(987);
+        const QString snapB = makeSnapshotFor(QStringLiteral("b"), shaB, QStringLiteral("drive_c/Program Files/AppB/appb.exe"), exeB);
+        writeFile(dirtyInstallerFlag, "1");
+        const auto prepB = lifecycle.prepare(appB, prepOpts);
+        InstallOptions optsB;
+        optsB.dependencies = false;
+        optsB.launch = false;
+        optsB.trustPreinstalledVerification = true;
+        optsB.preinstallSnapshotPath = snapB;
+        optsB.reviewed.expectedSha = shaB;
+        optsB.reviewed.reviewedPlan = jsonInt(prepB["plan_id"]);
+        optsB.reviewed.noRea = true;
+        optsB.verifiedWindow = QJsonObject{
+            {QStringLiteral("mode"), QStringLiteral("main")},
+            {QStringLiteral("arch"), QStringLiteral("x86")},
+            {QStringLiteral("win_version"), QStringLiteral("win7")},
+            {QStringLiteral("verified_entry"), QStringLiteral("drive_c/Program Files/AppB/appb.exe")},
+            {QStringLiteral("entry_sha256"), digest(exeB)},
+            {QStringLiteral("resolved_name"), QStringLiteral("应用乙")},
+            {QStringLiteral("app_type"), QStringLiteral("gui")},
+            {QStringLiteral("has_main_window"), true},
+        };
+        const auto resB = lifecycle.install(appB, optsB);
+        QFile::remove(dirtyInstallerFlag);
+        QCOMPARE(value(resB, "status"), QStringLiteral("installed"));
+        QVERIFY(resB["promoted_from_preinstall"].toBool());
+        QVERIFY(value(resB, "container_path") != sharedPrefix);
+        QVERIFY(!QFileInfo::exists(sharedPrefix + QStringLiteral("/drive_c/dirty.tmp")));
+        QCOMPARE(readFile(peerMarker), QByteArray("peer-intact"));
+
+        // Scenario C: shared container entry collision -> rolls back shared container & deploys into dedicated container!
+        const QString appC = temp.filePath(QStringLiteral("AppCSetup.exe"));
+        QByteArray bytesC = minimalPe(988);
+        bytesC.append("\xEF\xBE\xAD\xDE" "NullsoftInst");
+        writeFile(appC, bytesC);
+        const QString shaC = sha256(appC);
+        const QByteArray exeC = minimalPe(989);
+        const QString snapC = makeSnapshotFor(QStringLiteral("c"), shaC, QStringLiteral("drive_c/Program Files/CommonApp/common.exe"), exeC);
+        const auto prepC = lifecycle.prepare(appC, prepOpts);
+        InstallOptions optsC;
+        optsC.dependencies = false;
+        optsC.launch = false;
+        optsC.trustPreinstalledVerification = true;
+        optsC.preinstallSnapshotPath = snapC;
+        optsC.reviewed.expectedSha = shaC;
+        optsC.reviewed.reviewedPlan = jsonInt(prepC["plan_id"]);
+        optsC.reviewed.noRea = true;
+        optsC.verifiedWindow = QJsonObject{
+            {QStringLiteral("mode"), QStringLiteral("main")},
+            {QStringLiteral("arch"), QStringLiteral("x86")},
+            {QStringLiteral("win_version"), QStringLiteral("win7")},
+            {QStringLiteral("verified_entry"), QStringLiteral("drive_c/Program Files/CommonApp/common.exe")},
+            {QStringLiteral("entry_sha256"), digest(exeC)},
+            {QStringLiteral("resolved_name"), QStringLiteral("应用丙")},
+            {QStringLiteral("app_type"), QStringLiteral("gui")},
+            {QStringLiteral("has_main_window"), true},
+        };
+        const auto resC = lifecycle.install(appC, optsC);
+        QCOMPARE(value(resC, "status"), QStringLiteral("installed"));
+        QVERIFY(resC["promoted_from_preinstall"].toBool());
+        QVERIFY(value(resC, "container_path") != sharedPrefix);
+        QCOMPARE(sha256(peerEntry), sha256(peerEntry));
+        QCOMPARE(readFile(peerEntry), minimalPe(983));
+    }
+
+    void dbVerifiedCacheReusesEntryResolvedNameIconAndStrictModeRespected()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        paths.ensure();
+
+        const QString installerExe = temp.filePath(QStringLiteral("BrandSetup_2.0.exe"));
+        QByteArray nsisBytes = minimalPe(990);
+        nsisBytes.append("\xEF\xBE\xAD\xDE" "NullsoftInst");
+        writeFile(installerExe, nsisBytes);
+        const QString installerSha = sha256(installerExe);
+        const QString installerMd5 = md5(installerExe);
+        const QByteArray samplePng = QByteArray::fromBase64(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+
+        // Seed verified_installations DB row with verified_entry, resolved_name, icon_png_base64, and a drifted entry_sha256.
+        {
+            Database db(paths.database(), QStringLiteral(":/exeharbor/manager.sql"));
+            db.query("INSERT INTO binaries(sha256,md5,size,file_type,framework,installer,arch,key_hash,ai_rules_revision,path,created_at) "
+                     "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                     {installerSha, installerMd5, nsisBytes.size(), "installer", "Win32/C++", "nsis", "x86", "k-brand", 104, installerExe, 1.0});
+            const QJsonObject proof{
+                {QStringLiteral("mode"), QStringLiteral("main")},
+                {QStringLiteral("formal_launch_verified"), true},
+                {QStringLiteral("entry_sha256"), QString(64, QLatin1Char('a'))},
+                {QStringLiteral("resolved_name"), QStringLiteral("品牌工具箱")},
+                {QStringLiteral("icon_png_base64"), QString::fromLatin1(samplePng.toBase64())},
+            };
+            db.query("INSERT INTO verified_installations(sha256,environment,result_json,created_at,md5,arch,framework,installer,win_version,recipe_json,ai_rules_revision,analysis_json,verified_entry,profile_entry,app_type,has_main_window) "
+                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                     {installerSha, QStringLiteral("env-brand"), compact(proof), 2.0, installerMd5,
+                      QStringLiteral("x86"), QStringLiteral("Win32/C++"), QStringLiteral("nsis"), QStringLiteral("win7"),
+                      QStringLiteral("{}"), 104, QStringLiteral("{}"),
+                      QStringLiteral("drive_c/Program Files/BrandApp/BrandApp.exe"), QString{}, QStringLiteral("gui"), 1});
+        }
+
+        const QString fakeWineRoot = temp.filePath(QStringLiteral("fake-wine"));
+        const QString brandExePayload = temp.filePath(QStringLiteral("brand-payload.exe"));
+        writeFile(brandExePayload, minimalPe(991));
+        makeDirectory(fakeWineRoot + QStringLiteral("/bin"));
+        makeDirectory(fakeWineRoot + QStringLiteral("/lib/wine/x86_64-unix"));
+        makeDirectory(fakeWineRoot + QStringLiteral("/lib/wine/x86_64-windows"));
+        makeDirectory(fakeWineRoot + QStringLiteral("/lib/wine/loongarch64-unix"));
+        makeDirectory(fakeWineRoot + QStringLiteral("/lib/wine/loongarch64-windows"));
+        makeDirectory(fakeWineRoot + QStringLiteral("/lib/wine/i386-windows"));
+        auto makeScript = [&](const QString &name, const QByteArray &body) {
+            const QString p = fakeWineRoot + QStringLiteral("/bin/") + name;
+            writeFile(p, body);
+            QFile::setPermissions(p, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        };
+        makeScript(QStringLiteral("wine"),
+                   "#!/bin/sh\n"
+                   "if [ \"$1\" = \"--version\" ]; then echo 'wine-11.23'; exit 0; fi\n"
+                   "if [ \"$1\" = \"cmd\" ]; then echo \"C:\\\\users\\\\${USER:-user}\"; exit 0; fi\n"
+                   "case \"$1\" in *BrandSetup*) \n"
+                   "  mkdir -p \"$WINEPREFIX/drive_c/Program Files/BrandApp\"\n"
+                   "  cp \"" + brandExePayload.toUtf8() + "\" \"$WINEPREFIX/drive_c/Program Files/BrandApp/BrandApp.exe\"\n"
+                   "  cp \"" + brandExePayload.toUtf8() + "\" \"$WINEPREFIX/drive_c/Program Files/BrandApp/aaa-helper.exe\"\n"
+                   "  exit 0 ;; esac\n"
+                   "exit 0\n");
+        makeScript(QStringLiteral("wineboot"),
+                   "#!/bin/sh\n"
+                   "mkdir -p \"$WINEPREFIX/drive_c/windows/Fonts\" \"$WINEPREFIX/drive_c/windows/temp\" \"$WINEPREFIX/drive_c/Program Files\"\n"
+                   "touch \"$WINEPREFIX/system.reg\" \"$WINEPREFIX/user.reg\" \"$WINEPREFIX/userdef.reg\"\n"
+                   "exit 0\n");
+        makeScript(QStringLiteral("wineserver"), "#!/bin/sh\nexit 0\n");
+
+        const QByteArray oldXdgData = qgetenv("XDG_DATA_HOME");
+        const QByteArray oldFontsNoSys = qgetenv("EXE_MANAGER_FONTS_NO_SYSTEM");
+        const QByteArray oldFontsDir = qgetenv("EXE_MANAGER_FONTS_DIR");
+        const QByteArray oldStrict = qgetenv("EXEHARBOR_STRICT_FORMAL_VERIFY");
+        const QString xdgData = temp.filePath(QStringLiteral("xdg-data"));
+        makeDirectory(xdgData + QStringLiteral("/applications"));
+        qputenv("XDG_DATA_HOME", xdgData.toUtf8());
+        qputenv("EXE_MANAGER_FONTS_NO_SYSTEM", "1");
+        qunsetenv("EXE_MANAGER_FONTS_DIR");
+        qunsetenv("EXEHARBOR_STRICT_FORMAL_VERIFY");
+        saveWineRuntime(paths, fakeWineRoot + QStringLiteral("/bin/wine"));
+        loadWineRuntime(paths);
+        const auto cleanup = makeScopeGuard([&] {
+            saveWineRuntime(paths, {});
+            loadWineRuntime(paths);
+            if (oldXdgData.isEmpty()) qunsetenv("XDG_DATA_HOME");
+            else qputenv("XDG_DATA_HOME", oldXdgData);
+            if (oldFontsNoSys.isEmpty()) qunsetenv("EXE_MANAGER_FONTS_NO_SYSTEM");
+            else qputenv("EXE_MANAGER_FONTS_NO_SYSTEM", oldFontsNoSys);
+            if (oldFontsDir.isEmpty()) qunsetenv("EXE_MANAGER_FONTS_DIR");
+            else qputenv("EXE_MANAGER_FONTS_DIR", oldFontsDir);
+            if (oldStrict.isEmpty()) qunsetenv("EXEHARBOR_STRICT_FORMAL_VERIFY");
+            else qputenv("EXEHARBOR_STRICT_FORMAL_VERIFY", oldStrict);
+        });
+
+        Lifecycle lifecycle(paths);
+        PrepareOptions prepOpts;
+        prepOpts.noRea = true;
+        const auto prep = lifecycle.prepare(installerExe, prepOpts);
+        const auto plan = prep["plan"].toObject();
+        QVERIFY(plan["verified_cache_hit"].toBool());
+        QCOMPARE(value(plan, "resolved_name"), QStringLiteral("品牌工具箱"));
+        QCOMPARE(loadCachedInstallerIconPng(paths, installerSha), samplePng);
+
+        // Pure L1 DB hit install (no explicit verifiedWindow): uses DB verified_entry, resolved_name, cached icon, tolerates entry_sha256 drift.
+        InstallOptions opts;
+        opts.dependencies = false;
+        opts.launch = false;
+        opts.reviewed.expectedSha = installerSha;
+        opts.reviewed.reviewedPlan = jsonInt(prep["plan_id"]);
+        opts.reviewed.noRea = true;
+        const auto installed = lifecycle.install(installerExe, opts);
+        QCOMPARE(value(installed, "status"), QStringLiteral("installed"));
+        QVERIFY(value(installed, "entry").endsWith(QStringLiteral("/BrandApp.exe")));
+        QCOMPARE(value(installed, "name"), QStringLiteral("品牌工具箱"));
+        QVERIFY(value(installed, "desktop_file").endsWith(QStringLiteral("品牌工具箱-wine.desktop")));
+        const QString iconPath = paths.root + QStringLiteral("/apps/") + value(installed, "appid") + QStringLiteral("/icon.png");
+        QCOMPARE(readFile(iconPath), samplePng);
+
+        // Component with trustPreinstalledVerification=true sets component_verified=true & preinstall_verified=true.
+        const QString compExe = temp.filePath(QStringLiteral("CompSetup.exe"));
+        QByteArray compBytes = minimalPe(992);
+        compBytes.append("\xEF\xBE\xAD\xDE" "NullsoftInst");
+        writeFile(compExe, compBytes);
+        const auto compPrep = lifecycle.prepare(compExe, prepOpts);
+        InstallOptions compOpts;
+        compOpts.dependencies = false;
+        compOpts.launch = true;
+        compOpts.expectedState = QStringLiteral("component");
+        compOpts.trustPreinstalledVerification = true;
+        compOpts.reviewed.expectedSha = sha256(compExe);
+        compOpts.reviewed.reviewedPlan = jsonInt(compPrep["plan_id"]);
+        compOpts.reviewed.noRea = true;
+        compOpts.verifiedWindow = QJsonObject{
+            {QStringLiteral("mode"), QStringLiteral("component_registry")},
+            {QStringLiteral("expected_state"), QStringLiteral("component")},
+            {QStringLiteral("product_name"), QStringLiteral("Demo Component")},
+            {QStringLiteral("app_type"), QStringLiteral("component")},
+            {QStringLiteral("has_main_window"), false},
+        };
+        const auto compRes = lifecycle.install(compExe, compOpts);
+        QCOMPARE(value(compRes, "status"), QStringLiteral("installed-component"));
+        QVERIFY(compRes["component_verified"].toBool());
+        QVERIFY(compRes["preinstall_verified"].toBool());
+
+        // Strict mode (EXEHARBOR_STRICT_FORMAL_VERIFY=1) still rejects entry_sha256 mismatch.
+        const QString strictExe = temp.filePath(QStringLiteral("BrandSetup_strict.exe"));
+        QByteArray strictBytes = minimalPe(993);
+        strictBytes.append("\xEF\xBE\xAD\xDE" "NullsoftInst");
+        writeFile(strictExe, strictBytes);
+        const auto strictPrep = lifecycle.prepare(strictExe, prepOpts);
+        qputenv("EXEHARBOR_STRICT_FORMAL_VERIFY", "1");
+        InstallOptions strictOpts;
+        strictOpts.dependencies = false;
+        strictOpts.launch = false;
+        strictOpts.trustPreinstalledVerification = true;
+        strictOpts.reviewed.expectedSha = sha256(strictExe);
+        strictOpts.reviewed.reviewedPlan = jsonInt(strictPrep["plan_id"]);
+        strictOpts.reviewed.noRea = true;
+        strictOpts.verifiedWindow = QJsonObject{
+            {QStringLiteral("mode"), QStringLiteral("console")},
+            {QStringLiteral("arch"), QStringLiteral("x86")},
+            {QStringLiteral("win_version"), QStringLiteral("win7")},
+            {QStringLiteral("verified_entry"), QStringLiteral("drive_c/Program Files/BrandApp/BrandApp.exe")},
+            {QStringLiteral("entry_sha256"), QString(64, QLatin1Char('0'))},
+            {QStringLiteral("app_type"), QStringLiteral("console")},
+            {QStringLiteral("has_main_window"), false},
+        };
+        // Note: fake wine only matches *BrandSetup*, so it writes BrandApp.exe with real sha != 0*64.
+        bool strictThrew = false;
+        try {
+            lifecycle.install(strictExe, strictOpts);
+        } catch (const Error &e) {
+            strictThrew = QString::fromUtf8(e.what()).contains(QStringLiteral("程序入口与试装"));
+        }
+        QVERIFY(strictThrew);
     }
 };
 

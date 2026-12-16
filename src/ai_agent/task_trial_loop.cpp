@@ -4,6 +4,7 @@
 #include "appdb.h"
 #include "failuretaxonomy.h"
 #include "lifecycle.h"
+#include "prefix_manager.h"
 #include "readiness.h"
 #include "recipe.h"
 #include "remote.h"
@@ -134,10 +135,26 @@ QJsonObject TaskSession::verifyTrial(const QString &file,const QString &sha,QJso
         if (!decision)
             throw Cancelled{};
     }
+    verifiedSnapshotPath.clear();
+    verifiedSnapshotDir.reset();
+    const auto cacheEvidenceIcon = [&](const QJsonObject &report) {
+        const QString b64 = value(report, "icon_png_base64");
+        if (!b64.isEmpty()) {
+            const QByteArray png = QByteArray::fromBase64(b64.toLatin1());
+            if (!png.isEmpty())
+                cacheInstallerIconPng(paths, sha, png);
+        }
+    };
+    const auto sanitizeTrialForEvent = [](QJsonObject report) {
+        report.remove("icon_png_base64");
+        return report;
+    };
     const auto reuse = [&](const QJsonObject &evidence,int attempt) {
-        logAttempt(attemptFor("trial",sha,plan,wine,signatureFor(plan),attempt),"reused",{},evidence);
+        cacheEvidenceIcon(evidence);
+        const auto sanitized = sanitizeTrialForEvent(evidence);
+        logAttempt(attemptFor("trial",sha,plan,wine,signatureFor(plan),attempt),"reused",{},sanitized);
         publish("tool","reuse_trial",{{"architecture",plan["arch"]},{"attempt",attempt}});
-        publish("evidence","trial",{{"reused",true},{"attempt",attempt},{"arch",plan["arch"]},{"report",evidence}});
+        publish("evidence","trial",{{"reused",true},{"attempt",attempt},{"arch",plan["arch"]},{"report",sanitized}});
         return evidence;
     };
     if (!cached.isEmpty() && !retryTrial) {
@@ -167,7 +184,8 @@ QJsonObject TaskSession::verifyTrial(const QString &file,const QString &sha,QJso
     failureSha=sha;
     failureEnvironment=requested;
     makeDirectory(paths.cache+"/preinstall");
-    QTemporaryDir snapshotDir(paths.cache+"/preinstall/snap-XXXXXX");
+    verifiedSnapshotDir = std::make_unique<QTemporaryDir>(paths.cache+"/preinstall/snap-XXXXXX");
+    QTemporaryDir &snapshotDir = *verifiedSnapshotDir;
     bool snapshotReady=false;
     bool reuseNextSnapshot=false;
     int installAttempts=0;
@@ -287,8 +305,11 @@ QJsonObject TaskSession::verifyTrial(const QString &file,const QString &sha,QJso
         verified["requested_environment"] = requested;
         if (!runtimeIdentity.isEmpty())
             verifiedTrialEnvironment = failSig;
+        if (snapshotReady && snapshotDir.isValid() && healthy(snapshotDir.filePath("prefix")))
+            verifiedSnapshotPath = snapshotDir.filePath("prefix");
+        cacheEvidenceIcon(verified);
         auto passAttempt = attemptFor("trial", sha, plan, wine, failSig, failAttempt + 1);
-        logAttempt(passAttempt, "passed", {}, verified);
+        logAttempt(passAttempt, "passed", {}, sanitizeTrialForEvent(verified));
         if (audit)
             audit->query("DELETE FROM installation_failures WHERE sha256=? AND environment=? AND stage NOT LIKE 'formal_%'",
                          {sha, requested});
@@ -341,29 +362,32 @@ QJsonObject TaskSession::verifyTrial(const QString &file,const QString &sha,QJso
             evidence["recipe"]=plan["recipe"].toObject();
         if (!appliedAppDb.isEmpty())
             evidence["appdb_repair"]=appliedAppDb;
-        publish("evidence","trial",{{"reused",false},{"attempt",attempt},{"arch",plan["arch"]},{"report",evidence}});
+        publish("evidence","trial",{{"reused",false},{"attempt",attempt},{"arch",plan["arch"]},{"report",sanitizeTrialForEvent(evidence)}});
         auto reason=classifyTrialFailure(evidence,value(plan,"name"),window,sha);
         if (reason.isEmpty()) {
             if (detectsWindow(window)) {
                 try {
                     verifyReadiness("verify_trial",evidence);
                 } catch (const Error &error) {
-                    logAttempt(trialAttempt,"failed",value(error.evidence,"reason"),evidence);
+                    logAttempt(trialAttempt,"failed",value(error.evidence,"reason"),sanitizeTrialForEvent(evidence));
                     throw;
                 }
             }
-            logAttempt(trialAttempt,"passed",{},evidence);
+            logAttempt(trialAttempt,"passed",{},sanitizeTrialForEvent(evidence));
             choose("record",{{"window_observed",evidence["window_observed"]==true},
                              {"component_verified",componentProof(evidence)},{"background_verified",backgroundProof(evidence)},{"console_verified",consoleProof(evidence)},{"architecture",plan["arch"]}});
             evidence["requested_environment"]=requested;
             // Keep provisional proof in this task until the separate local installation is verified.
             if (!runtimeIdentity.isEmpty())
                 verifiedTrialEnvironment=signature;
+            if (snapshotReady && snapshotDir.isValid() && healthy(snapshotDir.filePath("prefix")))
+                verifiedSnapshotPath = snapshotDir.filePath("prefix");
+            cacheEvidenceIcon(evidence);
             audit->query("DELETE FROM installation_failures WHERE sha256=? AND environment=? AND stage NOT LIKE 'formal_%'",
                          {sha,requested});
             return evidence;
         }
-        logAttempt(trialAttempt,"failed",reason,evidence,value(evidence,"failure_owner"));
+        logAttempt(trialAttempt,"failed",reason,sanitizeTrialForEvent(evidence),value(evidence,"failure_owner"));
         auto titles=evidence["observed_window_titles"].toArray();
         for (const auto &item : evidence["windows"].toArray()) {
             const auto title=value(item.toObject(),"title");

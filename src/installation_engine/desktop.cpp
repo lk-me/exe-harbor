@@ -77,39 +77,51 @@ QByteArray iconPng(const QString &ico,const QTemporaryDir &work)
     return {};
 }
 
-QString executableIcon(const Paths &paths,const QString &id,const QString &entry)
+QString executableIcon(const Paths &paths, const QString &id, const QString &entry,
+                       const QString &installerSha = {}, const QByteArray &preloadedIconPng = {})
 {
-    const auto iconPath=paths.root+"/apps/"+id+"/icon.png";
-    const auto fallback=[&] {
+    const auto iconPath = paths.root + "/apps/" + id + "/icon.png";
+    const auto fallback = [&] {
+        // 1. Prefer preloaded icon bytes captured during preinstall or restored from DB.
+        QByteArray cached;
+        if (preloadedIconPng.startsWith(PngSignature) && preloadedIconPng.size() <= 256 * 1024)
+            cached = preloadedIconPng;
+        else if (isSha(installerSha))
+            cached = loadCachedInstallerIconPng(paths, installerSha);
+        if (!cached.isEmpty()) {
+            try {
+                if (!QFileInfo(iconPath).isSymLink()) {
+                    writeFile(iconPath, cached, DesktopData);
+                    return iconPath;
+                }
+            } catch (const Error &) {}
+        }
+        // 2. Preserve an existing valid PNG icon already present for this app instead of wiping it.
+        const QFileInfo existingInfo(iconPath);
+        if (existingInfo.isFile() && !existingInfo.isSymLink() && existingInfo.size() > 8 && existingInfo.size() <= 256 * 1024) {
+            try {
+                if (readFile(iconPath, 16).startsWith(PngSignature))
+                    return iconPath;
+            } catch (const Error &) {}
+        }
         QFile::remove(iconPath);
         return QStringLiteral("application-x-executable");
     };
-    if (!entry.endsWith(".exe",Qt::CaseInsensitive) || !QFileInfo(entry).isFile())
+    const QByteArray image = extractExecutableIconPng(entry);
+    if (image.isEmpty())
         return fallback();
-    QTemporaryDir work;
-    if (!work.isValid()) return fallback();
-    const auto groups=command("wrestool",{"--list","--type=14","--",entry},5000);
-    static const QRegularExpression group(R"((?:^|\n)--type=14 --name=([^\r\n]+?) --language=(\d+)\b)");
-    const auto first=group.match(QString::fromUtf8(groups.output));
-    if (groups.exitCode!=0 || !first.hasMatch()) return fallback();
-    const auto ico=work.filePath("app.ico");
-    auto name=first.captured(1);
-    if (name.size()>1 && (name.front()=='\'' || name.front()=='"') && name.back()==name.front())
-        name=name.mid(1,name.size()-2);
-    const auto extracted=command("wrestool",{"--extract","--type=14","--name="+name,
-        "--language="+first.captured(2),"--output="+ico,"--",entry},6000);
-    if (extracted.exitCode!=0 || !QFileInfo(ico).isFile()) return fallback();
     try {
-        const auto image=iconPng(ico,work);
-        if (image.isEmpty()) return fallback();
-        writeFile(iconPath,image,DesktopData);
+        writeFile(iconPath, image, DesktopData);
+        if (isSha(installerSha))
+            cacheInstallerIconPng(paths, installerSha, image);
         return iconPath;
     } catch (const Error &) {
         return fallback();
     }
 }
 
-QString buildDesktopEntryContent(const Paths &paths, const QString &id, const QString &name, const QString &entry, bool terminal)
+QString buildDesktopEntryContent(const Paths &paths, const QString &id, const QString &name, const QString &entry, bool terminal,
+                                 const QString &installerSha = {}, const QByteArray &preloadedIconPng = {})
 {
     const auto launcher = qEnvironmentVariable("EXE_MANAGER_CMD");
     QStringList process = launcher.isEmpty() ? QStringList{QCoreApplication::applicationFilePath()}
@@ -126,7 +138,7 @@ QString buildDesktopEntryContent(const Paths &paths, const QString &id, const QS
                    "Terminal=%5\nIcon=%6\nCategories=Utility;\n"
                    "X-EXE-Manager-AppId=%3\n").arg(entryString(name),process.join(' '),id,entryString(executable),
                                                    terminal?QStringLiteral("true"):QStringLiteral("false"),
-                                                   entryString(executableIcon(paths,id,entry)));
+                                                   entryString(executableIcon(paths,id,entry,installerSha,preloadedIconPng)));
 }
 
 bool hasCjkCharacters(const QString &text)
@@ -532,10 +544,79 @@ QString registerMime(const Paths &paths, const QString &gui)
     return entry;
 }
 
-QString appShortcut(const Paths &paths, const QString &id, const QString &name,const QString &entry,bool terminal)
+QByteArray extractExecutableIconPng(const QString &entry)
+{
+    if (!entry.endsWith(".exe", Qt::CaseInsensitive) || !QFileInfo(entry).isFile())
+        return {};
+    QTemporaryDir work;
+    if (!work.isValid())
+        return {};
+    const auto groups = command("wrestool", {"--list", "--type=14", "--", entry}, 5000);
+    static const QRegularExpression group(R"((?:^|\n)--type=14 --name=([^\r\n]+?) --language=(\d+)\b)");
+    const auto first = group.match(QString::fromUtf8(groups.output));
+    if (groups.exitCode != 0 || !first.hasMatch())
+        return {};
+    const auto ico = work.filePath("app.ico");
+    auto name = first.captured(1);
+    if (name.size() > 1 && (name.front() == '\'' || name.front() == '"') && name.back() == name.front())
+        name = name.mid(1, name.size() - 2);
+    const auto extracted = command("wrestool", {"--extract", "--type=14", "--name=" + name,
+        "--language=" + first.captured(2), "--output=" + ico, "--", entry}, 6000);
+    if (extracted.exitCode != 0 || !QFileInfo(ico).isFile())
+        return {};
+    try {
+        const auto image = iconPng(ico, work);
+        if (image.isEmpty() || !image.startsWith(PngSignature) || image.size() > 256 * 1024)
+            return {};
+        return image;
+    } catch (const Error &) {
+        return {};
+    }
+}
+
+QString cachedInstallerIconPath(const Paths &paths, const QString &sha)
+{
+    if (!isSha(sha) || paths.cache.isEmpty())
+        return {};
+    return paths.cache + QStringLiteral("/icons/") + sha + QStringLiteral(".png");
+}
+
+bool cacheInstallerIconPng(const Paths &paths, const QString &sha, const QByteArray &png)
+{
+    const QString target = cachedInstallerIconPath(paths, sha);
+    if (target.isEmpty() || png.isEmpty() || !png.startsWith(PngSignature) || png.size() > 256 * 1024)
+        return false;
+    if (QFileInfo(target).isSymLink())
+        return false;
+    try {
+        writeFile(target, png, DesktopData);
+        return true;
+    } catch (const Error &) {
+        return false;
+    }
+}
+
+QByteArray loadCachedInstallerIconPng(const Paths &paths, const QString &sha)
+{
+    const QString target = cachedInstallerIconPath(paths, sha);
+    if (target.isEmpty())
+        return {};
+    const QFileInfo info(target);
+    if (!info.isFile() || info.isSymLink() || info.size() <= 8 || info.size() > 256 * 1024)
+        return {};
+    try {
+        const QByteArray bytes = readFile(target, 256 * 1024);
+        return bytes.startsWith(PngSignature) ? bytes : QByteArray{};
+    } catch (const Error &) {
+        return {};
+    }
+}
+
+QString appShortcut(const Paths &paths, const QString &id, const QString &name, const QString &entry, bool terminal,
+                    const QString &installerSha, const QByteArray &preloadedIconPng)
 {
     const auto filename = desktopShortcutFilename(paths, id, name, entry);
-    const auto content = buildDesktopEntryContent(paths, id, name, entry, terminal);
+    const auto content = buildDesktopEntryContent(paths, id, name, entry, terminal, installerSha, preloadedIconPng);
     const auto path = paths.applications() + '/' + filename;
     writeFile(path, content.toUtf8(), Executable);
     removeLegacyShortcutIfDifferent(paths, id, filename);
@@ -548,10 +629,11 @@ QString appShortcut(const Paths &paths, const QString &id, const QString &name,c
     return path;
 }
 
-QString sendAppToDesktop(const Paths &paths, const QString &id, const QString &name, const QString &entry, bool terminal)
+QString sendAppToDesktop(const Paths &paths, const QString &id, const QString &name, const QString &entry, bool terminal,
+                         const QString &installerSha, const QByteArray &preloadedIconPng)
 {
     const auto filename = desktopShortcutFilename(paths, id, name, entry);
-    const auto content = buildDesktopEntryContent(paths, id, name, entry, terminal);
+    const auto content = buildDesktopEntryContent(paths, id, name, entry, terminal, installerSha, preloadedIconPng);
     // Keep applications menu entry updated in sync too.
     try {
         writeFile(paths.applications() + '/' + filename, content.toUtf8(), Executable);

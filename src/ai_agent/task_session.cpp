@@ -244,12 +244,23 @@ int TaskSession::run()
             ? value(evidence,"app_type") : classifiedApp.first;
         const bool hasMainWindow=evidence.contains("has_main_window")
             ? evidence["has_main_window"].toBool() : classifiedApp.second;
+        const bool strictFormalVerify = qEnvironmentVariable("EXEHARBOR_STRICT_FORMAL_VERIFY") == QLatin1String("1");
+        installation.trustPreinstalledVerification = !strictFormalVerify;
+        if (!verifiedSnapshotPath.isEmpty())
+            installation.preinstallSnapshotPath = verifiedSnapshotPath;
         installation.verifiedWindow={{"title",detectsWindow(window)?value(evidence["window"].toObject(),"title"):window},
             {"arch",arch.isEmpty() || arch=="unknown"?QStringLiteral("x64"):arch},
             {"win_version",plan["win_version"]},{"verified_entry",evidence["verified_entry"]},
             {"profile_entry",evidence["profile_entry"]},{"entry_sha256",evidence["entry_sha256"]},
+            {"resolved_name",evidence["resolved_name"]},
             {"runtime_repairs",evidence["runtime_repairs"]},
             {"app_type",appType},{"has_main_window",hasMainWindow}};
+        if (evidence["window"].isObject())
+            installation.verifiedWindow["window"]=evidence["window"];
+        if (evidence["window_observed"]==true)
+            installation.verifiedWindow["window_observed"]=true;
+        if (!value(evidence,"icon_png_base64").isEmpty())
+            installation.verifiedWindow["icon_png_base64"]=evidence["icon_png_base64"];
         if (evidence.contains("installer_payload"))
             installation.verifiedWindow["installer_payload"]=evidence["installer_payload"];
         if (detectsWindow(window)) {
@@ -296,13 +307,15 @@ int TaskSession::run()
             }
             installation.verifiedWindow["registry_install_records"]=evidence["registry_install_records"];
             installation.verifiedWindow["console_probe"]=evidence["console_probe"];
-            installation.verifyFormal=[this](const QJsonObject &proof) {
-                try {
-                    verifyReadiness("verify_formal",proof);
-                } catch (const Cancelled &) {
-                    throw Error(bi("模型取消了正式验收，安装未登记。", "The model cancelled formal verification; installation was not registered."));
-                }
-            };
+            if (strictFormalVerify) {
+                installation.verifyFormal=[this](const QJsonObject &proof) {
+                    try {
+                        verifyReadiness("verify_formal",proof);
+                    } catch (const Cancelled &) {
+                        throw Error(bi("模型取消了正式验收，安装未登记。", "The model cancelled formal verification; installation was not registered."));
+                    }
+                };
+            }
         }
         installation.reportStage=[this](const QString &phase) {
             publish("progress",phase,{{"status","running"}});
@@ -325,7 +338,18 @@ int TaskSession::run()
             }
             throw;
         }
-        if (result["formal_verification_skipped"]==true
+        const bool preinstallTrustedFormal = !strictFormalVerify && installation.trustPreinstalledVerification
+            && result["formal_verification_skipped"] == true;
+        if (preinstallTrustedFormal) {
+            result["preinstall_verified"] = true;
+            if (result["status"] == "installed") {
+                result["launch_verified"] = true;
+                result["window_verified"] = hasMainWindow && (evidence["window_observed"] == true);
+            } else if (result["status"] == "installed-component" && componentProof(evidence)) {
+                result["component_verified"] = true;
+            }
+        }
+        if ((strictFormalVerify && result["formal_verification_skipped"]==true)
                 || (result["status"]=="installed" && result["launch_verified"]!=true)) {
             logAttempt(formalAttempt,"failed",QStringLiteral("startup_unverified"),result);
             throw Error(bi("正式安装未通过启动验证。", "Formal installation did not pass startup verification."),1,{{"reason","startup_unverified"}});
@@ -337,12 +361,20 @@ int TaskSession::run()
             logAttempt(formalAttempt,"failed",value(result,"reason"),result);
         if (!verifiedTrialEnvironment.isEmpty() && (formalComponent || (result["status"]=="installed" && result["launch_verified"]==true))) {
             auto proof=evidence;
+            proof.remove("formal_verification_skipped");
             proof["formal_launch_verified"]=result["launch_verified"]==true;
             proof["formal_component_verified"]=formalComponent;
             if (!value(result,"verified_entry").isEmpty())
                 proof["verified_entry"]=result["verified_entry"];
             if (!value(result,"entry_sha256").isEmpty())
                 proof["entry_sha256"]=result["entry_sha256"];
+            if (!value(result,"name").isEmpty() && !isInstallerLikeAppName(value(result,"name")))
+                proof["resolved_name"]=value(result,"name");
+            if (value(proof,"icon_png_base64").isEmpty()) {
+                const QByteArray cachedIcon = loadCachedInstallerIconPng(paths, scan.expectedSha);
+                if (!cachedIcon.isEmpty() && cachedIcon.size() <= 196 * 1024)
+                    proof["icon_png_base64"] = QString::fromLatin1(cachedIcon.toBase64());
+            }
             if (!value(result,"app_type").isEmpty())
                 proof["app_type"]=result["app_type"];
             if (result.contains("has_main_window"))

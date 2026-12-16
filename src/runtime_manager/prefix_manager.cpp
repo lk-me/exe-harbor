@@ -152,7 +152,8 @@ bool healthy(const QString &prefix)
 
 bool savePrefixSnapshot(const QString &prefix, const QString &snapshotPath,
                         const QString &installerSha, const QMap<QString, QString> &before,
-                        const QMap<QString, QString> &beforeRegistry, const QStringList &beforeRecords)
+                        const QMap<QString, QString> &beforeRegistry, const QStringList &beforeRecords,
+                        const QJsonObject &extraMeta)
 {
     if (snapshotPath.isEmpty() || !healthy(prefix))
         return false;
@@ -171,11 +172,216 @@ bool savePrefixSnapshot(const QString &prefix, const QString &snapshotPath,
             object.insert(it.key(), it.value());
         return object;
     };
-    const QJsonObject meta{{"sha256", installerSha}, {"before", encode(before)},
-                           {"before_registry", encode(beforeRegistry)}, {"before_records", jsonArray(beforeRecords)}};
+    QJsonObject meta{{"sha256", installerSha}, {"before", encode(before)},
+                     {"before_registry", encode(beforeRegistry)}, {"before_records", jsonArray(beforeRecords)}};
+    for (auto it = extraMeta.constBegin(); it != extraMeta.constEnd(); ++it) {
+        if (!meta.contains(it.key()))
+            meta.insert(it.key(), it.value());
+    }
     const auto data = QJsonDocument(meta).toJson(QJsonDocument::Compact);
     QSaveFile metaFile(metaPath);
     return metaFile.open(QIODevice::WriteOnly) && metaFile.write(data) == data.size() && metaFile.commit();
+}
+
+QJsonObject readPrefixSnapshotMeta(const QString &snapshotPath)
+{
+    if (snapshotPath.isEmpty() || QFileInfo(snapshotPath).isSymLink() || !healthy(snapshotPath))
+        return {};
+    const QString metaPath = snapshotPath + QStringLiteral(".meta.json");
+    const QFileInfo metaInfo(metaPath);
+    if (!metaInfo.isFile() || metaInfo.isSymLink())
+        return {};
+    QFile metaFile(metaPath);
+    if (!metaFile.open(QIODevice::ReadOnly))
+        return {};
+    const auto doc = QJsonDocument::fromJson(metaFile.readAll());
+    return doc.isObject() ? doc.object() : QJsonObject{};
+}
+
+namespace {
+
+bool isBwrapUserFolderSymlink(const QString &driveC, const QFileInfo &info)
+{
+    if (!info.isSymLink())
+        return false;
+    const QString target = info.symLinkTarget();
+    const QString rel = QDir(driveC).relativeFilePath(info.absoluteFilePath());
+    if (!rel.startsWith(QStringLiteral("users/"), Qt::CaseInsensitive))
+        return false;
+    if (target.startsWith(QStringLiteral("/work/home")))
+        return true;
+    // Wine initializes standard user shell folders as symlinks into $HOME (including test tmp homes).
+    const QStringList parts = rel.split(QLatin1Char('/'), QString::SkipEmptyParts);
+    if (parts.size() == 3) {
+        static const QSet<QString> standardFolders{
+            QStringLiteral("desktop"), QStringLiteral("documents"), QStringLiteral("downloads"),
+            QStringLiteral("music"), QStringLiteral("pictures"), QStringLiteral("videos"),
+            QStringLiteral("templates"), QStringLiteral("my documents"), QStringLiteral("my music"),
+            QStringLiteral("my pictures"), QStringLiteral("my videos"), QStringLiteral("links"),
+            QStringLiteral("favorites"), QStringLiteral("searches"), QStringLiteral("contacts"),
+            QStringLiteral("saved games"),
+        };
+        if (standardFolders.contains(parts[2].toLower()))
+            return true;
+    }
+    return false;
+}
+
+void copyDirectoryTreeMergeNoSymlinks(const QString &srcDir, const QString &dstDir)
+{
+    if (!QFileInfo(srcDir).isDir() || QFileInfo(srcDir).isSymLink())
+        return;
+    makeDirectory(dstDir);
+    const QDir source(srcDir);
+    for (const QFileInfo &entry : source.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System)) {
+        if (entry.isSymLink())
+            continue;
+        const QString dstPath = dstDir + QLatin1Char('/') + entry.fileName();
+        const QFileInfo dstInfo(dstPath);
+        if (dstInfo.isSymLink())
+            continue;
+        if (entry.isDir()) {
+            copyDirectoryTreeMergeNoSymlinks(entry.absoluteFilePath(), dstPath);
+        } else if (entry.isFile()) {
+            if (dstInfo.exists())
+                QFile::remove(dstPath);
+            QFile::copy(entry.absoluteFilePath(), dstPath);
+        }
+    }
+}
+
+void rewriteRegistryProfileUser(const QString &regPath, const QString &fromUser, const QString &toUser)
+{
+    const QFileInfo info(regPath);
+    if (!info.isFile() || info.isSymLink() || info.size() > 64 * 1024 * 1024)
+        return;
+    QFile in(regPath);
+    if (!in.open(QIODevice::ReadOnly))
+        return;
+    const QString text = QString::fromUtf8(in.readAll());
+    in.close();
+    if (text.isEmpty())
+        return;
+    const QRegularExpression doubleBackslashRx(
+        QStringLiteral(R"(\\\\users\\\\)") + QRegularExpression::escape(fromUser) + QStringLiteral(R"(\\\\)"),
+        QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpression singleBackslashRx(
+        QStringLiteral(R"(\\users\\)") + QRegularExpression::escape(fromUser) + QStringLiteral(R"(\\)"),
+        QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpression singleSlashRx(
+        QStringLiteral(R"(/users/)") + QRegularExpression::escape(fromUser) + QStringLiteral(R"(/)"),
+        QRegularExpression::CaseInsensitiveOption);
+    QString updated = text;
+    updated.replace(doubleBackslashRx, QStringLiteral(R"(\\users\\)") + toUser + QStringLiteral(R"(\\)"));
+    updated.replace(singleBackslashRx, QStringLiteral(R"(\users\)") + toUser + QStringLiteral(R"(\)"));
+    updated.replace(singleSlashRx, QStringLiteral("/users/") + toUser + QLatin1Char('/'));
+    if (updated == text)
+        return;
+    const QByteArray bytes = updated.toUtf8();
+    QSaveFile out(regPath);
+    if (out.open(QIODevice::WriteOnly) && out.write(bytes) == bytes.size())
+        out.commit();
+}
+
+} // namespace
+
+bool promotePreinstallSnapshot(const QString &snapshotPath, const QString &targetPrefix,
+                               const QString &installerSha, const QString &arch,
+                               const QString &expectedWinVersion, const QString &expectedWineVersion,
+                               const QStringList &requiredVerbs, QString *failureReason)
+{
+    if (failureReason)
+        failureReason->clear();
+    const auto fail = [&](const QString &reason) {
+        if (failureReason)
+            *failureReason = reason;
+        return false;
+    };
+    if (snapshotPath.isEmpty() || targetPrefix.isEmpty() || !isSha(installerSha))
+        return fail(QStringLiteral("invalid_arguments"));
+    if (QFileInfo(snapshotPath).isSymLink() || !healthy(snapshotPath))
+        return fail(QStringLiteral("snapshot_unhealthy"));
+    if (QFileInfo(targetPrefix).isSymLink() || QFileInfo::exists(targetPrefix))
+        return fail(QStringLiteral("target_exists"));
+
+    const QJsonObject meta = readPrefixSnapshotMeta(snapshotPath);
+    if (meta.isEmpty() || value(meta, "sha256") != installerSha)
+        return fail(QStringLiteral("snapshot_meta_mismatch"));
+    const QString snapWinVer = value(meta, "win_version");
+    if (!snapWinVer.isEmpty() && !expectedWinVersion.isEmpty() && snapWinVer != expectedWinVersion)
+        return fail(QStringLiteral("snapshot_win_version_mismatch"));
+    const QString snapWineVer = value(meta, "wine_version");
+    if (!snapWineVer.isEmpty() && !expectedWineVersion.isEmpty() && snapWineVer != expectedWineVersion)
+        return fail(QStringLiteral("snapshot_wine_version_mismatch"));
+    if (meta.contains(QStringLiteral("verbs")) && meta[QStringLiteral("verbs")].isArray()) {
+        const QStringList snapVerbs = strings(meta[QStringLiteral("verbs")].toArray());
+        for (const QString &verb : requiredVerbs) {
+            if (!verb.isEmpty() && !snapVerbs.contains(verb))
+                return fail(QStringLiteral("snapshot_missing_verb:") + verb);
+        }
+    }
+
+    // Security check: ensure no unexpected symlinks escape snapshot drive_c.
+    const QString snapDriveC = snapshotPath + QStringLiteral("/drive_c");
+    const QString snapCanonical = QFileInfo(snapshotPath).canonicalFilePath();
+    if (snapCanonical.isEmpty() || QFileInfo(snapDriveC).isSymLink())
+        return fail(QStringLiteral("snapshot_drive_c_invalid"));
+    QDirIterator it(snapDriveC, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System,
+                    QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        it.next();
+        const QFileInfo fi = it.fileInfo();
+        if (!fi.isSymLink())
+            continue;
+        if (isBwrapUserFolderSymlink(snapDriveC, fi))
+            continue;
+        const QString target = fi.canonicalFilePath();
+        if (target.isEmpty() || !containedPath(target, snapCanonical, true))
+            return fail(QStringLiteral("snapshot_unsafe_symlink"));
+    }
+
+    makeDirectory(QFileInfo(targetPrefix).absolutePath());
+    const auto copied = command("cp", {"-a", "--reflink=auto", "--", snapshotPath, targetPrefix}, 180000);
+    if (copied.exitCode != 0 || !healthy(targetPrefix)) {
+        if (!QFileInfo(targetPrefix).isSymLink())
+            QDir(targetPrefix).removeRecursively();
+        return fail(QStringLiteral("snapshot_copy_failed"));
+    }
+
+    // Remove stale sandbox user-folder symlinks pointing to /work/home.
+    const QString targetDriveC = targetPrefix + QStringLiteral("/drive_c");
+    QString snapUser = value(meta, "user");
+    const QString hostUser = qEnvironmentVariable("USER").trimmed();
+    if (snapUser.isEmpty() && QFileInfo(targetDriveC + QStringLiteral("/users/harbor")).isDir())
+        snapUser = QStringLiteral("harbor");
+    if (safeComponent(snapUser)) {
+        const QString snapUserDir = targetDriveC + QStringLiteral("/users/") + snapUser;
+        const QDir udir(snapUserDir);
+        for (const QFileInfo &entry : udir.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System)) {
+            if (entry.isSymLink() && entry.symLinkTarget().startsWith(QStringLiteral("/work/home")))
+                QFile::remove(entry.absoluteFilePath());
+        }
+        if (safeComponent(hostUser) && snapUser.compare(hostUser, Qt::CaseInsensitive) != 0) {
+            const QString hostUserDir = targetDriveC + QStringLiteral("/users/") + hostUser;
+            copyDirectoryTreeMergeNoSymlinks(snapUserDir, hostUserDir);
+            rewriteRegistryProfileUser(targetPrefix + QStringLiteral("/user.reg"), snapUser, hostUser);
+            rewriteRegistryProfileUser(targetPrefix + QStringLiteral("/system.reg"), snapUser, hostUser);
+        }
+    }
+
+    // Best-effort host Wine prefix refresh (recreates user shell links and syncs fonts/translation layer).
+    try {
+        const auto env = wineEnv(targetPrefix, arch);
+        auto boot = env;
+        boot.insert("WINEDLLOVERRIDES", env.value("WINEDLLOVERRIDES") + ";mscoree,mshtml=");
+        command(wineTool("wineboot", targetPrefix), {"-u"}, 30000, boot);
+        command(wineTool("wineserver", targetPrefix), {"-w"}, 15000, env);
+        syncTranslationLayerIntoPrefix(targetPrefix, wineRuntimeDirectory(targetPrefix), wineRuntimeLibrary(), wineRuntimeNativeArch());
+        seedPrefixFonts(targetPrefix, arch, true);
+        command(wineTool("wineserver", targetPrefix), {"-w"}, 15000, env);
+    } catch (const Error &) {
+    }
+    return healthy(targetPrefix);
 }
 
 bool restorePrefixSnapshot(const QString &snapshotPath, const QString &prefix,
