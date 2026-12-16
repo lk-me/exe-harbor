@@ -167,9 +167,12 @@ public:
         auto *sourceGroup = new QGroupBox(bi("Wine 源码与编译设置", "Wine Source && Build Settings"), scrollContent);
         sourceForm = new QFormLayout(sourceGroup);
         auto *form = sourceForm;
+        form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        form->setRowWrapPolicy(QFormLayout::DontWrapRows);
         form->setSpacing(8);
 
         sourceMode = new QComboBox(sourceGroup);
+        sourceMode->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         sourceMode->setObjectName(QStringLiteral("selfHealSourceModeCombo"));
         sourceMode->addItem(bi("本地 Wine 源码目录", "Local Wine Source Directory"), QStringLiteral("local"));
         sourceMode->addItem(bi("远程服务器 Wine 源码（Git / 归档 URL，预留支持）", "Remote Server Wine Source (Git / Archive URL)"), QStringLiteral("remote"));

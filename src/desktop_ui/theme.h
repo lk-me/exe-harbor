@@ -4,6 +4,7 @@
 #include <QFont>
 #include <QPalette>
 #include <QStyle>
+#include <QStyleFactory>
 #include <QWidget>
 
 namespace ExeHarborTheme {
@@ -303,7 +304,7 @@ QPushButton[role="ghost"]:hover {
 QLineEdit {
     background-color: #FFFFFF;
     color: #1D1D1F;
-    border: 1px solid #D2D2D7;
+    border: 1px solid #C7C7CC;
     border-radius: 8px;
     padding: 4px 10px;
     min-height: 22px;
@@ -321,8 +322,14 @@ QPlainTextEdit, QTextEdit {
     selection-color: #FFFFFF;
 }
 
-QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus {
-    border: 1.5px solid #007AFF;
+QLineEdit:focus {
+    border: 2px solid #007AFF;
+    padding: 3px 9px;
+}
+
+QPlainTextEdit:focus, QTextEdit:focus {
+    border: 2px solid #007AFF;
+    padding: 5px 9px;
 }
 
 QLineEdit:disabled, QPlainTextEdit:disabled {
@@ -339,7 +346,8 @@ QLineEdit[role="search"] {
 }
 
 QLineEdit[role="search"]:focus {
-    border: 1.5px solid #007AFF;
+    border: 2px solid #007AFF;
+    padding: 4px 13px;
 }
 
 QComboBox {
@@ -356,7 +364,8 @@ QComboBox:hover {
 }
 
 QComboBox:focus {
-    border: 1.5px solid #007AFF;
+    border: 2px solid #007AFF;
+    padding: 4px 27px 4px 9px;
 }
 
 QComboBox::drop-down {
@@ -610,6 +619,9 @@ QLabel[role="muted"] {
 
 inline void apply(QApplication &app)
 {
+    if (QStyle *fusion = QStyleFactory::create(QStringLiteral("Fusion")))
+        app.setStyle(fusion);
+
     QFont font = app.font();
     font.setFamily(QStringLiteral("Noto Sans CJK SC"));
     if (font.pointSize() <= 0 || font.pointSize() < 10)

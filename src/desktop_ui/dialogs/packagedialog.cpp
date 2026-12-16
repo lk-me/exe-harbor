@@ -256,6 +256,8 @@ PackageDebDialog::PackageDebDialog(const QJsonArray &installedApps,
     rightLayout->addWidget(formScroll, 1);
 
     auto *form = new QFormLayout;
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    form->setRowWrapPolicy(QFormLayout::DontWrapRows);
     form->setVerticalSpacing(8);
     form->setHorizontalSpacing(10);
     packageEdit = new QLineEdit(formHost);

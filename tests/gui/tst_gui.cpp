@@ -1902,21 +1902,60 @@ void GuiTest::scrollableDialogsPreventClippingAndSupportMouseWheel()
                  "Mouse wheel over InstallDialog options card must scroll installScrollArea");
     }
 
-    // 2. AiTaskDialog: expanding log activates scroll area, and unfocused QComboBox does NOT hijack wheel
+    // 2. AiTaskDialog: pasting a long API key must NOT jump field width, expanding log must NEVER overlap
+    //    rows inside aiConfigCard, scroll area must activate, and unfocused QComboBox must NOT hijack wheel.
     {
         AiTaskDialog aiDlg(sampleExe, backend, nullptr, [](QWidget *) {});
         aiDlg.resize(640, 480);
         aiDlg.show();
         QApplication::processEvents();
         auto *scroll = aiDlg.findChild<QScrollArea *>(QStringLiteral("aiTaskScrollArea"));
+        auto *configCard = aiDlg.findChild<QGroupBox *>(QStringLiteral("aiConfigCard"));
+        auto *apiKeyEdit = aiDlg.findChild<QLineEdit *>(QStringLiteral("aiApiKeyEdit"));
         auto *toggleLog = aiDlg.findChild<QPushButton *>(QStringLiteral("toggleAiLogButton"));
         auto *combo = aiDlg.findChild<QComboBox *>();
-        QVERIFY(scroll && toggleLog && combo);
+        QVERIFY(scroll && configCard && apiKeyEdit && toggleLog && combo);
 
+        const int widthBeforePaste = apiKeyEdit->width();
+        QVERIFY2(qAbs(combo->width() - widthBeforePaste) <= 2,
+                 qPrintable(QStringLiteral("Form fields misaligned: combo=%1 key=%2")
+                            .arg(combo->width()).arg(widthBeforePaste)));
+
+        // Simulate pasting a very long API key (video scenario)
+        apiKeyEdit->setFocus();
+        apiKeyEdit->setText(QStringLiteral("sk-") + QString(117, QLatin1Char('a')));
+        QApplication::processEvents();
+        QCOMPARE(apiKeyEdit->width(), widthBeforePaste);
+
+        // Expand detailed process log (video 00:05 scenario) -> ZERO overlap inside configCard!
         toggleLog->click();
         QApplication::processEvents();
         QTest::qWait(50);
         QVERIFY(scroll->verticalScrollBar()->maximum() > 0);
+        QCOMPARE(apiKeyEdit->width(), widthBeforePaste);
+
+        QList<QWidget *> fields;
+        for (auto *w : configCard->findChildren<QWidget *>()) {
+            if (!w->isHidden()
+                    && (qobject_cast<QLineEdit *>(w) || qobject_cast<QComboBox *>(w)
+                        || qobject_cast<QCheckBox *>(w) || qobject_cast<QPushButton *>(w))) {
+                fields.append(w);
+            }
+        }
+        QVERIFY(fields.size() >= 7);
+        for (int i = 0; i < fields.size(); ++i) {
+            const QRect r1(fields[i]->mapTo(configCard, QPoint(0, 0)), fields[i]->size());
+            QVERIFY2(fields[i]->height() >= fields[i]->sizeHint().height(),
+                     qPrintable(QStringLiteral("AiTaskDialog field squished: h=%1 hint=%2")
+                                .arg(fields[i]->height()).arg(fields[i]->sizeHint().height())));
+            for (int j = i + 1; j < fields.size(); ++j) {
+                const QRect r2(fields[j]->mapTo(configCard, QPoint(0, 0)), fields[j]->size());
+                QVERIFY2(!r1.intersects(r2),
+                         qPrintable(QStringLiteral("AiTaskDialog form widgets overlapped: %1 vs %2")
+                                    .arg(QString::fromLatin1(fields[i]->metaObject()->className()),
+                                         QString::fromLatin1(fields[j]->metaObject()->className()))));
+            }
+        }
 
         scroll->verticalScrollBar()->setValue(0);
         aiDlg.setFocus();

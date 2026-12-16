@@ -287,19 +287,28 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
     });
 
     configCard = new QGroupBox(bi("安装与 AI 模型配置", "Installation && AI Model Settings"), scrollContent);
+    configCard->setObjectName(QStringLiteral("aiConfigCard"));
     configCard->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     auto *form = new QFormLayout(configCard);
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    form->setRowWrapPolicy(QFormLayout::DontWrapRows);
     form->setVerticalSpacing(10);
     form->setHorizontalSpacing(12);
     provider = new QComboBox(configCard);
+    provider->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     provider->setAccessibleName(bi("AI 模型服务选择", "AI Model Provider"));
     provider->addItem(QStringLiteral("DeepSeek"), "deepseek");
     provider->addItem(bi("本机 Ollama", "Local Ollama"), "ollama");
     form->addRow(bi("AI 模型服务", "AI Provider"), provider);
     model = new QLineEdit(configCard);
+    model->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    model->setMinimumWidth(0);
     model->setPlaceholderText(bi("留空使用已配置的默认模型", "Leave empty for configured default model"));
     form->addRow(bi("模型名称", "Model Name"), model);
     key = new QLineEdit(configCard);
+    key->setObjectName(QStringLiteral("aiApiKeyEdit"));
+    key->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    key->setMinimumWidth(0);
     key->setEchoMode(QLineEdit::Password);
     key->setPlaceholderText(bi("输入模型服务发放的 API Key", "Enter API key from your model provider"));
     form->addRow(bi("模型 API Key", "Model API Key"), key);
@@ -317,6 +326,7 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
     form->addRow(allowSummary);
     requireLogin = new QCheckBox(bi("必须验证登录输入框", "Require login input controls verification"), configCard);
     expectedState = new QComboBox(configCard);
+    expectedState->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     expectedState->setAccessibleName(bi("安装后预期状态", "Expected State After Install"));
     expectedState->addItem(bi("自动判断", "Automatic"), "automatic");
     expectedState->addItem(bi("Windows 服务持续运行", "Windows service running"), "service");
