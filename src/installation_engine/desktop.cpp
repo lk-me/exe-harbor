@@ -1,9 +1,12 @@
 #include "lifecycle.h"
+#include "packager.h"
+#include "prefix_manager.h"
 
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QRegularExpression>
+#include <QSet>
 #include <QTemporaryDir>
 #include <QtEndian>
 #include <algorithm>
@@ -126,6 +129,359 @@ QString buildDesktopEntryContent(const Paths &paths, const QString &id, const QS
                                                    entryString(executableIcon(paths,id,entry)));
 }
 
+bool hasCjkCharacters(const QString &text)
+{
+    for (const QChar ch : text) {
+        const ushort u = ch.unicode();
+        if ((u >= 0x4E00 && u <= 0x9FFF) || (u >= 0x3400 && u <= 0x4DBF) || (u >= 0xF900 && u <= 0xFAFF))
+            return true;
+    }
+    return false;
+}
+
+bool isGenericAppName(const QString &text)
+{
+    static const QSet<QString> genericNames{
+        QStringLiteral("setup"), QStringLiteral("installer"), QStringLiteral("install"),
+        QStringLiteral("application"), QStringLiteral("app"), QStringLiteral("program"),
+        QStringLiteral("launcher"), QStringLiteral("bootstrapper"), QStringLiteral("stub"),
+        QStringLiteral("main"), QStringLiteral("client"), QStringLiteral("start"),
+        QStringLiteral("run"), QStringLiteral("windows"), QStringLiteral("microsoft"),
+        QStringLiteral("mozilla"), QStringLiteral("google"), QStringLiteral("update"),
+        QStringLiteral("updater"), QStringLiteral("helper"), QStringLiteral("uninstaller"),
+        QStringLiteral("uninstall"), QStringLiteral("7z"), QStringLiteral("7z sfx"),
+        QStringLiteral("7zs.sfx"), QStringLiteral("nsis"), QStringLiteral("inno setup"),
+        QStringLiteral("installshield"), QStringLiteral("nullsoft"), QStringLiteral("sfx"),
+    };
+    return genericNames.contains(text.trimmed().toLower());
+}
+
+bool isGenericInstallFolder(const QString &dirName)
+{
+    static const QSet<QString> genericDirs{
+        QStringLiteral("drive_c"), QStringLiteral("program files"), QStringLiteral("program files (x86)"),
+        QStringLiteral("programdata"), QStringLiteral("windows"), QStringLiteral("system32"),
+        QStringLiteral("syswow64"), QStringLiteral("bin"), QStringLiteral("app"),
+        QStringLiteral("application"), QStringLiteral("apps"), QStringLiteral("client"),
+        QStringLiteral("core"), QStringLiteral("dist"), QStringLiteral("release"),
+        QStringLiteral("portable"), QStringLiteral("local"), QStringLiteral("roaming"),
+        QStringLiteral("appdata"), QStringLiteral("programs"), QStringLiteral("temp"),
+        QStringLiteral("users"), QStringLiteral("public"), QStringLiteral("desktop"),
+        QStringLiteral("documents"), QStringLiteral("downloads"), QStringLiteral("x64"),
+        QStringLiteral("x86"), QStringLiteral("win64"), QStringLiteral("win32"),
+    };
+    return genericDirs.contains(dirName.trimmed().toLower());
+}
+
+QString localizeWellKnownAppName(const QString &name, const QString &entry)
+{
+    const QString trimmed = name.trimmed();
+    const QString lower = trimmed.toLower();
+    const QString exeStem = QFileInfo(entry).completeBaseName().trimmed().toLower();
+
+    // Preserve authentic localized Chinese product names read from registry/PE.
+    if (hasCjkCharacters(trimmed))
+        return trimmed;
+
+    if (lower == QLatin1String("firefox developer edition") || lower == QLatin1String("mozilla firefox developer edition"))
+        return bi("火狐浏览器开发者版", "Firefox Developer Edition");
+    if (lower == QLatin1String("firefox nightly") || lower == QLatin1String("mozilla firefox nightly"))
+        return bi("火狐浏览器 Nightly", "Firefox Nightly");
+    if (lower == QLatin1String("firefox") || lower == QLatin1String("mozilla firefox")
+            || (exeStem == QLatin1String("firefox") && (trimmed.isEmpty() || lower.contains(QLatin1String("firefox")))))
+        return bi("火狐浏览器", "Mozilla Firefox");
+
+    if (lower == QLatin1String("chrome") || lower == QLatin1String("google chrome")
+            || (exeStem == QLatin1String("chrome") && (trimmed.isEmpty() || lower.contains(QLatin1String("chrome")))))
+        return bi("谷歌浏览器", "Google Chrome");
+
+    if (lower == QLatin1String("msedge") || lower == QLatin1String("edge") || lower == QLatin1String("microsoft edge")
+            || (exeStem == QLatin1String("msedge") && (trimmed.isEmpty() || lower.contains(QLatin1String("edge")))))
+        return bi("Edge 浏览器", "Microsoft Edge");
+
+    if (lower == QLatin1String("thunderbird") || lower == QLatin1String("mozilla thunderbird")
+            || (exeStem == QLatin1String("thunderbird") && (trimmed.isEmpty() || lower.contains(QLatin1String("thunderbird")))))
+        return bi("雷鸟邮件", "Mozilla Thunderbird");
+
+    if (lower == QLatin1String("wechat") || lower == QLatin1String("weixin")
+            || ((exeStem == QLatin1String("wechat") || exeStem == QLatin1String("weixin"))
+                && (trimmed.isEmpty() || lower == QLatin1String("wechat") || lower == QLatin1String("weixin"))))
+        return bi("微信", "WeChat");
+
+    if (lower == QLatin1String("vlc") || lower == QLatin1String("vlc media player"))
+        return bi("VLC 媒体播放器", "VLC media player");
+
+    return trimmed;
+}
+
+QString readShortcutAppId(const QString &desktopPath)
+{
+    const QFileInfo info(desktopPath);
+    if (!info.isFile() || info.isSymLink())
+        return {};
+    try {
+        const QString content = QString::fromUtf8(readFile(desktopPath, 64 * 1024));
+        static const QRegularExpression re(QStringLiteral(R"((?m)^X-EXE-Manager-AppId=(.+)$)"));
+        const auto m = re.match(content);
+        return m.hasMatch() ? m.captured(1).trimmed() : QString{};
+    } catch (const Error &) {
+        return {};
+    }
+}
+
+void removeLegacyShortcutIfDifferent(const Paths &paths, const QString &id, const QString &currentFilename)
+{
+    if (!safeComponent(id))
+        return;
+    const QString legacy = QStringLiteral("exe-manager-") + id + QStringLiteral(".desktop");
+    if (legacy == currentFilename)
+        return;
+    QFile::remove(paths.applications() + QLatin1Char('/') + legacy);
+    QFile::remove(paths.desktop() + QLatin1Char('/') + legacy);
+}
+
+}
+
+bool isInstallerLikeAppName(const QString &name)
+{
+    const QString s = name.trimmed();
+    if (s.isEmpty())
+        return true;
+    static const QRegularExpression wordRx(
+        QStringLiteral(R"((?:^|[\s._-])(?:setup|installer|install|webinstaller|websetup|bootstrapper|stub|downloader|uninst|uninstall|unins000)(?:$|[\s._\d-]))"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (wordRx.match(s).hasMatch())
+        return true;
+    // CamelCase installer filenames such as ChromeSetup, WeChatSetup, NppInstaller
+    static const QRegularExpression camelRx(
+        QStringLiteral(R"([A-Za-z0-9](?:UserSetup|WebSetup|Setup|Installer)(?:$|[\s._\d-]))"));
+    if (camelRx.match(s).hasMatch())
+        return true;
+    static const QRegularExpression zhRx(
+        QStringLiteral(R"((?:安装包|安装程序|安装向导|安装器|卸载程序))"));
+    if (zhRx.match(s).hasMatch())
+        return true;
+    static const QRegularExpression releaseFileRx(
+        QStringLiteral(R"((?:_|-)v?\d+(?:\.\d+){1,3}(?:_|-)(?:x64|x86|amd64|win64|win32|arm64))"),
+        QRegularExpression::CaseInsensitiveOption);
+    return releaseFileRx.match(s).hasMatch();
+}
+
+QString sanitizeAppDisplayName(const QString &raw, bool stripInstallerNoise)
+{
+    QString s = raw;
+    s.replace(QLatin1Char('\r'), QLatin1Char(' '));
+    s.replace(QLatin1Char('\n'), QLatin1Char(' '));
+    s.replace(QLatin1Char('\t'), QLatin1Char(' '));
+    s = s.simplified();
+    if (s.isEmpty())
+        return {};
+
+    // Strip executable/shortcut extensions if present.
+    static const QRegularExpression extRx(QStringLiteral(R"(\.(?:exe|msi|lnk|msix|appx)$)"),
+                                          QRegularExpression::CaseInsensitiveOption);
+    s.remove(extRx);
+    s = s.simplified();
+
+    // Strip trailing parenthetical/bracketed architecture, bitness, or locale metadata.
+    static const QRegularExpression trailingParenRx(
+        QStringLiteral(R"(\s*[\(\[]\s*(?:(?:x64|x86|x86_64|amd64|arm64|win64|win32|64-?bit|32-?bit|zh-?cn|zh-?tw|en-?us|en-?gb|esr|msi|machine|user|current\s+user|all\s+users)(?:[\s,/+-]+)?)+[\)\]]\s*$)"),
+        QRegularExpression::CaseInsensitiveOption);
+    for (int i = 0; i < 3; ++i) {
+        const QString next = s.trimmed().remove(trailingParenRx).trimmed();
+        if (next == s)
+            break;
+        s = next;
+    }
+
+    if (stripInstallerNoise) {
+        // Strip CamelCase suffixes like ChromeSetup -> Chrome, VSCodeUserSetup -> VSCode
+        static const QRegularExpression camelSuffixRx(
+            QStringLiteral(R"((?<=[A-Za-z0-9])(?:UserSetup|WebSetup|OnlineSetup|OfflineSetup|Setup|Installer)(?=$|[\s._\d-]))"));
+        s.replace(camelSuffixRx, QStringLiteral(" "));
+        // Strip standalone installer/package words and Chinese installer labels
+        static const QRegularExpression installerTokensRx(
+            QStringLiteral(R"((?:^|[\s._-])(?:setup|installer|install|webinstaller|websetup|bootstrapper|stub|downloader|offline|online|full|portable|x64|x86|x86_64|amd64|win64|win32|arm64)(?=$|[\s._-]))"),
+            QRegularExpression::CaseInsensitiveOption);
+        s.replace(installerTokensRx, QStringLiteral(" "));
+        static const QRegularExpression zhInstallerRx(
+            QStringLiteral(R"((?:离线安装包|在线安装包|官方安装包|安装包|安装程序|安装向导|安装器|安装版|绿色版|官方版))"));
+        s.replace(zhInstallerRx, QStringLiteral(" "));
+        s.replace(QLatin1Char('_'), QLatin1Char(' '));
+        s = s.simplified();
+    }
+
+    // Strip trailing dotted version numbers (preserving leading brand digits like "7-Zip" or "360").
+    static const QRegularExpression trailingVersionRx(
+        QStringLiteral(R"((?:[\s._-]+)v?\d+\.\d+(?:\.\d+){0,2}(?:[-._]?(?:rc|beta|alpha|esr|sp|build|final|release)\d*)?(?:[-._][A-Za-z0-9]+)*$)"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (s.contains(QLatin1Char(' ')) || s.contains(QLatin1Char('-')) || s.contains(QLatin1Char('_'))) {
+        const QString withoutVer = QString(s).remove(trailingVersionRx).trimmed();
+        if (!withoutVer.isEmpty())
+            s = withoutVer;
+    }
+
+    // Repeat trailing parenthetical cleanup in case version sat after parentheses.
+    for (int i = 0; i < 2; ++i) {
+        const QString next = s.trimmed().remove(trailingParenRx).trimmed();
+        if (next == s)
+            break;
+        s = next;
+    }
+
+    static const QRegularExpression edgePunctRx(QStringLiteral(R"(^[\s._-]+|[\s._-]+$)"));
+    s.remove(edgePunctRx);
+    s = s.simplified();
+
+    if (s.isEmpty() || isGenericAppName(s))
+        return {};
+    // Reject pure numeric/version strings.
+    static const QRegularExpression pureNumRx(QStringLiteral(R"(^v?\d+(?:[._-]\d+)*$)"),
+                                              QRegularExpression::CaseInsensitiveOption);
+    if (pureNumRx.match(s).hasMatch())
+        return {};
+    return s;
+}
+
+QString resolveInstalledAppDisplayName(const QString &prefix, const QString &installDir,
+                                       const QString &entry, const QString &fallbackName)
+{
+    const QString effectiveInstallDir = !installDir.isEmpty()
+        ? installDir
+        : (entry.isEmpty() ? QString{} : QFileInfo(entry).absolutePath());
+
+    QString regCandidate;
+    if (!prefix.isEmpty() && !entry.isEmpty()) {
+        const auto regMeta = extractWineRegistryMetadata(prefix, effectiveInstallDir, entry, fallbackName);
+        if (regMeta.found && !regMeta.displayName.isEmpty()) {
+            const QString cleaned = sanitizeAppDisplayName(regMeta.displayName, false);
+            if (!cleaned.isEmpty() && !isInstallerLikeAppName(cleaned))
+                regCandidate = cleaned;
+        }
+    }
+
+    QString peCandidate;
+    if (!entry.isEmpty() && QFileInfo(entry).isFile()) {
+        const auto peMeta = extractPeVersionInfo(entry);
+        if (peMeta.found) {
+            for (const QString &fieldVal : {peMeta.productName, peMeta.fileDescription}) {
+                const QString cleaned = sanitizeAppDisplayName(fieldVal, false);
+                if (!cleaned.isEmpty() && !isInstallerLikeAppName(cleaned)) {
+                    peCandidate = cleaned;
+                    break;
+                }
+            }
+        }
+    }
+
+    QString chosen;
+    if (!regCandidate.isEmpty() && !peCandidate.isEmpty()) {
+        if (isChineseUi() && hasCjkCharacters(peCandidate) && !hasCjkCharacters(regCandidate))
+            chosen = peCandidate;
+        else
+            chosen = regCandidate;
+    } else if (!regCandidate.isEmpty()) {
+        chosen = regCandidate;
+    } else if (!peCandidate.isEmpty()) {
+        chosen = peCandidate;
+    }
+
+    if (chosen.isEmpty() && !fallbackName.isEmpty() && !isInstallerLikeAppName(fallbackName)) {
+        const QString cleanedFallback = sanitizeAppDisplayName(fallbackName, false);
+        if (!cleanedFallback.isEmpty())
+            chosen = cleanedFallback;
+    }
+
+    if (chosen.isEmpty() && !entry.isEmpty()) {
+        // Walk up to 2 parent folders of entry to locate a meaningful product folder name
+        // (e.g. "Mozilla Firefox/firefox.exe" or "Google/Chrome/Application/chrome.exe").
+        QDir dir = QFileInfo(entry).absoluteDir();
+        for (int depth = 0; depth < 3; ++depth) {
+            const QString dirName = dir.dirName();
+            if (!dirName.isEmpty() && !isGenericInstallFolder(dirName)) {
+                const QString cleaned = sanitizeAppDisplayName(dirName, true);
+                if (!cleaned.isEmpty() && !isInstallerLikeAppName(cleaned)) {
+                    chosen = cleaned;
+                    break;
+                }
+            }
+            if (!dir.cdUp())
+                break;
+        }
+        if (chosen.isEmpty()) {
+            const QString exeClean = sanitizeAppDisplayName(QFileInfo(entry).completeBaseName(), true);
+            if (!exeClean.isEmpty() && !isInstallerLikeAppName(exeClean))
+                chosen = exeClean;
+        }
+    }
+
+    if (chosen.isEmpty() && !fallbackName.isEmpty()) {
+        const QString stripped = sanitizeAppDisplayName(fallbackName, true);
+        if (!stripped.isEmpty())
+            chosen = stripped;
+    }
+
+    if (chosen.isEmpty() && !entry.isEmpty())
+        chosen = QFileInfo(entry).completeBaseName().trimmed();
+    if (chosen.isEmpty())
+        chosen = fallbackName.trimmed().isEmpty() ? QStringLiteral("Application") : fallbackName.trimmed();
+
+    return localizeWellKnownAppName(chosen, entry);
+}
+
+QString desktopShortcutFilename(const Paths &paths, const QString &id,
+                                const QString &name, const QString &entry)
+{
+    QString stem = sanitizeAppDisplayName(name, true);
+    if (stem.isEmpty() && !entry.isEmpty())
+        stem = sanitizeAppDisplayName(QFileInfo(entry).completeBaseName(), true);
+    if (stem.isEmpty()) {
+        QString cleanedId = id;
+        static const QRegularExpression hashTailRx(QStringLiteral(R"(-[0-9a-f]{8}$)"),
+                                                   QRegularExpression::CaseInsensitiveOption);
+        cleanedId.remove(hashTailRx);
+        stem = sanitizeAppDisplayName(cleanedId, true);
+    }
+
+    // Keep Unicode letters (including Chinese), digits, dots, pluses, and hyphens.
+    static const QRegularExpression unsafeCharsRx(
+        QStringLiteral(R"([^\p{L}\p{N}.+-]+)"),
+        QRegularExpression::UseUnicodePropertiesOption);
+    stem.replace(unsafeCharsRx, QStringLiteral("-"));
+    // Defense-in-depth: strip any residual setup/installer/wine tokens.
+    static const QRegularExpression residualNoiseRx(
+        QStringLiteral(R"((?:^|-)(?:setup|installer|install|exe-manager)(?=-|$))"),
+        QRegularExpression::CaseInsensitiveOption);
+    stem.replace(residualNoiseRx, QStringLiteral("-"));
+    static const QRegularExpression multiHyphenRx(QStringLiteral(R"(-{2,})"));
+    stem.replace(multiHyphenRx, QStringLiteral("-"));
+    static const QRegularExpression edgeCharsRx(QStringLiteral(R"(^[.-]+|[.-]+$)"));
+    stem.remove(edgeCharsRx);
+    if (stem.endsWith(QStringLiteral("-wine"), Qt::CaseInsensitive))
+        stem.chop(5);
+    stem.remove(edgeCharsRx);
+
+    if (stem.size() > 64) {
+        stem = stem.left(64);
+        stem.remove(edgeCharsRx);
+    }
+    if (stem.isEmpty() || stem == QLatin1String(".") || stem == QLatin1String(".."))
+        stem = QStringLiteral("app");
+
+    const QString baseCandidate = stem + QStringLiteral("-wine.desktop");
+    const auto ownedByOther = [&](const QString &filename) -> bool {
+        for (const QString &dir : {paths.applications(), paths.desktop()}) {
+            const QString owner = readShortcutAppId(dir + QLatin1Char('/') + filename);
+            if (!owner.isEmpty() && owner != id)
+                return true;
+        }
+        return false;
+    };
+    if (!ownedByOther(baseCandidate))
+        return baseCandidate;
+
+    const QString disambiguator = digest(id.toUtf8()).left(6);
+    return stem + QLatin1Char('-') + disambiguator + QStringLiteral("-wine.desktop");
 }
 
 QString registerMime(const Paths &paths, const QString &gui)
@@ -178,10 +534,11 @@ QString registerMime(const Paths &paths, const QString &gui)
 
 QString appShortcut(const Paths &paths, const QString &id, const QString &name,const QString &entry,bool terminal)
 {
-    const auto filename = "exe-manager-" + id + ".desktop";
+    const auto filename = desktopShortcutFilename(paths, id, name, entry);
     const auto content = buildDesktopEntryContent(paths, id, name, entry, terminal);
     const auto path = paths.applications() + '/' + filename;
     writeFile(path, content.toUtf8(), Executable);
+    removeLegacyShortcutIfDifferent(paths, id, filename);
     try {
         const auto desktop=paths.desktop()+'/'+filename;
         writeFile(desktop,content.toUtf8(),Executable);
@@ -193,11 +550,12 @@ QString appShortcut(const Paths &paths, const QString &id, const QString &name,c
 
 QString sendAppToDesktop(const Paths &paths, const QString &id, const QString &name, const QString &entry, bool terminal)
 {
-    const auto filename = "exe-manager-" + id + ".desktop";
+    const auto filename = desktopShortcutFilename(paths, id, name, entry);
     const auto content = buildDesktopEntryContent(paths, id, name, entry, terminal);
     // Keep applications menu entry updated in sync too.
     try {
         writeFile(paths.applications() + '/' + filename, content.toUtf8(), Executable);
+        removeLegacyShortcutIfDifferent(paths, id, filename);
     } catch (const Error &) {}
     const auto desktopDir = paths.desktop();
     makeDirectory(desktopDir);

@@ -103,6 +103,12 @@ QJsonObject performTrial(const Paths &paths, const QString &source, const QJsonO
                          const QStringList &verbs, const TrialTimeouts &limits, Database *db = nullptr,
                          const QJsonArray &custom = {}, const QString &expectedWindow = {}, bool acceptInstallerLicense = false);
 QString registerMime(const Paths &paths, const QString &gui);
+bool isInstallerLikeAppName(const QString &name);
+QString sanitizeAppDisplayName(const QString &raw, bool stripInstallerNoise = false);
+QString resolveInstalledAppDisplayName(const QString &prefix, const QString &installDir,
+                                       const QString &entry, const QString &fallbackName = {});
+QString desktopShortcutFilename(const Paths &paths, const QString &id,
+                                const QString &name, const QString &entry = {});
 QString sendAppToDesktop(const Paths &paths, const QString &id, const QString &name, const QString &entry, bool terminal);
 QJsonObject latestFileFailure(Database &db, const QString &sha);
 QJsonArray readAudit(const Paths &paths, int limit);

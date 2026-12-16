@@ -257,17 +257,43 @@ int Lifecycle::runConsole(const QString &appid,const QStringList &arguments)
 int Lifecycle::repairShortcuts()
 {
     int repaired=0;
+    QSet<QString> upgradedPrefixes;
     for (const auto &item : db.all("SELECT * FROM apps")) {
         const auto app=item.toObject();
         const auto container=db.one("SELECT * FROM containers WHERE id=?",{field(app,"container_id")});
         const auto id=value(app,"appid");
         if (!safeComponent(id) || container.isEmpty())
             continue;
-        const auto entry=drivePath(validatedPrefix(paths,container),value(app,"entry"));
+        const auto prefix = validatedPrefix(paths, container);
+        const auto entry=drivePath(prefix,value(app,"entry"));
         if (!QFileInfo(entry).isFile())
             continue;
-        db.query("UPDATE apps SET desktop_file=? WHERE id=?",
-                 {appShortcut(paths,id,value(app,"name"),entry,consoleProof(installedProof(id,false))),field(app,"id")});
+        if (!upgradedPrefixes.contains(prefix)) {
+            upgradedPrefixes.insert(prefix);
+            if (QFileInfo(prefix + QStringLiteral("/drive_c/windows/Fonts")).isDir()
+                    && !QFileInfo(prefix + QStringLiteral("/.exeharbor-fonts-seeded-v4")).isFile()) {
+                try { seedPrefixFonts(prefix, value(container, "arch"), true); } catch (const Error &) {}
+            }
+        }
+        const QString installDir = relocateDriveSubpath(prefix, value(app, "install_dir"));
+        const QString resolvedName = resolveInstalledAppDisplayName(prefix, installDir, entry, value(app, "name"));
+        const QString finalName = resolvedName.isEmpty() ? value(app, "name") : resolvedName;
+        const QString newDesktop = appShortcut(paths, id, finalName, entry, consoleProof(installedProof(id, false)));
+        const QString oldDesktop = value(app, "desktop_file");
+        if (!oldDesktop.isEmpty() && oldDesktop != newDesktop && !QFileInfo(oldDesktop).isSymLink()) {
+            const QString oldParent = QFileInfo(oldDesktop).absolutePath();
+            if ((oldParent == absolutePath(paths.applications()) || oldParent == absolutePath(paths.desktop()))
+                    && oldDesktop.endsWith(QStringLiteral(".desktop"))) {
+                const QString oldBase = QFileInfo(oldDesktop).fileName();
+                const QString newBase = QFileInfo(newDesktop).fileName();
+                if (oldBase != newBase) {
+                    QFile::remove(paths.applications() + QLatin1Char('/') + oldBase);
+                    QFile::remove(paths.desktop() + QLatin1Char('/') + oldBase);
+                }
+            }
+        }
+        db.query("UPDATE apps SET name=?, desktop_file=? WHERE id=?",
+                 {finalName, newDesktop, field(app, "id")});
         ++repaired;
     }
     return repaired;
@@ -288,8 +314,18 @@ QJsonArray Lifecycle::list(bool status)
         app["container_path"] = QString{};
         const auto icon=paths.root+"/apps/"+value(app,"appid")+"/icon.png";
         if (safeComponent(value(app,"appid")) && QFileInfo(icon).isFile()) app["icon"]=icon;
-        app["desktop_shortcut_exists"] = safeComponent(value(app, "appid"))
-            && QFileInfo(paths.desktop() + QStringLiteral("/exe-manager-") + value(app, "appid") + QStringLiteral(".desktop")).isFile();
+        bool hasDesktopShortcut = false;
+        const QString regDesktop = value(app, "desktop_file");
+        if (!regDesktop.isEmpty()) {
+            const QString regBase = QFileInfo(regDesktop).fileName();
+            if (!regBase.isEmpty() && !regBase.contains(QLatin1Char('/')) && !regBase.contains(QLatin1Char('\\')))
+                hasDesktopShortcut = QFileInfo(paths.desktop() + QLatin1Char('/') + regBase).isFile();
+        }
+        if (!hasDesktopShortcut && safeComponent(value(app, "appid"))) {
+            hasDesktopShortcut = QFileInfo(paths.desktop() + QStringLiteral("/exe-manager-")
+                                           + value(app, "appid") + QStringLiteral(".desktop")).isFile();
+        }
+        app["desktop_shortcut_exists"] = hasDesktopShortcut;
         app["autostart_with_container"] = app.value(QStringLiteral("autostart_with_container")).toInt() != 0;
         app["container_running"] = QJsonValue::Null;
         app["app_running"] = QJsonValue::Null;
@@ -472,13 +508,29 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
         if (!QFileInfo(program).isFile())
             throw Error(bi("程序入口已丢失或无效。", "Application entrypoint is missing or invalid."));
         const bool isConsole = appType == QStringLiteral("console") || consoleProof(installedProof(appId, false));
-        const QString desktopPath = sendAppToDesktop(paths, appId, value(app, "name"), program, isConsole);
-        if (value(app, "desktop_file").isEmpty()) {
-            const QString appDesktop = paths.applications() + QStringLiteral("/exe-manager-") + appId + QStringLiteral(".desktop");
-            try { db.query("UPDATE apps SET desktop_file=? WHERE appid=?", {appDesktop, appId}); } catch (const Error &) {}
+        QString displayName = value(app, "name");
+        if (isInstallerLikeAppName(displayName)) {
+            const QString resolved = resolveInstalledAppDisplayName(prefix, installDir, program, displayName);
+            if (!resolved.isEmpty())
+                displayName = resolved;
         }
-        db.audit("app.send_desktop", appId, {{"desktop_path", desktopPath}});
-        return {{"appid", appId}, {"name", value(app, "name")}, {"desktop_path", desktopPath}};
+        const QString desktopPath = sendAppToDesktop(paths, appId, displayName, program, isConsole);
+        const QString appDesktop = paths.applications() + QLatin1Char('/') + QFileInfo(desktopPath).fileName();
+        const QString oldDesktop = value(app, "desktop_file");
+        if (!oldDesktop.isEmpty() && oldDesktop != appDesktop && !QFileInfo(oldDesktop).isSymLink()) {
+            const QString oldParent = QFileInfo(oldDesktop).absolutePath();
+            if ((oldParent == absolutePath(paths.applications()) || oldParent == absolutePath(paths.desktop()))
+                    && oldDesktop.endsWith(QStringLiteral(".desktop"))) {
+                const QString oldBase = QFileInfo(oldDesktop).fileName();
+                if (oldBase != QFileInfo(desktopPath).fileName()) {
+                    QFile::remove(paths.applications() + QLatin1Char('/') + oldBase);
+                    QFile::remove(paths.desktop() + QLatin1Char('/') + oldBase);
+                }
+            }
+        }
+        try { db.query("UPDATE apps SET name=?, desktop_file=? WHERE appid=?", {displayName, appDesktop, appId}); } catch (const Error &) {}
+        db.audit("app.send_desktop", appId, {{"desktop_path", desktopPath}, {"name", displayName}});
+        return {{"appid", appId}, {"name", displayName}, {"desktop_path", desktopPath}};
     }
     if (operation == "stop-app") {
         if (prefix.isEmpty())
@@ -576,6 +628,10 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
             const auto program = drivePath(prefix,entry);
             if (!QFileInfo(program).isFile())
                 throw Error(bi("程序入口已丢失或无效。", "Application entrypoint is missing or invalid."));
+            if (QFileInfo(prefix + QStringLiteral("/drive_c/windows/Fonts")).isDir()
+                    && !QFileInfo(prefix + QStringLiteral("/.exeharbor-fonts-seeded-v4")).isFile()) {
+                try { seedPrefixFonts(prefix, arch, true); } catch (const Error &) {}
+            }
             const auto previous=db.one("SELECT detail_json FROM audit WHERE target=? AND result='ok' "
                                        "AND action IN ('app.window','app.launch_verify') ORDER BY id DESC LIMIT 1",{appId});
             auto proof=QJsonDocument::fromJson(value(previous,"detail_json").toUtf8()).object();
@@ -691,13 +747,26 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
         if (!safeComponent(appId) || (option && (!peers.isEmpty() || hasComponents)))
             throw Error(bi("应用 ID 无效或容器仍由其他程序使用。",
                            "Invalid application ID or the container is still used by other applications."));
-        const auto filename = "exe-manager-" + appId + ".desktop";
-        const auto menu = paths.applications() + '/' + filename;
-        const auto shortcut = paths.desktop() + '/' + filename;
+        const auto legacyFilename = QStringLiteral("exe-manager-") + appId + QStringLiteral(".desktop");
+        const auto legacyMenu = paths.applications() + QLatin1Char('/') + legacyFilename;
+        const auto legacyShortcut = paths.desktop() + QLatin1Char('/') + legacyFilename;
         const auto icon = paths.root+"/apps/"+appId+"/icon.png";
         const auto registered = value(app,"desktop_file");
-        if (!registered.isEmpty() && registered != menu && registered != shortcut)
-            retained.append(QJsonObject{{"path",registered},{"reason",bi("原快捷方式位于当前桌面目录之外", "Original shortcut is outside the current desktop directory")}});
+        QString menu = legacyMenu;
+        QString shortcut = legacyShortcut;
+        if (!registered.isEmpty()) {
+            const QFileInfo regInfo(registered);
+            const QString regParent = regInfo.absolutePath();
+            const bool inManagedDir = !regInfo.isSymLink()
+                && (regParent == absolutePath(paths.applications()) || regParent == absolutePath(paths.desktop()))
+                && regInfo.fileName().endsWith(QStringLiteral(".desktop"));
+            if (inManagedDir) {
+                menu = paths.applications() + QLatin1Char('/') + regInfo.fileName();
+                shortcut = paths.desktop() + QLatin1Char('/') + regInfo.fileName();
+            } else if (registered != legacyMenu && registered != legacyShortcut) {
+                retained.append(QJsonObject{{"path",registered},{"reason",bi("原快捷方式位于当前桌面目录之外", "Original shortcut is outside the current desktop directory")}});
+            }
+        }
         if (!prefix.isEmpty()) {
             if (peers.isEmpty() && !hasComponents)
                 stopRecord(container);
@@ -757,6 +826,11 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
         remove(menu,false);
         if (shortcut!=menu)
             remove(shortcut,false);
+        if (legacyMenu != menu && (QFileInfo::exists(legacyMenu) || QFileInfo(legacyMenu).isSymLink()))
+            remove(legacyMenu, false);
+        if (legacyShortcut != shortcut && legacyShortcut != legacyMenu
+                && (QFileInfo::exists(legacyShortcut) || QFileInfo(legacyShortcut).isSymLink()))
+            remove(legacyShortcut, false);
         db.query("DELETE FROM apps WHERE appid=?",{appId});
         if (!container.isEmpty() && (option || (prefix.isEmpty() && peers.isEmpty() && !hasComponents))) {
             db.query("DELETE FROM containers WHERE id=?",{field(container,"id")});

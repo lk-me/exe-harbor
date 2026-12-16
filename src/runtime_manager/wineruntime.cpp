@@ -387,6 +387,7 @@ QString bundledFontsDirectory()
     const auto appDir = QCoreApplication::applicationDirPath();
     for (const auto &rel : {QStringLiteral("fonts"),
                             QStringLiteral("../fonts"),
+                            QStringLiteral("../../fonts"),
                             QStringLiteral("../share/exeharbor/fonts"),
                             QStringLiteral("../../share/exeharbor/fonts")}) {
         if (const auto found = usableDir(QDir(appDir).filePath(rel)); !found.isEmpty())

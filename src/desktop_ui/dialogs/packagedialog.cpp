@@ -358,6 +358,8 @@ PackageDebDialog::PackageDebDialog(const QJsonArray &installedApps,
 
     formHostLayout->addLayout(form);
     formHostLayout->addStretch(1);
+    ExeHarborGui::enforceSingleLineInput(publisherEdit, true);
+    ExeHarborGui::enforceSingleLineInput(summaryEdit, true);
     ExeHarborGui::protectWheelInScrollArea(formHost);
     split->addWidget(rightBox, 3);
 

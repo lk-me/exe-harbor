@@ -60,7 +60,7 @@ int TaskSession::run()
         selfHealModel=providerModel(paths,configuration,retryReporter,cancelPoller,2048,512*1024);
         if (requested["remember"]==true)
             pendingProfile={{"provider",configuration["provider"]},{"model",configuration["model"]},
-                            {"api_key",requested["api_key"]}};
+                            {"api_key",requested["api_key"]},{"base_url",requested["base_url"]}};
         QString window=requestedTitle(payload["ready_window"]);
         requireLogin=payload["require_login"]==true;
         acceptInstallerLicense=payload["accept_installer_license"]==true;
@@ -690,7 +690,7 @@ QJsonObject TaskSession::choose(const QString &tool, const QJsonObject &facts,QJ
     if (!pendingProfile.isEmpty()) {
         try {
             rememberAiModel(paths,value(pendingProfile,"provider"),value(pendingProfile,"model"),
-                            value(pendingProfile,"api_key"));
+                            value(pendingProfile,"api_key"),value(pendingProfile,"base_url"));
             publish("profile_saved",tool);
         } catch (const Error &) {
             publish("profile_error",tool);

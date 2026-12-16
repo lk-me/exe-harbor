@@ -256,13 +256,37 @@ int dispatch(const QCommandLineParser &parser)
         loadWineRuntime(operation=="serve-analysis"?server:paths);
 
     if (operation=="ai-profile") {
-        require(1);
-        if (target=="forget-key")
-            forgetAiKey(paths);
-        else if (target!="status")
-            throw Error(QStringLiteral("未知的 AI 模型设置操作。"),2);
-        print(aiProfileStatus(paths),true);
-        return 0;
+        if (target=="status" && args.size()==1) {
+            print(aiProfileStatus(paths),true);
+            return 0;
+        }
+        if (target=="list" && args.size()==1) {
+            print(aiProfileDetails(paths),true);
+            return 0;
+        }
+        if (target=="set-key" && args.size()==1) {
+            if (!parser.isSet("spec-stdin"))
+                throw Error(bi("用法为 ai-profile set-key --spec-stdin。", "Usage: ai-profile set-key --spec-stdin."),2);
+            const auto spec = parseJson(input(16*1024, false)).toObject();
+            print(saveAiProviderConfig(paths, spec), true);
+            return 0;
+        }
+        if (target=="delete-key" && args.size()==2) {
+            forgetAiKey(paths, args[1]);
+            print(aiProfileDetails(paths), true);
+            return 0;
+        }
+        if (target=="set-default" && args.size()==2) {
+            print(setDefaultAiProvider(paths, args[1]), true);
+            return 0;
+        }
+        if (target=="forget-key" && (args.size()==1 || args.size()==2)) {
+            forgetAiKey(paths, args.size()==2 ? args[1] : QString{});
+            print(aiProfileStatus(paths),true);
+            return 0;
+        }
+        throw Error(bi("用法为 ai-profile status | list | set-key --spec-stdin | delete-key <provider> | set-default <provider> | forget-key [provider]。",
+                       "Usage: ai-profile status | list | set-key --spec-stdin | delete-key <provider> | set-default <provider> | forget-key [provider]."),2);
     }
 
     if (operation=="package-deb") {

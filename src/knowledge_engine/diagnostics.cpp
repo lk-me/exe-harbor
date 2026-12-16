@@ -134,7 +134,8 @@ QJsonValue redactLocalData(const QJsonValue &input)
     auto object=input.toObject();
     for (const auto &name : object.keys()) {
         const auto key=name.toCaseFolded();
-        if (QStringList{"api_key","deepseek_api_key","approval_secret","authorization","plan_token","token"}.contains(key)
+        if (QStringList{"api_key","api_keys","deepseek_api_key","approval_secret","authorization","plan_token","token"}.contains(key)
+                || key.endsWith(QStringLiteral("_api_key"))
                 || (key=="password" && !object[name].isBool()))
             object.remove(name);
         else

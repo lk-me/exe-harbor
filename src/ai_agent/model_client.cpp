@@ -1,4 +1,5 @@
 #include "model_client.h"
+#include "aiprofile.h"
 #include "network.h"
 #include "readiness.h"
 #include "taskstream.h"
@@ -47,18 +48,31 @@ TaskModel providerModel(const Paths &paths, const QJsonObject &config,
                         int maxTokens,
                         qint64 maxBodyBytes)
 {
-    const auto providerName=value(config,"provider");
-    const auto key=value(config,"api_key");
-    const auto model=value(config,"model");
+    const auto providerName=value(config,"provider").trimmed().toLower();
+    const auto key=value(config,"api_key").trimmed();
+    const auto model=value(config,"model").trimmed();
+    const auto *spec = findAiProvider(providerName);
     QUrl address;
-    bool deepseek=false;
-    if (providerName=="deepseek") {
-        deepseek=true;
-        static const QRegularExpression validKey(QStringLiteral("\\A[A-Za-z0-9._-]{1,512}\\z"));
-        if (!validKey.match(key).hasMatch() || config["allow_external_summary"]!=true)
-            throw Error(bi("使用 DeepSeek 前，请填入模型 API Key 并授权发送分析摘要。",
-                           "Enter a DeepSeek API Key and authorize sending redacted analysis summaries first."),1,{{"reason","model_configuration"}});
-        address=QUrl(QStringLiteral("https://api.deepseek.com/chat/completions"));
+    bool openAiCompat=false;
+    const bool isDeepSeek = (providerName == QLatin1String("deepseek"));
+    if (spec && spec->requiresKey) {
+        openAiCompat=true;
+        const QString displayLabel = isChineseUi() ? spec->labelZh : spec->labelEn;
+        if (!isValidAiApiKey(key) || config["allow_external_summary"]!=true)
+            throw Error(bi("使用 %1 前，请在「设置 → API Key 管理」或当前窗口填入模型 API Key，并授权发送分析摘要。",
+                           "Before using %1, configure an API Key in Settings → API Key Management (or below) and authorize sending redacted analysis summaries.")
+                        .arg(displayLabel), 1, {{"reason","model_configuration"}});
+        const QString rawEndpoint = value(config, "base_url").trimmed().isEmpty()
+            ? spec->defaultEndpoint
+            : value(config, "base_url").trimmed();
+        QString urlErr;
+        const QString normalized = normalizeAiEndpointUrl(rawEndpoint, &urlErr);
+        if (normalized.isEmpty())
+            throw Error(urlErr.isEmpty()
+                        ? bi("请为 %1 配置有效的模型接口地址。", "Please configure a valid endpoint URL for %1.").arg(displayLabel)
+                        : urlErr,
+                        1, {{"reason","model_configuration"}});
+        address = QUrl(normalized);
     } else if (providerName=="ollama") {
         const int port=qEnvironmentVariableIsSet("EXEHARBOR_OLLAMA_PORT")?qEnvironmentVariableIntValue("EXEHARBOR_OLLAMA_PORT"):
             readObject(paths.config+"/ollama.json")["port"].toInt(11434);
@@ -66,7 +80,9 @@ TaskModel providerModel(const Paths &paths, const QJsonObject &config,
             throw Error(bi("本机 Ollama 端口无效。", "Invalid local Ollama port."),1,{{"reason","model_configuration"}});
         address=QUrl(QStringLiteral("http://127.0.0.1:%1/api/chat").arg(port));
     } else {
-        throw Error(bi("请选择 DeepSeek 或本机 Ollama。", "Please choose DeepSeek or local Ollama."),1,{{"reason","model_configuration"}});
+        throw Error(bi("请选择支持的 AI 模型服务（DeepSeek、智谱 GLM、通义千问、腾讯混元、OpenAI GPT、Google Gemini、Kimi、自定义接口或本机 Ollama）。",
+                       "Please choose a supported AI provider (DeepSeek, Zhipu GLM, Qwen, Hunyuan, OpenAI GPT, Google Gemini, Kimi, Custom, or local Ollama)."),
+                    1, {{"reason","model_configuration"}});
     }
     if (model.isEmpty() || model.size()>100)
         throw Error(bi("模型名无效，请配置服务端已提供的模型。", "Invalid model name; configure a model provided by the server."),1,{{"reason","model_configuration"}});
@@ -74,10 +90,11 @@ TaskModel providerModel(const Paths &paths, const QJsonObject &config,
     return [=](const QJsonArray &conversation) {
         QJsonObject request{{"model",model},{"stream",false},{"messages",conversation}};
         QHash<QByteArray,QByteArray> headers{{"Content-Type","application/json"}};
-        if (deepseek) {
+        if (openAiCompat) {
             headers.insert("Authorization","Bearer "+key.toLatin1());
             request["response_format"]=QJsonObject{{"type","json_object"}};
-            request["thinking"]=QJsonObject{{"type","disabled"}};
+            if (isDeepSeek)
+                request["thinking"]=QJsonObject{{"type","disabled"}};
             request["max_tokens"]=maxTokens;
             request["temperature"]=0;
         } else {
@@ -104,9 +121,15 @@ TaskModel providerModel(const Paths &paths, const QJsonObject &config,
                 if (reply.status == 200) {
                     const auto payload=parseJson(reply.body).toObject();
                     const auto choices=payload["choices"].toArray();
-                    const auto message=deepseek?(choices.isEmpty()?QJsonObject{}:choices.first().toObject()["message"].toObject())
+                    const auto message=openAiCompat?(choices.isEmpty()?QJsonObject{}:choices.first().toObject()["message"].toObject())
                         :payload["message"].toObject();
-                    const auto content=value(message,"content").trimmed();
+                    auto content=value(message,"content").trimmed();
+                    if (content.startsWith(QStringLiteral("```"))) {
+                        const int firstNl = content.indexOf(QLatin1Char('\n'));
+                        const int lastFence = content.lastIndexOf(QStringLiteral("```"));
+                        if (firstNl > 0 && lastFence > firstNl)
+                            content = content.mid(firstNl + 1, lastFence - firstNl - 1).trimmed();
+                    }
                     if (!content.isEmpty()) {
                         const auto parsed=parseJson(content.toUtf8());
                         if (parsed.isObject() && !parsed.toObject().isEmpty())

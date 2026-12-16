@@ -42,4 +42,5 @@ third_party/fonts/*.ttc
 third_party/fonts/*.TTC
 third_party/fonts/*.otf
 third_party/fonts/*.OTF
+!third_party/fonts/exeharbor-*.ttf
 

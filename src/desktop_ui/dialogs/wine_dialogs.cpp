@@ -60,6 +60,7 @@ public:
                                     "Leave empty or click below to use ExeHarbor's bundled Wine"));
         label->setBuddy(path);
         path->setAccessibleName(label->text());
+        ExeHarborGui::enforceSingleLineInput(path);
         row->addWidget(path);
         browse = new QPushButton(bi("浏览…", "Browse…"), scrollContent);
         row->addWidget(browse);

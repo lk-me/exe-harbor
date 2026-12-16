@@ -11,6 +11,8 @@
 #include "appdbsync.h"
 #include "lifecycle.h"
 #include "loongarch_runtime.h"
+#include "model_client.h"
+#include "prefix_manager.h"
 #include "remote.h"
 #include "readiness.h"
 #include "recipe.h"
@@ -7331,6 +7333,358 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
         const QString reg = buildPrefixFontsRegistry(fontsDir);
         QVERIFY(reg.contains(QStringLiteral("[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts]")));
         QVERIFY(reg.contains(QStringLiteral("[HKEY_LOCAL_MACHINE\\Software\\WOW6432Node\\Microsoft\\Windows NT\\CurrentVersion\\Fonts]")));
+    }
+
+    void bundledSegoeIconFontsRegisterAndUpgradeExistingV3Prefix()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+
+        const QByteArray oldFontsDir = qgetenv("EXE_MANAGER_FONTS_DIR");
+        const QByteArray oldNoSys = qgetenv("EXE_MANAGER_FONTS_NO_SYSTEM");
+        const auto restoreEnv = makeScopeGuard([&] {
+            if (oldFontsDir.isEmpty()) qunsetenv("EXE_MANAGER_FONTS_DIR");
+            else qputenv("EXE_MANAGER_FONTS_DIR", oldFontsDir);
+            if (oldNoSys.isEmpty()) qunsetenv("EXE_MANAGER_FONTS_NO_SYSTEM");
+            else qputenv("EXE_MANAGER_FONTS_NO_SYSTEM", oldNoSys);
+        });
+        qunsetenv("EXE_MANAGER_FONTS_DIR");
+        qputenv("EXE_MANAGER_FONTS_NO_SYSTEM", "1");
+
+        // 1. Bundled Segoe MDL2 Assets & Segoe Fluent Icons TTFs are discoverable
+        const QString bundledDir = bundledFontsDirectory();
+        QVERIFY2(!bundledDir.isEmpty(), "bundledFontsDirectory() must locate bundled icon fonts");
+        QVERIFY(QFileInfo(bundledDir + QStringLiteral("/exeharbor-segoe-mdl2.ttf")).isFile());
+        QVERIFY(QFileInfo(bundledDir + QStringLiteral("/exeharbor-segoe-fluent.ttf")).isFile());
+
+        // 2. Registry registers BOTH faces in 64-bit Fonts, WOW6432Node\Fonts, and SystemLink
+        const QString reg = buildPrefixFontsRegistry(bundledDir);
+        QVERIFY(reg.contains(QStringLiteral("\"Segoe MDL2 Assets (TrueType)\"=\"exeharbor-segoe-mdl2.ttf\"")));
+        QVERIFY(reg.contains(QStringLiteral("\"Segoe Fluent Icons (TrueType)\"=\"exeharbor-segoe-fluent.ttf\"")));
+        QCOMPARE(reg.count(QStringLiteral("\"Segoe MDL2 Assets (TrueType)\"=\"exeharbor-segoe-mdl2.ttf\"")), 2);
+        QCOMPARE(reg.count(QStringLiteral("\"Segoe Fluent Icons (TrueType)\"=\"exeharbor-segoe-fluent.ttf\"")), 2);
+        QVERIFY(reg.contains(QStringLiteral("[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows NT\\CurrentVersion\\FontLink\\SystemLink]")));
+
+        // 3. Existing v3 prefix is incrementally upgraded with bundled icon fonts and stamped v4
+        const Paths paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        paths.ensure();
+        const QString fakeWine = temp.filePath(QStringLiteral("fake-wine"));
+        makeDirectory(fakeWine + QStringLiteral("/bin"));
+        makeDirectory(fakeWine + QStringLiteral("/lib/wine/x86_64-unix"));
+        makeDirectory(fakeWine + QStringLiteral("/lib/wine/x86_64-windows"));
+        const QString regLog = temp.filePath(QStringLiteral("regedit.log"));
+        const auto execPerm = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
+        writeFile(fakeWine + QStringLiteral("/bin/wine"),
+                  QStringLiteral("#!/bin/sh\n"
+                                 "if [ \"$1\" = \"--version\" ]; then echo wine-11.23; exit 0; fi\n"
+                                 "printf '%s\\n' \"$*\" >> '%1'\n"
+                                 "exit 0\n").arg(regLog).toUtf8(), execPerm);
+        writeFile(fakeWine + QStringLiteral("/bin/wineboot"), "#!/bin/sh\nexit 0\n", execPerm);
+        writeFile(fakeWine + QStringLiteral("/bin/wineserver"), "#!/bin/sh\nexit 0\n", execPerm);
+        saveWineRuntime(paths, fakeWine);
+        loadWineRuntime(paths);
+        const auto restoreWine = makeScopeGuard([&] {
+            saveWineRuntime(paths, {});
+            loadWineRuntime(paths);
+        });
+
+        const QString prefix = temp.filePath(QStringLiteral("v3-prefix"));
+        makeDirectory(prefix + QStringLiteral("/drive_c/windows/Fonts"));
+        writeFile(prefix + QStringLiteral("/.exeharbor-fonts-seeded-v3"), "v3\n");
+
+        const QJsonObject upgrade = seedPrefixFonts(prefix, QStringLiteral("x64"), true);
+        QCOMPARE(upgrade["seeded"].toBool(), true);
+        QCOMPARE(upgrade["registry_applied"].toBool(), true);
+        QVERIFY(upgrade["copied_count"].toInt() >= 2);
+        QVERIFY(QFileInfo(prefix + QStringLiteral("/drive_c/windows/Fonts/exeharbor-segoe-mdl2.ttf")).isFile());
+        QVERIFY(QFileInfo(prefix + QStringLiteral("/drive_c/windows/Fonts/exeharbor-segoe-fluent.ttf")).isFile());
+        QVERIFY(QFileInfo(prefix + QStringLiteral("/.exeharbor-fonts-seeded-v4")).isFile());
+        QVERIFY(readFile(regLog).contains("regedit /S"));
+
+        // Second call immediately skips without re-running regedit
+        QFile::remove(regLog);
+        const QJsonObject second = seedPrefixFonts(prefix, QStringLiteral("x64"), true);
+        QCOMPARE(second["skipped_existing"].toBool(), true);
+        QVERIFY(!QFileInfo::exists(regLog));
+    }
+
+    void resolvedAppDisplayNameAndWineDesktopShortcutLifecycle()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const Paths paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        paths.ensure();
+
+        const QByteArray oldLang = qgetenv("EXEHARBOR_LANG");
+        const QByteArray oldXdgData = qgetenv("XDG_DATA_HOME");
+        const QByteArray oldXdgDesktop = qgetenv("XDG_DESKTOP_DIR");
+        const QByteArray oldNoSys = qgetenv("EXE_MANAGER_FONTS_NO_SYSTEM");
+        const auto restoreEnv = makeScopeGuard([&] {
+            if (oldLang.isEmpty()) qunsetenv("EXEHARBOR_LANG");
+            else qputenv("EXEHARBOR_LANG", oldLang);
+            if (oldXdgData.isEmpty()) qunsetenv("XDG_DATA_HOME");
+            else qputenv("XDG_DATA_HOME", oldXdgData);
+            if (oldXdgDesktop.isEmpty()) qunsetenv("XDG_DESKTOP_DIR");
+            else qputenv("XDG_DESKTOP_DIR", oldXdgDesktop);
+            if (oldNoSys.isEmpty()) qunsetenv("EXE_MANAGER_FONTS_NO_SYSTEM");
+            else qputenv("EXE_MANAGER_FONTS_NO_SYSTEM", oldNoSys);
+        });
+        qputenv("XDG_DATA_HOME", temp.filePath(QStringLiteral("xdg-data")).toUtf8());
+        qputenv("XDG_DESKTOP_DIR", temp.filePath(QStringLiteral("Desktop")).toUtf8());
+        qputenv("EXE_MANAGER_FONTS_NO_SYSTEM", "1");
+
+        // 1. Installer-like name detector
+        QVERIFY(isInstallerLikeAppName(QStringLiteral("Firefox Setup 136.0.1")));
+        QVERIFY(isInstallerLikeAppName(QStringLiteral("ChromeSetup")));
+        QVERIFY(isInstallerLikeAppName(QStringLiteral("WOA Setup 5.44.0_fjnx_test_sc")));
+        QVERIFY(isInstallerLikeAppName(QStringLiteral("火狐浏览器安装包")));
+        QVERIFY(!isInstallerLikeAppName(QStringLiteral("火狐浏览器")));
+        QVERIFY(!isInstallerLikeAppName(QStringLiteral("Mozilla Firefox")));
+        QVERIFY(!isInstallerLikeAppName(QStringLiteral("7-Zip")));
+        QVERIFY(!isInstallerLikeAppName(QStringLiteral("Desktop App")));
+
+        // 2. Installed product name resolution from Wine Uninstall Registry & folder fallback
+        const QString prefix = paths.root + QStringLiteral("/containers/shared/win10-x64");
+        const QString ffDir = prefix + QStringLiteral("/drive_c/Program Files/Mozilla Firefox");
+        const QString ffExe = ffDir + QStringLiteral("/firefox.exe");
+        const QString chromeDir = prefix + QStringLiteral("/drive_c/Program Files/Google/Chrome/Application");
+        const QString chromeExe = chromeDir + QStringLiteral("/chrome.exe");
+        makeDirectory(ffDir);
+        makeDirectory(chromeDir);
+        makeDirectory(prefix + QStringLiteral("/drive_c/windows/Fonts"));
+        makeDirectory(prefix + QStringLiteral("/dosdevices"));
+        writeFile(ffExe, minimalPe(901));
+        writeFile(chromeExe, minimalPe(902));
+        writeFile(prefix + QStringLiteral("/system.reg"),
+                  "WINE REGISTRY Version 2\n\n"
+                  "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\Mozilla Firefox 136.0.1 (x64 zh-CN)]\n"
+                  "\"DisplayName\"=\"Mozilla Firefox 136.0.1 (x64 zh-CN)\"\n"
+                  "\"InstallLocation\"=\"C:\\\\Program Files\\\\Mozilla Firefox\"\n"
+                  "\"DisplayIcon\"=\"C:\\\\Program Files\\\\Mozilla Firefox\\\\firefox.exe,0\"\n");
+        writeFile(prefix + QStringLiteral("/user.reg"), "WINE REGISTRY Version 2\n");
+        writeFile(prefix + QStringLiteral("/.exeharbor-fonts-seeded-v3"), "v3\n");
+
+        qputenv("EXEHARBOR_LANG", "zh_CN");
+        QCOMPARE(resolveInstalledAppDisplayName(prefix, ffDir, ffExe, QStringLiteral("Firefox Setup 136.0.1")),
+                 QStringLiteral("火狐浏览器"));
+        QCOMPARE(resolveInstalledAppDisplayName(prefix, chromeDir, chromeExe, QStringLiteral("ChromeSetup")),
+                 QStringLiteral("谷歌浏览器"));
+        const QString zhFilename = desktopShortcutFilename(paths, QStringLiteral("firefox-setup-136-12345678"),
+                                                           QStringLiteral("火狐浏览器"), ffExe);
+        QCOMPARE(zhFilename, QStringLiteral("火狐浏览器-wine.desktop"));
+        QVERIFY(!zhFilename.contains(QStringLiteral("setup"), Qt::CaseInsensitive));
+
+        qputenv("EXEHARBOR_LANG", "en_US");
+        QCOMPARE(resolveInstalledAppDisplayName(prefix, ffDir, ffExe, QStringLiteral("Firefox Setup 136.0.1")),
+                 QStringLiteral("Mozilla Firefox"));
+        QCOMPARE(resolveInstalledAppDisplayName(prefix, chromeDir, chromeExe, QStringLiteral("ChromeSetup")),
+                 QStringLiteral("Google Chrome"));
+        const QString enFilename = desktopShortcutFilename(paths, QStringLiteral("firefox-setup-136-12345678"),
+                                                           QStringLiteral("Mozilla Firefox"), ffExe);
+        QCOMPARE(enFilename, QStringLiteral("Mozilla-Firefox-wine.desktop"));
+        QVERIFY(!enFilename.contains(QStringLiteral("setup"), Qt::CaseInsensitive));
+
+        // 3. Collision disambiguation preserves -wine.desktop suffix and never leaks 'setup'
+        qputenv("EXEHARBOR_LANG", "zh_CN");
+        const QString firstDesktop = appShortcut(paths, QStringLiteral("firefox-setup-136-aaaaaaaa"),
+                                                 QStringLiteral("火狐浏览器"), ffExe, false);
+        QCOMPARE(QFileInfo(firstDesktop).fileName(), QStringLiteral("火狐浏览器-wine.desktop"));
+        QVERIFY(readFile(firstDesktop).contains("Name=火狐浏览器\n"));
+        const QString secondName = desktopShortcutFilename(paths, QStringLiteral("firefox-setup-137-bbbbbbbb"),
+                                                           QStringLiteral("火狐浏览器"), ffExe);
+        QVERIFY(secondName != QStringLiteral("火狐浏览器-wine.desktop"));
+        QVERIFY(secondName.endsWith(QStringLiteral("-wine.desktop")));
+        QVERIFY(!secondName.contains(QStringLiteral("setup"), Qt::CaseInsensitive));
+        QFile::remove(firstDesktop);
+        QFile::remove(paths.desktop() + QStringLiteral("/火狐浏览器-wine.desktop"));
+
+        // 4. repairShortcuts() upgrades legacy setup name + exe-manager-*.desktop + v3 fonts,
+        //    and uninstall removes the new -wine.desktop cleanly from both applications/ and Desktop/
+        const QString fakeWine = temp.filePath(QStringLiteral("fake-wine"));
+        makeDirectory(fakeWine + QStringLiteral("/bin"));
+        makeDirectory(fakeWine + QStringLiteral("/lib/wine/x86_64-unix"));
+        makeDirectory(fakeWine + QStringLiteral("/lib/wine/x86_64-windows"));
+        const auto execPerm = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
+        writeFile(fakeWine + QStringLiteral("/bin/wine"),
+                  "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo wine-11.23; fi\nexit 0\n", execPerm);
+        writeFile(fakeWine + QStringLiteral("/bin/wineboot"), "#!/bin/sh\nexit 0\n", execPerm);
+        writeFile(fakeWine + QStringLiteral("/bin/wineserver"), "#!/bin/sh\nexit 0\n", execPerm);
+        saveWineRuntime(paths, fakeWine);
+        loadWineRuntime(paths);
+        const auto restoreWine = makeScopeGuard([&] {
+            saveWineRuntime(paths, {});
+            loadWineRuntime(paths);
+        });
+
+        const QString legacyAppId = QStringLiteral("firefox-setup-136-12345678");
+        const QString legacyMenu = paths.applications() + QStringLiteral("/exe-manager-") + legacyAppId + QStringLiteral(".desktop");
+        const QString legacyDesk = paths.desktop() + QStringLiteral("/exe-manager-") + legacyAppId + QStringLiteral(".desktop");
+        makeDirectory(paths.applications());
+        makeDirectory(paths.desktop());
+        writeFile(legacyMenu, "[Desktop Entry]\nName=Firefox Setup 136.0.1\n");
+        writeFile(legacyDesk, "[Desktop Entry]\nName=Firefox Setup 136.0.1\n");
+
+        {
+            Database db(paths.database(), QStringLiteral(":/exeharbor/manager.sql"));
+            db.query("INSERT INTO containers(appid,win_version,arch,path,wine_version,status,created_at,reason) "
+                     "VALUES('shared','win10','x64',?,'wine-11.23','ready',1.0,'test')", {prefix});
+            const qint64 cid = jsonInt(db.one("SELECT id FROM containers LIMIT 1").value(QStringLiteral("id")));
+            db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,source_exe,app_type,has_main_window) "
+                     "VALUES(?, 'Firefox Setup 136.0.1', ?, ?, ?, ?, ?, 1.0, 'Firefox Setup 136.0.1.exe', 'gui', 1)",
+                     {legacyAppId, sha256(ffExe), cid, ffDir, ffExe, legacyMenu});
+        }
+
+        Lifecycle lifecycle(paths);
+        QCOMPARE(lifecycle.repairShortcuts(), 1);
+        QVERIFY(!QFileInfo::exists(legacyMenu));
+        QVERIFY(!QFileInfo::exists(legacyDesk));
+        const QString newMenu = paths.applications() + QStringLiteral("/火狐浏览器-wine.desktop");
+        const QString newDesk = paths.desktop() + QStringLiteral("/火狐浏览器-wine.desktop");
+        QVERIFY(QFileInfo(newMenu).isFile());
+        QVERIFY(QFileInfo(newDesk).isFile());
+        QVERIFY(readFile(newMenu).contains("Name=火狐浏览器\n"));
+        QVERIFY(QFileInfo(prefix + QStringLiteral("/drive_c/windows/Fonts/exeharbor-segoe-mdl2.ttf")).isFile());
+        QVERIFY(QFileInfo(prefix + QStringLiteral("/.exeharbor-fonts-seeded-v4")).isFile());
+
+        const auto listed = lifecycle.list(true);
+        QCOMPARE(listed.size(), 1);
+        const auto row = listed.first().toObject();
+        QCOMPARE(value(row, "name"), QStringLiteral("火狐浏览器"));
+        QCOMPARE(value(row, "desktop_file"), newMenu);
+        QCOMPARE(row["desktop_shortcut_exists"].toBool(), true);
+
+        lifecycle.manage(QStringLiteral("uninstall"), legacyAppId, false);
+        QVERIFY(!QFileInfo::exists(newMenu));
+        QVERIFY(!QFileInfo::exists(newDesk));
+    }
+
+    void multiProviderAiKeysSaveResolveDeleteAndRedact()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const Paths paths = Paths::under(temp.path());
+        paths.ensure();
+
+        // 1. All mainstream providers exist in canonical catalog
+        const QStringList requiredIds{
+            QStringLiteral("deepseek"), QStringLiteral("glm"), QStringLiteral("qwen"),
+            QStringLiteral("hunyuan"), QStringLiteral("openai"), QStringLiteral("gemini"),
+            QStringLiteral("moonshot"), QStringLiteral("custom"), QStringLiteral("ollama")
+        };
+        for (const QString &id : requiredIds)
+            QVERIFY2(findAiProvider(id) != nullptr, qPrintable(QStringLiteral("Missing provider: ") + id));
+
+        // 2. Save keys across mainstream providers (including GLM dot-format, OpenAI sk-proj-, Gemini AIza...)
+        const QString glmKey = QStringLiteral("a1b2c3d4e5f6.SecRetToken7890");
+        const QString qwenKey = QStringLiteral("sk-qwen-1234567890abcdef");
+        const QString hunyuanKey = QStringLiteral("sk-hunyuan-abcdef123456");
+        const QString openaiKey = QStringLiteral("sk-proj-OpenAiTestKey9999");
+        const QString geminiKey = QStringLiteral("AIzaSyTestGeminiKey-123456");
+        const QString customKey = QStringLiteral("sk-custom-gateway-4321");
+
+        const auto afterGlm = saveAiProviderConfig(paths, {
+            {QStringLiteral("provider"), QStringLiteral("glm")},
+            {QStringLiteral("api_key"), glmKey},
+            {QStringLiteral("model"), QStringLiteral("glm-4-plus")},
+            {QStringLiteral("set_default"), true},
+        });
+        QCOMPARE(value(afterGlm, "provider"), QStringLiteral("glm"));
+        QVERIFY(afterGlm["has_keys"].toObject()["glm"].toBool());
+        QVERIFY(!compact(afterGlm).contains(glmKey));
+        QCOMPARE(afterGlm["key_hints"].toObject()["glm"].toString(), QStringLiteral("a1b••••7890"));
+
+        saveAiProviderConfig(paths, {{QStringLiteral("provider"), QStringLiteral("qwen")}, {QStringLiteral("api_key"), qwenKey}});
+        saveAiProviderConfig(paths, {{QStringLiteral("provider"), QStringLiteral("hunyuan")}, {QStringLiteral("api_key"), hunyuanKey}});
+        saveAiProviderConfig(paths, {{QStringLiteral("provider"), QStringLiteral("openai")}, {QStringLiteral("api_key"), openaiKey}, {QStringLiteral("model"), QStringLiteral("gpt-4o")}});
+        saveAiProviderConfig(paths, {{QStringLiteral("provider"), QStringLiteral("gemini")}, {QStringLiteral("api_key"), geminiKey}});
+        saveAiProviderConfig(paths, {
+            {QStringLiteral("provider"), QStringLiteral("custom")},
+            {QStringLiteral("api_key"), customKey},
+            {QStringLiteral("model"), QStringLiteral("my-model")},
+            {QStringLiteral("base_url"), QStringLiteral("https://llm.example.com/v1")},
+        });
+
+        // 3. Resolve each provider accurately and ensure compact status stays legacy-compatible
+        const auto resGlm = resolveAiModel(paths, {{QStringLiteral("provider"), QStringLiteral("glm")}});
+        QCOMPARE(value(resGlm, "api_key"), glmKey);
+        QCOMPARE(value(resGlm, "model"), QStringLiteral("glm-4-plus"));
+        QCOMPARE(value(resGlm, "base_url"), QStringLiteral("https://open.bigmodel.cn/api/paas/v4/chat/completions"));
+
+        const auto resQwen = resolveAiModel(paths, {{QStringLiteral("provider"), QStringLiteral("qwen")}});
+        QCOMPARE(value(resQwen, "api_key"), qwenKey);
+        QCOMPARE(value(resQwen, "model"), QStringLiteral("qwen-plus"));
+        QCOMPARE(value(resQwen, "base_url"), QStringLiteral("https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"));
+
+        const auto resHunyuan = resolveAiModel(paths, {{QStringLiteral("provider"), QStringLiteral("hunyuan")}});
+        QCOMPARE(value(resHunyuan, "api_key"), hunyuanKey);
+        QCOMPARE(value(resHunyuan, "model"), QStringLiteral("hunyuan-turbos-latest"));
+
+        const auto resOpenai = resolveAiModel(paths, {{QStringLiteral("provider"), QStringLiteral("openai")}});
+        QCOMPARE(value(resOpenai, "api_key"), openaiKey);
+        QCOMPARE(value(resOpenai, "model"), QStringLiteral("gpt-4o"));
+
+        const auto resGemini = resolveAiModel(paths, {{QStringLiteral("provider"), QStringLiteral("gemini")}});
+        QCOMPARE(value(resGemini, "api_key"), geminiKey);
+        QCOMPARE(value(resGemini, "model"), QStringLiteral("gemini-2.5-flash"));
+
+        const auto compactStatus = aiProfileStatus(paths);
+        QCOMPARE(compactStatus.keys().size(), 3);
+        QCOMPARE(value(compactStatus, "provider"), QStringLiteral("glm"));
+        QVERIFY(compactStatus["has_key"].toBool());
+
+        // 4. Delete GLM key only -> others remain untouched
+        forgetAiKey(paths, QStringLiteral("glm"));
+        const auto detailsAfterDel = aiProfileDetails(paths);
+        QVERIFY(!detailsAfterDel["has_keys"].toObject()["glm"].toBool());
+        QVERIFY(detailsAfterDel["has_keys"].toObject()["qwen"].toBool());
+        QVERIFY(detailsAfterDel["has_keys"].toObject()["gemini"].toBool());
+        QVERIFY(value(resolveAiModel(paths, {{QStringLiteral("provider"), QStringLiteral("glm")}}), "api_key").isEmpty());
+        QCOMPARE(value(resolveAiModel(paths, {{QStringLiteral("provider"), QStringLiteral("qwen")}}), "api_key"), qwenKey);
+
+        // 5. Redaction strips api_keys and *_api_key
+        const auto redacted = redactLocalData(QJsonObject{
+            {QStringLiteral("provider"), QStringLiteral("qwen")},
+            {QStringLiteral("api_keys"), QJsonObject{{QStringLiteral("qwen"), qwenKey}}},
+            {QStringLiteral("glm_api_key"), glmKey},
+        }).toObject();
+        QVERIFY(!redacted.contains(QStringLiteral("api_keys")));
+        QVERIFY(!redacted.contains(QStringLiteral("glm_api_key")));
+
+        // 6. Live OpenAI-compatible HTTP call via local mock server:
+        //    non-DeepSeek provider omits DeepSeek-only 'thinking' field & parses fenced JSON response cleanly
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        QByteArray capturedRequest;
+        QObject::connect(&server, &QTcpServer::newConnection, [&] {
+            auto *sock = server.nextPendingConnection();
+            QObject::connect(sock, &QTcpSocket::readyRead, [sock, &capturedRequest] {
+                capturedRequest.append(sock->readAll());
+                const int headerEnd = capturedRequest.indexOf("\r\n\r\n");
+                if (headerEnd < 0)
+                    return;
+                const QByteArray body = "{\"choices\":[{\"message\":{\"content\":\"```json\\n{\\\"action\\\":\\\"ok\\\",\\\"provider\\\":\\\"gemini\\\"}\\n```\"}}]}";
+                const QByteArray resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                    + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+                sock->write(resp);
+                sock->flush();
+                sock->disconnectFromHost();
+            });
+        });
+
+        const QString mockEndpoint = QStringLiteral("http://127.0.0.1:%1/v1").arg(server.serverPort());
+        QCOMPARE(normalizeAiEndpointUrl(mockEndpoint), mockEndpoint + QStringLiteral("/chat/completions"));
+        auto client = providerModel(paths, {
+            {QStringLiteral("provider"), QStringLiteral("gemini")},
+            {QStringLiteral("api_key"), geminiKey},
+            {QStringLiteral("model"), QStringLiteral("gemini-2.5-flash")},
+            {QStringLiteral("base_url"), mockEndpoint},
+            {QStringLiteral("allow_external_summary"), true},
+        });
+        const QJsonObject reply = client(QJsonArray{QJsonObject{{QStringLiteral("role"), QStringLiteral("user")}, {QStringLiteral("content"), QStringLiteral("ping")}}});
+        QCOMPARE(value(reply, "action"), QStringLiteral("ok"));
+        QVERIFY(capturedRequest.contains("POST /v1/chat/completions "));
+        QVERIFY(capturedRequest.contains("Authorization: Bearer " + geminiKey.toLatin1()));
+        QVERIFY(!capturedRequest.contains("\"thinking\""));
     }
 };
 

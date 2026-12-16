@@ -129,6 +129,7 @@ MainWindow::MainWindow()
         sideWine = addSideTool(bi("  Wine 运行时…", "  Wine Runtime…"));
         sideSelfHeal = addSideTool(bi("  Wine 代码自修复…", "  Wine Self-Heal…"));
         sideAnalysis = addSideTool(bi("  分析后端设置…", "  Analysis Provider…"));
+        sideApiKeys = addSideTool(bi("  API Key 管理…", "  API Key Manager…"));
         sideDoctor = addSideTool(bi("  环境自检 (Doctor)…", "  Environment Doctor…"));
         sideAudit = addSideTool(bi("  审计与日志…", "  Audit && Logs…"));
         rootLayout->addWidget(sidebar);
@@ -159,6 +160,7 @@ MainWindow::MainWindow()
         searchBox->setClearButtonEnabled(true);
         searchBox->setFixedWidth(230);
         searchBox->setAccessibleName(bi("搜索已安装应用", "Search installed applications"));
+        ExeHarborGui::enforceSingleLineInput(searchBox, true);
         headerRow->addWidget(searchBox);
 
         open = new QPushButton(bi("+ 安装应用", "+ Install App"), content);
@@ -313,6 +315,10 @@ MainWindow::MainWindow()
             auto dialog = createAnalysisProviderDialog(this);
             dialog->exec();
         });
+        connect(sideApiKeys, &QPushButton::clicked, this, [this] {
+            auto dialog = createKeyRotationDialog(this);
+            dialog->exec();
+        });
         connect(sideDoctor, &QPushButton::clicked, this, [this] {
             auto dialog = createDoctorDialog(this);
             dialog->exec();
@@ -419,7 +425,7 @@ MainWindow::MainWindow()
             auto dialog = createAnalysisProviderDialog(this);
             dialog->exec();
         });
-        rotateKey = settings->addAction(bi("更换本机 API Key…", "Rotate Local API Key…"));
+        rotateKey = settings->addAction(bi("API Key 管理…", "API Key Management…"));
         connect(rotateKey, &QAction::triggered, this, [this] {
             auto dialog = createKeyRotationDialog(this);
             dialog->exec();
@@ -951,6 +957,7 @@ void MainWindow::updateActions()
     if (sideWine) sideWine->setEnabled(!busy);
     if (sideSelfHeal) sideSelfHeal->setEnabled(!busy);
     if (sideAnalysis) sideAnalysis->setEnabled(!busy);
+    if (sideApiKeys) sideApiKeys->setEnabled(!busy);
     if (sideDoctor) sideDoctor->setEnabled(!busy);
     if (sideAudit) sideAudit->setEnabled(!busy);
     if (packageDebAction)

@@ -3,6 +3,7 @@
 #include "installprogress.h"
 #include "mainwindow.h"
 #include "packagedialog.h"
+#include "settings_dialogs.h"
 #include "theme.h"
 #include "uninstalldialog.h"
 
@@ -148,7 +149,31 @@ QString writeMockBackend(const QTemporaryDir &dir, const QString &stateFile, con
         QStringLiteral("    print(json.dumps(w, ensure_ascii=False))"),
         QStringLiteral("    sys.exit(0)"),
         QStringLiteral("if cmd == 'ai-profile':"),
-        QStringLiteral("    print(json.dumps({'provider': 'deepseek', 'models': {'deepseek': 'deepseek-chat', 'ollama': 'qwen2.5:7b'}, 'has_key': False}, ensure_ascii=False))"),
+        QStringLiteral("    ap_path = state_path + '.aiprofile.json'"),
+        QStringLiteral("    if os.path.exists(ap_path):"),
+        QStringLiteral("        with open(ap_path, 'r', encoding='utf-8') as fh: ap = json.load(fh)"),
+        QStringLiteral("    else:"),
+        QStringLiteral("        ap = {'provider': 'deepseek', 'models': {'deepseek': 'deepseek-chat', 'ollama': 'qwen2.5:7b'}, 'base_urls': {}, 'keys': {}}"),
+        QStringLiteral("    sub = args[1] if len(args) > 1 else 'status'"),
+        QStringLiteral("    if sub == 'set-key':"),
+        QStringLiteral("        spec = json.loads(sys.stdin.read() or '{}')"),
+        QStringLiteral("        pid = spec.get('provider', 'deepseek')"),
+        QStringLiteral("        if spec.get('api_key'): ap['keys'][pid] = spec['api_key']"),
+        QStringLiteral("        if spec.get('model'): ap['models'][pid] = spec['model']"),
+        QStringLiteral("        if spec.get('base_url'): ap['base_urls'][pid] = spec['base_url']"),
+        QStringLiteral("        if spec.get('set_default'): ap['provider'] = pid"),
+        QStringLiteral("        with open(ap_path, 'w', encoding='utf-8') as fh: json.dump(ap, fh, ensure_ascii=False)"),
+        QStringLiteral("    elif sub in ('delete-key', 'forget-key'):"),
+        QStringLiteral("        pid = args[2] if len(args) > 2 else 'deepseek'"),
+        QStringLiteral("        ap['keys'].pop(pid, None)"),
+        QStringLiteral("        with open(ap_path, 'w', encoding='utf-8') as fh: json.dump(ap, fh, ensure_ascii=False)"),
+        QStringLiteral("    elif sub == 'set-default' and len(args) > 2:"),
+        QStringLiteral("        ap['provider'] = args[2]"),
+        QStringLiteral("        with open(ap_path, 'w', encoding='utf-8') as fh: json.dump(ap, fh, ensure_ascii=False)"),
+        QStringLiteral("    has_keys = {p: bool(ap['keys'].get(p)) for p in ['deepseek','glm','qwen','hunyuan','openai','gemini','moonshot','custom']}"),
+        QStringLiteral("    key_hints = {p: (k[:3] + '••••' + k[-4:] if len(k) >= 12 else '••••••••') for p, k in ap['keys'].items() if k}"),
+        QStringLiteral("    out = {'provider': ap['provider'], 'models': ap['models'], 'base_urls': ap['base_urls'], 'has_key': has_keys.get(ap['provider'], False), 'has_keys': has_keys, 'key_hints': key_hints}"),
+        QStringLiteral("    print(json.dumps(out, ensure_ascii=False))"),
         QStringLiteral("    sys.exit(0)"),
         QStringLiteral("if cmd == 'stop-app':"),
         QStringLiteral("    target = args[1] if len(args) > 1 else ''"),
@@ -318,6 +343,8 @@ private slots:
     void wineSelfHealDialogConfiguresLocalRemoteAndListsPatchesInBothLocales();
     void wineSelfHealDialogBuildEnvPromptAndRuntimeLock();
     void scrollableDialogsPreventClippingAndSupportMouseWheel();
+    void singleLineInputsRejectNewlinesAndEnterKey();
+    void apiKeyManagerSupportsMainstreamProvidersAndAiDialogHasNoDeleteButton();
 };
 
 void GuiTest::init()
@@ -2066,6 +2093,174 @@ void GuiTest::scrollableDialogsPreventClippingAndSupportMouseWheel()
         QApplication::processEvents();
         QVERIFY(mainWin.findChild<QScrollArea *>(QStringLiteral("sidebarScrollArea")) != nullptr);
         QVERIFY(mainWin.findChild<QScrollArea *>(QStringLiteral("emptyStateScrollArea")) != nullptr);
+    }
+
+    qunsetenv("EXEHARBOR_LANG");
+    qunsetenv("EXEHARBOR_BACKEND");
+}
+
+void GuiTest::singleLineInputsRejectNewlinesAndEnterKey()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString stateFile = temp.filePath(QStringLiteral("state.json"));
+    const QString logFile = temp.filePath(QStringLiteral("backend.log"));
+    writeAppsState(stateFile, QJsonArray{});
+    const QString backend = writeMockBackend(temp, stateFile, logFile);
+    qputenv("EXEHARBOR_BACKEND", backend.toUtf8());
+    const QString sampleExe = temp.filePath(QStringLiteral("sample.exe"));
+    QFile f(sampleExe);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write("MZ");
+    f.close();
+
+    // 1. AiTaskDialog API key & model inputs strip CR/LF/LineSeparator and ignore Return/Enter keys
+    {
+        AiTaskDialog aiDlg(sampleExe, backend, nullptr, [](QWidget *) {});
+        aiDlg.resize(640, 480);
+        aiDlg.show();
+        QApplication::processEvents();
+        auto *apiKeyEdit = aiDlg.findChild<QLineEdit *>(QStringLiteral("aiApiKeyEdit"));
+        QVERIFY(apiKeyEdit != nullptr);
+        const int singleLineHeight = apiKeyEdit->height();
+        const int singleLineWidth = apiKeyEdit->width();
+
+        apiKeyEdit->setFocus();
+        apiKeyEdit->setText(QStringLiteral("sk-live-abc123\r\nsecond-line\n")
+                            + QChar(QChar::LineSeparator) + QStringLiteral("tail"));
+        QApplication::processEvents();
+        QCOMPARE(apiKeyEdit->text(), QStringLiteral("sk-live-abc123second-linetail"));
+        QVERIFY(!apiKeyEdit->text().contains(QLatin1Char('\n')));
+        QVERIFY(!apiKeyEdit->text().contains(QLatin1Char('\r')));
+        QCOMPARE(apiKeyEdit->height(), singleLineHeight);
+        QCOMPARE(apiKeyEdit->width(), singleLineWidth);
+
+        // Sending Return and Enter keys must neither insert newlines nor close the dialog
+        QTest::keyClick(apiKeyEdit, Qt::Key_Return);
+        QTest::keyClick(apiKeyEdit, Qt::Key_Enter);
+        QApplication::processEvents();
+        QVERIFY(aiDlg.isVisible());
+        QCOMPARE(apiKeyEdit->text(), QStringLiteral("sk-live-abc123second-linetail"));
+        QCOMPARE(apiKeyEdit->height(), singleLineHeight);
+    }
+
+    // 2. MainWindow search input replaces pasted line breaks with spaces and ignores Return/Enter
+    {
+        ExeHarborGui::MainWindow mainWin;
+        mainWin.setSuppressDialogs(true);
+        mainWin.resize(960, 540);
+        mainWin.show();
+        QApplication::processEvents();
+        QLineEdit *search = mainWin.searchInput();
+        QVERIFY(search != nullptr);
+        search->setFocus();
+        search->setText(QStringLiteral("Firefox\r\nBrowser\n"));
+        QApplication::processEvents();
+        QCOMPARE(search->text(), QStringLiteral("Firefox Browser "));
+        QTest::keyClick(search, Qt::Key_Return);
+        QApplication::processEvents();
+        QVERIFY(!search->text().contains(QLatin1Char('\n')));
+    }
+
+    qunsetenv("EXEHARBOR_BACKEND");
+}
+
+void GuiTest::apiKeyManagerSupportsMainstreamProvidersAndAiDialogHasNoDeleteButton()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString stateFile = temp.filePath(QStringLiteral("state.json"));
+    const QString logFile = temp.filePath(QStringLiteral("backend.log"));
+    writeAppsState(stateFile, QJsonArray{});
+    const QString backend = writeMockBackend(temp, stateFile, logFile);
+    qputenv("EXEHARBOR_BACKEND", backend.toUtf8());
+    const QString sampleExe = temp.filePath(QStringLiteral("sample.exe"));
+    QFile f(sampleExe);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write("MZ");
+    f.close();
+
+    // 1. AiTaskDialog MUST NOT contain any '删除已保存的 Key' / 'Forget Saved Key' button
+    //    and MUST offer all mainstream providers (DeepSeek, GLM, Qwen, Hunyuan, OpenAI, Gemini, Kimi, Custom, Ollama).
+    {
+        qputenv("EXEHARBOR_LANG", "zh_CN");
+        AiTaskDialog aiDlg(sampleExe, backend, nullptr, [](QWidget *) {});
+        aiDlg.resize(640, 480);
+        aiDlg.show();
+        QApplication::processEvents();
+        for (const auto *btn : aiDlg.findChildren<QPushButton *>()) {
+            QVERIFY2(!btn->text().contains(QStringLiteral("删除已保存的 Key"))
+                     && !btn->text().contains(QStringLiteral("Forget Saved Key")),
+                     qPrintable(QStringLiteral("Unexpected delete-key button in AiTaskDialog: ") + btn->text()));
+        }
+        auto *providerCombo = aiDlg.findChild<QComboBox *>(QStringLiteral("aiProviderCombo"));
+        auto *baseUrlEdit = aiDlg.findChild<QLineEdit *>(QStringLiteral("aiBaseUrlEdit"));
+        QVERIFY(providerCombo && baseUrlEdit);
+        for (const QString &pid : {QStringLiteral("deepseek"), QStringLiteral("glm"), QStringLiteral("qwen"),
+                                   QStringLiteral("hunyuan"), QStringLiteral("openai"), QStringLiteral("gemini"),
+                                   QStringLiteral("moonshot"), QStringLiteral("custom"), QStringLiteral("ollama")}) {
+            QVERIFY2(providerCombo->findData(pid) >= 0, qPrintable(QStringLiteral("Missing provider in AiTaskDialog: ") + pid));
+        }
+        QVERIFY(baseUrlEdit->isHidden());
+        providerCombo->setCurrentIndex(providerCombo->findData(QStringLiteral("custom")));
+        QApplication::processEvents();
+        QVERIFY(!baseUrlEdit->isHidden());
+        providerCombo->setCurrentIndex(providerCombo->findData(QStringLiteral("glm")));
+        QApplication::processEvents();
+        QVERIFY(baseUrlEdit->isHidden());
+    }
+
+    // 2. Settings -> API Key Management dialog supports adding, saving, setting default, and deleting mainstream keys
+    {
+        qputenv("EXEHARBOR_LANG", "zh_CN");
+        std::unique_ptr<QDialog> mgr(ExeHarborGui::createKeyRotationDialog());
+        mgr->resize(660, 620);
+        mgr->show();
+        QApplication::processEvents();
+        auto *table = mgr->findChild<QTableWidget *>(QStringLiteral("aiKeyTable"));
+        auto *providerCombo = mgr->findChild<QComboBox *>(QStringLiteral("apiMgrProviderCombo"));
+        auto *modelEdit = mgr->findChild<QLineEdit *>(QStringLiteral("apiMgrModelEdit"));
+        auto *keyEdit = mgr->findChild<QLineEdit *>(QStringLiteral("apiMgrKeyEdit"));
+        auto *saveBtn = mgr->findChild<QPushButton *>(QStringLiteral("apiMgrSaveKeyBtn"));
+        auto *delBtn = mgr->findChild<QPushButton *>(QStringLiteral("apiMgrDeleteKeyBtn"));
+        QVERIFY(table && providerCombo && modelEdit && keyEdit && saveBtn && delBtn);
+        QTRY_VERIFY_WITH_TIMEOUT(providerCombo->isEnabled(), 4000);
+        QCOMPARE(table->rowCount(), 8);
+
+        // Select GLM, enter key with trailing newline (must strip newline!), save -> delete button enables
+        providerCombo->setCurrentIndex(providerCombo->findData(QStringLiteral("glm")));
+        QApplication::processEvents();
+        QVERIFY(!delBtn->isEnabled());
+        modelEdit->setText(QStringLiteral("glm-4-plus"));
+        keyEdit->setText(QStringLiteral("a1b2c3d4.secretkey9876\r\n"));
+        QApplication::processEvents();
+        QCOMPARE(keyEdit->text(), QStringLiteral("a1b2c3d4.secretkey9876"));
+        QVERIFY(saveBtn->isEnabled());
+        saveBtn->click();
+        QTRY_VERIFY_WITH_TIMEOUT(delBtn->isEnabled(), 4000);
+        QVERIFY(table->item(1, 2)->text().contains(QStringLiteral("已保存")));
+
+        // Delete GLM key -> delete button disables and status returns to 未配置
+        delBtn->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!delBtn->isEnabled() && providerCombo->isEnabled(), 4000);
+        QVERIFY(table->item(1, 2)->text().contains(QStringLiteral("未配置")));
+    }
+
+    // 3. English locale renders ZERO Chinese residue in both dialogs
+    {
+        qputenv("EXEHARBOR_LANG", "en_US");
+        std::unique_ptr<QDialog> mgrEn(ExeHarborGui::createKeyRotationDialog());
+        mgrEn->show();
+        auto *comboEn = mgrEn->findChild<QComboBox *>(QStringLiteral("apiMgrProviderCombo"));
+        QVERIFY(comboEn != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(comboEn->isEnabled(), 4000);
+        assertNoChineseInWidgetTree(mgrEn.get(), "ApiKeyManagerDialog(en_US)");
+
+        AiTaskDialog aiEn(sampleExe, backend, nullptr, [](QWidget *) {});
+        aiEn.show();
+        QApplication::processEvents();
+        QTest::qWait(80);
+        assertNoChineseInWidgetTree(&aiEn, "AiTaskDialog-MultiProvider(en_US)");
     }
 
     qunsetenv("EXEHARBOR_LANG");

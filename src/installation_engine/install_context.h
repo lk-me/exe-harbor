@@ -182,6 +182,7 @@ struct Lifecycle::InstallContext {
                 if (!entrySha256.isEmpty())
                     snap.insert(QStringLiteral("entry_sha256"), entrySha256);
             }
+            if (!name.isEmpty()) snap.insert(QStringLiteral("name"), name);
             if (!desktop.isEmpty()) snap.insert(QStringLiteral("desktop"), desktop);
             checkpoint.state = snap;
 

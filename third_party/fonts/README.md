@@ -13,6 +13,10 @@ ExeHarbor 会在每次创建 Wine 容器时，自动将自带字体注入到 `<p
   - `LiberationSerif-*.ttf`（Times New Roman 度量兼容）
   - `LiberationMono-*.ttf`（Courier New / Consolas 度量兼容）
   - `DejaVuSans.ttf`、`DejaVuSans-Bold.ttf`、`DejaVuSerif.ttf`、`DejaVuSansMono.ttf`
+- **Windows 10/11 标题栏与界面图标字体（MIT 开源原创矢量轮廓，由 [`scripts/generate-mdl2-fonts.py`](../../scripts/generate-mdl2-fonts.py) 生成）**：
+  - `exeharbor-segoe-mdl2.ttf`（`Segoe MDL2 Assets`）
+  - `exeharbor-segoe-fluent.ttf`（`Segoe Fluent Icons`）
+  - 覆盖火狐浏览器（Firefox）、Chrome/Edge、Electron、WinUI 等现代 Windows 应用在自定义标题栏（CSD）中使用的最小化（`U+E921`）、最大化（`U+E922`）、还原（`U+E923`）、关闭（`U+E8BB`）及常用工具栏图标，彻底解决右上角窗口按钮显示十六进制方框的问题。
 
 ## 内部/私有构建嵌入微软正版字体
 

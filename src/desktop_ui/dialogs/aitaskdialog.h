@@ -42,7 +42,7 @@ private:
     void readFrames();
     void handleEvent(const QJsonObject &event);
     void stopWithMessage(const QString &message);
-    void queryProfile(const QString &operation);
+    void queryProfile();
     void queryWineRuntime();
     void updateModelFields();
     void showVerifiedPatchBanner(const QJsonObject &patchRecord);
@@ -68,6 +68,8 @@ private:
     QPushButton *toggleLogBtn = nullptr;
     QComboBox *provider;
     QLineEdit *model;
+    QLabel *baseUrlLabel;
+    QLineEdit *baseUrl;
     QLineEdit *key;
     QCheckBox *allowSummary;
     QCheckBox *rememberProfile;
@@ -76,7 +78,6 @@ private:
     QPlainTextEdit *conversation;
     QPushButton *submit;
     QPushButton *cancel;
-    QPushButton *forgetKey;
     QPushButton *exportDialogue;
     QLabel *wineNotice;
     QPushButton *wineSettings;

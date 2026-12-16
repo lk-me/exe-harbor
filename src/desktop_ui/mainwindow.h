@@ -105,6 +105,7 @@ private:
     QPushButton *sideWine = nullptr;
     QPushButton *sideSelfHeal = nullptr;
     QPushButton *sideAnalysis = nullptr;
+    QPushButton *sideApiKeys = nullptr;
     QPushButton *sideDoctor = nullptr;
     QPushButton *sideAudit = nullptr;
     QPushButton *emptyInstallBtn = nullptr;

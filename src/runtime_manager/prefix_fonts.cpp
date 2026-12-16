@@ -111,6 +111,10 @@ QString buildPrefixFontsRegistry(const QString &fontsDir)
     const bool hasGeorgia = !hasAny({"georgia.ttf"}).isEmpty();
     const bool hasTrebuchet = !hasAny({"trebuc.ttf"}).isEmpty();
     const bool hasComic = !hasAny({"comic.ttf"}).isEmpty();
+    const QString mdl2File = hasAny({"segmdl2.ttf", "exeharbor-segoe-mdl2.ttf"});
+    const QString fluentFile = hasAny({"segoeicons.ttf", "exeharbor-segoe-fluent.ttf"});
+    const bool hasMdl2 = !mdl2File.isEmpty();
+    const bool hasFluent = !fluentFile.isEmpty();
 
     QString cjkSans;
     if (hasMsyh) cjkSans = QStringLiteral("Microsoft YaHei");
@@ -167,6 +171,10 @@ QString buildPrefixFontsRegistry(const QString &fontsDir)
         {QStringLiteral("verdana.ttf"), QStringLiteral("Verdana (TrueType)")},
         {QStringLiteral("wingding.ttf"), QStringLiteral("Wingdings (TrueType)")},
         {QStringLiteral("symbol.ttf"), QStringLiteral("Symbol (TrueType)")},
+        {QStringLiteral("segmdl2.ttf"), QStringLiteral("Segoe MDL2 Assets (TrueType)")},
+        {QStringLiteral("segoeicons.ttf"), QStringLiteral("Segoe Fluent Icons (TrueType)")},
+        {QStringLiteral("exeharbor-segoe-mdl2.ttf"), QStringLiteral("Segoe MDL2 Assets (TrueType)")},
+        {QStringLiteral("exeharbor-segoe-fluent.ttf"), QStringLiteral("Segoe Fluent Icons (TrueType)")},
         {QStringLiteral("notosanscjk-regular.ttc"), QStringLiteral("Noto Sans CJK SC (TrueType)")},
         {QStringLiteral("notosanscjk-bold.ttc"), QStringLiteral("Noto Sans CJK SC Bold (TrueType)")},
         {QStringLiteral("notoserifcjk-regular.ttc"), QStringLiteral("Noto Serif CJK SC (TrueType)")},
@@ -301,6 +309,12 @@ QString buildPrefixFontsRegistry(const QString &fontsDir)
         }
         if (!hasConsolas) addSub(QStringLiteral("Consolas"), latinMono);
     }
+    if (hasMdl2 && !hasFluent)
+        addSub(QStringLiteral("Segoe Fluent Icons"), QStringLiteral("Segoe MDL2 Assets"));
+    else if (hasFluent && !hasMdl2)
+        addSub(QStringLiteral("Segoe MDL2 Assets"), QStringLiteral("Segoe Fluent Icons"));
+    if (hasMdl2)
+        addSub(QStringLiteral("SegMDL2"), QStringLiteral("Segoe MDL2 Assets"));
 
     if (!substitutes.isEmpty()) {
         lines << QStringLiteral("[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows NT\\CurrentVersion\\FontSubstitutes]");
@@ -324,6 +338,10 @@ QString buildPrefixFontsRegistry(const QString &fontsDir)
     addLink(QStringLiteral("wqy-microhei.ttc"), QStringLiteral("WenQuanYi Micro Hei"));
     addLink(QStringLiteral("liberationsans-regular.ttf"), QStringLiteral("Liberation Sans"));
     addLink(QStringLiteral("dejavusans.ttf"), QStringLiteral("DejaVu Sans"));
+    if (hasFluent)
+        linkChain.append(fluentFile + QLatin1Char(',') + QStringLiteral("Segoe Fluent Icons"));
+    if (hasMdl2)
+        linkChain.append(mdl2File + QLatin1Char(',') + QStringLiteral("Segoe MDL2 Assets"));
 
     if (!linkChain.isEmpty()) {
         const auto encoded = encodeRegMultiSz(linkChain);
@@ -417,31 +435,63 @@ QJsonObject seedPrefixFonts(const QString &prefix, const QString &arch, bool app
     QJsonObject report{{"seeded", false}, {"copied_count", 0}, {"registry_applied", false}};
     if (prefix.isEmpty() || !QFileInfo(prefix + QStringLiteral("/drive_c")).isDir())
         return report;
-    const QString marker = prefix + QStringLiteral("/.exeharbor-fonts-seeded-v3");
-    if (applyRegistry && QFileInfo(marker).isFile()) {
+    const QString markerV3 = prefix + QStringLiteral("/.exeharbor-fonts-seeded-v3");
+    const QString markerV4 = prefix + QStringLiteral("/.exeharbor-fonts-seeded-v4");
+    if (applyRegistry && QFileInfo(markerV4).isFile()) {
         report["seeded"] = true;
         report["skipped_existing"] = true;
         return report;
     }
-    const auto sources = collectSeedFontFiles();
+
     const auto fontsDir = locatePrefixFontsDir(prefix);
     QSet<QString> existingLower;
     for (const auto &entry : QDir(fontsDir).entryList(QDir::Files | QDir::Readable))
         existingLower.insert(entry.toLower());
 
     QStringList copied;
-    for (const auto &src : sources) {
-        const QFileInfo info(src);
-        const auto lower = info.fileName().toLower();
-        if (existingLower.contains(lower))
-            continue;
-        const auto dst = fontsDir + QLatin1Char('/') + info.fileName();
-        if (QFile::copy(src, dst)) {
-            existingLower.insert(lower);
-            copied.append(info.fileName());
+    const bool incrementalV3Upgrade = applyRegistry && QFileInfo(markerV3).isFile();
+    if (incrementalV3Upgrade) {
+        // Already seeded under v3: only inject newly bundled fonts (e.g. Segoe MDL2 / Fluent icon fonts)
+        // without re-copying heavy system CJK fonts or re-extracting winetricks caches.
+        const QString bundled = bundledFontsDirectory();
+        if (!bundled.isEmpty() && QFileInfo(bundled).isDir()) {
+            const QStringList filters{QStringLiteral("*.ttf"), QStringLiteral("*.TTF"),
+                                      QStringLiteral("*.ttc"), QStringLiteral("*.TTC"),
+                                      QStringLiteral("*.otf"), QStringLiteral("*.OTF")};
+            for (const auto &info : QDir(bundled).entryInfoList(filters, QDir::Files | QDir::Readable, QDir::Name)) {
+                const auto lower = info.fileName().toLower();
+                if (existingLower.contains(lower))
+                    continue;
+                const auto dst = fontsDir + QLatin1Char('/') + info.fileName();
+                if (QFile::copy(info.absoluteFilePath(), dst)) {
+                    existingLower.insert(lower);
+                    copied.append(info.fileName());
+                }
+            }
         }
+        if (copied.isEmpty()) {
+            QFile done(markerV4);
+            if (done.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                done.write("v4\n");
+            report["seeded"] = true;
+            report["skipped_existing"] = true;
+            return report;
+        }
+    } else {
+        const auto sources = collectSeedFontFiles();
+        for (const auto &src : sources) {
+            const QFileInfo info(src);
+            const auto lower = info.fileName().toLower();
+            if (existingLower.contains(lower))
+                continue;
+            const auto dst = fontsDir + QLatin1Char('/') + info.fileName();
+            if (QFile::copy(src, dst)) {
+                existingLower.insert(lower);
+                copied.append(info.fileName());
+            }
+        }
+        seedWinetricksCachedFonts(fontsDir, existingLower, copied);
     }
-    seedWinetricksCachedFonts(fontsDir, existingLower, copied);
     if (existingLower.isEmpty())
         return report;
 
@@ -467,9 +517,11 @@ QJsonObject seedPrefixFonts(const QString &prefix, const QString &arch, bool app
             QFile::remove(regPath);
             report["registry_applied"] = (regRes.exitCode == 0);
             if (regRes.exitCode == 0) {
-                QFile done(marker);
-                if (done.open(QIODevice::WriteOnly | QIODevice::Truncate))
-                    done.write("v3\n");
+                for (const QString &markerPath : {markerV3, markerV4}) {
+                    QFile done(markerPath);
+                    if (done.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                        done.write("v4\n");
+                }
             }
         }
     }

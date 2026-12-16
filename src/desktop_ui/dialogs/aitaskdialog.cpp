@@ -295,16 +295,35 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
     form->setVerticalSpacing(10);
     form->setHorizontalSpacing(12);
     provider = new QComboBox(configCard);
+    provider->setObjectName(QStringLiteral("aiProviderCombo"));
     provider->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     provider->setAccessibleName(bi("AI 模型服务选择", "AI Model Provider"));
-    provider->addItem(QStringLiteral("DeepSeek"), "deepseek");
-    provider->addItem(bi("本机 Ollama", "Local Ollama"), "ollama");
+    provider->addItem(QStringLiteral("DeepSeek"), QStringLiteral("deepseek"));
+    provider->addItem(bi("智谱 GLM", "Zhipu GLM"), QStringLiteral("glm"));
+    provider->addItem(bi("通义千问 (Qwen)", "Alibaba Qwen"), QStringLiteral("qwen"));
+    provider->addItem(bi("腾讯混元 (Hunyuan)", "Tencent Hunyuan"), QStringLiteral("hunyuan"));
+    provider->addItem(QStringLiteral("OpenAI (GPT)"), QStringLiteral("openai"));
+    provider->addItem(QStringLiteral("Google Gemini"), QStringLiteral("gemini"));
+    provider->addItem(bi("月之暗面 (Kimi)", "Moonshot (Kimi)"), QStringLiteral("moonshot"));
+    provider->addItem(bi("自定义 OpenAI 兼容", "Custom OpenAI-Compatible"), QStringLiteral("custom"));
+    provider->addItem(bi("本机 Ollama", "Local Ollama"), QStringLiteral("ollama"));
     form->addRow(bi("AI 模型服务", "AI Provider"), provider);
     model = new QLineEdit(configCard);
+    model->setObjectName(QStringLiteral("aiModelEdit"));
     model->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     model->setMinimumWidth(0);
     model->setPlaceholderText(bi("留空使用已配置的默认模型", "Leave empty for configured default model"));
     form->addRow(bi("模型名称", "Model Name"), model);
+    baseUrlLabel = new QLabel(bi("接口地址", "Endpoint URL"), configCard);
+    baseUrl = new QLineEdit(configCard);
+    baseUrl->setObjectName(QStringLiteral("aiBaseUrlEdit"));
+    baseUrl->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    baseUrl->setMinimumWidth(0);
+    baseUrl->setPlaceholderText(bi("例如 https://api.example.com/v1", "e.g. https://api.example.com/v1"));
+    baseUrlLabel->setBuddy(baseUrl);
+    form->addRow(baseUrlLabel, baseUrl);
+    baseUrlLabel->hide();
+    baseUrl->hide();
     key = new QLineEdit(configCard);
     key->setObjectName(QStringLiteral("aiApiKeyEdit"));
     key->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -312,16 +331,11 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
     key->setEchoMode(QLineEdit::Password);
     key->setPlaceholderText(bi("输入模型服务发放的 API Key", "Enter API key from your model provider"));
     form->addRow(bi("模型 API Key", "Model API Key"), key);
-    auto *profileActions = new QHBoxLayout;
     rememberProfile = new QCheckBox(bi("记住模型设置和 API Key", "Remember model settings and API Key"), configCard);
     rememberProfile->setChecked(true);
-    profileActions->addWidget(rememberProfile);
-    forgetKey = new QPushButton(bi("删除已保存的 Key", "Forget Saved Key"), configCard);
-    profileActions->addWidget(forgetKey);
-    profileActions->addStretch();
-    form->addRow(profileActions);
-    allowSummary = new QCheckBox(bi("允许向 DeepSeek 发送脱敏后的分析摘要",
-                                    "Allow sending redacted analysis summaries to DeepSeek"), configCard);
+    form->addRow(rememberProfile);
+    allowSummary = new QCheckBox(bi("允许向外部 AI 模型服务发送脱敏后的分析摘要",
+                                    "Allow sending redacted analysis summaries to external AI providers"), configCard);
     allowSummary->setChecked(true);
     form->addRow(allowSummary);
     requireLogin = new QCheckBox(bi("必须验证登录输入框", "Require login input controls verification"), configCard);
@@ -386,9 +400,9 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
 
     connect(provider, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] {
         model->clear();
+        baseUrl->clear();
         updateModelFields();
     });
-    connect(forgetKey, &QPushButton::clicked, this, [this] { queryProfile("forget-key"); });
     connect(exportDialogue, &QPushButton::clicked, this, [this] { showAiTaskExport(this, this->backend, taskId); });
     connect(rules, &QPushButton::clicked, this, [this] {
         if (process.state() == QProcess::NotRunning) {
@@ -423,7 +437,7 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
                 ? bi("安装任务已结束。请在审计中查看本次结果。", "Installation task stopped. Check Audit & Logs for details.")
                 : bi("本机 AI 安装服务在返回结果前退出。", "Local AI installation backend exited before returning a result."));
     });
-    queryProfile("status");
+    queryProfile();
     queryWineRuntime();
     provider->setFocus();
 }
@@ -468,13 +482,12 @@ void AiTaskDialog::queryWineRuntime()
     check->start(backend, {"wine-runtime", "status"});
 }
 
-void AiTaskDialog::queryProfile(const QString &operation)
+void AiTaskDialog::queryProfile()
 {
     auto *readProfile = new QProcess(this);
     submit->setEnabled(false);
-    forgetKey->setEnabled(false);
     const auto failed = [this, readProfile] {
-        conversation->appendPlainText(bi("无法读取或更新本机模型设置。", "Failed to read or update local model settings."));
+        conversation->appendPlainText(bi("无法读取本机模型设置。", "Failed to read local model settings."));
         updateModelFields();
         submit->setEnabled(true);
         readProfile->deleteLater();
@@ -483,43 +496,74 @@ void AiTaskDialog::queryProfile(const QString &operation)
         if (error == QProcess::FailedToStart) failed();
     });
     connect(readProfile, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
-            [this, readProfile, operation, failed](int code, QProcess::ExitStatus status) {
+            [this, readProfile, failed](int code, QProcess::ExitStatus status) {
         if (code != 0 || status != QProcess::NormalExit) {
             failed();
             return;
         }
         modelProfile = QJsonDocument::fromJson(readProfile->readAllStandardOutput()).object();
-        if (operation == "status") {
-            const auto index = provider->findData(modelProfile["provider"].toString());
-            if (index >= 0)
-                provider->setCurrentIndex(index);
-        } else {
-            key->clear();
-            conversation->appendPlainText(bi("已删除保存的 DeepSeek API Key。", "Saved DeepSeek API Key has been removed."));
-        }
+        const auto index = provider->findData(modelProfile["provider"].toString());
+        if (index >= 0)
+            provider->setCurrentIndex(index);
         updateModelFields();
         submit->setEnabled(true);
         readProfile->deleteLater();
     });
     QTimer::singleShot(2400, readProfile, [readProfile] { readProfile->kill(); });
-    readProfile->start(backend, {"ai-profile", operation});
+    readProfile->start(backend, {QStringLiteral("ai-profile"), QStringLiteral("list")});
 }
 
 void AiTaskDialog::updateModelFields()
 {
     const auto selected = provider->currentData().toString();
-    const bool external = selected == "deepseek";
+    const bool external = selected != QLatin1String("ollama");
+    const bool isCustom = selected == QLatin1String("custom");
     const auto savedModel = modelProfile["models"].toObject()[selected].toString();
-    const bool savedKey = modelProfile["has_key"] == true;
-    model->setPlaceholderText(savedModel.isEmpty()
-        ? bi("留空使用默认模型", "Leave empty to use default model")
-        : bi("留空使用已保存的 %1", "Leave empty to use saved %1").arg(savedModel));
+    const auto savedUrl = modelProfile["base_urls"].toObject()[selected].toString();
+    QString defaultModel;
+    for (const auto &entry : modelProfile["providers"].toArray()) {
+        const auto obj = entry.toObject();
+        if (obj["id"].toString() == selected) {
+            defaultModel = obj["default_model"].toString();
+            break;
+        }
+    }
+    const auto hasKeysObj = modelProfile["has_keys"].toObject();
+    const bool savedKey = hasKeysObj.contains(selected)
+        ? hasKeysObj[selected].toBool()
+        : (selected == QLatin1String("deepseek") && modelProfile["has_key"] == true);
+    const auto keyHint = modelProfile["key_hints"].toObject()[selected].toString();
+
+    if (!savedModel.isEmpty()) {
+        model->setPlaceholderText(bi("留空使用已保存的 %1", "Leave empty to use saved %1").arg(savedModel));
+    } else if (!defaultModel.isEmpty()) {
+        model->setPlaceholderText(bi("留空使用默认模型 %1", "Leave empty to use default %1").arg(defaultModel));
+    } else {
+        model->setPlaceholderText(bi("留空使用默认模型", "Leave empty to use default model"));
+    }
+
+    baseUrlLabel->setVisible(isCustom);
+    baseUrl->setVisible(isCustom);
+    baseUrl->setEnabled(isCustom);
+    if (isCustom) {
+        baseUrl->setPlaceholderText(savedUrl.isEmpty()
+            ? bi("填写 OpenAI 兼容接口地址，如 https://api.example.com/v1",
+                 "Enter OpenAI-compatible URL, e.g. https://api.example.com/v1")
+            : bi("留空复用已保存的 %1", "Leave empty to reuse saved %1").arg(savedUrl));
+    }
+
     key->setEnabled(external);
-    key->setPlaceholderText(savedKey
-        ? bi("已保存 API Key，留空复用", "API Key saved; leave empty to reuse")
-        : bi("输入模型服务发放的 API Key", "Enter API key from your model provider"));
+    if (!external) {
+        key->setPlaceholderText(bi("本机 Ollama 无需 API Key", "Local Ollama does not require an API Key"));
+    } else if (savedKey) {
+        key->setPlaceholderText(keyHint.isEmpty()
+            ? bi("已在设置中保存 API Key，留空复用", "API Key saved in Settings; leave empty to reuse")
+            : bi("已保存 API Key (%1)，留空复用", "API Key saved (%1); leave empty to reuse").arg(keyHint));
+    } else {
+        key->setPlaceholderText(bi("输入 API Key，或在「设置 → API Key 管理」中预先配置",
+                                   "Enter API Key or configure in Settings → API Key Management"));
+    }
     allowSummary->setEnabled(external);
-    forgetKey->setEnabled(savedKey);
 }
 
 bool AiTaskDialog::requiresLoginAfterHandoff() const
@@ -543,18 +587,38 @@ void AiTaskDialog::acceptInput()
                            bi("已确认方案，正在执行正式安装与快捷方式创建…",
                               "Plan confirmed; executing formal installation and creating shortcuts…"));
     } else if (process.state() == QProcess::NotRunning && !terminal) {
-        const bool external = provider->currentData().toString() == "deepseek";
-        const bool hasKey = !key->text().trimmed().isEmpty() || modelProfile["has_key"] == true;
+        const auto selectedProvider = provider->currentData().toString();
+        const bool external = selectedProvider != QLatin1String("ollama");
+        const auto hasKeysObj = modelProfile["has_keys"].toObject();
+        const bool savedKey = hasKeysObj.contains(selectedProvider)
+            ? hasKeysObj[selectedProvider].toBool()
+            : (selectedProvider == QLatin1String("deepseek") && modelProfile["has_key"] == true);
+        const bool hasKey = !key->text().trimmed().isEmpty() || savedKey;
         if (external && (!hasKey || !allowSummary->isChecked())) {
-            conversation->appendPlainText(bi("请输入 DeepSeek API Key 并确认摘要授权。",
-                                             "Please enter a DeepSeek API Key and authorize sending redacted summaries."));
+            conversation->show();
+            toggleLogBtn->setText(bi("收起详细过程日志 ▾", "Hide Detailed Log ▾"));
+            conversation->appendPlainText(bi("请输入 %1 的 API Key（或在「设置 → API Key 管理」中保存）并确认摘要授权。",
+                                             "Please enter an API Key for %1 (or save one in Settings → API Key Management) and authorize sending redacted summaries.")
+                                          .arg(provider->currentText()));
             return;
         }
-        QJsonObject configuration{{"provider", QJsonValue::fromVariant(provider->currentData())},
+        if (selectedProvider == QLatin1String("custom")) {
+            const QString savedUrl = modelProfile["base_urls"].toObject()[selectedProvider].toString();
+            if (baseUrl->text().trimmed().isEmpty() && savedUrl.isEmpty()) {
+                conversation->show();
+                toggleLogBtn->setText(bi("收起详细过程日志 ▾", "Hide Detailed Log ▾"));
+                conversation->appendPlainText(bi("自定义 OpenAI 兼容服务必须填写接口地址（Base URL）。",
+                                                 "Custom OpenAI-compatible provider requires an endpoint Base URL."));
+                return;
+            }
+        }
+        QJsonObject configuration{{"provider", selectedProvider},
                                   {"model", model->text().trimmed()}, {"remember", rememberProfile->isChecked()}};
         if (external) {
             configuration["api_key"] = key->text().trimmed();
             configuration["allow_external_summary"] = true;
+            if (!baseUrl->text().trimmed().isEmpty())
+                configuration["base_url"] = baseUrl->text().trimmed();
         }
         auto environment = QProcessEnvironment::systemEnvironment();
         environment.insert("EXEHARBOR_CANCELLABLE", "1");
@@ -575,7 +639,7 @@ void AiTaskDialog::acceptInput()
             {"ui_language", ExeHarborGui::uiLanguageCode()}
         });
         key->clear();
-        for (auto *field : QList<QWidget *>{provider, model, key, allowSummary, requireLogin, expectedState, rememberProfile, forgetKey})
+        for (auto *field : QList<QWidget *>{provider, model, baseUrl, key, allowSummary, requireLogin, expectedState, rememberProfile})
             field->setEnabled(false);
     }
     submit->setEnabled(false);

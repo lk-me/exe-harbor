@@ -700,11 +700,30 @@ void Lifecycle::stageFormal(InstallContext &ctx)
 void Lifecycle::stageVerify(InstallContext &ctx)
 {
     const auto &options = ctx.options;
+    const auto resolveFinalName = [&]() {
+        if (!ctx.entry.isEmpty() && QFileInfo(ctx.entry).isFile()) {
+            const QString effInstallDir = ctx.installer == "portable-python-sfx"
+                ? portableSfxDirectory(ctx.prefix, ctx.hash)
+                : QFileInfo(ctx.entry).absolutePath();
+            const QString resolved = resolveInstalledAppDisplayName(ctx.prefix, effInstallDir, ctx.entry, ctx.name);
+            if (!resolved.isEmpty())
+                ctx.name = resolved;
+        }
+    };
     if (ctx.resumed && installStageOrder(ctx.resumeFrom) > installStageOrder(InstallStage::Verify)) {
-        // R7: Never trust an arbitrary desktop path from SQLite; accept only managed applications/desktop path or regenerate.
+        const QString savedName = value(ctx.loadedCheckpoint.state, "name");
+        if (!savedName.isEmpty() && !isInstallerLikeAppName(savedName))
+            ctx.name = savedName;
+        else
+            resolveFinalName();
+        // R7: Never trust an arbitrary desktop path from SQLite; accept only managed applications -wine.desktop or regenerate.
         const QString savedDesktop = value(ctx.loadedCheckpoint.state, "desktop");
-        const QString expectedDesktop = paths.applications() + QStringLiteral("/exe-manager-") + ctx.appid + QStringLiteral(".desktop");
-        if (!savedDesktop.isEmpty() && savedDesktop == expectedDesktop && QFileInfo(savedDesktop).isFile())
+        const bool savedDesktopValid = !savedDesktop.isEmpty()
+            && !QFileInfo(savedDesktop).isSymLink()
+            && QFileInfo(savedDesktop).absolutePath() == absolutePath(paths.applications())
+            && savedDesktop.endsWith(QStringLiteral("-wine.desktop"))
+            && QFileInfo(savedDesktop).isFile();
+        if (savedDesktopValid)
             ctx.desktop = savedDesktop;
         else if (!ctx.entry.isEmpty() && (ctx.hasMainWindow || ctx.console || ctx.appType == "console"))
             ctx.desktop = appShortcut(paths, ctx.appid, ctx.name, ctx.entry, ctx.console || ctx.appType == "console");
@@ -819,6 +838,7 @@ void Lifecycle::stageVerify(InstallContext &ctx)
                  {"wine_runtime_identity", wineProofRuntimeIdentity(prefix)}, {"wine_runtime", wineRuntimeDirectory(prefix)}, {"recovery_task", options.recoveryTask}});
     }
     ctx.reportStage("formal_shortcut");
+    resolveFinalName();
     if (!entry.isEmpty() && (ctx.hasMainWindow || console || ctx.appType == "console"))
         ctx.desktop = appShortcut(paths, appid, ctx.name, entry, console || ctx.appType == "console");
     ctx.markStageCompleted(db, paths, wine, InstallStage::Verify);
@@ -833,7 +853,6 @@ QJsonObject Lifecycle::stageRegister(InstallContext &ctx)
     const auto &entry = ctx.entry;
     const auto &desktop = ctx.desktop;
     const auto &appid = ctx.appid;
-    const auto &name = ctx.name;
     const auto &hash = ctx.hash;
     const auto &path = ctx.path;
     const auto &plan = ctx.plan;
@@ -848,6 +867,12 @@ QJsonObject Lifecycle::stageRegister(InstallContext &ctx)
     const auto installDirectory = installer == "portable-python-sfx"
         ? portableSfxDirectory(prefix, hash)
         : (entry.isEmpty() ? (prefix + QStringLiteral("/drive_c")) : QFileInfo(entry).absolutePath());
+    if (!entry.isEmpty() && QFileInfo(entry).isFile() && isInstallerLikeAppName(ctx.name)) {
+        const QString resolved = resolveInstalledAppDisplayName(prefix, installDirectory, entry, ctx.name);
+        if (!resolved.isEmpty())
+            ctx.name = resolved;
+    }
+    const auto &name = ctx.name;
     const QString validOverride = validatedWineOverlayDir(paths, options.wineRuntimeOverride);
     db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,source_exe,app_type,has_main_window,wine_runtime_override) "
              "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(appid) DO UPDATE SET name=excluded.name,exe_sha256=excluded.exe_sha256,"
