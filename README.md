@@ -1,24 +1,38 @@
 <div align="center">
 
-<img src="assets/exeharbor.png" alt="ExeHarbor Logo" width="80" height="80" />
+<img src="assets/exeharbor.png" alt="ExeHarbor" width="80" height="80" />
 
 # ExeHarbor
 
-**Linux 下基于 Wine 与本机 AI 的 Windows 应用自动安装、修复、管理与打包工具**
+**在 Linux 上双击 EXE 或 MSI 安装 Windows 应用，还能导出独立的 DEB 包。**
 
-[English](README.en.md) · [下载 Releases](https://github.com/lk-me/exe-harbor/releases) · [架构文档](docs/00-框架架构.md) · [变更记录](docs/变更记录.md)
+ExeHarbor 用 AI 分析依赖，在隔离的 Wine 环境中试装并检查应用能否启动。
+
+Install Windows apps on Linux with Wine and AI. Export them as standalone Debian packages.
+
+[**下载最新版 .deb（Debian / Ubuntu · amd64）**](https://github.com/lk-me/exe-harbor/releases/latest) · [English](README.en.md) · [架构](docs/00-框架架构.md) · [变更记录](docs/变更记录.md)
 
 </div>
 
----
+## 快速安装
+
+下载 `.deb` 后，在下载目录中运行以下命令。若下载的版本不同，请替换文件名。
+
+```bash
+sudo apt install ./exeharbor_0.1.0-38_amd64.deb
+```
+
+双击 `.exe` 或 `.msi` 打开安装向导。若文件仍由其他程序打开，以桌面用户身份运行 `exeharbor --register-mime`。
+
+当前发布包面向 x86_64，目标系统为 Debian 10 及以上版本。龙芯 LoongArch64 需要单独构建并配置适配的 Wine。
 
 ## 核心特性
 
-- **开箱即用**：内置 **Wine 11.23 WoW64、Wine Mono、中文字体与 Windows 标题栏图标字体、Bubblewrap 沙箱、Winetricks 及 REA/Ghidra 分析链**，支持 Debian 10+（x86_64）与龙芯 LoongArch64。
-- **AI 预安装 + 零失败正式部署**：双击 `.exe`/`.msi` 自动完成指纹匹配、依赖分析与隔离试装；预安装通过后直接晋升容器快照并复用已提取的图标、产品名与 `-wine.desktop` 启动项，共用容器异常自动回滚并切换独立容器。
-- **多主流大模型支持**：设置页统一管理 **DeepSeek、智谱 GLM、通义千问、腾讯混元、OpenAI (GPT)、Google Gemini、Kimi、自定义接口与本机 Ollama** 的 API Key，支持网络异常自动无限重试。
-- **Wine 源码自修复（可选）**：试装遇到 Wine 缺陷时，可由 AI 逆向分析、修改源码并增量编译叠加验证，一键导出 `.patch` 补丁。
-- **应用管理与独立 DEB 打包**：独立追踪共享容器内每个应用的运行状态（单应用启动/关闭、发送桌面快捷方式、服务自启动），支持单选/多选一键导出自带 Wine 的独立 `.deb`。
+- **复用安装结果** — 按安装包指纹查找已有的分析方案。试装验证通过后，正式安装可复用容器快照、图标和桌面启动项。
+- **应用管理与打包** — 在共享容器内单独启动或停止应用，创建桌面快捷方式，设置服务自启动。可将一个或多个应用连同 Wine 导出为独立的 `.deb`。
+- **AI 辅助诊断** — 在设置中选择本机 Ollama 或 DeepSeek、智谱 GLM、通义千问、腾讯混元、OpenAI、Gemini、Kimi 等服务，也可使用自定义接口。
+- **内置工具** — 发布包包含 Wine 11.23 WoW64、Wine Mono、中文和图标字体、Bubblewrap、Winetricks、REA 与 Ghidra。可在设置中指定其他 Wine 路径。
+- **可选的 Wine 源码修复** — 让 AI 辅助分析试装失败的原因，修改 Wine 源码，增量编译并隔离验证，导出 `.patch` 补丁。
 
 ## 界面预览
 
@@ -34,33 +48,23 @@
 
 </details>
 
-## 快速安装
-
-### Debian / Ubuntu（x86_64）
-
-从 [GitHub Releases](https://github.com/lk-me/exe-harbor/releases) 下载最新 `.deb` 安装包：
-
-```bash
-sudo apt install ./exeharbor_0.1.0-38_amd64.deb
-```
-
-安装后直接双击 `.exe` / `.msi` 即可使用（若系统被其他程序接管关联，可执行 `exeharbor --register-mime`）。
-
-### 从源码部署
+## 从源码部署（Debian 13 amd64）
 
 ```bash
 git clone https://github.com/lk-me/exe-harbor.git
 cd exe-harbor
-./scripts/deploy-debian            # 基础部署（加 --with-analysis 可集成 REA/Ghidra）
+./scripts/deploy-debian            # 加 --with-analysis 可集成 REA/Ghidra
 ```
 
 ## 常用命令
 
+将 `APP_ID` 替换为第一条命令返回的应用 ID。
+
 ```bash
 exe-manager --json list --status             # 查看已安装应用及运行状态
-exe-manager install --preinstall ./setup.exe # 隔离预安装并正式部署
-exe-manager stop-app <appid> --yes           # 独立关闭单个应用
-exe-manager package-deb inspect <appid>      # 检查并导出独立 DEB 包
+exe-manager install --preinstall ./setup.exe # 隔离试装并正式安装
+exe-manager stop-app APP_ID --yes            # 停止指定应用
+exe-manager package-deb inspect APP_ID       # 查看打包信息
 exe-manager repair-shortcuts                 # 修复桌面快捷方式与字体
 ```
 
