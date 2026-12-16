@@ -149,6 +149,7 @@ void showWinePatchViewer(QWidget *parent, const QString &backend, const QJsonObj
     diffView->setPlainText(patchRecord.value(QStringLiteral("diff_text")).toString());
     layout->addWidget(diffView, 1);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    ExeHarborGui::localizeButtonBox(buttons);
     auto *copyBtn = buttons->addButton(bi("复制补丁内容", "Copy Patch"), QDialogButtonBox::ActionRole);
     auto *exportBtn = buttons->addButton(bi("导出 .patch 文件…", "Export .patch…"), QDialogButtonBox::ActionRole);
     layout->addWidget(buttons);
@@ -175,8 +176,8 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
     : QDialog(parent), file(file), backend(backend)
 {
     setWindowTitle(bi("AI 智能安装 · %1", "AI Smart Install · %1").arg(QFileInfo(file).fileName()));
-    resize(700, 620);
-    setMinimumSize(620, 520);
+    resize(700, 640);
+    setMinimumSize(600, 460);
     ExeHarborGui::centerOnScreen(this, parent);
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(18, 16, 18, 16);
@@ -190,7 +191,13 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
                           "ExeHarbor will inspect the installer, prepare a Wine container, and verify it in a sandbox before formal installation."));
     layout->addWidget(progress);
 
-    retryCard = new QFrame(this);
+    QWidget *scrollContent = nullptr;
+    QVBoxLayout *scrollLayout = nullptr;
+    scrollArea = ExeHarborGui::createTransparentScrollArea(
+        this, &scrollContent, &scrollLayout, QStringLiteral("aiTaskScrollArea"), 10);
+    layout->addWidget(scrollArea, 1);
+
+    retryCard = new QFrame(scrollContent);
     retryCard->setObjectName(QStringLiteral("aiRetryBanner"));
     retryCard->setStyleSheet(QStringLiteral(
         "QFrame#aiRetryBanner { background: #FFF8EC; border: 1px solid #F5C26B; border-radius: 10px; }"));
@@ -212,7 +219,7 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
     retryBtns->addWidget(retryConfirmBtn);
     retryLayout->addLayout(retryBtns);
     retryCard->hide();
-    layout->addWidget(retryCard);
+    scrollLayout->addWidget(retryCard);
     connect(retryConfirmBtn, &QPushButton::clicked, this, [this] {
         retryCard->hide();
         progress->setStage(InstallProgressWidget::Analyzing,
@@ -224,7 +231,7 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
         writeFrame("input", {{"retry", false}});
     });
 
-    patchCard = new QFrame(this);
+    patchCard = new QFrame(scrollContent);
     patchCard->setObjectName(QStringLiteral("winePatchBanner"));
     patchCard->setStyleSheet(QStringLiteral(
         "QFrame#winePatchBanner { background: #ECFDF3; border: 1px solid #6CE9A6; border-radius: 10px; }"));
@@ -246,7 +253,7 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
     patchBtns->addWidget(exportPatchBtn);
     patchLayout->addLayout(patchBtns);
     patchCard->hide();
-    layout->addWidget(patchCard);
+    scrollLayout->addWidget(patchCard);
     connect(viewPatchBtn, &QPushButton::clicked, this, [this] {
         if (!verifiedPatch.isEmpty())
             showWinePatchViewer(this, this->backend, verifiedPatch);
@@ -266,20 +273,20 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
 
     wineNotice = new QLabel(bi(
         "未检测到可用的 Wine。可以先进行本机分析，试装前请在「设置 → Wine 运行时」中选用自带 Wine 或指定路径。",
-        "No usable Wine runtime detected. Local analysis can still run; before trial, choose Bundled Wine or a custom path in Settings → Wine Runtime."), this);
+        "No usable Wine runtime detected. Local analysis can still run; before trial, choose Bundled Wine or a custom path in Settings → Wine Runtime."), scrollContent);
     wineNotice->setWordWrap(true);
     ExeHarborTheme::setRole(wineNotice, "badge-warning");
     wineNotice->hide();
-    layout->addWidget(wineNotice);
-    wineSettings = new QPushButton(bi("设置 Wine…", "Configure Wine…"), this);
+    scrollLayout->addWidget(wineNotice);
+    wineSettings = new QPushButton(bi("设置 Wine…", "Configure Wine…"), scrollContent);
     wineSettings->hide();
-    layout->addWidget(wineSettings, 0, Qt::AlignLeft);
+    scrollLayout->addWidget(wineSettings, 0, Qt::AlignLeft);
     connect(wineSettings, &QPushButton::clicked, this, [this, configureWine] {
         configureWine(this);
         queryWineRuntime();
     });
 
-    configCard = new QGroupBox(bi("安装与 AI 模型配置", "Installation && AI Model Settings"), this);
+    configCard = new QGroupBox(bi("安装与 AI 模型配置", "Installation && AI Model Settings"), scrollContent);
     configCard->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     auto *form = new QFormLayout(configCard);
     form->setVerticalSpacing(10);
@@ -321,27 +328,36 @@ AiTaskDialog::AiTaskDialog(const QString &file, const QString &backend, QWidget 
         if (!automatic) requireLogin->setChecked(false);
         requireLogin->setEnabled(automatic);
     });
-    layout->addWidget(configCard);
+    scrollLayout->addWidget(configCard);
 
     auto *logHeader = new QHBoxLayout;
-    toggleLogBtn = new QPushButton(bi("查看详细过程日志 ▸", "Show Detailed Log ▸"), this);
+    toggleLogBtn = new QPushButton(bi("查看详细过程日志 ▸", "Show Detailed Log ▸"), scrollContent);
+    toggleLogBtn->setObjectName(QStringLiteral("toggleAiLogButton"));
     ExeHarborTheme::setRole(toggleLogBtn, "ghost");
     logHeader->addWidget(toggleLogBtn);
     logHeader->addStretch();
-    layout->addLayout(logHeader);
+    scrollLayout->addLayout(logHeader);
 
-    conversation = new QPlainTextEdit(this);
+    conversation = new QPlainTextEdit(scrollContent);
     conversation->setReadOnly(true);
     conversation->setAccessibleName(bi("AI 安装任务对话", "AI Installation Task Dialogue"));
-    conversation->setMinimumHeight(130);
+    conversation->setMinimumHeight(150);
     conversation->hide();
-    layout->addWidget(conversation, 1);
+    scrollLayout->addWidget(conversation, 1);
+    scrollLayout->addStretch(0);
+    ExeHarborGui::protectWheelInScrollArea(scrollContent);
     connect(toggleLogBtn, &QPushButton::clicked, this, [this] {
         const bool nextVis = !conversation->isVisible();
         conversation->setVisible(nextVis);
         toggleLogBtn->setText(nextVis
             ? bi("收起详细过程日志 ▾", "Hide Detailed Log ▾")
             : bi("查看详细过程日志 ▸", "Show Detailed Log ▸"));
+        if (nextVis) {
+            QTimer::singleShot(0, this, [this] {
+                if (scrollArea && conversation && conversation->isVisible())
+                    scrollArea->ensureWidgetVisible(conversation, 0, 12);
+            });
+        }
     });
 
     auto *actions = new QHBoxLayout;

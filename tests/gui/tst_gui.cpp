@@ -28,12 +28,16 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSettings>
+#include <QSpinBox>
 #include <QStackedWidget>
 #include <QStatusBar>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QWheelEvent>
 #include <QtTest>
 #include <memory>
 
@@ -313,6 +317,7 @@ private slots:
     void installDialogSameFileFastSkipAndPreviousFailureRetryBanner();
     void wineSelfHealDialogConfiguresLocalRemoteAndListsPatchesInBothLocales();
     void wineSelfHealDialogBuildEnvPromptAndRuntimeLock();
+    void scrollableDialogsPreventClippingAndSupportMouseWheel();
 };
 
 void GuiTest::init()
@@ -1815,6 +1820,213 @@ echo '{}'
         QVERIFY(!pathEdit->isEnabled());
         QVERIFY(!useBundled->isEnabled());
         assertNoChineseInWidgetTree(rtDlg.get(), "WineRuntimeDialog-Locked(en_US)");
+    }
+
+    qunsetenv("EXEHARBOR_LANG");
+    qunsetenv("EXEHARBOR_BACKEND");
+}
+
+void GuiTest::scrollableDialogsPreventClippingAndSupportMouseWheel()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString stateFile = tmp.filePath(QStringLiteral("apps.json"));
+    const QString logFile = tmp.filePath(QStringLiteral("calls.log"));
+    const QString backend = writeMockBackend(tmp, stateFile, logFile, 0);
+    QVERIFY(!backend.isEmpty());
+    qputenv("EXEHARBOR_BACKEND", backend.toUtf8());
+    qputenv("EXEHARBOR_LANG", "zh_CN");
+
+    auto sendWheelDown = [](QWidget *target) {
+        const QPoint globalPt = target->mapToGlobal(QPoint(target->width() / 2, target->height() / 2));
+        for (QWidget *w = target; w; w = w->parentWidget()) {
+            const QPointF localPos = w->mapFromGlobal(globalPt);
+            QWheelEvent ev(localPos, QPointF(globalPt), QPoint(0, 0), QPoint(0, -120),
+                           -120, Qt::Vertical, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(w, &ev);
+            if (ev.isAccepted())
+                break;
+        }
+        QApplication::processEvents();
+    };
+
+    // 1. InstallDialog (exact screenshot scenario): expanding details must activate scroll area
+    //    WITHOUT squishing any checkbox or button inside installOptionsCard, and keep bottom buttons visible.
+    const QString sampleExe = tmp.filePath(QStringLiteral("ChromeSetup.exe"));
+    { QFile f(sampleExe); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("MZ"); }
+    {
+        std::unique_ptr<QDialog> dlg(ExeHarborGui::createInstallDialog(sampleExe));
+        dlg->resize(640, 500);
+        dlg->show();
+        QApplication::processEvents();
+        auto *scroll = dlg->findChild<QScrollArea *>(QStringLiteral("installScrollArea"));
+        auto *optionsCard = dlg->findChild<QGroupBox *>(QStringLiteral("installOptionsCard"));
+        auto *toggleBtn = dlg->findChild<QPushButton *>(QStringLiteral("toggleInstallDetailsButton"));
+        auto *btnBox = dlg->findChild<QDialogButtonBox *>();
+        QVERIFY(scroll && optionsCard && toggleBtn && btnBox);
+
+        QTRY_VERIFY_WITH_TIMEOUT(([&btnBox] {
+            for (const auto *b : btnBox->findChildren<QPushButton *>()) {
+                if (b->text().contains(QStringLiteral("开始安装")) && b->isEnabled())
+                    return true;
+            }
+            return false;
+        }()), 4000);
+
+        toggleBtn->click();
+        QApplication::processEvents();
+        QTest::qWait(50);
+
+        QVERIFY2(scroll->verticalScrollBar()->maximum() > 0,
+                 "InstallDialog scroll area must enable scrolling when details expand at compact height");
+        QVERIFY2(dlg->rect().contains(btnBox->geometry()),
+                 "InstallDialog bottom button box must remain inside dialog rect");
+        for (const auto *cb : optionsCard->findChildren<QCheckBox *>()) {
+            if (!cb->isHidden()) {
+                QVERIFY2(cb->height() >= cb->sizeHint().height(),
+                         qPrintable(QStringLiteral("Checkbox '%1' squished: height=%2 hint=%3")
+                                    .arg(cb->text()).arg(cb->height()).arg(cb->sizeHint().height())));
+            }
+        }
+        for (const auto *btn : optionsCard->findChildren<QPushButton *>()) {
+            if (!btn->isHidden()) {
+                QVERIFY2(btn->height() >= btn->sizeHint().height(),
+                         qPrintable(QStringLiteral("Option button '%1' squished: height=%2 hint=%3")
+                                    .arg(btn->text()).arg(btn->height()).arg(btn->sizeHint().height())));
+            }
+        }
+        scroll->verticalScrollBar()->setValue(0);
+        QApplication::processEvents();
+        sendWheelDown(optionsCard);
+        QVERIFY2(scroll->verticalScrollBar()->value() > 0,
+                 "Mouse wheel over InstallDialog options card must scroll installScrollArea");
+    }
+
+    // 2. AiTaskDialog: expanding log activates scroll area, and unfocused QComboBox does NOT hijack wheel
+    {
+        AiTaskDialog aiDlg(sampleExe, backend, nullptr, [](QWidget *) {});
+        aiDlg.resize(640, 480);
+        aiDlg.show();
+        QApplication::processEvents();
+        auto *scroll = aiDlg.findChild<QScrollArea *>(QStringLiteral("aiTaskScrollArea"));
+        auto *toggleLog = aiDlg.findChild<QPushButton *>(QStringLiteral("toggleAiLogButton"));
+        auto *combo = aiDlg.findChild<QComboBox *>();
+        QVERIFY(scroll && toggleLog && combo);
+
+        toggleLog->click();
+        QApplication::processEvents();
+        QTest::qWait(50);
+        QVERIFY(scroll->verticalScrollBar()->maximum() > 0);
+
+        scroll->verticalScrollBar()->setValue(0);
+        aiDlg.setFocus();
+        QApplication::processEvents();
+        const int idxBefore = combo->currentIndex();
+        sendWheelDown(combo);
+        QCOMPARE(combo->currentIndex(), idxBefore);
+        QVERIFY2(scroll->verticalScrollBar()->value() > 0,
+                 "Mouse wheel over unfocused QComboBox in AiTaskDialog must scroll aiTaskScrollArea");
+    }
+
+    // 3. WineSelfHealDialog: compact height activates scroll area & unfocused QSpinBox ignores wheel
+    {
+        std::unique_ptr<QDialog> dlg(ExeHarborGui::createWineSelfHealDialog());
+        dlg->resize(620, 460);
+        dlg->show();
+        QApplication::processEvents();
+        auto *scroll = dlg->findChild<QScrollArea *>(QStringLiteral("selfHealScrollArea"));
+        auto *spin = dlg->findChild<QSpinBox *>(QStringLiteral("selfHealMaxIterSpin"));
+        auto *btnBox = dlg->findChild<QDialogButtonBox *>();
+        QVERIFY(scroll && spin && btnBox);
+        QTRY_VERIFY_WITH_TIMEOUT(spin->isEnabled(), 4000);
+        QApplication::processEvents();
+        QVERIFY(scroll->verticalScrollBar()->maximum() > 0);
+        QVERIFY(dlg->rect().contains(btnBox->geometry()));
+
+        scroll->verticalScrollBar()->setValue(0);
+        dlg->setFocus();
+        QApplication::processEvents();
+        const int valBefore = spin->value();
+        sendWheelDown(spin);
+        QCOMPARE(spin->value(), valBefore);
+        QVERIFY2(scroll->verticalScrollBar()->value() > 0,
+                 "Mouse wheel over unfocused QSpinBox in WineSelfHealDialog must scroll selfHealScrollArea");
+    }
+
+    // 4. PackageDebDialog: compact height activates right form scroll area & keeps bottom buttons visible
+    {
+        const QJsonArray apps{
+            QJsonObject{
+                {QStringLiteral("appid"), QStringLiteral("firefox")},
+                {QStringLiteral("name"), QStringLiteral("Mozilla Firefox")},
+                {QStringLiteral("win_version"), QStringLiteral("win10")},
+                {QStringLiteral("arch"), QStringLiteral("x64")},
+                {QStringLiteral("container_path"), QStringLiteral("/tmp/win10-x64")},
+                {QStringLiteral("entry"), QStringLiteral("/tmp/win10-x64/drive_c/firefox.exe")},
+                {QStringLiteral("entry_exists"), true}
+            }
+        };
+        PackageDebDialog pkgDlg(apps, {QStringLiteral("firefox")}, backend);
+        pkgDlg.resize(820, 520);
+        pkgDlg.show();
+        QApplication::processEvents();
+        auto *scroll = pkgDlg.findChild<QScrollArea *>(QStringLiteral("packageFormScrollArea"));
+        auto *btnBox = pkgDlg.findChild<QDialogButtonBox *>();
+        auto *combo = scroll ? scroll->findChild<QComboBox *>() : nullptr;
+        QVERIFY(scroll && btnBox && combo);
+        QTRY_VERIFY_WITH_TIMEOUT(pkgDlg.buildSpec().value(QStringLiteral("package")).toString() == QStringLiteral("exeharbor-firefox"), 4000);
+        QApplication::processEvents();
+        QVERIFY(scroll->verticalScrollBar()->maximum() > 0);
+        QVERIFY(pkgDlg.rect().contains(btnBox->geometry()));
+
+        scroll->verticalScrollBar()->setValue(0);
+        pkgDlg.setFocus();
+        QApplication::processEvents();
+        const int idxBefore = combo->currentIndex();
+        sendWheelDown(combo);
+        QCOMPARE(combo->currentIndex(), idxBefore);
+        QVERIFY(scroll->verticalScrollBar()->value() > 0);
+    }
+
+    // 5. UninstallDialog & WineRuntimeDialog & MainWindow scroll areas present and non-clipping
+    {
+        const QJsonObject sharedApp{
+            {QStringLiteral("appid"), QStringLiteral("alpha")},
+            {QStringLiteral("name"), QStringLiteral("Alpha App")},
+            {QStringLiteral("win_version"), QStringLiteral("win10")},
+            {QStringLiteral("arch"), QStringLiteral("x64")},
+            {QStringLiteral("container_path"), QStringLiteral("/tmp/c1")},
+            {QStringLiteral("can_purge"), false},
+            {QStringLiteral("container_siblings"), QJsonArray{QStringLiteral("AppOne"), QStringLiteral("AppTwo"), QStringLiteral("AppThree"), QStringLiteral("AppFour")}}
+        };
+        UninstallDialog uDlg(sharedApp);
+        uDlg.resize(460, 270);
+        uDlg.show();
+        QApplication::processEvents();
+        auto *uScroll = uDlg.findChild<QScrollArea *>(QStringLiteral("uninstallScrollArea"));
+        auto *uBtns = uDlg.findChild<QDialogButtonBox *>();
+        QVERIFY(uScroll && uBtns);
+        QVERIFY(uDlg.rect().contains(uBtns->geometry()));
+
+        std::unique_ptr<QDialog> rtDlg(ExeHarborGui::createWineRuntimeDialog());
+        rtDlg->resize(480, 175);
+        rtDlg->show();
+        QApplication::processEvents();
+        auto *rtScroll = rtDlg->findChild<QScrollArea *>(QStringLiteral("wineRuntimeScrollArea"));
+        auto *rtBtns = rtDlg->findChild<QDialogButtonBox *>();
+        auto *rtBundled = rtDlg->findChild<QPushButton *>(QStringLiteral("useBundledWineButton"));
+        QVERIFY(rtScroll && rtBtns && rtBundled);
+        QTRY_VERIFY_WITH_TIMEOUT(rtBundled->isEnabled(), 4000);
+        QVERIFY(rtDlg->rect().contains(rtBtns->geometry()));
+
+        writeAppsState(stateFile, QJsonArray{});
+        ExeHarborGui::MainWindow mainWin;
+        mainWin.setSuppressDialogs(true);
+        mainWin.resize(960, 540);
+        mainWin.show();
+        QApplication::processEvents();
+        QVERIFY(mainWin.findChild<QScrollArea *>(QStringLiteral("sidebarScrollArea")) != nullptr);
+        QVERIFY(mainWin.findChild<QScrollArea *>(QStringLiteral("emptyStateScrollArea")) != nullptr);
     }
 
     qunsetenv("EXEHARBOR_LANG");

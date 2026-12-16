@@ -40,25 +40,35 @@ public:
         : QDialog(parent)
     {
         setWindowTitle(bi("Wine 运行时", "Wine Runtime"));
-        resize(560, 155);
+        resize(560, 210);
+        setMinimumSize(480, 175);
         ExeHarborGui::centerOnScreen(this, parent);
         auto *layout = new QVBoxLayout(this);
-        auto *label = new QLabel(bi("Wine 安装目录或 bin/wine", "Wine installation directory or bin/wine"), this);
-        layout->addWidget(label);
+        layout->setContentsMargins(16, 14, 16, 14);
+        layout->setSpacing(10);
+        QWidget *scrollContent = nullptr;
+        QVBoxLayout *scrollLayout = nullptr;
+        auto *scroll = ExeHarborGui::createTransparentScrollArea(
+            this, &scrollContent, &scrollLayout, QStringLiteral("wineRuntimeScrollArea"), 8);
+        layout->addWidget(scroll, 1);
+
+        auto *label = new QLabel(bi("Wine 安装目录或 bin/wine", "Wine installation directory or bin/wine"), scrollContent);
+        scrollLayout->addWidget(label);
         auto *row = new QHBoxLayout;
-        path = new QLineEdit(this);
+        path = new QLineEdit(scrollContent);
         path->setPlaceholderText(bi("留空或点击下方按钮使用安装包自带 Wine",
                                     "Leave empty or click below to use ExeHarbor's bundled Wine"));
         label->setBuddy(path);
         path->setAccessibleName(label->text());
         row->addWidget(path);
-        browse = new QPushButton(bi("浏览…", "Browse…"), this);
+        browse = new QPushButton(bi("浏览…", "Browse…"), scrollContent);
         row->addWidget(browse);
-        layout->addLayout(row);
-        status = new QLabel(this);
+        scrollLayout->addLayout(row);
+        status = new QLabel(scrollContent);
         status->setTextFormat(Qt::PlainText);
         status->setWordWrap(true);
-        layout->addWidget(status);
+        scrollLayout->addWidget(status);
+        scrollLayout->addStretch(1);
         buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Close, this);
         localizeButtonBox(buttons);
         useBundled = buttons->addButton(bi("使用自带 Wine", "Use Bundled Wine"), QDialogButtonBox::ActionRole);
@@ -134,20 +144,27 @@ public:
         : QDialog(parent)
     {
         setWindowTitle(bi("Wine 代码自修复", "Wine Source Self-Heal"));
-        resize(720, 660);
-        setMinimumSize(620, 540);
+        resize(740, 680);
+        setMinimumSize(580, 440);
         ExeHarborGui::centerOnScreen(this, parent);
-        auto *layout = new QVBoxLayout(this);
-        layout->setSpacing(10);
+        auto *outerLayout = new QVBoxLayout(this);
+        outerLayout->setContentsMargins(16, 14, 16, 14);
+        outerLayout->setSpacing(10);
+
+        QWidget *scrollContent = nullptr;
+        QVBoxLayout *layout = nullptr;
+        auto *scroll = ExeHarborGui::createTransparentScrollArea(
+            this, &scrollContent, &layout, QStringLiteral("selfHealScrollArea"), 10);
+        outerLayout->addWidget(scroll, 1);
 
         enableCheck = new QCheckBox(
             bi("启用预安装 Wine 代码自修复（启用后将强制使用所选源码对应的 Wine，并在失败时由 AI 改码编译验证）",
                "Enable preinstall Wine source self-healing (locks Wine runtime to the selected source and lets AI patch, build, and verify)"),
-            this);
+            scrollContent);
         enableCheck->setObjectName(QStringLiteral("enableSelfHealCheck"));
         layout->addWidget(enableCheck);
 
-        auto *sourceGroup = new QGroupBox(bi("Wine 源码与编译设置", "Wine Source && Build Settings"), this);
+        auto *sourceGroup = new QGroupBox(bi("Wine 源码与编译设置", "Wine Source && Build Settings"), scrollContent);
         sourceForm = new QFormLayout(sourceGroup);
         auto *form = sourceForm;
         form->setSpacing(8);
@@ -229,7 +246,7 @@ public:
 
         layout->addWidget(sourceGroup);
 
-        buildEnvCard = new QFrame(this);
+        buildEnvCard = new QFrame(scrollContent);
         buildEnvCard->setObjectName(QStringLiteral("selfHealBuildEnvCard"));
         buildEnvCard->setStyleSheet(QStringLiteral(
             "QFrame#selfHealBuildEnvCard { background:#F8F9FA; border:1px solid #D1D1D6; border-radius:8px; padding:6px; }"));
@@ -253,7 +270,7 @@ public:
         buildEnvLayout->addWidget(recheckBuildEnvBtn);
         layout->addWidget(buildEnvCard);
 
-        runtimeBindCard = new QFrame(this);
+        runtimeBindCard = new QFrame(scrollContent);
         runtimeBindCard->setObjectName(QStringLiteral("selfHealRuntimeBindCard"));
         runtimeBindCard->setStyleSheet(QStringLiteral(
             "QFrame#selfHealRuntimeBindCard { background:#F8F9FA; border:1px solid #D1D1D6; border-radius:8px; padding:6px; }"));
@@ -272,16 +289,17 @@ public:
         bindLayout->addWidget(prepareRuntimeBtn);
         layout->addWidget(runtimeBindCard);
 
-        statusLabel = new QLabel(bi("正在读取 Wine 代码自修复状态…", "Loading Wine self-heal status…"), this);
+        statusLabel = new QLabel(bi("正在读取 Wine 代码自修复状态…", "Loading Wine self-heal status…"), scrollContent);
         statusLabel->setObjectName(QStringLiteral("selfHealStatusLabel"));
         statusLabel->setWordWrap(true);
         layout->addWidget(statusLabel);
 
         auto *patchGroup = new QGroupBox(bi("已验证通过的 Wine Patch（可查看并导出给用户）",
-                                            "Verified Wine Self-Heal Patches"), this);
+                                            "Verified Wine Self-Heal Patches"), scrollContent);
         auto *patchLayout = new QVBoxLayout(patchGroup);
         patchesList = new QListWidget(patchGroup);
         patchesList->setObjectName(QStringLiteral("selfHealPatchesList"));
+        patchesList->setMinimumHeight(120);
         patchLayout->addWidget(patchesList, 1);
         auto *patchBtns = new QHBoxLayout;
         patchBtns->addStretch();
@@ -295,10 +313,11 @@ public:
         patchBtns->addWidget(exportPatchBtn);
         patchLayout->addLayout(patchBtns);
         layout->addWidget(patchGroup, 1);
+        ExeHarborGui::protectWheelInScrollArea(scrollContent);
 
         buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Close, this);
         localizeButtonBox(buttons);
-        layout->addWidget(buttons);
+        outerLayout->addWidget(buttons);
 
         connect(enableCheck, &QCheckBox::toggled, this, [this](bool checked) {
             if (!checked || applyingStatus || !lastStatusLoaded)

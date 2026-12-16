@@ -45,15 +45,22 @@ public:
           recoveryTask(std::move(task)),recoveryContext(recovery)
     {
         setWindowTitle(bi("安装 %1", "Install %1").arg(QFileInfo(file).fileName()));
-        resize(680, 580);
-        setMinimumSize(580, 480);
+        resize(680, 600);
+        setMinimumSize(560, 440);
         ExeHarborGui::centerOnScreen(this, parent);
         auto *layout = new QVBoxLayout(this);
         layout->setContentsMargins(18, 16, 18, 16);
         layout->setSpacing(12);
         progress = new InstallProgressWidget(QFileInfo(file).fileName(), this);
         layout->addWidget(progress);
-        previousFailureCard = new QFrame(this);
+
+        QWidget *scrollContent = nullptr;
+        QVBoxLayout *scrollLayout = nullptr;
+        scrollArea = ExeHarborGui::createTransparentScrollArea(
+            this, &scrollContent, &scrollLayout, QStringLiteral("installScrollArea"), 10);
+        layout->addWidget(scrollArea, 1);
+
+        previousFailureCard = new QFrame(scrollContent);
         previousFailureCard->setObjectName(QStringLiteral("previousFailureBanner"));
         previousFailureCard->setStyleSheet(QStringLiteral(
             "QFrame#previousFailureBanner { background: #FFF8EC; border: 1px solid #F5C26B; border-radius: 10px; }"));
@@ -75,15 +82,17 @@ public:
         pfButtons->addWidget(retryFailedBtn);
         pfLayout->addLayout(pfButtons);
         previousFailureCard->hide();
-        layout->addWidget(previousFailureCard);
+        scrollLayout->addWidget(previousFailureCard);
         connect(retryFailedBtn, &QPushButton::clicked, this, [this] { retryAfterPreviousFailure(); });
         connect(cancelFailedBtn, &QPushButton::clicked, this, &InstallDialog::reject);
-        status = new QLabel(this);
+        status = new QLabel(scrollContent);
         status->setTextFormat(Qt::PlainText);
         status->setWordWrap(true);
         status->hide();
-        layout->addWidget(status);
-        optionsCard = new QGroupBox(bi("安装选项", "Installation Options"), this);
+        scrollLayout->addWidget(status);
+        optionsCard = new QGroupBox(bi("安装选项", "Installation Options"), scrollContent);
+        optionsCard->setObjectName(QStringLiteral("installOptionsCard"));
+        optionsCard->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         auto *optLayout = new QVBoxLayout(optionsCard);
         optLayout->setSpacing(8);
         localPanel = new QWidget(optionsCard);
@@ -103,7 +112,8 @@ public:
         localLayout->addLayout(localButtons);
         localList = new QListWidget(localPanel);
         localList->setAccessibleName(bi("本地依赖清单", "Local Dependencies"));
-        localList->setMaximumHeight(94);
+        localList->setMinimumHeight(76);
+        localList->setMaximumHeight(110);
         localList->hide();
         localLayout->addWidget(localList);
         dependencies = new QCheckBox(bi("自动安装检测到的运行库（Winetricks / Wine Mono）",
@@ -136,27 +146,37 @@ public:
         launch->setChecked(true);
         optLayout->addWidget(launch);
         optLayout->addWidget(localPanel);
-        layout->addWidget(optionsCard);
+        scrollLayout->addWidget(optionsCard);
 
         auto *detailToggleRow = new QHBoxLayout;
-        toggleDetailsBtn = new QPushButton(bi("查看详细分析计划 ▸", "Show Analysis Plan ▸"), this);
+        toggleDetailsBtn = new QPushButton(bi("查看详细分析计划 ▸", "Show Analysis Plan ▸"), scrollContent);
+        toggleDetailsBtn->setObjectName(QStringLiteral("toggleInstallDetailsButton"));
         ExeHarborTheme::setRole(toggleDetailsBtn, "ghost");
         detailToggleRow->addWidget(toggleDetailsBtn);
         detailToggleRow->addStretch();
-        layout->addLayout(detailToggleRow);
+        scrollLayout->addLayout(detailToggleRow);
 
-        details = new QPlainTextEdit(this);
+        details = new QPlainTextEdit(scrollContent);
         details->setReadOnly(true);
         details->setAccessibleName(bi("安装计划", "Installation Plan"));
-        details->setMaximumHeight(150);
+        details->setMinimumHeight(140);
+        details->setMaximumHeight(220);
         details->hide();
-        layout->addWidget(details, 1);
+        scrollLayout->addWidget(details);
+        scrollLayout->addStretch(1);
+        ExeHarborGui::protectWheelInScrollArea(scrollContent);
         connect(toggleDetailsBtn, &QPushButton::clicked, this, [this] {
             const bool showNow = !details->isVisible();
             details->setVisible(showNow);
             toggleDetailsBtn->setText(showNow
                 ? bi("收起详细分析计划 ▾", "Hide Analysis Plan ▾")
                 : bi("查看详细分析计划 ▸", "Show Analysis Plan ▸"));
+            if (showNow) {
+                QTimer::singleShot(0, this, [this] {
+                    if (scrollArea && details && details->isVisible())
+                        scrollArea->ensureWidgetVisible(details, 0, 12);
+                });
+            }
         });
 
         stageTimer = new QTimer(this);
@@ -558,10 +578,12 @@ private:
                 progress->finishSuccess(bi("该程序已安装 · 可直接启动", "Already installed · Ready to launch"),
                                         value(prepared.value(QStringLiteral("app")).toObject(), "entry"));
                 details->setPlainText(value(prepared.value(QStringLiteral("app")).toObject(), "entry"));
-                details->setMaximumHeight(80);
+                details->setMinimumHeight(64);
+                details->setMaximumHeight(96);
                 optionsCard->hide();
                 action->setText(bi("立即启动", "Launch Now"));
-                resize(620, 290);
+                setMinimumSize(560, 290);
+                resize(620, 310);
                 return;
             }
             const QJsonObject plan = prepared.value(QStringLiteral("plan")).toObject();
@@ -832,6 +854,7 @@ private:
     int installPhaseTick = 0;
     QProcess *active = nullptr;
     InstallProgressWidget *progress = nullptr;
+    QScrollArea *scrollArea = nullptr;
     QFrame *previousFailureCard = nullptr;
     QLabel *previousFailureLabel = nullptr;
     QPushButton *retryFailedBtn = nullptr;

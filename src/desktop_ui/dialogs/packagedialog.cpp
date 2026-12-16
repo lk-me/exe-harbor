@@ -176,7 +176,7 @@ PackageDebDialog::PackageDebDialog(const QJsonArray &installedApps,
     : QDialog(parent), backend(std::move(backendExecutable))
 {
     setWindowTitle(bi("打包应用为独立 DEB 安装包", "Package Applications as Standalone DEB"));
-    setMinimumSize(820, 640);
+    setMinimumSize(800, 520);
     resize(940, 700);
     ExeHarborGui::centerOnScreen(this, parent);
 
@@ -249,61 +249,70 @@ PackageDebDialog::PackageDebDialog(const QJsonArray &installedApps,
     srcRow->addWidget(reloadMetaBtn);
     rightLayout->addLayout(srcRow);
 
+    QWidget *formHost = nullptr;
+    QVBoxLayout *formHostLayout = nullptr;
+    auto *formScroll = ExeHarborGui::createTransparentScrollArea(
+        rightBox, &formHost, &formHostLayout, QStringLiteral("packageFormScrollArea"), 6, QMargins(0, 4, 6, 4));
+    rightLayout->addWidget(formScroll, 1);
+
     auto *form = new QFormLayout;
-    packageEdit = new QLineEdit(rightBox);
+    form->setVerticalSpacing(8);
+    form->setHorizontalSpacing(10);
+    packageEdit = new QLineEdit(formHost);
     packageEdit->setPlaceholderText(bi("例如 7-zip（小写字母、数字和 + . -）",
                                        "e.g. 7-zip (lowercase letters, digits, + . -)"));
     form->addRow(bi("包名 (Package) *", "Package *"), packageEdit);
 
-    versionEdit = new QLineEdit(rightBox);
+    versionEdit = new QLineEdit(formHost);
     versionEdit->setPlaceholderText(bi("例如 24.09 或 1.0.0", "e.g. 24.09 or 1.0.0"));
     form->addRow(bi("版本号 (Version) *", "Version *"), versionEdit);
 
-    publisherEdit = new QLineEdit(rightBox);
+    publisherEdit = new QLineEdit(formHost);
     publisherEdit->setPlaceholderText(bi("发行商 / 公司名称（如 Igor Pavlov）",
                                          "Publisher / Company (e.g. Igor Pavlov)"));
     form->addRow(bi("发行商 (Publisher) *", "Publisher *"), publisherEdit);
 
-    emailEdit = new QLineEdit(rightBox);
+    emailEdit = new QLineEdit(formHost);
     emailEdit->setPlaceholderText(QStringLiteral("packager@exeharbor.local"));
     form->addRow(bi("维护者邮箱 (Email)", "Maintainer Email"), emailEdit);
 
     auto *archSecRow = new QHBoxLayout;
-    archCombo = new QComboBox(rightBox);
+    archCombo = new QComboBox(formHost);
     archCombo->addItems({QStringLiteral("amd64"), QStringLiteral("arm64"), QStringLiteral("loongarch64"), QStringLiteral("loong64"), QStringLiteral("i386"), QStringLiteral("all")});
-    sectionCombo = new QComboBox(rightBox);
+    sectionCombo = new QComboBox(formHost);
     sectionCombo->setEditable(true);
     sectionCombo->addItems({QStringLiteral("utils"), QStringLiteral("editors"), QStringLiteral("net"),
                             QStringLiteral("office"), QStringLiteral("graphics"), QStringLiteral("sound"),
                             QStringLiteral("video"), QStringLiteral("devel"), QStringLiteral("games"), QStringLiteral("misc")});
-    archSecRow->addWidget(new QLabel(bi("架构:", "Arch:"), rightBox));
+    archSecRow->addWidget(new QLabel(bi("架构:", "Arch:"), formHost));
     archSecRow->addWidget(archCombo);
     archSecRow->addSpacing(12);
-    archSecRow->addWidget(new QLabel(bi("分类:", "Section:"), rightBox));
+    archSecRow->addWidget(new QLabel(bi("分类:", "Section:"), formHost));
     archSecRow->addWidget(sectionCombo, 1);
     form->addRow(bi("架构 / 分类", "Arch / Section"), archSecRow);
 
-    homepageEdit = new QLineEdit(rightBox);
+    homepageEdit = new QLineEdit(formHost);
     homepageEdit->setPlaceholderText(bi("可选，如 https://www.7-zip.org/", "Optional, e.g. https://www.7-zip.org/"));
     form->addRow(bi("主页 (Homepage)", "Homepage"), homepageEdit);
 
-    summaryEdit = new QLineEdit(rightBox);
+    summaryEdit = new QLineEdit(formHost);
     summaryEdit->setPlaceholderText(bi("软件一句话简介", "One-line summary"));
     form->addRow(bi("简介 (Summary) *", "Summary *"), summaryEdit);
 
-    descriptionEdit = new QPlainTextEdit(rightBox);
-    descriptionEdit->setMaximumHeight(90);
+    descriptionEdit = new QPlainTextEdit(formHost);
+    descriptionEdit->setMinimumHeight(72);
+    descriptionEdit->setMaximumHeight(96);
     descriptionEdit->setPlaceholderText(bi("详细说明（多行）", "Detailed description (multi-line)"));
     form->addRow(bi("描述 (Description)", "Description"), descriptionEdit);
 
     includeWineCheck = new QCheckBox(bi("同时打包对应的 Wine 运行时（独立运行，目标机无需另装 Wine）",
                                         "Bundle matching Wine runtime (self-contained; target host needs no Wine)"),
-                                     rightBox);
+                                     formHost);
     includeWineCheck->setChecked(true);
     form->addRow(QString(), includeWineCheck);
 
     auto *releaseRow = new QHBoxLayout;
-    releaseDirCombo = new QComboBox(rightBox);
+    releaseDirCombo = new QComboBox(formHost);
     releaseDirCombo->setEditable(true);
     releaseDirCombo->setInsertPolicy(QComboBox::NoInsert);
     releaseDirCombo->addItems({
@@ -327,25 +336,27 @@ PackageDebDialog::PackageDebDialog(const QJsonArray &installedApps,
         "By default, packages install and release runtime containers under /opt/exeharbor-apps/<package>/containers/<id>, "
         "keeping the configured path and actual release path identical.\n"
         "You may also choose another absolute path (e.g. /opt/my-apps, /data/wine-apps) or a per-user directory ($HOME/...)."));
-    browseReleaseBtn = new QPushButton(bi("浏览…", "Browse…"), rightBox);
+    browseReleaseBtn = new QPushButton(bi("浏览…", "Browse…"), formHost);
     releaseRow->addWidget(releaseDirCombo, 1);
     releaseRow->addWidget(browseReleaseBtn);
     form->addRow(bi("容器释放路径", "Release Path"), releaseRow);
 
     auto *outRow = new QHBoxLayout;
-    outputDirEdit = new QLineEdit(rightBox);
+    outputDirEdit = new QLineEdit(formHost);
     const QString defaultOut = QSettings().value(
         QStringLiteral("packager/last_output_dir"),
         QStandardPaths::writableLocation(QStandardPaths::DesktopLocation).isEmpty()
             ? QDir::homePath()
             : QStandardPaths::writableLocation(QStandardPaths::DesktopLocation)).toString();
     outputDirEdit->setText(defaultOut);
-    browseOutputBtn = new QPushButton(bi("浏览…", "Browse…"), rightBox);
+    browseOutputBtn = new QPushButton(bi("浏览…", "Browse…"), formHost);
     outRow->addWidget(outputDirEdit, 1);
     outRow->addWidget(browseOutputBtn);
     form->addRow(bi("输出目录 *", "Output Dir *"), outRow);
 
-    rightLayout->addLayout(form, 1);
+    formHostLayout->addLayout(form);
+    formHostLayout->addStretch(1);
+    ExeHarborGui::protectWheelInScrollArea(formHost);
     split->addWidget(rightBox, 3);
 
     progressBar = new QProgressBar(this);

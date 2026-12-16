@@ -14,6 +14,7 @@ class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
 class QPushButton;
+class QScrollArea;
 class InstallProgressWidget;
 
 void showAiTaskExport(QWidget *parent, const QString &backend, const QString &task);
@@ -53,6 +54,7 @@ private:
     QByteArray pending;
     QProcess process;
     InstallProgressWidget *progress = nullptr;
+    QScrollArea *scrollArea = nullptr;
     QFrame *retryCard = nullptr;
     QLabel *retryMessage = nullptr;
     QPushButton *retryConfirmBtn = nullptr;

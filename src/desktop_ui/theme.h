@@ -513,7 +513,13 @@ QStatusBar::item {
     border: none;
 }
 
-/* Scrollbars (macOS Minimalist) */
+/* ScrollAreas & Scrollbars (macOS Minimalist) */
+QScrollArea[role="transparentScroll"],
+QScrollArea[role="transparentScroll"] > QWidget > QWidget {
+    background: transparent;
+    border: none;
+}
+
 QScrollBar:vertical {
     background: transparent;
     width: 8px;

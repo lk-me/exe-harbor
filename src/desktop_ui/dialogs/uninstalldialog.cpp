@@ -38,8 +38,8 @@ UninstallDialog::UninstallDialog(const QJsonObject &app, QWidget *parent)
     const QJsonArray siblings = app.value(QStringLiteral("container_siblings")).toArray();
 
     setWindowTitle(bi("确认卸载 · %1", "Confirm Uninstall · %1").arg(name));
-    setMinimumWidth(480);
-    resize(520, 310);
+    setMinimumSize(460, 270);
+    resize(520, 340);
     ExeHarborGui::centerOnScreen(this, parent);
 
     auto *root = new QVBoxLayout(this);
@@ -71,8 +71,14 @@ UninstallDialog::UninstallDialog(const QJsonObject &app, QWidget *parent)
     header->addLayout(titleCol, 1);
     root->addLayout(header);
 
-    // Wine container explanation card
-    auto *card = new QFrame(this);
+    // Wine container explanation card inside responsive scroll area
+    QWidget *scrollContent = nullptr;
+    QVBoxLayout *scrollLayout = nullptr;
+    auto *scroll = ExeHarborGui::createTransparentScrollArea(
+        this, &scrollContent, &scrollLayout, QStringLiteral("uninstallScrollArea"), 10);
+    root->addWidget(scroll, 1);
+
+    auto *card = new QFrame(scrollContent);
     card->setObjectName(QStringLiteral("card"));
     auto *cardLayout = new QVBoxLayout(card);
     cardLayout->setContentsMargins(14, 12, 14, 12);
@@ -135,9 +141,8 @@ UninstallDialog::UninstallDialog(const QJsonObject &app, QWidget *parent)
         reason->setStyleSheet(QStringLiteral("font-size: 12px; color: #6E6E73;"));
     }
     cardLayout->addWidget(reason);
-    root->addWidget(card);
-
-    root->addStretch();
+    scrollLayout->addWidget(card);
+    scrollLayout->addStretch(1);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
     ExeHarborGui::localizeButtonBox(buttons);

@@ -31,16 +31,26 @@ public:
         : QDialog(parent)
     {
         setWindowTitle(bi("首次启动 · 本机 API Key", "First Run · Local API Key"));
-        resize(460, 150);
+        resize(460, 185);
+        setMinimumSize(420, 165);
         ExeHarborGui::centerOnScreen(this, parent);
         auto *layout = new QVBoxLayout(this);
-        layout->addWidget(new QLabel(bi("复制本机 API Key，粘贴后校验。", "Copy the local API Key, paste it below, and verify."), this));
-        key = new QLineEdit(this);
+        QWidget *scrollContent = nullptr;
+        QVBoxLayout *scrollLayout = nullptr;
+        auto *scroll = ExeHarborGui::createTransparentScrollArea(
+            this, &scrollContent, &scrollLayout, QStringLiteral("firstRunScrollArea"), 8);
+        layout->addWidget(scroll, 1);
+        auto *prompt = new QLabel(bi("复制本机 API Key，粘贴后校验。", "Copy the local API Key, paste it below, and verify."), scrollContent);
+        prompt->setWordWrap(true);
+        scrollLayout->addWidget(prompt);
+        key = new QLineEdit(scrollContent);
         key->setEchoMode(QLineEdit::Password);
         key->setMaxLength(256);
-        layout->addWidget(key);
-        status = new QLabel(this);
-        layout->addWidget(status);
+        scrollLayout->addWidget(key);
+        status = new QLabel(scrollContent);
+        status->setWordWrap(true);
+        scrollLayout->addWidget(status);
+        scrollLayout->addStretch(1);
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
         localizeButtonBox(buttons);
         copy = buttons->addButton(bi("复制本机 Key", "Copy Local Key"), QDialogButtonBox::ActionRole);
@@ -114,20 +124,27 @@ public:
         : QDialog(parent)
     {
         setWindowTitle(bi("更换本机 API Key", "Rotate Local API Key"));
-        resize(440, 160);
+        resize(460, 195);
+        setMinimumSize(420, 170);
         ExeHarborGui::centerOnScreen(this, parent);
         auto *layout = new QVBoxLayout(this);
-        auto *label = new QLabel(bi("当前本机 API Key", "Current Local API Key"), this);
-        oldKey = new QLineEdit(this);
+        QWidget *scrollContent = nullptr;
+        QVBoxLayout *scrollLayout = nullptr;
+        auto *scroll = ExeHarborGui::createTransparentScrollArea(
+            this, &scrollContent, &scrollLayout, QStringLiteral("keyRotationScrollArea"), 8);
+        layout->addWidget(scroll, 1);
+        auto *label = new QLabel(bi("当前本机 API Key", "Current Local API Key"), scrollContent);
+        oldKey = new QLineEdit(scrollContent);
         oldKey->setEchoMode(QLineEdit::Password);
         oldKey->setMaxLength(256);
         label->setBuddy(oldKey);
-        layout->addWidget(label);
-        layout->addWidget(oldKey);
-        status = new QLabel(this);
+        scrollLayout->addWidget(label);
+        scrollLayout->addWidget(oldKey);
+        status = new QLabel(scrollContent);
         status->setTextFormat(Qt::PlainText);
         status->setWordWrap(true);
-        layout->addWidget(status);
+        scrollLayout->addWidget(status);
+        scrollLayout->addStretch(1);
         auto *buttons = new QDialogButtonBox(this);
         closeButton = buttons->addButton(bi("关闭", "Close"), QDialogButtonBox::RejectRole);
         copy = buttons->addButton(bi("复制新 Key", "Copy New Key"), QDialogButtonBox::ActionRole);
@@ -210,33 +227,41 @@ public:
         : QDialog(parent)
     {
         setWindowTitle(bi("分析后端", "Analysis Provider"));
-        resize(475, 220);
+        resize(490, 265);
+        setMinimumSize(440, 220);
         ExeHarborGui::centerOnScreen(this, parent);
         auto *layout = new QVBoxLayout(this);
-        provider = new QComboBox(this);
+        QWidget *scrollContent = nullptr;
+        QVBoxLayout *scrollLayout = nullptr;
+        auto *scroll = ExeHarborGui::createTransparentScrollArea(
+            this, &scrollContent, &scrollLayout, QStringLiteral("analysisProviderScrollArea"), 8);
+        layout->addWidget(scroll, 1);
+        provider = new QComboBox(scrollContent);
         provider->setAccessibleName(bi("后端类型", "Provider Type"));
         provider->addItems({bi("本地分析", "Local Analysis"), bi("远程分析", "Remote Analysis"), bi("离线分析", "Offline Analysis")});
-        layout->addWidget(provider);
-        auto *urlLabel = new QLabel(bi("服务根地址", "Server Base URL"), this);
-        url = new QLineEdit(this);
+        scrollLayout->addWidget(provider);
+        auto *urlLabel = new QLabel(bi("服务根地址", "Server Base URL"), scrollContent);
+        url = new QLineEdit(scrollContent);
         url->setAccessibleName(urlLabel->text());
         url->setPlaceholderText(QStringLiteral("http://127.0.0.1:8765"));
         url->setMaxLength(512);
         urlLabel->setBuddy(url);
-        layout->addWidget(urlLabel);
-        layout->addWidget(url);
-        auto *tokenLabel = new QLabel(bi("远程 API Token", "Remote API Token"), this);
-        token = new QLineEdit(this);
+        scrollLayout->addWidget(urlLabel);
+        scrollLayout->addWidget(url);
+        auto *tokenLabel = new QLabel(bi("远程 API Token", "Remote API Token"), scrollContent);
+        token = new QLineEdit(scrollContent);
         token->setAccessibleName(tokenLabel->text());
         token->setEchoMode(QLineEdit::Password);
         token->setMaxLength(514);
         tokenLabel->setBuddy(token);
-        layout->addWidget(tokenLabel);
-        layout->addWidget(token);
-        status = new QLabel(this);
+        scrollLayout->addWidget(tokenLabel);
+        scrollLayout->addWidget(token);
+        status = new QLabel(scrollContent);
         status->setTextFormat(Qt::PlainText);
         status->setWordWrap(true);
-        layout->addWidget(status);
+        scrollLayout->addWidget(status);
+        scrollLayout->addStretch(1);
+        ExeHarborGui::protectWheelInScrollArea(scrollContent);
         auto *buttons = new QDialogButtonBox(this);
         closeButton = buttons->addButton(bi("关闭", "Close"), QDialogButtonBox::RejectRole);
         save = buttons->addButton(bi("应用设置", "Apply"), QDialogButtonBox::ActionRole);

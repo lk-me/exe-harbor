@@ -43,8 +43,9 @@ public:
         table->setSelectionBehavior(QAbstractItemView::SelectRows);
         table->setSelectionMode(QAbstractItemView::SingleSelection);
         table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-        layout->addWidget(table);
+        layout->addWidget(table, 1);
         status = new QLabel(this);
+        status->setWordWrap(true);
         layout->addWidget(status);
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
         localizeButtonBox(buttons);
@@ -330,11 +331,12 @@ public:
         ExeHarborGui::centerOnScreen(this, parent);
         auto *layout = new QVBoxLayout(this);
         status = new QLabel(bi("正在检查本机运行环境…", "Checking local runtime environment…"), this);
+        status->setWordWrap(true);
         layout->addWidget(status);
         output = new QPlainTextEdit(this);
         output->setReadOnly(true);
         output->setAccessibleName(bi("环境诊断详情", "Environment Diagnostics"));
-        layout->addWidget(output);
+        layout->addWidget(output, 1);
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
         localizeButtonBox(buttons);
         auto *copy = buttons->addButton(bi("复制报告", "Copy Report"), QDialogButtonBox::ActionRole);

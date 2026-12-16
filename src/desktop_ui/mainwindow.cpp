@@ -86,18 +86,24 @@ MainWindow::MainWindow()
         brandCol->addWidget(brandSub);
         brandRow->addLayout(brandCol, 1);
         sideLayout->addLayout(brandRow);
-        sideLayout->addSpacing(10);
+        sideLayout->addSpacing(8);
 
-        auto *navSection = new QLabel(bi("应用库", "Library"), sidebar);
+        QWidget *sideScrollContent = nullptr;
+        QVBoxLayout *sideScrollLayout = nullptr;
+        auto *sideScroll = ExeHarborGui::createTransparentScrollArea(
+            sidebar, &sideScrollContent, &sideScrollLayout, QStringLiteral("sidebarScrollArea"), 4, QMargins(0, 0, 0, 0));
+        sideLayout->addWidget(sideScroll, 1);
+
+        auto *navSection = new QLabel(bi("应用库", "Library"), sideScrollContent);
         navSection->setObjectName(QStringLiteral("sidebarSection"));
-        sideLayout->addWidget(navSection);
+        sideScrollLayout->addWidget(navSection);
 
-        auto addNavBtn = [sidebar, sideLayout](const QString &label) {
-            auto *btn = new QPushButton(label, sidebar);
+        auto addNavBtn = [sideScrollContent, sideScrollLayout](const QString &label) {
+            auto *btn = new QPushButton(label, sideScrollContent);
             btn->setCheckable(true);
             btn->setCursor(Qt::PointingHandCursor);
             ExeHarborTheme::setRole(btn, "sidebar");
-            sideLayout->addWidget(btn);
+            sideScrollLayout->addWidget(btn);
             return btn;
         };
         navAll = addNavBtn(bi("  全部应用", "  All Apps"));
@@ -106,17 +112,17 @@ MainWindow::MainWindow()
         navOther = addNavBtn(bi("  工具与服务", "  Tools && Services"));
         navAll->setChecked(true);
 
-        sideLayout->addStretch();
+        sideScrollLayout->addStretch();
 
-        auto *toolSection = new QLabel(bi("快捷工具", "Quick Tools"), sidebar);
+        auto *toolSection = new QLabel(bi("快捷工具", "Quick Tools"), sideScrollContent);
         toolSection->setObjectName(QStringLiteral("sidebarSection"));
-        sideLayout->addWidget(toolSection);
+        sideScrollLayout->addWidget(toolSection);
 
-        auto addSideTool = [sidebar, sideLayout](const QString &label) {
-            auto *btn = new QPushButton(label, sidebar);
+        auto addSideTool = [sideScrollContent, sideScrollLayout](const QString &label) {
+            auto *btn = new QPushButton(label, sideScrollContent);
             btn->setCursor(Qt::PointingHandCursor);
             ExeHarborTheme::setRole(btn, "sidebarTool");
-            sideLayout->addWidget(btn);
+            sideScrollLayout->addWidget(btn);
             return btn;
         };
         sidePackage = addSideTool(bi("  打包应用为 DEB…", "  Package as DEB…"));
@@ -211,10 +217,15 @@ MainWindow::MainWindow()
         ExeHarborTheme::setRole(remove, "destructive");
         layout->addWidget(actionStrip);
 
-        // Main View Stack: Page 0 = Apple Empty State Hero Card, Page 1 = App Table
+        // Main View Stack: Page 0 = Apple Empty State Hero Card (scrollable on compact heights), Page 1 = App Table
         contentStack = new QStackedWidget(content);
 
-        auto *emptyCard = new QFrame(contentStack);
+        QWidget *emptyScrollHost = nullptr;
+        QVBoxLayout *emptyScrollLayout = nullptr;
+        auto *emptyScroll = ExeHarborGui::createTransparentScrollArea(
+            contentStack, &emptyScrollHost, &emptyScrollLayout, QStringLiteral("emptyStateScrollArea"), 0, QMargins(0, 0, 0, 0));
+
+        auto *emptyCard = new QFrame(emptyScrollHost);
         emptyCard->setObjectName(QStringLiteral("dropZoneCard"));
         auto *emptyLayout = new QVBoxLayout(emptyCard);
         emptyLayout->setAlignment(Qt::AlignCenter);
@@ -257,7 +268,8 @@ MainWindow::MainWindow()
         }
         emptyLayout->addSpacing(6);
         emptyLayout->addLayout(pillRow);
-        contentStack->addWidget(emptyCard);
+        emptyScrollLayout->addWidget(emptyCard, 1);
+        contentStack->addWidget(emptyScroll);
 
         table = new QTableWidget(0, 4, contentStack);
         table->setHorizontalHeaderLabels({bi("应用名称", "Application"), bi("容器配置", "Container"),
