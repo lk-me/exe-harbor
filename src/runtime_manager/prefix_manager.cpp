@@ -205,26 +205,54 @@ bool isBwrapUserFolderSymlink(const QString &driveC, const QFileInfo &info)
     if (!info.isSymLink())
         return false;
     const QString target = info.symLinkTarget();
+    const QString cleanTarget = QDir::cleanPath(target);
     const QString rel = QDir(driveC).relativeFilePath(info.absoluteFilePath());
     if (!rel.startsWith(QStringLiteral("users/"), Qt::CaseInsensitive))
         return false;
-    if (target.startsWith(QStringLiteral("/work/home")))
+    const QStringList parts = rel.split(QLatin1Char('/'), QString::SkipEmptyParts);
+    if (parts.size() < 3 || !safeComponent(parts[1]))
+        return false;
+    if (cleanTarget == QStringLiteral("/work/home") || cleanTarget.startsWith(QStringLiteral("/work/home/")))
         return true;
     // Wine initializes standard user shell folders as symlinks into $HOME (including test tmp homes).
-    const QStringList parts = rel.split(QLatin1Char('/'), QString::SkipEmptyParts);
-    if (parts.size() == 3) {
-        static const QSet<QString> standardFolders{
-            QStringLiteral("desktop"), QStringLiteral("documents"), QStringLiteral("downloads"),
-            QStringLiteral("music"), QStringLiteral("pictures"), QStringLiteral("videos"),
-            QStringLiteral("templates"), QStringLiteral("my documents"), QStringLiteral("my music"),
-            QStringLiteral("my pictures"), QStringLiteral("my videos"), QStringLiteral("links"),
-            QStringLiteral("favorites"), QStringLiteral("searches"), QStringLiteral("contacts"),
-            QStringLiteral("saved games"),
-        };
-        if (standardFolders.contains(parts[2].toLower()))
+    const auto isStandardShellFolder = [&]() -> bool {
+        if (parts.size() == 3) {
+            static const QSet<QString> standardFolders{
+                QStringLiteral("desktop"), QStringLiteral("documents"), QStringLiteral("downloads"),
+                QStringLiteral("music"), QStringLiteral("pictures"), QStringLiteral("videos"),
+                QStringLiteral("templates"), QStringLiteral("my documents"), QStringLiteral("my music"),
+                QStringLiteral("my pictures"), QStringLiteral("my videos"), QStringLiteral("links"),
+                QStringLiteral("favorites"), QStringLiteral("searches"), QStringLiteral("contacts"),
+                QStringLiteral("saved games"),
+            };
+            return standardFolders.contains(parts[2].toLower());
+        }
+        // Wine 9+/11+ also links XDG Templates at AppData/Roaming/Microsoft/Windows/Templates.
+        if (parts.size() == 7
+                && parts[2].compare(QStringLiteral("appdata"), Qt::CaseInsensitive) == 0
+                && parts[3].compare(QStringLiteral("roaming"), Qt::CaseInsensitive) == 0
+                && parts[4].compare(QStringLiteral("microsoft"), Qt::CaseInsensitive) == 0
+                && parts[5].compare(QStringLiteral("windows"), Qt::CaseInsensitive) == 0
+                && parts[6].compare(QStringLiteral("templates"), Qt::CaseInsensitive) == 0)
             return true;
-    }
-    return false;
+        if (parts.size() == 6
+                && parts[2].compare(QStringLiteral("application data"), Qt::CaseInsensitive) == 0
+                && parts[3].compare(QStringLiteral("microsoft"), Qt::CaseInsensitive) == 0
+                && parts[4].compare(QStringLiteral("windows"), Qt::CaseInsensitive) == 0
+                && parts[5].compare(QStringLiteral("templates"), Qt::CaseInsensitive) == 0)
+            return true;
+        return false;
+    };
+    if (!isStandardShellFolder())
+        return false;
+    // Restrict standard shell folder symlink targets to $HOME so symlinks cannot escape to arbitrary system paths.
+    const QString envHome = QDir::cleanPath(qEnvironmentVariable("HOME"));
+    const QString qtHome = QDir::cleanPath(QDir::homePath());
+    const auto underDir = [&](const QString &base) {
+        return !base.isEmpty() && base != QStringLiteral("/")
+            && (cleanTarget == base || cleanTarget.startsWith(base + QLatin1Char('/')));
+    };
+    return underDir(envHome) || underDir(qtHome);
 }
 
 void copyDirectoryTreeMergeNoSymlinks(const QString &srcDir, const QString &dstDir)
@@ -361,6 +389,9 @@ bool promotePreinstallSnapshot(const QString &snapshotPath, const QString &targe
             if (entry.isSymLink() && entry.symLinkTarget().startsWith(QStringLiteral("/work/home")))
                 QFile::remove(entry.absoluteFilePath());
         }
+        const QFileInfo roamingTemplates(snapUserDir + QStringLiteral("/AppData/Roaming/Microsoft/Windows/Templates"));
+        if (roamingTemplates.isSymLink() && roamingTemplates.symLinkTarget().startsWith(QStringLiteral("/work/home")))
+            QFile::remove(roamingTemplates.absoluteFilePath());
         if (safeComponent(hostUser) && snapUser.compare(hostUser, Qt::CaseInsensitive) != 0) {
             const QString hostUserDir = targetDriveC + QStringLiteral("/users/") + hostUser;
             copyDirectoryTreeMergeNoSymlinks(snapUserDir, hostUserDir);

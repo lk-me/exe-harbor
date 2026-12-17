@@ -177,7 +177,9 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                 result["nsis_crc_mismatch"] = true;
             if (plan["pe_checksum_mismatch"] == true)
                 result["pe_checksum_mismatch"] = true;
-            auto run=runInstaller(paths,prefix,arch,file,installer,runArgs,limits.installerSeconds,
+            const int effectiveInstallerSeconds = installer == QLatin1String("office-c2r")
+                ? qMax(limits.installerSeconds, 900) : limits.installerSeconds;
+            auto run=runInstaller(paths,prefix,arch,file,installer,runArgs,effectiveInstallerSeconds,
                                   true,autoWizard,diagnostic,acceptInstallerLicense,value(plan,"sha256"),{},value(plan,"win_version"),activeRecipe);
             if (!run.process.timedOut && run.process.exitCode!=0 && installer=="nsis" && !autoWizard) {
                 const int code = run.nativeExit >= 0 ? run.nativeExit : run.process.exitCode;
@@ -340,10 +342,13 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                         observation=inspectBackground(entry,arch,env,true);
                         if (!targetProof(DetectService,observation) && !observation.contains("reason"))
                             observation["reason"]="service_evidence_missing";
-                    } else if (observation.isEmpty())
+                    } else if (observation.isEmpty()) {
+                        const int baseStartupMs = installer == QLatin1String("office-c2r")
+                            ? qMax(limits.startupMilliseconds, 45000) : limits.startupMilliseconds;
                         observation=observeTrialWindow(entry,expectedWindow,arch,env,
-                            index==0?limits.startupMilliseconds:limits.startupMilliseconds-8000,value(plan,"sha256"),
+                            index==0?baseStartupMs:qMax(10000, baseStartupMs-8000),value(plan,"sha256"),
                             required.contains("wine-mono"),effectivePlan,before);
+                    }
                     if (!portable && observation["reason"]=="interactive_installer_window")
                         observation["reason"]=startupSetupReason(value(observation,"reason"),value(plan,"sha256"),entrySha);
                     observation["attempted_entry"]=relative;

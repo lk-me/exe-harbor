@@ -1173,8 +1173,9 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
     const auto allowed=allowedRuntimes();
     if (std::any_of(verbs.begin(),verbs.end(),[&](const auto &verb) { return !allowed.contains(verb); }))
         throw Error(QStringLiteral("试装依赖不在支持的运行库范围内。"));
-    const int installerSeconds=extension==TrialExtension::Installer?90:50;
-    const int startupMilliseconds=extension==TrialExtension::Startup?30000:18000;
+    const bool isOfficeC2r = value(analysis, "installer") == QLatin1String("office-c2r");
+    const int installerSeconds = isOfficeC2r ? 900 : (extension==TrialExtension::Installer?90:50);
+    const int startupMilliseconds = isOfficeC2r ? 45000 : (extension==TrialExtension::Startup?30000:18000);
     const bool runtimeRecovery=!verbs.isEmpty();
     const int runtimeSeconds=(verbs.contains("dotnet48") || verbs.contains("dotnet40") || verbs.contains(WebView2Runtime))?TrialFrameworkRecoverySeconds:
         runtimeRecovery?TrialRuntimeRecoverySeconds:TrialRuntimeSeconds;

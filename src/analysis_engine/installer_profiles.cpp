@@ -102,7 +102,7 @@ QString silentArguments(const QString &installer, const QString &sha256)
         return value(installerProfiles().value(sha256).toObject(),"silent");
     }
     return QHash<QString,QString>{{"installbuilder","--mode unattended --unattendedmodeui none"},{"nsis","/S"},{"iexpress","/Q"},{"cabinet-setup","/quiet"},{"sse-setup","/SILENT"},{"7zip","/S"},{"mozilla-sfx","/S"},{"winrar-sfx","/S"},{"autohotkey-setup","/silent"},{"bandizip-setup","/S"},{"sumatrapdf-installer","-install -s"},{"inno","/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-"},{"inno-vscode","/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CURRENTUSER /MERGETASKS=!runcode"},
-        {"installshield","/s /v\"/qn\""},{"msi","/qn /norestart"},{"wix","/quiet"},{"squirrel","--silent"},{"portable-python-sfx","-y"}}
+        {"installshield","/s /v\"/qn\""},{"msi","/qn /norestart"},{"wix","/quiet"},{"squirrel","--silent"},{"portable-python-sfx","-y"},{"office-c2r","/configure"}}
         .value(installer);
 }
 

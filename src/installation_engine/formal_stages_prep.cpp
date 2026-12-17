@@ -561,7 +561,7 @@ void Lifecycle::stagePlan(InstallContext &ctx)
     else if (ctx.installer == "nsis" && ctx.plan["nsis_crc_mismatch"] == true)
         ctx.args.prepend(QStringLiteral("/NCRC"));
     ctx.applicationWindows = installerApplicationWindows(ctx.hash);
-    ctx.shared = wineRuntimeWow64() && options.remoteTrialUrl.isEmpty();
+    ctx.shared = wineRuntimeWow64() && options.remoteTrialUrl.isEmpty() && ctx.installer != QLatin1String("office-c2r");
     ctx.owner = ctx.shared ? QStringLiteral("shared-wow64") : ctx.appid;
     ctx.prefixArch = ctx.shared ? QStringLiteral("x64") : ctx.arch;
 

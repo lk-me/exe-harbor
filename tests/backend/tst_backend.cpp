@@ -4,7 +4,9 @@
 #include "failuretaxonomy.h"
 #include "installpipeline.h"
 #include "migrations.h"
+#include "office_c2r.h"
 #include "packager.h"
+#include "registry_records.h"
 #include "replay.h"
 #include "aiprofile.h"
 #include "appdb.h"
@@ -8251,6 +8253,391 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
             strictThrew = QString::fromUtf8(e.what()).contains(QStringLiteral("程序入口与试装"));
         }
         QVERIFY(strictThrew);
+    }
+
+    void officeC2rDetectionAndConfigXml()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+
+        // Synthetic ProPlus2024Retail offline layout
+        const QString root = temp.filePath(QStringLiteral("ProPlus2024Retail"));
+        const QString dataBuild = root + QStringLiteral("/Office/Data/16.0.17928.20148");
+        makeDirectory(dataBuild);
+
+        QByteArray rootStub = minimalPe(1101);
+        rootStub.append("Office\\setup32.exe\0Office\\setup64.exe\0Microsoft Office\0", 55);
+        const QString rootSetup = root + QStringLiteral("/Setup.exe");
+        writeFile(rootSetup, rootStub);
+
+        QByteArray odtBoot = minimalPe(1102);
+        odtBoot.append("ClickToRun\0Running ODT Configure Mode.\0/configure\0AllowCdnFallback\0", 67);
+        const QString setup32 = root + QStringLiteral("/Office/Setup32.exe");
+        writeFile(setup32, odtBoot);
+        writeFile(root + QStringLiteral("/Office/Data/v32.cab"), QByteArray("stub"));
+        writeFile(dataBuild + QStringLiteral("/stream.x86.x-none.dat"), QByteArray("x86"));
+        writeFile(dataBuild + QStringLiteral("/stream.x86.zh-cn.dat"), QByteArray("zh"));
+        writeFile(dataBuild + QStringLiteral("/stream.x64.x-none.dat"), QByteArray("x64"));
+        writeFile(dataBuild + QStringLiteral("/stream.x64.en-us.dat"), QByteArray("en"));
+
+        // Case A: Root Setup.exe
+        const auto pkgA = detectOfficeC2rPackage(rootSetup);
+        QVERIFY(pkgA.valid);
+        QCOMPARE(pkgA.edition, QStringLiteral("32"));
+        QCOMPARE(pkgA.language, QStringLiteral("zh-cn"));
+        QCOMPARE(pkgA.productId, QStringLiteral("ProPlus2024Retail"));
+        QCOMPARE(pkgA.build, QStringLiteral("16.0.17928.20148"));
+        QCOMPARE(pkgA.displayName, QStringLiteral("Microsoft Office 2024"));
+        QCOMPARE(QFileInfo(pkgA.bootstrapper).fileName(), QStringLiteral("Setup32.exe"));
+
+        // Case B: Direct Office/Setup32.exe
+        const auto pkgB = detectOfficeC2rPackage(setup32);
+        QVERIFY(pkgB.valid);
+        QCOMPARE(pkgB.mediaRoot, pkgA.mediaRoot);
+        QCOMPARE(pkgB.bootstrapper, pkgA.bootstrapper);
+
+        // Case C: Sibling odt/setup.exe + config-ltsc2024-x86.xml + ltsc2024-src/Office/Data
+        const QString ltscRoot = temp.filePath(QStringLiteral("ltsc2024-src"));
+        const QString ltscBuild = ltscRoot + QStringLiteral("/Office/Data/16.0.17932.20162");
+        makeDirectory(ltscBuild);
+        writeFile(ltscBuild + QStringLiteral("/stream.x86.x-none.dat"), QByteArray("x86"));
+        writeFile(ltscBuild + QStringLiteral("/stream.x86.zh-cn.dat"), QByteArray("zh"));
+        const QString odtDir = temp.filePath(QStringLiteral("odt"));
+        makeDirectory(odtDir);
+        const QString odtExe = odtDir + QStringLiteral("/setup.exe");
+        writeFile(odtExe, odtBoot);
+        writeFile(odtDir + QStringLiteral("/config-ltsc2024-x86.xml"), QByteArray(
+            "<Configuration><Add SourcePath=\"C:\\ltsc2024-src\" OfficeClientEdition=\"32\" Channel=\"PerpetualVL2024\">"
+            "<Product ID=\"ProPlus2024Volume\"><Language ID=\"zh-cn\" /><ExcludeApp ID=\"Teams\" /></Product>"
+            "</Add></Configuration>"));
+        const auto pkgC = detectOfficeC2rPackage(odtExe);
+        QVERIFY(pkgC.valid);
+        QCOMPARE(pkgC.productId, QStringLiteral("ProPlus2024Volume"));
+        QCOMPARE(pkgC.channel, QStringLiteral("PerpetualVL2024"));
+        QCOMPARE(pkgC.edition, QStringLiteral("32"));
+        QCOMPARE(pkgC.language, QStringLiteral("zh-cn"));
+        QCOMPARE(pkgC.displayName, QStringLiteral("Microsoft Office LTSC 2024"));
+        QCOMPARE(pkgC.excludeApps, QStringList{QStringLiteral("Teams")});
+
+        // Negative case: plain Setup.exe without Office/Data must not match
+        const QString plainExe = temp.filePath(QStringLiteral("Setup.exe"));
+        writeFile(plainExe, minimalPe(1103));
+        const auto pkgNone = detectOfficeC2rPackage(plainExe);
+        QVERIFY(!pkgNone.valid);
+
+        // Valid XML generation
+        QString err = QStringLiteral("stale");
+        const QString xml = buildOfficeC2rConfigXml(pkgA, QStringLiteral("C:\\.exeharbor-c2r-src"),
+                                                    QStringLiteral("C:\\logs"), &err);
+        QVERIFY(err.isEmpty());
+        QVERIFY(xml.contains(QStringLiteral("SourcePath=\"C:\\.exeharbor-c2r-src\"")));
+        QVERIFY(xml.contains(QStringLiteral("OfficeClientEdition=\"32\"")));
+        QVERIFY(xml.contains(QStringLiteral("AllowCdnFallback=\"FALSE\"")));
+        QVERIFY(xml.contains(QStringLiteral("<Product ID=\"ProPlus2024Retail\">")));
+        QVERIFY(xml.contains(QStringLiteral("<Language ID=\"zh-cn\" />")));
+        QVERIFY(xml.contains(QStringLiteral("<Display Level=\"None\" AcceptEULA=\"TRUE\" />")));
+        QVERIFY(xml.contains(QStringLiteral("<Updates Enabled=\"FALSE\" />")));
+
+        // Boundary / XML injection rejections
+        auto badProd = pkgA;
+        badProd.productId = QStringLiteral("ProPlus\"/><Inject");
+        QVERIFY(buildOfficeC2rConfigXml(badProd, QStringLiteral("C:\\src"), {}, &err).isEmpty());
+        QVERIFY(!err.isEmpty());
+
+        auto badEd = pkgA;
+        badEd.edition = QStringLiteral("99");
+        QVERIFY(buildOfficeC2rConfigXml(badEd, QStringLiteral("C:\\src"), {}, &err).isEmpty());
+        QVERIFY(!err.isEmpty());
+
+        QVERIFY(buildOfficeC2rConfigXml(pkgA, QStringLiteral("relative/path"), {}, &err).isEmpty());
+        QVERIFY(!err.isEmpty());
+
+        // analyze() end-to-end plan fields
+        const Paths paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        const auto res = analyze(paths, rootSetup, false, false);
+        QCOMPARE(value(res.plan, "installer"), QStringLiteral("office-c2r"));
+        QCOMPARE(value(res.plan, "win_version"), QStringLiteral("win10"));
+        QCOMPARE(value(res.plan, "arch"), QStringLiteral("x64"));
+        QCOMPARE(value(res.plan, "silent_args"), QStringLiteral("/configure"));
+        QCOMPARE(value(res.plan, "name"), QStringLiteral("Microsoft Office 2024"));
+        QVERIFY(res.plan["dependencies"].toArray().isEmpty());
+        QCOMPARE(value(res.plan["office_c2r"].toObject(), "product_id"), QStringLiteral("ProPlus2024Retail"));
+    }
+
+    void officeC2rSuiteEntriesAndDisplayNames()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString prefix = temp.filePath(QStringLiteral("prefix"));
+        const QString office16 = prefix + QStringLiteral("/drive_c/Program Files (x86)/Microsoft Office/root/Office16");
+        const QString c2rDir = prefix + QStringLiteral("/drive_c/Program Files/Common Files/Microsoft Shared/ClickToRun");
+        makeDirectory(office16);
+        makeDirectory(c2rDir);
+        writeFile(prefix + QStringLiteral("/system.reg"), QByteArray("WINE REGISTRY Version 2\n"));
+        writeFile(office16 + QStringLiteral("/WINWORD.EXE"), minimalPe(1201));
+        writeFile(office16 + QStringLiteral("/EXCEL.EXE"), minimalPe(1202));
+        writeFile(office16 + QStringLiteral("/POWERPNT.EXE"), minimalPe(1203));
+        writeFile(c2rDir + QStringLiteral("/OfficeClickToRun.exe"), minimalPe(1204));
+
+        const auto suite = findInstalledOfficeSuiteApps(prefix, QStringLiteral("32"), QStringLiteral("ProPlus2024Retail"));
+        QCOMPARE(suite.size(), 3);
+        QCOMPARE(suite[0].suffix, QStringLiteral("word"));
+        QCOMPARE(suite[0].displayName, QStringLiteral("Microsoft Word 2024"));
+        QCOMPARE(suite[1].suffix, QStringLiteral("excel"));
+        QCOMPARE(suite[1].displayName, QStringLiteral("Microsoft Excel 2024"));
+        QCOMPARE(suite[2].suffix, QStringLiteral("powerpoint"));
+        QCOMPARE(suite[2].displayName, QStringLiteral("Microsoft PowerPoint 2024"));
+
+        const QJsonObject plan{
+            {QStringLiteral("installer"), QStringLiteral("office-c2r")},
+            {QStringLiteral("office_c2r"), QJsonObject{
+                {QStringLiteral("edition"), QStringLiteral("32")},
+                {QStringLiteral("product_id"), QStringLiteral("ProPlus2024Retail")}
+            }}
+        };
+        const auto candidates = entryCandidates(prefix, plan, nullptr, false);
+        QCOMPARE(candidates.size(), 3);
+        QVERIFY(candidates[0].endsWith(QStringLiteral("/WINWORD.EXE")));
+        QVERIFY(candidates[1].endsWith(QStringLiteral("/EXCEL.EXE")));
+        QVERIFY(candidates[2].endsWith(QStringLiteral("/POWERPNT.EXE")));
+
+        QCOMPARE(resolveInstalledAppDisplayName(prefix, office16, candidates[0], QStringLiteral("Microsoft Office 2024")),
+                 QStringLiteral("Microsoft Word 2024"));
+        QCOMPARE(resolveInstalledAppDisplayName(prefix, office16, candidates[1], QStringLiteral("Microsoft Office 2024")),
+                 QStringLiteral("Microsoft Excel 2024"));
+        QCOMPARE(resolveInstalledAppDisplayName(prefix, office16, candidates[2], QStringLiteral("Microsoft Office 2024")),
+                 QStringLiteral("Microsoft PowerPoint 2024"));
+    }
+
+    void officeC2rFormalInstallRegistersSuiteAppsAndCleansSymlink()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const Paths paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        const QString fakeWineDir = temp.filePath(QStringLiteral("fakewine"));
+        makeDirectory(fakeWineDir + QStringLiteral("/bin"));
+        makeDirectory(fakeWineDir + QStringLiteral("/lib/wine/x86_64-unix"));
+        makeDirectory(fakeWineDir + QStringLiteral("/lib/wine/x86_64-windows"));
+        makeDirectory(fakeWineDir + QStringLiteral("/lib/wine/loongarch64-unix"));
+        makeDirectory(fakeWineDir + QStringLiteral("/lib/wine/loongarch64-windows"));
+        makeDirectory(fakeWineDir + QStringLiteral("/lib/wine/i386-windows"));
+
+        // Fake Wine binary that verifies /configure XML + pure-ASCII C:\.exeharbor-c2r-src symlink and creates Office16 suite binaries.
+        const QString fakeWine = fakeWineDir + QStringLiteral("/bin/wine");
+        writeFile(fakeWine, QByteArray(
+            "#!/bin/sh\n"
+            "if [ \"$1\" = \"--version\" ]; then echo 'wine-11.16'; exit 0; fi\n"
+            "if [ \"$1\" = \"reg\" ]; then exit 0; fi\n"
+            "if [ \"$1\" = \"regedit\" ]; then touch \"$WINEPREFIX/drive_c/.firstrun-reg-applied\"; exit 0; fi\n"
+            "if [ \"$2\" = \"/configure\" ]; then\n"
+            "  [ -L \"$WINEPREFIX/drive_c/.exeharbor-c2r-src\" ] || exit 11\n"
+            "  [ -f \"$WINEPREFIX/drive_c/.exeharbor-c2r-src/Office/Setup32.exe\" ] || exit 12\n"
+            "  OUT=\"$WINEPREFIX/drive_c/Program Files (x86)/Microsoft Office/root/Office16\"\n"
+            "  mkdir -p \"$OUT\"\n"
+            "  printf 'MZWORD' > \"$OUT/WINWORD.EXE\"\n"
+            "  printf 'MZEXCEL' > \"$OUT/EXCEL.EXE\"\n"
+            "  printf 'MZPPT' > \"$OUT/POWERPNT.EXE\"\n"
+            "  exit 0\n"
+            "fi\n"
+            "exit 0\n"));
+        QFile::setPermissions(fakeWine, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        const QString fakeBoot = fakeWineDir + QStringLiteral("/bin/wineboot");
+        writeFile(fakeBoot, QByteArray(
+            "#!/bin/sh\n"
+            "mkdir -p \"$WINEPREFIX/drive_c/windows/Fonts\" \"$WINEPREFIX/drive_c/windows/system32\" \"$WINEPREFIX/drive_c/windows/temp\"\n"
+            "printf 'WINE REGISTRY Version 2\\n' > \"$WINEPREFIX/system.reg\"\n"
+            "printf 'WINE REGISTRY Version 2\\n' > \"$WINEPREFIX/user.reg\"\n"
+            "printf 'WINE REGISTRY Version 2\\n' > \"$WINEPREFIX/userdef.reg\"\n"
+            "exit 0\n"));
+        QFile::setPermissions(fakeBoot, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        const QString fakeServer = fakeWineDir + QStringLiteral("/bin/wineserver");
+        writeFile(fakeServer, QByteArray("#!/bin/sh\nexit 0\n"));
+        QFile::setPermissions(fakeServer, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+
+        // Build synthetic Office 2024 layout under a path containing Chinese characters (tests pure-ASCII C:\ staging!)
+        const QString mediaRoot = temp.filePath(QStringLiteral("下载/ProPlus2024Retail"));
+        const QString dataBuild = mediaRoot + QStringLiteral("/Office/Data/16.0.17928.20148");
+        makeDirectory(dataBuild);
+        QByteArray rootStub = minimalPe(1301);
+        rootStub.append("Office\\setup32.exe\0Microsoft Office\0", 36);
+        const QString setupExe = mediaRoot + QStringLiteral("/Setup.exe");
+        writeFile(setupExe, rootStub);
+        QByteArray odtBoot = minimalPe(1302);
+        odtBoot.append("ClickToRun\0Running ODT Configure Mode.\0/configure\0AllowCdnFallback\0", 67);
+        writeFile(mediaRoot + QStringLiteral("/Office/Setup32.exe"), odtBoot);
+        writeFile(dataBuild + QStringLiteral("/stream.x86.x-none.dat"), QByteArray("x86"));
+        writeFile(dataBuild + QStringLiteral("/stream.x86.zh-cn.dat"), QByteArray("zh"));
+
+        const QByteArray oldHome = qgetenv("EXE_MANAGER_HOME");
+        const QByteArray oldXdgData = qgetenv("XDG_DATA_HOME");
+        const QByteArray oldFontsNoSys = qgetenv("EXE_MANAGER_FONTS_NO_SYSTEM");
+        const QByteArray oldCmd = qgetenv("EXE_MANAGER_CMD");
+        const QString xdgData = temp.filePath(QStringLiteral("xdg-data"));
+        makeDirectory(xdgData + QStringLiteral("/applications"));
+        qputenv("EXE_MANAGER_HOME", paths.root.toUtf8());
+        qputenv("XDG_DATA_HOME", xdgData.toUtf8());
+        qputenv("EXE_MANAGER_FONTS_NO_SYSTEM", "1");
+        qputenv("EXE_MANAGER_CMD", QByteArray("/usr/bin/exe-manager"));
+        saveWineRuntime(paths, fakeWine);
+        loadWineRuntime(paths);
+        struct EnvGuard {
+            Paths p;
+            QByteArray h, x, f, c;
+            ~EnvGuard() {
+                saveWineRuntime(p, {});
+                loadWineRuntime(p);
+                if (h.isEmpty()) qunsetenv("EXE_MANAGER_HOME"); else qputenv("EXE_MANAGER_HOME", h);
+                if (x.isEmpty()) qunsetenv("XDG_DATA_HOME"); else qputenv("XDG_DATA_HOME", x);
+                if (f.isEmpty()) qunsetenv("EXE_MANAGER_FONTS_NO_SYSTEM"); else qputenv("EXE_MANAGER_FONTS_NO_SYSTEM", f);
+                if (c.isEmpty()) qunsetenv("EXE_MANAGER_CMD"); else qputenv("EXE_MANAGER_CMD", c);
+            }
+        } envGuard{paths, oldHome, oldXdgData, oldFontsNoSys, oldCmd};
+
+        Lifecycle lifecycle(paths);
+        PrepareOptions prepOpts;
+        prepOpts.noRea = true;
+        const auto prep = lifecycle.prepare(setupExe, prepOpts);
+        QCOMPARE(value(prep["plan"].toObject(), "installer"), QStringLiteral("office-c2r"));
+
+        InstallOptions opts;
+        opts.dependencies = false;
+        opts.trial = false;
+        opts.launch = false;
+        opts.reviewed.expectedSha = sha256(setupExe);
+        opts.reviewed.reviewedPlan = jsonInt(prep["plan_id"]);
+        opts.reviewed.noRea = true;
+        const auto res = lifecycle.install(setupExe, opts);
+        QCOMPARE(value(res, "status"), QStringLiteral("installed"));
+        QCOMPARE(value(res, "name"), QStringLiteral("Microsoft Word 2024"));
+        QVERIFY(value(res, "entry").endsWith(QStringLiteral("/WINWORD.EXE")));
+        QVERIFY(QFileInfo(value(res, "desktop_file")).isFile());
+        QVERIFY(value(res, "desktop_file").endsWith(QStringLiteral("-wine.desktop")));
+        QVERIFY(value(res, "desktop_file").contains(QStringLiteral("Word"), Qt::CaseInsensitive));
+
+        // Verify symlink was cleaned up cleanly and first-run privacy registry payload was applied!
+        const QString prefix = value(res, "container_path");
+        QVERIFY(!prefix.contains(QStringLiteral("shared-wow64")));
+        QVERIFY(!QFileInfo(prefix + QStringLiteral("/drive_c/.exeharbor-c2r-src")).exists());
+        QVERIFY(!QFileInfo(prefix + QStringLiteral("/drive_c/.exeharbor-c2r-src")).isSymLink());
+        QVERIFY(QFileInfo(prefix + QStringLiteral("/drive_c/.firstrun-reg-applied")).isFile());
+        const QString firstRunReg = officeC2rFirstRunRegContent();
+        QVERIFY(firstRunReg.contains(QStringLiteral("BootedRTM")));
+        QVERIFY(firstRunReg.contains(QStringLiteral("ShownFirstRunOptin")));
+        QVERIFY(firstRunReg.contains(QStringLiteral("ControllerConnectedServicesEnabled")));
+
+        // Verify Word, Excel, and PowerPoint are all registered independently in the same dedicated container!
+        const auto suiteApps = res["suite_apps"].toArray();
+        QCOMPARE(suiteApps.size(), 2);
+        const auto apps = lifecycle.list(false);
+        QCOMPARE(apps.size(), 3);
+        QSet<QString> names;
+        QSet<qint64> containerIds;
+        for (const auto &v : apps) {
+            const auto o = v.toObject();
+            names.insert(value(o, "name"));
+            containerIds.insert(identifier(o, "container_id"));
+            QVERIFY(QFileInfo(value(o, "desktop_file")).isFile());
+        }
+        QCOMPARE(containerIds.size(), 1);
+        QVERIFY(names.contains(QStringLiteral("Microsoft Word 2024")));
+        QVERIFY(names.contains(QStringLiteral("Microsoft Excel 2024")));
+        QVERIFY(names.contains(QStringLiteral("Microsoft PowerPoint 2024")));
+    }
+
+    void officeC2rWorkerDetectionAndWine11TemplatesSnapshotPromotion()
+    {
+        // 1. Distinguish active C2R installer workers from resident ClickToRunSvc ("OfficeClickToRun.exe /service").
+        QVERIFY(!isOfficeC2rWorkerProcess(
+            QStringLiteral("officeclicktorun.exe"),
+            QStringLiteral(R"(c:\program files\common files\microsoft shared\clicktorun\officeclicktorun.exe /service)")));
+        QVERIFY(!isOfficeC2rWorkerProcess(
+            QStringLiteral("officeclicktorun.exe"),
+            QStringLiteral(R"(officeclicktorun.exe -service)")));
+        QVERIFY(isOfficeC2rWorkerProcess(
+            QStringLiteral("officeclicktorun.exe"),
+            QStringLiteral(R"(officeclicktorun.exe platform=x86 culture=zh-cn productstoadd=proplus2024retail.16_zh-cn_x-none)")));
+        QVERIFY(isOfficeC2rWorkerProcess(
+            QStringLiteral("officeclicktorun.exe"),
+            QStringLiteral(R"(/opt/service/officeclicktorun.exe)")));
+        QVERIFY(isOfficeC2rWorkerProcess(QStringLiteral("officec2rclient.exe"), QStringLiteral("officec2rclient.exe /update")));
+        QVERIFY(isOfficeC2rWorkerProcess(QStringLiteral("integrator.exe"), QStringLiteral("integrator.exe /i")));
+        QVERIFY(isOfficeC2rWorkerProcess(QStringLiteral("setup32.exe"), QStringLiteral("setup32.exe /configure c:\\cfg.xml")));
+        QVERIFY(!isOfficeC2rWorkerProcess(QStringLiteral("winword.exe"), QStringLiteral("winword.exe")));
+
+        // 2. promotePreinstallSnapshot allows Wine 11.x AppData/Roaming/Microsoft/Windows/Templates -> $HOME/模板,
+        //    while still rejecting any user-folder symlink escaping outside $HOME / /work/home.
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString fakeHome = temp.filePath(QStringLiteral("fake-home"));
+        makeDirectory(fakeHome + QStringLiteral("/模板"));
+        makeDirectory(fakeHome + QStringLiteral("/桌面"));
+        const QByteArray oldHome = qgetenv("HOME");
+        qputenv("HOME", fakeHome.toUtf8());
+        struct HomeGuard {
+            QByteArray h;
+            ~HomeGuard() {
+                if (h.isEmpty()) qunsetenv("HOME"); else qputenv("HOME", h);
+            }
+        } homeGuard{oldHome};
+
+        const QString installerSha = QString(64, QLatin1Char('a'));
+        const QString rawPrefix = temp.filePath(QStringLiteral("raw-prefix"));
+        const QString winTemplatesDir = rawPrefix + QStringLiteral("/drive_c/users/tester/AppData/Roaming/Microsoft/Windows");
+        makeDirectory(winTemplatesDir);
+        writeFile(rawPrefix + QStringLiteral("/system.reg"), "WINE REGISTRY Version 2\n");
+        writeFile(rawPrefix + QStringLiteral("/user.reg"), "WINE REGISTRY Version 2\n");
+        writeFile(rawPrefix + QStringLiteral("/userdef.reg"), "WINE REGISTRY Version 2\n");
+        QVERIFY(QFile::link(fakeHome + QStringLiteral("/桌面"), rawPrefix + QStringLiteral("/drive_c/users/tester/Desktop")));
+        QVERIFY(QFile::link(fakeHome + QStringLiteral("/模板"), winTemplatesDir + QStringLiteral("/Templates")));
+
+        const QString goodSnap = temp.filePath(QStringLiteral("good-snap/prefix"));
+        QVERIFY(savePrefixSnapshot(
+            rawPrefix, goodSnap, installerSha, {}, {}, {},
+            {{QStringLiteral("user"), QStringLiteral("tester")},
+             {QStringLiteral("win_version"), QStringLiteral("win10")},
+             {QStringLiteral("wine_version"), QStringLiteral("wine-11.16")},
+             {QStringLiteral("verbs"), QJsonArray{}}}));
+
+        QString reason;
+        const QString promotedPrefix = temp.filePath(QStringLiteral("promoted/prefix"));
+        QVERIFY2(promotePreinstallSnapshot(goodSnap, promotedPrefix, installerSha, QStringLiteral("x64"),
+                                           QStringLiteral("win10"), QStringLiteral("wine-11.16"), {}, &reason),
+                 qPrintable(reason));
+        QVERIFY(reason.isEmpty());
+        QVERIFY(healthy(promotedPrefix));
+
+        // Security check: Templates or Desktop pointing to /etc/passwd MUST still be rejected!
+        const QString evilTemplatesSnap = temp.filePath(QStringLiteral("evil-templates-snap/prefix"));
+        QVERIFY(savePrefixSnapshot(
+            rawPrefix, evilTemplatesSnap, installerSha, {}, {}, {},
+            {{QStringLiteral("user"), QStringLiteral("tester")},
+             {QStringLiteral("win_version"), QStringLiteral("win10")},
+             {QStringLiteral("wine_version"), QStringLiteral("wine-11.16")},
+             {QStringLiteral("verbs"), QJsonArray{}}}));
+        const QString evilTemplatesLink = evilTemplatesSnap + QStringLiteral("/drive_c/users/tester/AppData/Roaming/Microsoft/Windows/Templates");
+        QVERIFY(QFile::remove(evilTemplatesLink));
+        QVERIFY(QFile::link(QStringLiteral("/etc/passwd"), evilTemplatesLink));
+        QVERIFY(!promotePreinstallSnapshot(evilTemplatesSnap, temp.filePath(QStringLiteral("evil-out-1")),
+                                           installerSha, QStringLiteral("x64"),
+                                           QStringLiteral("win10"), QStringLiteral("wine-11.16"), {}, &reason));
+        QCOMPARE(reason, QStringLiteral("snapshot_unsafe_symlink"));
+        QVERIFY(!QFileInfo::exists(temp.filePath(QStringLiteral("evil-out-1"))));
+
+        const QString evilDesktopSnap = temp.filePath(QStringLiteral("evil-desktop-snap/prefix"));
+        QVERIFY(savePrefixSnapshot(
+            rawPrefix, evilDesktopSnap, installerSha, {}, {}, {},
+            {{QStringLiteral("user"), QStringLiteral("tester")},
+             {QStringLiteral("win_version"), QStringLiteral("win10")},
+             {QStringLiteral("wine_version"), QStringLiteral("wine-11.16")},
+             {QStringLiteral("verbs"), QJsonArray{}}}));
+        const QString evilDesktopLink = evilDesktopSnap + QStringLiteral("/drive_c/users/tester/Desktop");
+        QVERIFY(QFile::remove(evilDesktopLink));
+        QVERIFY(QFile::link(QStringLiteral("/etc/passwd"), evilDesktopLink));
+        QVERIFY(!promotePreinstallSnapshot(evilDesktopSnap, temp.filePath(QStringLiteral("evil-out-2")),
+                                           installerSha, QStringLiteral("x64"),
+                                           QStringLiteral("win10"), QStringLiteral("wine-11.16"), {}, &reason));
+        QCOMPARE(reason, QStringLiteral("snapshot_unsafe_symlink"));
+        QVERIFY(!QFileInfo::exists(temp.filePath(QStringLiteral("evil-out-2"))));
     }
 };
 

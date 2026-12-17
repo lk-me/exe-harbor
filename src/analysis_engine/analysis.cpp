@@ -1,4 +1,5 @@
 #include "analysis_internal.h"
+#include "office_c2r.h"
 #include "pluginhost.h"
 #include "readiness.h"
 #include "wineruntime.h"
@@ -471,7 +472,24 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
     if (!innerPayload.bundledFonts.isEmpty())
         evidence.append("fonts:bundled=" + innerPayload.bundledFonts.join(','));
     const auto detectedInstaller=installer;
-    if (pe && !silentArguments("manifest-exe",hash).isEmpty()) {
+    OfficeC2rPackage officeC2r;
+    if (pe && installer != QLatin1String("cabinet-setup") && silentArguments("manifest-exe", hash).isEmpty()) {
+        officeC2r = detectOfficeC2rPackage(path, blob);
+        if (officeC2r.valid) {
+            installer = QStringLiteral("office-c2r");
+            structure.insert(QStringLiteral("installer"), installer);
+            deps = QJsonArray{};
+            evidence.append(QStringLiteral("office:product=") + officeC2r.productId);
+            evidence.append(QStringLiteral("office:edition=") + officeC2r.edition);
+            evidence.append(QStringLiteral("office:lang=") + officeC2r.language);
+            if (!officeC2r.build.isEmpty())
+                evidence.append(QStringLiteral("office:build=") + officeC2r.build);
+            notes.append(bi("已识别 Microsoft Office Click-to-Run 离线安装包（%1，%2 位，语言 %3），将通过独立容器与离线配置静默安装 Word / Excel / PowerPoint。",
+                            "Detected Microsoft Office Click-to-Run offline package (%1, %2-bit, language %3); will silently install Word / Excel / PowerPoint into a dedicated container.")
+                             .arg(officeC2r.productId, officeC2r.edition, officeC2r.language));
+        }
+    }
+    if (pe && !officeC2r.valid && !silentArguments("manifest-exe",hash).isEmpty()) {
         installer="manifest-exe";
         const auto profile=installerProfiles().value(hash).toObject();
         const auto source=value(profile,"source");
@@ -490,9 +508,13 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
     auto targetArch=pe && installer=="manifest-exe" ? installerTargetArchitecture(hash,arch) : arch;
     if (installer=="portable-python-sfx")
         targetArch=value(portableDistribution,"arch");
+    if (officeC2r.valid)
+        targetArch = QStringLiteral("x64");
     if (targetArch!=arch)
         evidence.append("installer:payload-architecture="+targetArch);
     auto targetWindows=installerWindowsVersion(hash,targetArch);
+    if (officeC2r.valid)
+        targetWindows = QStringLiteral("win10");
     if (targetWindows=="win7") {
         bool needWin10 = (installer=="mozilla-sfx" || installer=="inno-vscode"
                           || installer=="bandizip-setup" || installer=="squirrel"
@@ -571,13 +593,24 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
     }
     if (targetWindows!=windowsVersion(targetArch)) evidence.append("installer:minimum-windows="+targetWindows);
     const auto fileMd5 = md5(path);
-    QJsonObject plan{{"schema_version",1},{"appid",slug+'-'+hash.left(8)},{"name",name},{"sha256",hash},{"md5",fileMd5},
+    const QString effectiveName = officeC2r.valid ? officeC2r.displayName : name;
+    QString effectiveSlug = slug;
+    if (officeC2r.valid) {
+        effectiveSlug = QStringLiteral("office-") + officeC2r.productId.toLower();
+        effectiveSlug.replace(QRegularExpression(QStringLiteral("[^a-z0-9._-]+")), QStringLiteral("-"));
+        effectiveSlug.remove(QRegularExpression(QStringLiteral("^[._-]+|[._-]+$")));
+        if (effectiveSlug.isEmpty())
+            effectiveSlug = QStringLiteral("office");
+    }
+    QJsonObject plan{{"schema_version",1},{"appid",effectiveSlug+'-'+hash.left(8)},{"name",effectiveName},{"sha256",hash},{"md5",fileMd5},
         {"size",double(image.size())},{"source_exe",path},{"win_version",targetWindows},{"arch",targetArch},
         {"kind",kind},{"installer",installer},{"framework",runtime},{"silent_args",silentArguments(installer,hash)},
         {"dependencies",deps},{"imports",jsonArray(libraries)},{"notes",notes},{"evidence",evidence},
         {"confidence",pe ? (libraries.isEmpty() ? .6 : .85) : .4},
         {"backend","rules"},{"installer_rules_revision",InstallerRulesRevision},{"ai_rules_revision",RulesVersion},{"needs_extraction",extraction},{"needs_manual",manual || extraction},
         {"required_fonts",fontProfile["required_fonts"]},{"font_profile",fontProfile}};
+    if (officeC2r.valid)
+        plan.insert(QStringLiteral("office_c2r"), officeC2r.toJson());
     if (nsisCrcMismatch)
         plan["nsis_crc_mismatch"] = true;
     if (peChecksumMismatch)

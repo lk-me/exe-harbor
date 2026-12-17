@@ -13,6 +13,7 @@ struct PrefixProcess {
     qint64 ppid = 0;
     QString exeNameLower;
     QString driveCRelLower;
+    QString cmdLineLower;
 };
 
 bool running(const QString &prefix, const QString &arch);

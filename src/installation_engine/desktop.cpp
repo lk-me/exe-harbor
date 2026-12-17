@@ -1,4 +1,5 @@
 #include "lifecycle.h"
+#include "office_c2r.h"
 #include "packager.h"
 #include "prefix_manager.h"
 
@@ -223,6 +224,9 @@ QString localizeWellKnownAppName(const QString &name, const QString &entry)
     if (lower == QLatin1String("vlc") || lower == QLatin1String("vlc media player"))
         return bi("VLC 媒体播放器", "VLC media player");
 
+    if (const QString officeName = officeSuiteDisplayName(entry, trimmed); !officeName.isEmpty())
+        return officeName;
+
     return trimmed;
 }
 
@@ -358,6 +362,11 @@ QString sanitizeAppDisplayName(const QString &raw, bool stripInstallerNoise)
 QString resolveInstalledAppDisplayName(const QString &prefix, const QString &installDir,
                                        const QString &entry, const QString &fallbackName)
 {
+    if (!entry.isEmpty()) {
+        const QString officeSuiteName = officeSuiteDisplayName(entry, fallbackName + QLatin1Char(' ') + installDir);
+        if (!officeSuiteName.isEmpty())
+            return officeSuiteName;
+    }
     const QString effectiveInstallDir = !installDir.isEmpty()
         ? installDir
         : (entry.isEmpty() ? QString{} : QFileInfo(entry).absolutePath());

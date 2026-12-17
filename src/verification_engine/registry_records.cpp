@@ -1,6 +1,7 @@
 #include "registry_records.h"
 #include "analysis.h"
 #include "installer_runner.h"
+#include "office_c2r.h"
 #include "pluginhost.h"
 #include "prefix_manager.h"
 #include "readiness.h"
@@ -280,6 +281,16 @@ QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const 
         const auto root=portableSfxDirectory(prefix,value(plan,"sha256"));
         const auto entry=portableSfxEntry(prefix,root,plan["portable_distribution"].toObject());
         return servicesFirst || entry.isEmpty()?QStringList{}:QStringList{entry};
+    }
+    if (plan["installer"]=="office-c2r") {
+        if (servicesFirst)
+            return {};
+        const auto c2r = plan["office_c2r"].toObject();
+        const auto suite = findInstalledOfficeSuiteApps(prefix, value(c2r, "edition"), value(c2r, "product_id"));
+        QStringList entries;
+        for (const auto &app : suite)
+            entries.append(app.entry);
+        return entries;
     }
     if (plan["installer"]=="cabinet-setup") {
         const auto hash=value(plan,"sha256");

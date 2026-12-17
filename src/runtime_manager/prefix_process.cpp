@@ -201,11 +201,17 @@ QList<PrefixProcess> runningProcessesInPrefix(const QString &prefix)
         if (isWineInfrastructureExe(baseLower))
             continue;
 
+        QStringList cmdParts;
+        cmdParts.reserve(rawArgs.size());
+        for (const QByteArray &part : rawArgs)
+            cmdParts.append(QString::fromUtf8(part));
+
         PrefixProcess proc;
         proc.pid = pid;
         proc.ppid = ppid;
         proc.exeNameLower = baseLower;
         proc.driveCRelLower = extractDriveCRelLower(candidate, targetPrefix);
+        proc.cmdLineLower = cmdParts.join(QLatin1Char(' ')).toLower();
         result.append(proc);
     }
     return result;

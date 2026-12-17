@@ -4,6 +4,7 @@
 #include "dependency_installer.h"
 #include "failuretaxonomy.h"
 #include "installer_runner.h"
+#include "office_c2r.h"
 #include "pluginhost.h"
 #include "readiness.h"
 #include "recipe.h"
@@ -1137,6 +1138,38 @@ QJsonObject Lifecycle::stageRegister(InstallContext &ctx)
              "desktop_file=excluded.desktop_file,installed_at=excluded.installed_at,source_exe=excluded.source_exe,"
              "app_type=excluded.app_type,has_main_window=excluded.has_main_window,wine_runtime_override=excluded.wine_runtime_override",
              {appid, name, hash, ctx.containerId, installDirectory, entry, desktop, now(), path, appType, hasMainWindow ? 1 : 0, validOverride});
+    QJsonArray suiteApps;
+    if (installer == QLatin1String("office-c2r") && ctx.containerId > 0) {
+        const auto c2r = plan["office_c2r"].toObject();
+        const QString productHint = !value(c2r, "product_id").isEmpty() ? value(c2r, "product_id") : name;
+        const auto suite = findInstalledOfficeSuiteApps(prefix, value(c2r, "edition"), productHint);
+        const QString primaryCanon = entry.isEmpty() ? QString{} : QFileInfo(entry).canonicalFilePath();
+        for (const auto &app : suite) {
+            const QString appCanon = QFileInfo(app.entry).canonicalFilePath();
+            if (!primaryCanon.isEmpty() && appCanon.compare(primaryCanon, Qt::CaseInsensitive) == 0)
+                continue;
+            const QString companionId = appid + QLatin1Char('-') + app.suffix;
+            if (!safeComponent(companionId))
+                continue;
+            QString companionDesktop;
+            try {
+                companionDesktop = appShortcut(paths, companionId, app.displayName, app.entry, false);
+            } catch (const Error &) {}
+            const QString companionSha = QFileInfo(app.entry).isFile() ? sha256(app.entry) : QString{};
+            const QString companionDir = QFileInfo(app.entry).absolutePath();
+            db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,source_exe,app_type,has_main_window,wine_runtime_override) "
+                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(appid) DO UPDATE SET name=excluded.name,exe_sha256=excluded.exe_sha256,"
+                     "container_id=excluded.container_id,install_dir=excluded.install_dir,entry=excluded.entry,"
+                     "desktop_file=excluded.desktop_file,installed_at=excluded.installed_at,source_exe=excluded.source_exe,"
+                     "app_type=excluded.app_type,has_main_window=excluded.has_main_window,wine_runtime_override=excluded.wine_runtime_override",
+                     {companionId, app.displayName, companionSha, ctx.containerId, companionDir, app.entry, companionDesktop,
+                      now(), path, QStringLiteral("gui"), 1, validOverride});
+            db.audit("app.install", companionId, {{"entry", app.entry}, {"desktop", companionDesktop}, {"container", prefix},
+                                                  {"suite_primary", appid}, {"app_type", QStringLiteral("gui")}, {"has_main_window", true}});
+            suiteApps.append(QJsonObject{{"appid", companionId}, {"name", app.displayName},
+                                         {"entry", app.entry}, {"desktop_file", companionDesktop}});
+        }
+    }
     db.audit("app.install", appid, {{"entry", entry}, {"desktop", desktop}, {"container", prefix}, {"hit", info["hit"]},
                                     {"plan_id", info["plan_id"]}, {"recovery_task", options.recoveryTask},
                                     {"app_type", appType}, {"has_main_window", hasMainWindow},
@@ -1211,6 +1244,8 @@ QJsonObject Lifecycle::stageRegister(InstallContext &ctx)
         result["resumed_from"] = ctx.resumedFromStage;
     if (!entry.isEmpty() && QFileInfo(entry).isFile())
         result["entry_sha256"] = sha256(entry);
+    if (!suiteApps.isEmpty())
+        result["suite_apps"] = suiteApps;
     if (ctx.promotedFromSnapshot)
         result["promoted_from_preinstall"] = true;
     if (requiresWindow) {

@@ -1,5 +1,6 @@
 #include "installer_runner.h"
 #include "analysis.h"
+#include "office_c2r.h"
 #include "prefix_manager.h"
 #include "prefix_process.h"
 #include "readiness.h"
@@ -9,12 +10,15 @@
 
 #include <QDir>
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
+#include <QThread>
+#include <unistd.h>
 
 namespace ExeHarbor {
 
@@ -204,6 +208,188 @@ InstallerRun runInstaller(const Paths &paths, const QString &prefix, const QStri
             throw Error(QStringLiteral("便携工具包解包后未核实与原包一致的入口。"),1,failure);
         extraction.setAutoRemove(false);
         result.installerPayload=receipt;
+        return result;
+    }
+    if (installer == QLatin1String("office-c2r")) {
+        const auto c2r = detectOfficeC2rPackage(file);
+        if (!c2r.valid)
+            throw Error(bi("未检测到完整的 Microsoft Office Click-to-Run 离线安装目录（缺少 Office/Data 数据流或引导程序）。",
+                           "Incomplete Microsoft Office Click-to-Run offline layout (missing Office/Data streams or bootstrapper)."),
+                        1, {{QStringLiteral("reason"), QStringLiteral("office_c2r_media_invalid")}});
+        const QJsonObject receipt{
+            {QStringLiteral("profile"), QStringLiteral("office-c2r")},
+            {QStringLiteral("product_id"), c2r.productId},
+            {QStringLiteral("channel"), c2r.channel},
+            {QStringLiteral("edition"), c2r.edition},
+            {QStringLiteral("language"), c2r.language},
+            {QStringLiteral("build"), c2r.build}
+        };
+        if (!expectedPayload.isEmpty() && expectedPayload != receipt)
+            throw Error(bi("正式安装的 Office 离线包信息与试装记录不一致。",
+                           "Formal Office Click-to-Run package metadata does not match trial receipt."),
+                        1, {{QStringLiteral("reason"), QStringLiteral("installer_payload_unverified")}});
+
+        QTemporaryDir work(drivePath(prefix, prefix + QStringLiteral("/drive_c/.exeharbor-c2r-XXXXXX")));
+        if (!work.isValid())
+            throw Error(bi("无法创建 Office Click-to-Run 临时配置目录。",
+                           "Cannot create temporary Office Click-to-Run configuration directory."));
+        const QString logDir = work.filePath(QStringLiteral("logs"));
+        makeDirectory(logDir);
+
+        // Expose offline Office media inside drive_c via a short-lived symlink so ODT never trips on Z:\ or non-ASCII paths.
+        const QString srcLink = drivePath(prefix, prefix + QStringLiteral("/drive_c/.exeharbor-c2r-src"));
+        struct SymlinkGuard {
+            QString path;
+            bool owned = false;
+            ~SymlinkGuard() {
+                if (owned && !path.isEmpty())
+                    ::unlink(QFile::encodeName(path).constData());
+            }
+        } linkGuard{srcLink, false};
+        const QFileInfo existingLink(srcLink);
+        if (existingLink.isSymLink())
+            ::unlink(QFile::encodeName(srcLink).constData());
+        else if (existingLink.exists())
+            throw Error(bi("容器内已存在非符号链接的临时路径 .exeharbor-c2r-src，已中止安装。",
+                           "Unexpected non-symlink path .exeharbor-c2r-src already exists in container."));
+        if (::symlink(QFile::encodeName(c2r.mediaRoot).constData(), QFile::encodeName(srcLink).constData()) != 0)
+            throw Error(bi("无法在容器内挂载 Office 离线源目录符号链接。",
+                           "Failed to stage offline Office media symlink inside container."));
+        linkGuard.owned = true;
+
+        QString xmlError;
+        const QString xmlText = buildOfficeC2rConfigXml(c2r, QStringLiteral("C:\\.exeharbor-c2r-src"),
+                                                        windowsEntry(prefix, logDir), &xmlError);
+        if (xmlText.isEmpty())
+            throw Error(xmlError.isEmpty()
+                            ? bi("生成 Office ODT 配置文件失败。", "Failed to build Office ODT configuration XML.")
+                            : xmlError,
+                        1, {{QStringLiteral("reason"), QStringLiteral("office_c2r_config_invalid")}});
+        const QString configPath = work.filePath(QStringLiteral("config.xml"));
+        writeFile(configPath, xmlText.toUtf8());
+
+        // Resolve bootstrapper inside pure-ASCII C:\ paths so non-ASCII host paths (e.g. ~/下载/...) never break ODT.
+        QString bootWin;
+        if (containedPath(c2r.bootstrapper, c2r.mediaRoot, true)) {
+            QString relBoot = QDir(c2r.mediaRoot).relativeFilePath(c2r.bootstrapper);
+            relBoot.replace(QLatin1Char('/'), QLatin1Char('\\'));
+            bootWin = QStringLiteral("C:\\.exeharbor-c2r-src\\") + relBoot;
+        } else {
+            const QString stagedBoot = work.filePath(QStringLiteral("setup.exe"));
+            if (!QFile::copy(c2r.bootstrapper, stagedBoot))
+                throw Error(bi("无法复制 Office ODT 安装引导程序到容器临时目录。",
+                               "Failed to copy Office ODT bootstrapper into container staging directory."));
+            bootWin = windowsEntry(prefix, stagedBoot);
+        }
+        const QString cfgWin = windowsEntry(prefix, configPath);
+        if (bootWin.isEmpty() || cfgWin.isEmpty())
+            throw Error(bi("无法转换 Office 安装引导器的 Wine 路径。",
+                           "Failed to translate Office bootstrapper path for Wine."));
+
+        const QStringList c2rCmd{bootWin, QStringLiteral("/configure"), cfgWin};
+        appendLog(paths, QStringLiteral("container.log"),
+                  QStringLiteral("office-c2r: product=%1 edition=%2 lang=%3 build=%4\nwine %5\n")
+                      .arg(c2r.productId, c2r.edition, c2r.language, c2r.build, c2rCmd.join(QLatin1Char(' '))).toUtf8());
+
+        const int effectiveTimeoutSec = qMax(timeout, 900);
+        QElapsedTimer totalTimer;
+        totalTimer.start();
+
+        InstallerRun result;
+        result.process = command(wine, c2rCmd, effectiveTimeoutSec * 1000, environment, work.path());
+        appendLog(paths, QStringLiteral("container.log"),
+                  QStringLiteral("office-c2r bootstrapper exit=%1 timeout=%2 elapsed=%3ms\n")
+                      .arg(result.process.exitCode).arg(result.process.timedOut ? 1 : 0)
+                      .arg(totalTimer.elapsed()).toUtf8()
+                  + result.process.output.right(4096) + '\n' + result.process.error.right(4096) + '\n');
+
+        // Wait for asynchronous Office Click-to-Run workers if bootstrapper returned while C2R is still streaming/integrating.
+        // Exclude the resident ClickToRunSvc ("OfficeClickToRun.exe /service"), which never exits on its own.
+        if (!result.process.timedOut && result.process.exitCode == 0) {
+            const auto isC2rActive = [&]() -> bool {
+                for (const auto &proc : runningProcessesInPrefix(prefix)) {
+                    if (isOfficeC2rWorkerProcess(proc.exeNameLower, proc.cmdLineLower))
+                        return true;
+                }
+                return false;
+            };
+            const qint64 maxWaitMs = qint64(effectiveTimeoutSec) * 1000;
+            QElapsedTimer idleAfterExit;
+            int stableSuitePolls = 0;
+            int lastSuiteCount = -1;
+            while (totalTimer.elapsed() < maxWaitMs) {
+                taskCancellationPoint();
+                const bool active = isC2rActive();
+                const auto suite = findInstalledOfficeSuiteApps(prefix, c2r.edition, c2r.productId);
+                if (!active && !suite.isEmpty()) {
+                    if (suite.size() == lastSuiteCount)
+                        ++stableSuitePolls;
+                    else {
+                        lastSuiteCount = suite.size();
+                        stableSuitePolls = 1;
+                    }
+                    if (stableSuitePolls >= 2)
+                        break;
+                } else {
+                    stableSuitePolls = 0;
+                    lastSuiteCount = -1;
+                }
+                if (!active) {
+                    if (!idleAfterExit.isValid())
+                        idleAfterExit.start();
+                    else if (idleAfterExit.elapsed() >= 15000)
+                        break;
+                } else {
+                    idleAfterExit.invalidate();
+                }
+                QThread::msleep(2000);
+            }
+            // Flush Wine registry hives cleanly before snapshotting / verifying.
+            command(wineTool("wineserver", prefix), {QStringLiteral("-k")}, 15000, environment);
+            command(wineTool("wineserver", prefix), {QStringLiteral("-w")}, 15000, environment);
+        }
+
+        const auto installedSuite = findInstalledOfficeSuiteApps(prefix, c2r.edition, c2r.productId);
+        if (result.process.timedOut || result.process.exitCode != 0 || installedSuite.isEmpty()) {
+            QString logSummary = summarizeOfficeC2rLogs(logDir);
+            if (logSummary.isEmpty()) {
+                QStringList fallbackTempDirs{prefix + QStringLiteral("/drive_c/windows/Temp")};
+                const QDir usersDir(prefix + QStringLiteral("/drive_c/users"));
+                for (const QFileInfo &u : usersDir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks))
+                    fallbackTempDirs.append(u.absoluteFilePath() + QStringLiteral("/AppData/Local/Temp"));
+                for (const QString &tmpDir : fallbackTempDirs) {
+                    logSummary = summarizeOfficeC2rLogs(tmpDir);
+                    if (!logSummary.isEmpty())
+                        break;
+                }
+            }
+            if (!logSummary.isEmpty()) {
+                result.process.error += QByteArray("\n--- Office Click-to-Run Logs ---\n") + logSummary.toUtf8();
+                appendLog(paths, QStringLiteral("container.log"),
+                          QByteArray("office-c2r log summary:\n") + logSummary.toUtf8() + '\n');
+            }
+            if (!result.process.timedOut && result.process.exitCode == 0 && installedSuite.isEmpty())
+                result.process.exitCode = 1;
+            return result;
+        }
+
+        // Best-effort suppression of Office 16.0 WebView2 first-run privacy popups (verified on Word/Excel/PowerPoint 2024).
+        const QString firstRunRegPath = work.filePath(QStringLiteral("office-firstrun.reg"));
+        writeFile(firstRunRegPath, officeC2rFirstRunRegContent().toUtf8());
+        const QString firstRunRegWin = windowsEntry(prefix, firstRunRegPath);
+        if (!firstRunRegWin.isEmpty()) {
+            const auto regRes = command(wine, {QStringLiteral("regedit"), firstRunRegWin}, 30000, environment, work.path());
+            command(wineTool("wineserver", prefix), {QStringLiteral("-w")}, 15000, environment);
+            if (regRes.timedOut || regRes.exitCode != 0)
+                appendLog(paths, QStringLiteral("container.log"),
+                          QStringLiteral("office-c2r first-run regedit warning: exit=%1 timeout=%2\n")
+                              .arg(regRes.exitCode).arg(regRes.timedOut ? 1 : 0).toUtf8());
+        }
+
+        result.nativeExit = 0;
+        result.installerPayload = receipt;
+        appendLog(paths, QStringLiteral("container.log"),
+                  QStringLiteral("office-c2r completed cleanly: %1 suite apps found\n").arg(installedSuite.size()).toUtf8());
         return result;
     }
     const auto payloadArch=installerPrefixArch(prefix,arch);

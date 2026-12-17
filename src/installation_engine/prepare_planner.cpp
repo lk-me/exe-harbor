@@ -91,6 +91,10 @@ QJsonObject Lifecycle::prepare(const QString &source, const PrepareOptions &opti
         if (plan["installer"]=="nsis" && plan["installer_rules_revision"].toInt()<12
                 && localRules().plan["nsis_crc_mismatch"]==true)
             return true;
+        if (plan["installer_rules_revision"].toInt()<13 && localRules().plan["installer"]=="office-c2r")
+            return true;
+        if (plan["installer"]=="office-c2r" && plan["office_c2r"].toObject()!=localRules().plan["office_c2r"].toObject())
+            return true;
         if (plan["application_windows"].toObject()!=installerApplicationWindows(hash))
             return true;
         if (!nativeMessagingContract(hash).isEmpty() && plan["readiness_hint"]!="native_messaging_host")
