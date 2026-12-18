@@ -19,7 +19,10 @@
 #include <QtEndian>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstring>
+#include <sys/stat.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 namespace ExeHarbor {
@@ -153,7 +156,27 @@ QString unescapeWineRegString(const QString &raw)
             if (next == 'n') out.append('\n');
             else if (next == 'r') out.append('\r');
             else if (next == 't') out.append('\t');
-            else out.append(next);
+            else if (next == 'x' && raw.size() - i > 4) {
+                const QString hex = raw.mid(i + 1, 4);
+                bool allHex = true;
+                for (const QChar hx : hex) {
+                    const ushort u = hx.unicode();
+                    if (!((u >= '0' && u <= '9') || (u >= 'a' && u <= 'f') || (u >= 'A' && u <= 'F'))) {
+                        allHex = false;
+                        break;
+                    }
+                }
+                bool ok = false;
+                const uint code = allHex ? hex.toUInt(&ok, 16) : 0u;
+                if (allHex && ok && code != 0) {
+                    out.append(QChar(code));
+                    i += 4;
+                } else {
+                    out.append(next);
+                }
+            } else {
+                out.append(next);
+            }
         } else {
             out.append(raw[i]);
         }
@@ -303,7 +326,443 @@ void copyDirectoryFiltered(const QString &srcRoot, const QString &dstRoot, bool 
     }
 }
 
+constexpr quint32 IoReparseTagMountPoint = 0xA0000003u;
+constexpr quint32 IoReparseTagSymlink    = 0xA000000Cu;
+constexpr quint32 SymlinkFlagRelative    = 0x00000001u;
+constexpr quint64 MaxReparseBufferBytes  = 16384u;
+
+bool readLinuxXattr(const QString &path, const char *attrName, QByteArray &out, int *errnoOut = nullptr)
+{
+    out.clear();
+    if (errnoOut)
+        *errnoOut = 0;
+    if (path.isEmpty() || !attrName) {
+        if (errnoOut) *errnoOut = EINVAL;
+        return false;
+    }
+    const QByteArray native = QFile::encodeName(path);
+    const ssize_t sz = ::lgetxattr(native.constData(), attrName, nullptr, 0);
+    if (sz <= 0 || quint64(sz) > MaxReparseBufferBytes) {
+        if (errnoOut) *errnoOut = (sz < 0) ? errno : EOVERFLOW;
+        return false;
+    }
+    QByteArray buf(int(sz), '\0');
+    const ssize_t got = ::lgetxattr(native.constData(), attrName, buf.data(), size_t(sz));
+    if (got <= 0 || got > sz) {
+        if (errnoOut) *errnoOut = (got < 0) ? errno : EIO;
+        return false;
+    }
+    buf.resize(int(got));
+    out = buf;
+    return true;
+}
+
+bool decodeReparseUtf16Slice(const QByteArray &blob,
+                             quint64 pathBufOff,
+                             quint64 pathBufSize,
+                             quint16 relOff,
+                             quint16 byteLen,
+                             QString &out,
+                             QString *errorOut)
+{
+    out.clear();
+    if (errorOut)
+        errorOut->clear();
+    if (byteLen == 0)
+        return true;
+    if ((relOff & 1u) != 0 || (byteLen & 1u) != 0) {
+        if (errorOut) *errorOut = QStringLiteral("Misaligned UTF-16LE slice in REPARSE_DATA_BUFFER.");
+        return false;
+    }
+    if (quint64(relOff) > pathBufSize || quint64(byteLen) > pathBufSize - quint64(relOff)) {
+        if (errorOut) *errorOut = QStringLiteral("UTF-16LE slice exceeds REPARSE_DATA_BUFFER bounds.");
+        return false;
+    }
+    const quint64 absOff = pathBufOff + quint64(relOff);
+    const quint64 charCount = quint64(byteLen) / 2u;
+    out.reserve(int(charCount));
+    for (quint64 i = 0; i < charCount; ++i) {
+        quint16 cu = 0;
+        if (!readLe(blob, absOff + i * 2u, cu)) {
+            out.clear();
+            if (errorOut) *errorOut = QStringLiteral("Truncated UTF-16LE data in REPARSE_DATA_BUFFER.");
+            return false;
+        }
+        out.append(QChar(cu));
+    }
+    while (!out.isEmpty() && out.back() == QChar(0))
+        out.chop(1);
+    for (const QChar ch : out) {
+        if (ch.unicode() < 0x20 || ch.unicode() == 0x7f) {
+            out.clear();
+            if (errorOut) *errorOut = QStringLiteral("Control or NUL character in REPARSE_DATA_BUFFER path.");
+            return false;
+        }
+    }
+    return true;
+}
+
+bool resolveReparseDriveCComponents(const WineReparseTarget &reparse,
+                                    const QString &entryParentRel,
+                                    QStringList &outComps,
+                                    QString *errorOut)
+{
+    outComps.clear();
+    if (errorOut)
+        errorOut->clear();
+
+    QString raw = reparse.substituteName.trimmed();
+    if (raw.isEmpty())
+        raw = reparse.printName.trimmed();
+    if (raw.isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("Empty reparse target path.");
+        return false;
+    }
+    raw.replace(QLatin1Char('\\'), QLatin1Char('/'));
+
+    QStringList stack;
+    QString remainder;
+    if (reparse.relative) {
+        if (raw.startsWith(QLatin1Char('/')) || raw.contains(QLatin1Char(':'))) {
+            if (errorOut) *errorOut = QStringLiteral("Relative Wine symlink contains root or drive specifier: %1").arg(raw);
+            return false;
+        }
+        if (!entryParentRel.isEmpty() && entryParentRel != QStringLiteral("."))
+            stack = entryParentRel.split(QLatin1Char('/'), QString::SkipEmptyParts);
+        remainder = raw;
+    } else {
+        const QString lower = raw.toLower();
+        static const QStringList driveCPrefixes{
+            QStringLiteral("/?" "?/global/c:/"),
+            QStringLiteral("/?" "?/c:/"),
+            QStringLiteral("//?/c:/"),
+            QStringLiteral("/dosdevices/c:/"),
+            QStringLiteral("c:/"),
+        };
+        static const QStringList driveCRoots{
+            QStringLiteral("/?" "?/global/c:"),
+            QStringLiteral("/?" "?/c:"),
+            QStringLiteral("//?/c:"),
+            QStringLiteral("/dosdevices/c:"),
+            QStringLiteral("c:"),
+        };
+        bool matched = false;
+        for (const QString &pfx : driveCPrefixes) {
+            if (lower.startsWith(pfx)) {
+                remainder = raw.mid(pfx.size());
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) {
+            for (const QString &rootPfx : driveCRoots) {
+                if (lower == rootPfx) {
+                    remainder.clear();
+                    matched = true;
+                    break;
+                }
+            }
+        }
+        if (!matched) {
+            if (errorOut) *errorOut = QStringLiteral("Reparse target points outside C: drive: %1").arg(raw);
+            return false;
+        }
+    }
+
+    for (const QString &seg : remainder.split(QLatin1Char('/'), QString::SkipEmptyParts)) {
+        if (seg == QStringLiteral("."))
+            continue;
+        if (seg == QStringLiteral("..")) {
+            if (stack.isEmpty()) {
+                if (errorOut) *errorOut = QStringLiteral("Reparse target escapes drive_c root: %1").arg(raw);
+                return false;
+            }
+            stack.removeLast();
+            continue;
+        }
+        for (const QChar ch : seg) {
+            if (ch.unicode() < 0x20 || ch.unicode() == 0x7f || ch == QLatin1Char(':')) {
+                if (errorOut) *errorOut = QStringLiteral("Invalid path component in reparse target: %1").arg(seg);
+                return false;
+            }
+        }
+        stack.append(seg);
+    }
+
+    outComps = stack;
+    return true;
+}
+
+QString resolveDriveCPathCaseInsensitive(const QString &driveCRoot,
+                                         const QStringList &comps,
+                                         bool *existsOnDiskOut = nullptr)
+{
+    if (existsOnDiskOut)
+        *existsOnDiskOut = false;
+    QString cur = QDir::cleanPath(driveCRoot);
+    bool allMatched = true;
+    for (int i = 0; i < comps.size(); ++i) {
+        const QString &want = comps.at(i);
+        const QString direct = cur + QLatin1Char('/') + want;
+        struct stat st{};
+        if (::lstat(QFile::encodeName(direct).constData(), &st) == 0) {
+            cur = direct;
+            continue;
+        }
+
+        // Case-insensitive directory lookup, also matching pending chained reparse points ("name?").
+        QString exactCiMatch;
+        QString reparseCiMatch;
+        const QDir dir(cur);
+        if (dir.exists()) {
+            const QStringList entries = dir.entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
+            for (const QString &e : entries) {
+                if (e.compare(want, Qt::CaseInsensitive) == 0) {
+                    exactCiMatch = e;
+                    break;
+                }
+                if (reparseCiMatch.isEmpty() && e.size() == want.size() + 1 && e.endsWith(QLatin1Char('?'))
+                        && e.left(want.size()).compare(want, Qt::CaseInsensitive) == 0) {
+                    reparseCiMatch = e.left(want.size());
+                }
+            }
+        }
+        if (!exactCiMatch.isEmpty()) {
+            cur = cur + QLatin1Char('/') + exactCiMatch;
+        } else if (!reparseCiMatch.isEmpty()) {
+            cur = cur + QLatin1Char('/') + reparseCiMatch;
+        } else {
+            allMatched = false;
+            for (int j = i; j < comps.size(); ++j)
+                cur = cur + QLatin1Char('/') + comps.at(j);
+            break;
+        }
+    }
+    if (existsOnDiskOut)
+        *existsOnDiskOut = allMatched;
+    return QDir::cleanPath(cur);
+}
+
 } // namespace
+
+WineReparseTarget parseWineReparseBuffer(const QByteArray &blob, QString *errorOut)
+{
+    if (errorOut)
+        errorOut->clear();
+    auto fail = [&](const QString &msg) -> WineReparseTarget {
+        if (errorOut)
+            *errorOut = msg;
+        return WineReparseTarget{};
+    };
+
+    if (blob.size() < 16 || quint64(blob.size()) > MaxReparseBufferBytes)
+        return fail(QStringLiteral("REPARSE_DATA_BUFFER size out of bounds (%1 bytes).").arg(blob.size()));
+
+    quint32 tag = 0;
+    quint16 dataLen = 0;
+    quint16 reserved = 0;
+    if (!readLe(blob, 0, tag) || !readLe(blob, 4, dataLen) || !readLe(blob, 6, reserved))
+        return fail(QStringLiteral("Truncated REPARSE_DATA_BUFFER header."));
+    Q_UNUSED(reserved);
+
+    if (quint64(dataLen) > quint64(blob.size()) - 8u)
+        return fail(QStringLiteral("ReparseDataLength (%1) exceeds buffer size (%2).").arg(dataLen).arg(blob.size()));
+
+    const quint64 objEnd = 8u + quint64(dataLen);
+    quint16 subOff = 0, subLen = 0, prtOff = 0, prtLen = 0;
+    quint64 pathBufOff = 0;
+    bool relative = false;
+
+    if (tag == IoReparseTagSymlink) {
+        if (objEnd - 8u < 12u)
+            return fail(QStringLiteral("Truncated SymbolicLinkReparseBuffer header."));
+        quint32 flags = 0;
+        if (!readLe(blob, 8, subOff) || !readLe(blob, 10, subLen)
+                || !readLe(blob, 12, prtOff) || !readLe(blob, 14, prtLen)
+                || !readLe(blob, 16, flags))
+            return fail(QStringLiteral("Failed to read SymbolicLinkReparseBuffer fields."));
+        pathBufOff = 20u;
+        relative = (flags & SymlinkFlagRelative) != 0;
+    } else if (tag == IoReparseTagMountPoint) {
+        if (objEnd - 8u < 8u)
+            return fail(QStringLiteral("Truncated MountPointReparseBuffer header."));
+        if (!readLe(blob, 8, subOff) || !readLe(blob, 10, subLen)
+                || !readLe(blob, 12, prtOff) || !readLe(blob, 14, prtLen))
+            return fail(QStringLiteral("Failed to read MountPointReparseBuffer fields."));
+        pathBufOff = 16u;
+        relative = false;
+    } else {
+        return fail(QStringLiteral("Unsupported Wine reparse tag: 0x%1").arg(tag, 8, 16, QLatin1Char('0')));
+    }
+
+    const quint64 pathBufSize = objEnd - pathBufOff;
+    QString substituteName;
+    QString printName;
+    QString sliceErr;
+    if (!decodeReparseUtf16Slice(blob, pathBufOff, pathBufSize, subOff, subLen, substituteName, &sliceErr))
+        return fail(sliceErr);
+    if (!decodeReparseUtf16Slice(blob, pathBufOff, pathBufSize, prtOff, prtLen, printName, &sliceErr))
+        return fail(sliceErr);
+    if (substituteName.isEmpty() && printName.isEmpty())
+        return fail(QStringLiteral("REPARSE_DATA_BUFFER contains no target path."));
+
+    WineReparseTarget result;
+    result.valid = true;
+    result.tag = tag;
+    result.relative = relative;
+    result.substituteName = substituteName;
+    result.printName = printName;
+    return result;
+}
+
+MaterializeReparseStats materializeWineReparsePoints(const QString &srcPrefix, const QString &dstPrefix)
+{
+    MaterializeReparseStats stats;
+    const QString dstDriveC = QDir::cleanPath(dstPrefix + QStringLiteral("/drive_c"));
+    const QString srcDriveC = srcPrefix.isEmpty() ? QString() : QDir::cleanPath(srcPrefix + QStringLiteral("/drive_c"));
+    if (dstPrefix.isEmpty() || !QFileInfo(dstDriveC).isDir())
+        return stats;
+
+    struct Candidate {
+        QString rel;       // Relative to drive_c, ends with '?'
+        bool isDir = false;
+        int depth = 0;
+    };
+    QList<Candidate> candidates;
+    const QDir dstBase(dstDriveC);
+    QDirIterator it(dstDriveC, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System,
+                    QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString fullPath = it.next();
+        const QString fname = it.fileName();
+        if (fname.size() < 2 || !fname.endsWith(QLatin1Char('?')))
+            continue;
+        struct stat st{};
+        if (::lstat(QFile::encodeName(fullPath).constData(), &st) != 0)
+            continue;
+        if (S_ISLNK(st.st_mode) || (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)))
+            continue;
+        const QString rel = dstBase.relativeFilePath(fullPath);
+        candidates.append(Candidate{rel, S_ISDIR(st.st_mode), rel.count(QLatin1Char('/'))});
+    }
+
+    // Materialize directory junctions before file symlinks and shallow paths before deep paths
+    // so targets traversing a directory reparse point resolve cleanly.
+    std::sort(candidates.begin(), candidates.end(), [](const Candidate &a, const Candidate &b) {
+        if (a.isDir != b.isDir) return a.isDir > b.isDir;
+        if (a.depth != b.depth) return a.depth < b.depth;
+        return a.rel < b.rel;
+    });
+
+    stats.scanned = candidates.size();
+    for (const Candidate &cand : candidates) {
+        const QString dstPath = dstDriveC + QLatin1Char('/') + cand.rel;
+        const QString srcPath = srcDriveC.isEmpty() ? QString() : (srcDriveC + QLatin1Char('/') + cand.rel);
+
+        struct stat dstSt{};
+        if (::lstat(QFile::encodeName(dstPath).constData(), &dstSt) != 0 || S_ISLNK(dstSt.st_mode)) {
+            ++stats.skipped;
+            continue;
+        }
+
+        // Read user.WINEREPARSE from original live container first (safe even if /tmp staging lacks user_xattr).
+        QByteArray blob;
+        int xattrErr = 0;
+        bool hasXattr = !srcPath.isEmpty() && readLinuxXattr(srcPath, "user.WINEREPARSE", blob, &xattrErr);
+        if (!hasXattr)
+            hasXattr = readLinuxXattr(dstPath, "user.WINEREPARSE", blob, &xattrErr);
+        if (!hasXattr) {
+            ++stats.skipped;
+            stats.warnings.append(QStringLiteral("%1: missing user.WINEREPARSE xattr (%2)")
+                                      .arg(cand.rel, QString::fromLocal8Bit(std::strerror(xattrErr))));
+            continue;
+        }
+
+        QString parseErr;
+        const auto parsed = parseWineReparseBuffer(blob, &parseErr);
+        if (!parsed.valid) {
+            ++stats.skipped;
+            stats.warnings.append(QStringLiteral("%1: %2").arg(cand.rel, parseErr));
+            continue;
+        }
+
+        const QString relNoQ = cand.rel.left(cand.rel.size() - 1);
+        const int lastSlash = relNoQ.lastIndexOf(QLatin1Char('/'));
+        const QString parentRel = (lastSlash > 0) ? relNoQ.left(lastSlash) : QString();
+
+        QStringList targetComps;
+        QString resolveErr;
+        if (!resolveReparseDriveCComponents(parsed, parentRel, targetComps, &resolveErr)) {
+            ++stats.skipped;
+            stats.warnings.append(QStringLiteral("%1: %2").arg(cand.rel, resolveErr));
+            continue;
+        }
+
+        bool targetExists = false;
+        const QString resolvedTargetAbs = resolveDriveCPathCaseInsensitive(dstDriveC, targetComps, &targetExists);
+        if (resolvedTargetAbs != dstDriveC && !containedPath(resolvedTargetAbs, dstDriveC)) {
+            ++stats.skipped;
+            stats.warnings.append(QStringLiteral("%1: resolved reparse target escapes drive_c").arg(cand.rel));
+            continue;
+        }
+
+        const QString linkPath = dstDriveC + QLatin1Char('/') + relNoQ;
+        const QString cleanLink = QDir::cleanPath(linkPath);
+        if (cleanLink == resolvedTargetAbs) {
+            ++stats.skipped;
+            stats.warnings.append(QStringLiteral("%1: self-referential reparse point").arg(cand.rel));
+            continue;
+        }
+
+        struct stat existingLinkSt{};
+        if (::lstat(QFile::encodeName(linkPath).constData(), &existingLinkSt) == 0) {
+            ++stats.skipped;
+            stats.warnings.append(QStringLiteral("%1: materialized target %2 already exists").arg(cand.rel, relNoQ));
+            continue;
+        }
+
+        const QString linkParentAbs = QFileInfo(linkPath).absolutePath();
+        const QString relTarget = QDir(linkParentAbs).relativeFilePath(resolvedTargetAbs);
+        if (relTarget.isEmpty() || relTarget.startsWith(QLatin1Char('/')) || relTarget == QStringLiteral(".")) {
+            ++stats.skipped;
+            stats.warnings.append(QStringLiteral("%1: failed to compute relative symlink target").arg(cand.rel));
+            continue;
+        }
+
+        const QByteArray linkNative = QFile::encodeName(linkPath);
+        const QByteArray dstNative = QFile::encodeName(dstPath);
+        const QByteArray targetNative = QFile::encodeName(relTarget);
+
+        // Create symlink first; only remove the original '?' placeholder if symlink creation succeeds.
+        if (::symlink(targetNative.constData(), linkNative.constData()) != 0) {
+            ++stats.skipped;
+            stats.warnings.append(QStringLiteral("%1: symlink creation failed (%2)")
+                                      .arg(cand.rel, QString::fromLocal8Bit(std::strerror(errno))));
+            continue;
+        }
+
+        const int rmRc = S_ISDIR(dstSt.st_mode)
+            ? ::rmdir(dstNative.constData())
+            : ::unlink(dstNative.constData());
+        if (rmRc != 0) {
+            const int savedErr = errno;
+            ::unlink(linkNative.constData());
+            ++stats.skipped;
+            stats.warnings.append(QStringLiteral("%1: failed to remove placeholder (%2)")
+                                      .arg(cand.rel, QString::fromLocal8Bit(std::strerror(savedErr))));
+            continue;
+        }
+
+        ++stats.materialized;
+        stats.materializedPaths.append(QStringLiteral("drive_c/") + relNoQ);
+        if (!targetExists) {
+            stats.warnings.append(QStringLiteral("%1: materialized dangling reparse symlink -> %2")
+                                      .arg(relNoQ, relTarget));
+        }
+    }
+
+    return stats;
+}
 
 PeVersionInfo extractPeVersionInfo(const QString &pePath)
 {
@@ -738,8 +1197,10 @@ QJsonObject inspectPackageDeb(const Paths &paths, const QStringList &appIds)
         if (reg.found && !sourcesUsed.contains(regLabel))
             sourcesUsed.append(regLabel);
 
-        const QString displayName = !reg.displayName.isEmpty() ? reg.displayName
-            : (!pe.productName.isEmpty() ? pe.productName : appName);
+        const QString displayName = (uniqueIds.size() > 1 && !appName.trimmed().isEmpty())
+            ? appName
+            : (!reg.displayName.isEmpty() ? reg.displayName
+               : (!pe.productName.isEmpty() ? pe.productName : appName));
         const QString rawVersion = !pe.productVersion.isEmpty() ? pe.productVersion
             : (!reg.displayVersion.isEmpty() ? reg.displayVersion : pe.fileVersion);
         const QString publisher = !pe.companyName.isEmpty() ? pe.companyName : reg.publisher;
@@ -1046,6 +1507,8 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
 
     // 1. Copy each required container snapshot & prune non-selected sibling apps cleanly.
     QJsonArray prunedDirs;
+    int totalMaterializedReparse = 0;
+    QStringList reparseWarnings;
     QMap<qint64, QString> containerOrigUsers;
     for (auto it = containerPrefixes.constBegin(); it != containerPrefixes.constEnd(); ++it) {
         const qint64 cid = it.key();
@@ -1112,6 +1575,13 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
                 containerOrigUsers.insert(cid, u);
             }
         }
+
+        // dpkg-deb strips Linux xattrs (user.WINEREPARSE) while keeping Wine 11's trailing-'?' filenames.
+        // Materialize all Wine NTFS reparse points into portable relative POSIX symlinks before archiving.
+        const auto reparseStats = materializeWineReparsePoints(srcPrefix, dstPrefix);
+        totalMaterializedReparse += reparseStats.materialized;
+        for (const QString &w : reparseStats.warnings)
+            reparseWarnings.append(cKey + QStringLiteral(": ") + w);
     }
 
     // 2. Bundle the matching Wine runtime (omitting redundant unextracted mono MSI archives).
@@ -1293,7 +1763,9 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
 
         const auto peMeta = extractPeVersionInfo(app.entry);
         const auto regMeta = extractWineRegistryMetadata(app.prefix, app.installDir, app.entry, app.name);
-        QString cleanAppName = !peMeta.productName.isEmpty() ? peMeta.productName : app.name;
+        QString cleanAppName = (selected.size() > 1 && !app.name.trimmed().isEmpty())
+            ? app.name
+            : (!peMeta.productName.isEmpty() ? peMeta.productName : app.name);
         cleanAppName.replace('\n', ' ').replace('\r', ' ');
         const QString managedAppId = debManagedAppId(pkg, app.slug);
         const QString desktopInstalledPath = QStringLiteral("/usr/share/applications/") + binName + QStringLiteral(".desktop");
@@ -1500,6 +1972,8 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
         {"yaml_schema_version", DebManifestSchemaVersion},
         {"apps", packagedEntries},
         {"pruned_dirs", prunedDirs},
+        {"materialized_reparse_points", totalMaterializedReparse},
+        {"reparse_warnings", QJsonArray::fromStringList(reparseWarnings)},
     };
     db.audit("package.deb", pkg, result);
     return result;

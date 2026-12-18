@@ -39,6 +39,8 @@
 #include <QUrlQuery>
 #include <QtEndian>
 #include <cstring>
+#include <sys/xattr.h>
+#include <unistd.h>
 #include <zlib.h>
 
 using namespace ExeHarbor;
@@ -8998,6 +9000,310 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
         QCOMPARE(targetLifecycle.list(true).size(), 1);
         QVERIFY(QFile::remove(installedRegYaml));
         QCOMPARE(targetLifecycle.list(true).size(), 0);
+    }
+
+    void wine11ReparsePointParserAndDebMaterialization()
+    {
+        auto makeReparseBlob = [](quint32 tag, const QString &subName, const QString &printName, quint32 flags = 0) -> QByteArray {
+            auto toUtf16Le = [](const QString &s) {
+                QByteArray out;
+                out.reserve(s.size() * 2 + 2);
+                for (const QChar ch : s) {
+                    const quint16 u = ch.unicode();
+                    out.append(char(u & 0xff));
+                    out.append(char((u >> 8) & 0xff));
+                }
+                return out;
+            };
+            const QByteArray subBytes = toUtf16Le(subName);
+            const QByteArray prtBytes = toUtf16Le(printName);
+            QByteArray pathBuf = subBytes;
+            pathBuf.append('\0');
+            pathBuf.append('\0');
+            const quint16 prtOff = quint16(pathBuf.size());
+            pathBuf.append(prtBytes);
+            pathBuf.append('\0');
+            pathBuf.append('\0');
+
+            const bool isSymlink = (tag == 0xA000000Cu);
+            const quint16 headerPayload = isSymlink ? 12u : 8u;
+            const quint16 dataLen = quint16(headerPayload + pathBuf.size());
+            QByteArray blob;
+            auto append16 = [&](quint16 v) {
+                blob.append(char(v & 0xff));
+                blob.append(char((v >> 8) & 0xff));
+            };
+            auto append32 = [&](quint32 v) {
+                blob.append(char(v & 0xff));
+                blob.append(char((v >> 8) & 0xff));
+                blob.append(char((v >> 16) & 0xff));
+                blob.append(char((v >> 24) & 0xff));
+            };
+            append32(tag);
+            append16(dataLen);
+            append16(0);
+            append16(0);
+            append16(quint16(subBytes.size()));
+            append16(prtOff);
+            append16(quint16(prtBytes.size()));
+            if (isSymlink)
+                append32(flags);
+            blob.append(pathBuf);
+            return blob;
+        };
+
+        // 1. Valid Wine 11 REPARSE_DATA_BUFFER parsing (symlink abs, symlink rel, mount point)
+        {
+            QString err = QStringLiteral("stale");
+            const QByteArray absBlob = makeReparseBlob(
+                0xA000000Cu,
+                QStringLiteral(R"(\??\C:\Program Files\Common Files\Microsoft Shared\ClickToRun\AppvIsvSubsystems32.dll)"),
+                QStringLiteral(R"(\\?\C:\Program Files\Common Files\Microsoft Shared\ClickToRun\AppvIsvSubsystems32.dll)"),
+                0);
+            const auto parsed = parseWineReparseBuffer(absBlob, &err);
+            QVERIFY2(parsed.valid, qPrintable(err));
+            QVERIFY(err.isEmpty());
+            QCOMPARE(parsed.tag, quint32(0xA000000Cu));
+            QCOMPARE(parsed.relative, false);
+            QCOMPARE(parsed.substituteName,
+                     QStringLiteral(R"(\??\C:\Program Files\Common Files\Microsoft Shared\ClickToRun\AppvIsvSubsystems32.dll)"));
+
+            const QByteArray relBlob = makeReparseBlob(
+                0xA000000Cu, QStringLiteral(R"(..\Client\C2R32.dll)"), QStringLiteral(R"(..\Client\C2R32.dll)"), 1u);
+            const auto parsedRel = parseWineReparseBuffer(relBlob, &err);
+            QVERIFY2(parsedRel.valid, qPrintable(err));
+            QCOMPARE(parsedRel.relative, true);
+            QCOMPARE(parsedRel.substituteName, QStringLiteral(R"(..\Client\C2R32.dll)"));
+
+            const QByteArray mpBlob = makeReparseBlob(
+                0xA0000003u, QStringLiteral(R"(\??\C:\Program Files\Common Files\Microsoft Shared)"),
+                QStringLiteral(R"(C:\Program Files\Common Files\Microsoft Shared)"));
+            const auto parsedMp = parseWineReparseBuffer(mpBlob, &err);
+            QVERIFY2(parsedMp.valid, qPrintable(err));
+            QCOMPARE(parsedMp.tag, quint32(0xA0000003u));
+            QCOMPARE(parsedMp.relative, false);
+            QCOMPARE(parsedMp.substituteName, QStringLiteral(R"(\??\C:\Program Files\Common Files\Microsoft Shared)"));
+        }
+
+        // 2. Malformed / truncated / out-of-bounds REPARSE_DATA_BUFFER rejection
+        {
+            auto expectBad = [](const QByteArray &blob, const char *label) {
+                QString err;
+                const auto r = parseWineReparseBuffer(blob, &err);
+                QVERIFY2(!r.valid, label);
+                QVERIFY2(!err.isEmpty(), label);
+            };
+            expectBad(QByteArray(), "empty");
+            expectBad(QByteArray(12, '\0'), "too short");
+            expectBad(makeReparseBlob(0x8000001Bu, QStringLiteral(R"(\??\C:\foo.dll)"), {}), "unsupported tag");
+
+            QByteArray truncLen = makeReparseBlob(0xA000000Cu, QStringLiteral(R"(\??\C:\a.dll)"), {});
+            truncLen[4] = char(0xff);
+            truncLen[5] = char(0x7f); // ReparseDataLength >> buffer size
+            expectBad(truncLen, "ReparseDataLength overflow");
+
+            QByteArray oddSlice = makeReparseBlob(0xA000000Cu, QStringLiteral(R"(\??\C:\a.dll)"), {});
+            oddSlice[10] = char(3); // misaligned SubstituteNameLength
+            oddSlice[11] = char(0);
+            expectBad(oddSlice, "misaligned UTF-16LE length");
+
+            QByteArray oobSlice = makeReparseBlob(0xA000000Cu, QStringLiteral(R"(\??\C:\a.dll)"), {});
+            oobSlice[8] = char(0xf0); // SubstituteNameOffset past objEnd
+            oobSlice[9] = char(0x00);
+            expectBad(oobSlice, "SubstituteNameOffset past objEnd");
+
+            // Embedded control char inside UTF-16LE target
+            expectBad(makeReparseBlob(0xA000000Cu, QStringLiteral("\\??\\C:\\bad\npath.dll"), {}), "control char");
+        }
+
+        // 3. Wine registry \xXXXX Unicode decoding & multi-app DEB materialization end-to-end
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+
+        // Verify current temp filesystem supports user.* xattrs (skip xattr-dependent filesystem test only if ENOTSUP)
+        const QString xattrProbe = temp.filePath(QStringLiteral("xattr.probe"));
+        writeFile(xattrProbe, QByteArray("1"));
+        const QByteArray probeVal("ok");
+        const bool xattrSupported = (::lsetxattr(QFile::encodeName(xattrProbe).constData(),
+                                                 "user.WINEREPARSE", probeVal.constData(),
+                                                 size_t(probeVal.size()), 0) == 0);
+        if (!xattrSupported)
+            QSKIP("Filesystem under temporary directory does not support user.* xattrs");
+
+        const Paths paths = Paths::under(temp.filePath(QStringLiteral("home")));
+        paths.ensure();
+
+        const QString prefix = paths.root + QStringLiteral("/containers/office-test/win10-x64");
+        const QString c2rDir = prefix + QStringLiteral("/drive_c/Program Files/Common Files/Microsoft Shared/ClickToRun");
+        const QString officeDir = prefix + QStringLiteral("/drive_c/Program Files (x86)/Microsoft Office/root/Office16");
+        const QString clientDir = prefix + QStringLiteral("/drive_c/Program Files (x86)/Microsoft Office/root/Client");
+        makeDirectory(c2rDir);
+        makeDirectory(officeDir);
+        makeDirectory(clientDir);
+        makeDirectory(prefix + QStringLiteral("/drive_c/users/loongson"));
+        makeDirectory(prefix + QStringLiteral("/dosdevices"));
+
+        const QByteArray realAppvPayload("REAL_APPV_ISV_SUBSYSTEMS_32_DLL_PAYLOAD");
+        const QByteArray realC2rPayload("REAL_C2R_32_DLL_PAYLOAD");
+        writeFile(c2rDir + QStringLiteral("/AppvIsvSubsystems32.dll"), realAppvPayload);
+        writeFile(c2rDir + QStringLiteral("/C2R32.dll"), realC2rPayload);
+        const QString wordExe = officeDir + QStringLiteral("/WINWORD.EXE");
+        const QString excelExe = officeDir + QStringLiteral("/EXCEL.EXE");
+        writeFile(wordExe, minimalPe(1501));
+        writeFile(excelExe, minimalPe(1502));
+
+        // Wine system.reg with \x4e13\x4e1a\x589e\x5f3a\x7248 ("专业增强版")
+        writeFile(prefix + QStringLiteral("/system.reg"),
+                  "WINE REGISTRY Version 2\n\n"
+                  "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\ProPlus2024Retail]\n"
+                  "\"DisplayName\"=\"Microsoft Office \\x4e13\\x4e1a\\x589e\\x5f3a\\x7248 2024 - zh-cn\"\n"
+                  "\"DisplayVersion\"=\"16.0.17928.20148\"\n"
+                  "\"Publisher\"=\"Microsoft Corporation\"\n"
+                  "\"InstallLocation\"=\"C:\\\\Program Files (x86)\\\\Microsoft Office\"\n");
+        writeFile(prefix + QStringLiteral("/user.reg"), "WINE REGISTRY Version 2\n");
+
+        const auto regMeta = extractWineRegistryMetadata(prefix, officeDir, wordExe, QStringLiteral("Microsoft Word 2024"));
+        QVERIFY(regMeta.found);
+        QCOMPARE(regMeta.displayName, QStringLiteral("Microsoft Office 专业增强版 2024 - zh-cn"));
+
+        // Create real Wine 11 reparse points (0-byte file / empty dir ending with '?' + user.WINEREPARSE xattr)
+        auto attachReparse = [](const QString &path, const QByteArray &blob, bool isDir = false) {
+            if (isDir)
+                makeDirectory(path);
+            else
+                writeFile(path, QByteArray());
+            const int rc = ::lsetxattr(QFile::encodeName(path).constData(),
+                                       "user.WINEREPARSE", blob.constData(), size_t(blob.size()), 0);
+            QCOMPARE(rc, 0);
+        };
+
+        // 3a. Absolute symlink with intentional case mismatch ("clicktorun") to verify case-insensitive resolution
+        attachReparse(officeDir + QStringLiteral("/AppvIsvSubsystems32.dll?"),
+                      makeReparseBlob(0xA000000Cu,
+                                      QStringLiteral(R"(\??\C:\Program Files\Common Files\Microsoft Shared\clicktorun\AppvIsvSubsystems32.dll)"),
+                                      QStringLiteral(R"(\\?\C:\Program Files\Common Files\Microsoft Shared\clicktorun\AppvIsvSubsystems32.dll)"),
+                                      0));
+        // 3b. Chained reparse point: Office16/C2R32.dll? (relative) -> ..\Client\C2R32.dll (which is itself C2R32.dll?!)
+        attachReparse(officeDir + QStringLiteral("/C2R32.dll?"),
+                      makeReparseBlob(0xA000000Cu,
+                                      QStringLiteral(R"(..\Client\C2R32.dll)"),
+                                      QStringLiteral(R"(..\Client\C2R32.dll)"),
+                                      1u));
+        attachReparse(clientDir + QStringLiteral("/C2R32.dll?"),
+                      makeReparseBlob(0xA000000Cu,
+                                      QStringLiteral(R"(\??\C:\Program Files\Common Files\Microsoft Shared\ClickToRun\C2R32.dll)"),
+                                      QStringLiteral(R"(\\?\C:\Program Files\Common Files\Microsoft Shared\ClickToRun\C2R32.dll)"),
+                                      0));
+        // 3c. Directory junction (IO_REPARSE_TAG_MOUNT_POINT)
+        attachReparse(prefix + QStringLiteral("/drive_c/SharedOffice?"),
+                      makeReparseBlob(0xA0000003u,
+                                      QStringLiteral(R"(\??\C:\Program Files\Common Files\Microsoft Shared)"),
+                                      QStringLiteral(R"(C:\Program Files\Common Files\Microsoft Shared)")),
+                      true);
+        // 3d. Security tests: Z: drive target and .. escape MUST NOT be materialized!
+        attachReparse(officeDir + QStringLiteral("/OutOfDrive.dll?"),
+                      makeReparseBlob(0xA000000Cu,
+                                      QStringLiteral(R"(\??\Z:\etc\passwd)"),
+                                      QStringLiteral(R"(Z:\etc\passwd)"),
+                                      0));
+        attachReparse(officeDir + QStringLiteral("/Escape.dll?"),
+                      makeReparseBlob(0xA000000Cu,
+                                      QStringLiteral(R"(..\..\..\..\..\..\..\..\etc\passwd)"),
+                                      QStringLiteral(R"(..\..\..\..\..\..\..\..\etc\passwd)"),
+                                      1u));
+
+        // 4. Direct test: materialize when dstPrefix has NO xattrs (simulating xattr-less /tmp staging!)
+        {
+            const QString xattrStrippedDst = temp.filePath(QStringLiteral("xattr-stripped-dst"));
+            QCOMPARE(command(QStringLiteral("cp"),
+                             {QStringLiteral("-a"), QStringLiteral("--no-preserve=xattr"), QStringLiteral("--"),
+                              prefix, xattrStrippedDst},
+                             30000).exitCode, 0);
+            const auto stats = materializeWineReparsePoints(prefix, xattrStrippedDst);
+            QCOMPARE(stats.scanned, 6);
+            QCOMPARE(stats.materialized, 4);
+            QCOMPARE(stats.skipped, 2);
+            QVERIFY(stats.warnings.size() >= 2);
+
+            const QString matAppv = xattrStrippedDst + QStringLiteral("/drive_c/Program Files (x86)/Microsoft Office/root/Office16/AppvIsvSubsystems32.dll");
+            const QString matC2r = xattrStrippedDst + QStringLiteral("/drive_c/Program Files (x86)/Microsoft Office/root/Office16/C2R32.dll");
+            const QString matClientC2r = xattrStrippedDst + QStringLiteral("/drive_c/Program Files (x86)/Microsoft Office/root/Client/C2R32.dll");
+            const QString matDir = xattrStrippedDst + QStringLiteral("/drive_c/SharedOffice");
+            QVERIFY(QFileInfo(matAppv).isSymLink());
+            QVERIFY(QFileInfo(matC2r).isSymLink());
+            QVERIFY(QFileInfo(matClientC2r).isSymLink());
+            QVERIFY(QFileInfo(matDir).isSymLink());
+            QVERIFY(!QFileInfo::exists(matAppv + QLatin1Char('?')));
+            QVERIFY(!QFileInfo::exists(matC2r + QLatin1Char('?')));
+            QVERIFY(!QFileInfo::exists(matClientC2r + QLatin1Char('?')));
+            QVERIFY(!QFileInfo::exists(matDir + QLatin1Char('?')));
+            // Symlinks MUST be relative and resolve to the exact real DLL contents!
+            char buf[4096];
+            const ssize_t n = ::readlink(QFile::encodeName(matAppv).constData(), buf, sizeof(buf) - 1);
+            QVERIFY(n > 0);
+            buf[n] = '\0';
+            QVERIFY(buf[0] != '/');
+            QCOMPARE(readFile(matAppv), realAppvPayload);
+            QCOMPARE(readFile(matC2r), realC2rPayload);
+            QCOMPARE(readFile(matDir + QStringLiteral("/ClickToRun/C2R32.dll")), realC2rPayload);
+            // Escaping reparse targets MUST NOT be turned into symlinks
+            QVERIFY(!QFileInfo::exists(xattrStrippedDst + QStringLiteral("/drive_c/Program Files (x86)/Microsoft Office/root/Office16/OutOfDrive.dll")));
+            QVERIFY(!QFileInfo::exists(xattrStrippedDst + QStringLiteral("/drive_c/Program Files (x86)/Microsoft Office/root/Office16/Escape.dll")));
+        }
+
+        // 5. Full buildPackageDeb + dpkg-deb -x verification (multi-app suite preserves distinct names AND materializes reparse points!)
+        {
+            Database db(paths.database(), QStringLiteral(":/exeharbor/manager.sql"));
+            db.query("INSERT INTO containers(appid,win_version,arch,path,wine_version,status,created_at,reason) "
+                     "VALUES('office-test','win10','x64',?,'wine-11.16','ready',1.0,'test')", {prefix});
+            const qint64 cid = jsonInt(db.one("SELECT id FROM containers LIMIT 1").value(QStringLiteral("id")));
+            db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,source_exe,app_type,has_main_window) "
+                     "VALUES('office-word','Microsoft Word 2024',?,?,?,?,'',1.0,'setup.exe','gui',1)",
+                     {sha256(wordExe), cid, officeDir, wordExe});
+            db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,source_exe,app_type,has_main_window) "
+                     "VALUES('office-excel','Microsoft Excel 2024',?,?,?,?,'',1.0,'setup.exe','gui',1)",
+                     {sha256(excelExe), cid, officeDir, excelExe});
+        }
+
+        const auto inspected = inspectPackageDeb(paths, {QStringLiteral("office-word"), QStringLiteral("office-excel")});
+        QVERIFY(value(inspected, "description").contains(QStringLiteral("Microsoft Word 2024")));
+        QVERIFY(value(inspected, "description").contains(QStringLiteral("Microsoft Excel 2024")));
+
+        const QString outDir = temp.filePath(QStringLiteral("deb-out"));
+        const QJsonObject spec{
+            {"app_ids", QJsonArray{QStringLiteral("office-word"), QStringLiteral("office-excel")}},
+            {"package", QStringLiteral("office-reparse-suite")},
+            {"version", QStringLiteral("16.0.17928-1")},
+            {"publisher", QStringLiteral("Microsoft Corporation")},
+            {"architecture", QStringLiteral("amd64")},
+            {"section", QStringLiteral("editors")},
+            {"summary", QStringLiteral("Office Reparse Suite")},
+            {"description", QStringLiteral("Office test bundle")},
+            {"include_wine", false},
+            {"output_dir", outDir},
+        };
+        const auto built = buildPackageDeb(paths, spec);
+        QCOMPARE(value(built, "status"), QStringLiteral("packaged"));
+        QCOMPARE(built.value(QStringLiteral("materialized_reparse_points")).toInt(), 4);
+
+        const QString extracted = temp.filePath(QStringLiteral("extracted"));
+        QCOMPARE(command(QStringLiteral("dpkg-deb"), {QStringLiteral("-x"), value(built, "deb_path"), extracted}, 15000).exitCode, 0);
+
+        const QString tplDriveC = extracted + QStringLiteral("/opt/exeharbor-apps/office-reparse-suite/template/c1-win10-x64/drive_c");
+        const QString debAppv = tplDriveC + QStringLiteral("/Program Files (x86)/Microsoft Office/root/Office16/AppvIsvSubsystems32.dll");
+        const QString debC2r = tplDriveC + QStringLiteral("/Program Files (x86)/Microsoft Office/root/Office16/C2R32.dll");
+        QVERIFY(QFileInfo(debAppv).isSymLink());
+        QVERIFY(QFileInfo(debC2r).isSymLink());
+        QVERIFY(!QFileInfo::exists(debAppv + QLatin1Char('?')));
+        QVERIFY(!QFileInfo::exists(debC2r + QLatin1Char('?')));
+        QCOMPARE(readFile(debAppv), realAppvPayload);
+        QCOMPARE(readFile(debC2r), realC2rPayload);
+
+        // Multi-app .desktop files must keep distinct app names!
+        const QByteArray wordDesktop = readFile(extracted + QStringLiteral("/usr/share/applications/office-reparse-suite-microsoft-word-2024.desktop"));
+        const QByteArray excelDesktop = readFile(extracted + QStringLiteral("/usr/share/applications/office-reparse-suite-microsoft-excel-2024.desktop"));
+        QVERIFY(wordDesktop.contains("Name=Microsoft Word 2024\n"));
+        QVERIFY(excelDesktop.contains("Name=Microsoft Excel 2024\n"));
     }
 };
 

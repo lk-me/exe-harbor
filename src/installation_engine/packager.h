@@ -29,8 +29,32 @@ struct RegistryAppMetadata {
     bool found = false;
 };
 
+struct WineReparseTarget {
+    bool valid = false;
+    quint32 tag = 0;          // IO_REPARSE_TAG_SYMLINK (0xA000000C) or IO_REPARSE_TAG_MOUNT_POINT (0xA0000003)
+    bool relative = false;    // SYMLINK_FLAG_RELATIVE (0x1) for symlink reparse points
+    QString substituteName;
+    QString printName;
+};
+
+struct MaterializeReparseStats {
+    int scanned = 0;
+    int materialized = 0;
+    int skipped = 0;
+    QStringList materializedPaths;
+    QStringList warnings;
+};
+
 // Pure C++ PE .rsrc RT_VERSION (VS_VERSION_INFO) parser.
 PeVersionInfo extractPeVersionInfo(const QString &pePath);
+
+// Parses Wine 11 user.WINEREPARSE (REPARSE_DATA_BUFFER) binary payloads.
+WineReparseTarget parseWineReparseBuffer(const QByteArray &blob, QString *errorOut = nullptr);
+
+// Materializes Wine 11 NTFS reparse points (trailing-'?' entries with user.WINEREPARSE xattr)
+// inside dstPrefix/drive_c into portable relative POSIX symlinks before dpkg-deb archiving.
+// Reads xattrs from srcPrefix first (fallback to dstPrefix) so staging on xattr-less /tmp still works.
+MaterializeReparseStats materializeWineReparsePoints(const QString &srcPrefix, const QString &dstPrefix);
 
 // Parses Wine prefix system.reg / user.reg Uninstall entries matching the installed app.
 RegistryAppMetadata extractWineRegistryMetadata(const QString &prefix,
