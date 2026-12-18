@@ -1,6 +1,7 @@
 #include "install_internal.h"
 #include "analysis.h"
 #include "browserreadiness.h"
+#include "deb_manifest.h"
 #include "dependency_installer.h"
 #include "failuretaxonomy.h"
 #include "prefix_manager.h"
@@ -22,6 +23,7 @@
 #include <QThread>
 #include <algorithm>
 #include <signal.h>
+#include <unistd.h>
 
 namespace ExeHarbor {
 
@@ -74,13 +76,22 @@ QJsonObject Lifecycle::installedProof(const QString &appid,bool requireLogin)
 
 QJsonObject Lifecycle::verifyLaunch(const QString &appid,bool requireLogin,bool serviceOnly,bool presentBrowser)
 {
+    syncDebManagedApps();
     const auto app=findApp(db,appid,true);
     if (app.isEmpty())
         throw Error(QStringLiteral("找不到此桌面图标对应的已安装程序。"));
-    ScopedWineRuntimeOverride runtimeOverrideGuard(validatedWineOverlayDir(paths, value(app, "wine_runtime_override")));
+    ScopedWineRuntimeOverride runtimeOverrideGuard(validatedAppWineRuntimeDir(paths, app));
     const auto container=db.one("SELECT * FROM containers WHERE id=?",{field(app,"container_id")});
     FileLock lock(applicationLockPath(paths,value(container,"appid")),false);
     const auto prefix=validatedPrefix(paths,container);
+    if (value(app, "source_kind") == QLatin1String("deb") && !healthy(prefix)) {
+        DebPackageManifest debManifest;
+        DebContainerSpec debContainer;
+        validateDebContainerPrefix(container, &debManifest, &debContainer);
+        QString seedErr;
+        if (!ensureDebContainerSeeded(debManifest, debContainer, prefix, &seedErr))
+            throw Error(seedErr);
+    }
     lock.trackManagedPrefix(prefix);
     const auto entry=drivePath(prefix,value(app,"entry"));
     if (!QFileInfo(entry).isFile() || bundledHelperEntry(entry,value(app,"name")) || installerCachePath(QDir(prefix).relativeFilePath(entry)))
@@ -180,10 +191,11 @@ QJsonObject Lifecycle::verifyLaunch(const QString &appid,bool requireLogin,bool 
 
 int Lifecycle::runConsole(const QString &appid,const QStringList &arguments)
 {
+    syncDebManagedApps();
     const auto app=findApp(db,appid,true);
     if (app.isEmpty())
         throw Error(QStringLiteral("找不到此桌面图标对应的已安装程序。"));
-    ScopedWineRuntimeOverride runtimeOverrideGuard(validatedWineOverlayDir(paths, value(app, "wine_runtime_override")));
+    ScopedWineRuntimeOverride runtimeOverrideGuard(validatedAppWineRuntimeDir(paths, app));
     const auto container=db.one("SELECT * FROM containers WHERE id=?",{field(app,"container_id")});
     QProcess process;
     QString entry;
@@ -193,6 +205,14 @@ int Lifecycle::runConsole(const QString &appid,const QStringList &arguments)
         if (current["id"]!=app["id"] || current["container_id"]!=app["container_id"] || current["entry"]!=app["entry"])
             throw Error(QStringLiteral("程序记录发生变化，请刷新列表。"));
         const auto prefix=validatedPrefix(paths,container);
+        if (value(app, "source_kind") == QLatin1String("deb") && !healthy(prefix)) {
+            DebPackageManifest debManifest;
+            DebContainerSpec debContainer;
+            validateDebContainerPrefix(container, &debManifest, &debContainer);
+            QString seedErr;
+            if (!ensureDebContainerSeeded(debManifest, debContainer, prefix, &seedErr))
+                throw Error(seedErr);
+        }
         entry=drivePath(prefix,value(app,"entry"));
         if (!isConsoleExecutable(entry) && !javaConsoleLauncher(entry))
             throw Error(QStringLiteral("命令行程序入口已丢失或无效。"));
@@ -261,6 +281,8 @@ int Lifecycle::repairShortcuts()
     QSet<QString> upgradedPrefixes;
     for (const auto &item : db.all("SELECT * FROM apps")) {
         const auto app=item.toObject();
+        if (value(app, "source_kind") == QLatin1String("deb"))
+            continue;
         const auto container=db.one("SELECT * FROM containers WHERE id=?",{field(app,"container_id")});
         const auto id=value(app,"appid");
         if (!safeComponent(id) || container.isEmpty())
@@ -301,21 +323,118 @@ int Lifecycle::repairShortcuts()
     return repaired;
 }
 
+int Lifecycle::syncDebManagedApps()
+{
+    int synced = 0;
+    const auto manifests = discoverInstalledDebManifests();
+    QSet<QString> activeAppIds;
+    QSet<QString> activeContainerOwners;
+
+    for (const auto &m : manifests) {
+        if (!m.valid)
+            continue;
+        QHash<QString, qint64> containerIdByKey;
+        QHash<QString, QString> containerPathByKey;
+        for (const auto &c : m.containers) {
+            const QString owner = debContainerOwnerId(m.packageName, c.key);
+            const QString prefix = resolveDebContainerPath(m, c);
+            if (!safeComponent(owner) || prefix.isEmpty())
+                continue;
+            const QString wineVer = !c.wineVersion.isEmpty() ? c.wineVersion : m.runtimeWineVersion;
+            try {
+                db.query("INSERT INTO containers(appid,win_version,arch,path,wine_version,status,created_at,reason,source_kind,deb_package,deb_manifest) "
+                         "VALUES(?,?,?,?,?,'ready',?,'deb','deb',?,?) "
+                         "ON CONFLICT(appid,win_version,arch) DO UPDATE SET "
+                         "path=excluded.path,wine_version=excluded.wine_version,status='ready',reason='deb',"
+                         "source_kind='deb',deb_package=excluded.deb_package,deb_manifest=excluded.deb_manifest",
+                         {owner, c.winVersion, c.arch, prefix, wineVer, now(), m.packageName, m.manifestPath});
+                const auto row = db.one("SELECT id FROM containers WHERE appid=? AND win_version=? AND arch=?",
+                                        {owner, c.winVersion, c.arch});
+                const qint64 cid = identifier(row);
+                if (cid > 0) {
+                    containerIdByKey.insert(c.key, cid);
+                    containerPathByKey.insert(c.key, prefix);
+                    activeContainerOwners.insert(owner);
+                }
+            } catch (const Error &) {}
+        }
+        for (const auto &a : m.apps) {
+            if (!containerIdByKey.contains(a.containerKey))
+                continue;
+            const qint64 cid = containerIdByKey.value(a.containerKey);
+            const QString prefix = containerPathByKey.value(a.containerKey);
+            const QString entry = QDir::cleanPath(prefix + QLatin1Char('/') + a.entryRel);
+            const QString installDir = QDir::cleanPath(prefix + QLatin1Char('/') + a.installDirRel);
+            const QString wineOverride = m.runtimeBundled ? m.runtimeWinePath : QString();
+            const QString sha = !a.exeSha256.isEmpty() ? a.exeSha256 : a.sourceExeSha256;
+            try {
+                db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,"
+                         "source_exe,app_type,has_main_window,wine_runtime_override,source_kind,deb_package,deb_version,"
+                         "deb_manifest,deb_launcher,deb_icon) "
+                         "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                         "ON CONFLICT(appid) DO UPDATE SET "
+                         "name=excluded.name,exe_sha256=excluded.exe_sha256,container_id=excluded.container_id,"
+                         "install_dir=excluded.install_dir,entry=excluded.entry,desktop_file=excluded.desktop_file,"
+                         "source_exe=excluded.source_exe,app_type=excluded.app_type,has_main_window=excluded.has_main_window,"
+                         "wine_runtime_override=excluded.wine_runtime_override,source_kind='deb',"
+                         "deb_package=excluded.deb_package,deb_version=excluded.deb_version,"
+                         "deb_manifest=excluded.deb_manifest,deb_launcher=excluded.deb_launcher,deb_icon=excluded.deb_icon",
+                         {a.appid, a.name, sha, cid, installDir, entry, a.desktopFile, now(),
+                          m.manifestPath, a.appType, a.hasMainWindow ? 1 : 0, wineOverride,
+                          QStringLiteral("deb"), m.packageName, m.packageVersion, m.manifestPath,
+                          a.launcher, a.iconPath});
+                activeAppIds.insert(a.appid);
+                ++synced;
+            } catch (const Error &) {}
+        }
+    }
+
+    // Prune stale DEB-managed records whose system .deb package was removed outside ExeHarbor.
+    try {
+        for (const auto &rowVal : db.all("SELECT appid FROM apps WHERE source_kind='deb'")) {
+            const QString id = value(rowVal.toObject(), "appid");
+            if (!id.isEmpty() && !activeAppIds.contains(id))
+                db.query("DELETE FROM apps WHERE appid=? AND source_kind='deb'", {id});
+        }
+        for (const auto &rowVal : db.all("SELECT id, appid FROM containers WHERE source_kind='deb'")) {
+            const auto row = rowVal.toObject();
+            const QString owner = value(row, "appid");
+            const qint64 cid = identifier(row);
+            if (!activeContainerOwners.contains(owner)
+                    && db.one("SELECT 1 FROM apps WHERE container_id=? LIMIT 1", {cid}).isEmpty()) {
+                db.query("DELETE FROM containers WHERE id=? AND source_kind='deb'", {cid});
+            }
+        }
+    } catch (const Error &) {}
+
+    return synced;
+}
+
 QJsonArray Lifecycle::list(bool status)
 {
+    syncDebManagedApps();
     const auto apps = db.all("SELECT * FROM apps ORDER BY name COLLATE NOCASE,appid");
     if (!status)
         return apps;
     QHash<QString, bool> prefixHealthyCache;
     QHash<QString, bool> prefixRunningCache;
     QHash<QString, QList<PrefixProcess>> prefixProcsCache;
+    QHash<QString, DebPackageManifest> debManifestCache;
     QJsonArray result;
     for (const auto &item : apps) {
         auto app = item.toObject();
+        const bool isDebApp = value(app, "source_kind") == QLatin1String("deb");
         const auto container = db.one("SELECT * FROM containers WHERE id=?",{field(app,"container_id")});
+        app["source_kind"] = isDebApp ? QStringLiteral("deb") : QStringLiteral("local");
         app["container_path"] = QString{};
-        const auto icon=paths.root+"/apps/"+value(app,"appid")+"/icon.png";
-        if (safeComponent(value(app,"appid")) && QFileInfo(icon).isFile()) app["icon"]=icon;
+        if (isDebApp) {
+            const QString debIcon = value(app, "deb_icon");
+            if (!debIcon.isEmpty() && QFileInfo(debIcon).isFile())
+                app["icon"] = debIcon;
+        } else {
+            const auto icon=paths.root+"/apps/"+value(app,"appid")+"/icon.png";
+            if (safeComponent(value(app,"appid")) && QFileInfo(icon).isFile()) app["icon"]=icon;
+        }
         bool hasDesktopShortcut = false;
         const QString regDesktop = value(app, "desktop_file");
         if (!regDesktop.isEmpty()) {
@@ -338,8 +457,8 @@ QJsonArray Lifecycle::list(bool status)
         app["container_has_components"] = false;
         try {
             const auto prefix = validatedPrefix(paths,container);
-            // Auto-heal migrated container & app paths when DB was transferred from another user home.
-            if (absolutePath(value(container, "path")) != prefix) {
+            // Auto-heal migrated container & app paths for local containers transferred across homes.
+            if (!isDebApp && absolutePath(value(container, "path")) != prefix) {
                 try {
                     db.query("UPDATE containers SET path=? WHERE id=?", {prefix, field(container, "id")});
                 } catch (const Error &) {}
@@ -348,7 +467,7 @@ QJsonArray Lifecycle::list(bool status)
             const auto origDir = value(app, "install_dir");
             const auto healedEntry = relocateDriveSubpath(prefix, origEntry);
             const auto healedDir = relocateDriveSubpath(prefix, origDir);
-            if (healedEntry != origEntry || healedDir != origDir) {
+            if (!isDebApp && (healedEntry != origEntry || healedDir != origDir)) {
                 app["entry"] = healedEntry;
                 app["install_dir"] = healedDir;
                 if (QFileInfo(healedEntry).isFile() || QFileInfo(healedDir).isDir()) {
@@ -361,7 +480,35 @@ QJsonArray Lifecycle::list(bool status)
             app["container_path"] = prefix;
             app["win_version"] = container["win_version"];
             app["arch"] = container["arch"];
-            app["entry_exists"] = !healedEntry.isEmpty() && QFileInfo(healedEntry).isFile();
+            bool entryPresent = !healedEntry.isEmpty() && QFileInfo(healedEntry).isFile();
+
+            if (isDebApp) {
+                const QString mPath = value(app, "deb_manifest");
+                if (!debManifestCache.contains(mPath))
+                    debManifestCache.insert(mPath, loadDebPackageManifest(mPath, true));
+                const auto &m = debManifestCache.value(mPath);
+                if (m.valid) {
+                    app["deb_package"] = m.packageName;
+                    app["deb_version"] = m.packageVersion;
+                    app["deb_upstream_version"] = m.upstreamVersion;
+                    app["deb_packaging_revision"] = m.packagingRevision;
+                    app["deb_wine_version"] = m.runtimeWineVersion;
+                    app["deb_bundled_wine"] = m.runtimeBundled;
+                    app["deb_publisher"] = m.publisher;
+                    app["deb_release_mode"] = m.releaseMode;
+                    app["deb_manifest"] = m.manifestPath;
+                    const QString stamp = readDebContainerVersionStamp(prefix);
+                    app["deb_container_seeded"] = !stamp.isEmpty() || QFileInfo(prefix + QStringLiteral("/.exeharbor-seeded")).isFile();
+                    app["deb_container_version_stamp"] = stamp;
+                    if (const auto *aspec = m.findApp(value(app, "appid"))) {
+                        if (!entryPresent) {
+                            if (const auto *cspec = m.findContainer(aspec->containerKey))
+                                entryPresent = QFileInfo(cspec->templatePath + QLatin1Char('/') + aspec->entryRel).isFile();
+                        }
+                    }
+                }
+            }
+            app["entry_exists"] = entryPresent;
 
             const auto containerApps = db.all("SELECT appid, name, entry, install_dir FROM apps WHERE container_id=?",{field(container,"id")});
             QJsonArray siblings;
@@ -384,20 +531,26 @@ QJsonArray Lifecycle::list(bool status)
             if (!prefixHealthyCache.contains(prefix))
                 prefixHealthyCache.insert(prefix, healthy(prefix));
             if (prefixHealthyCache.value(prefix)) {
-                if (!prefixRunningCache.contains(prefix))
+                if (!prefixRunningCache.contains(prefix)) {
+                    ScopedWineRuntimeOverride rtGuard(validatedContainerWineRuntimeDir(container));
                     prefixRunningCache.insert(prefix, running(prefix, value(container, "arch")));
+                }
                 if (!prefixProcsCache.contains(prefix))
                     prefixProcsCache.insert(prefix, runningProcessesInPrefix(prefix));
                 app["container_running"] = prefixRunningCache.value(prefix);
                 app["app_running"] = isAppRunningInPrefix(prefixProcsCache.value(prefix), prefix,
                                                           healedEntry, healedDir, peerEntryRels, peerDirRels);
+            } else if (isDebApp && entryPresent) {
+                // DEB template is ready on disk; container will be seeded automatically on first launch.
+                app["container_running"] = false;
+                app["app_running"] = false;
             }
             const bool hasComponents = !db.one(
                 "SELECT 1 FROM local_components WHERE container_id=? LIMIT 1",{field(container,"id")}).isEmpty();
             app["container_app_count"] = containerApps.size();
             app["container_siblings"] = siblings;
             app["container_has_components"] = hasComponents;
-            app["can_purge"] = containerApps.size() == 1 && !hasComponents;
+            app["can_purge"] = isDebApp ? true : (containerApps.size() == 1 && !hasComponents);
             const auto patchRow = db.one("SELECT id, patch_path, summary FROM wine_self_heal_patches WHERE sha256=? ORDER BY id DESC LIMIT 1",
                                          {value(app, "exe_sha256")});
             app["has_self_heal_patch"] = !patchRow.isEmpty();
@@ -414,6 +567,7 @@ QJsonArray Lifecycle::list(bool status)
 
 QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool option, int pid, const QString &image)
 {
+    syncDebManagedApps();
     const auto stopRecord = [&](const QJsonObject &container,bool priority=false) {
         const auto owner = value(container,"appid");
         try {
@@ -426,6 +580,7 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
                 while (wait.elapsed()<12000 && FileLock::managedTaskActive(lockPath,token))
                     QThread::msleep(100);
             }
+            ScopedWineRuntimeOverride rtGuard(validatedContainerWineRuntimeDir(container));
             stop(validatedPrefix(paths,container),value(container,"arch"));
             db.audit("container.stop",owner,{{"path",prefix},{"task_cancel_requested",!token.isEmpty()},
                                             {"task_cancel_pending",!token.isEmpty() && FileLock::managedTaskActive(lockPath,token)}});
@@ -506,6 +661,24 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
         if (appType == QStringLiteral("service") || appType == QStringLiteral("component"))
             throw Error(bi("服务或组件类条目不支持发送桌面图标。",
                            "Service and component entries do not support desktop shortcuts."));
+        if (value(app, "source_kind") == QLatin1String("deb")) {
+            const QString sysDesktop = value(app, "desktop_file").trimmed();
+            const QFileInfo sysInfo(sysDesktop);
+            if (sysDesktop.isEmpty() || !sysInfo.isFile() || sysInfo.isSymLink()
+                    || !sysDesktop.endsWith(QStringLiteral(".desktop"))
+                    || !sysDesktop.startsWith(QStringLiteral("/usr/share/applications/")))
+                throw Error(bi("系统 DEB 应用缺少有效的 .desktop 菜单文件。",
+                               "System DEB application is missing a valid .desktop entry."));
+            makeDirectory(paths.desktop());
+            const QString targetDesktop = paths.desktop() + QLatin1Char('/') + sysInfo.fileName();
+            QFile::remove(targetDesktop);
+            if (!QFile::copy(sysDesktop, targetDesktop))
+                throw Error(bi("无法复制桌面快捷方式到 %1。", "Failed to copy desktop shortcut to %1.").arg(targetDesktop));
+            QFile::setPermissions(targetDesktop, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner
+                                  | QFile::ReadGroup | QFile::ExeGroup | QFile::ReadOther | QFile::ExeOther);
+            db.audit("app.send_desktop", appId, {{"desktop_path", targetDesktop}, {"name", value(app, "name")}, {"source_kind", "deb"}});
+            return {{"appid", appId}, {"name", value(app, "name")}, {"desktop_path", targetDesktop}};
+        }
         const auto program = drivePath(prefix, entry);
         if (!QFileInfo(program).isFile())
             throw Error(bi("程序入口已丢失或无效。", "Application entrypoint is missing or invalid."));
@@ -540,6 +713,7 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
             throw Error(bi("容器记录缺失。", "Container record is missing."));
         if (entry.isEmpty())
             throw Error(bi("程序入口已丢失或无效。", "Application entrypoint is missing or invalid."));
+        ScopedWineRuntimeOverride rtGuard(validatedAppWineRuntimeDir(paths, app));
         QSet<QString> peerEntryRels;
         QSet<QString> peerDirRels;
         QSet<QString> peerExeBases;
@@ -626,8 +800,16 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
     if (operation == "run" || operation == "open") {
         if (prefix.isEmpty())
             throw Error(bi("容器记录缺失。", "Container record is missing."));
+        if (value(app, "source_kind") == QLatin1String("deb") && !healthy(prefix)) {
+            DebPackageManifest debManifest;
+            DebContainerSpec debContainer;
+            validateDebContainerPrefix(container, &debManifest, &debContainer);
+            QString seedErr;
+            if (!ensureDebContainerSeeded(debManifest, debContainer, prefix, &seedErr))
+                throw Error(seedErr);
+        }
         if (operation == "run") {
-            ScopedWineRuntimeOverride runtimeOverrideGuard(validatedWineOverlayDir(paths, value(app, "wine_runtime_override")));
+            ScopedWineRuntimeOverride runtimeOverrideGuard(validatedAppWineRuntimeDir(paths, app));
             const auto program = drivePath(prefix,entry);
             if (!QFileInfo(program).isFile())
                 throw Error(bi("程序入口已丢失或无效。", "Application entrypoint is missing or invalid."));
@@ -701,6 +883,7 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
         return {{"path",target}};
     }
     if (operation == "processes" || operation == "terminate") {
+        ScopedWineRuntimeOverride rtGuard(validatedAppWineRuntimeDir(paths, app));
         const auto items = prefix.isEmpty() ? QJsonArray{} : processes(prefix,arch);
         if (operation == "processes") {
             QJsonArray report;
@@ -731,6 +914,121 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
     }
     if (operation != "uninstall")
         throw Error(bi("未知应用操作。", "Unknown application operation."));
+
+    if (value(app, "source_kind") == QLatin1String("deb")) {
+        const QString debPkg = value(app, "deb_package").trimmed();
+        const QString debVer = value(app, "deb_version").trimmed();
+        const QString debManifestPath = value(app, "deb_manifest").trimmed();
+        QJsonArray removed, missing, retained;
+        QJsonObject report{{"appid", appId}, {"source_kind", "deb"}, {"deb_package", debPkg}, {"deb_version", debVer}, {"purged", false}};
+        try {
+            static const QRegularExpression validDebName(QStringLiteral("^[a-z0-9][a-z0-9+.-]{1,63}$"));
+            if (!validDebName.match(debPkg).hasMatch())
+                throw Error(bi("无效的 DEB 包名记录：%1", "Invalid DEB package name record: %1").arg(debPkg));
+
+            const auto debManifest = loadDebPackageManifest(debManifestPath, true);
+            // Stop all containers belonging to this DEB package before invoking dpkg removal.
+            for (const auto &cVal : db.all("SELECT * FROM containers WHERE source_kind='deb' AND deb_package=?", {debPkg})) {
+                try {
+                    stopRecord(cVal.toObject(), true);
+                } catch (const Error &) {}
+            }
+
+            bool regOverridden = false;
+            debPackageRegistryDir(&regOverridden);
+
+            bool dpkgInstalled = false;
+            const QString dpkgQuery = QStandardPaths::findExecutable(QStringLiteral("dpkg-query"));
+            if (!regOverridden && !dpkgQuery.isEmpty()) {
+                const auto qRes = command(dpkgQuery, {QStringLiteral("-W"), QStringLiteral("-f=${Status}\n"), debPkg}, 10000);
+                dpkgInstalled = (qRes.exitCode == 0
+                    && QString::fromUtf8(qRes.output).contains(QStringLiteral("installed")));
+            }
+
+            if (dpkgInstalled) {
+                const QString dpkgAction = option ? QStringLiteral("--purge") : QStringLiteral("--remove");
+                const QString aptVerb = option ? QStringLiteral("purge") : QStringLiteral("remove");
+                CommandResult rmRes;
+                if (::geteuid() == 0) {
+                    rmRes = command(QStringLiteral("dpkg"), {dpkgAction, debPkg}, 180000);
+                } else {
+                    const QString pkexec = QStandardPaths::findExecutable(QStringLiteral("pkexec"));
+                    if (pkexec.isEmpty())
+                        throw Error(bi("卸载系统 DEB 包 %1 需要管理员权限（未找到 pkexec），请在终端执行：sudo apt %2 %1",
+                                       "Administrator privileges are required to remove system DEB package %1 (pkexec not found). Run in terminal: sudo apt %2 %1")
+                                        .arg(debPkg, aptVerb));
+                    rmRes = command(pkexec, {QStringLiteral("dpkg"), dpkgAction, debPkg}, 180000);
+                }
+                if (rmRes.timedOut || rmRes.exitCode != 0) {
+                    const QString detail = QString::fromUtf8(rmRes.error + rmRes.output).trimmed().left(300);
+                    throw Error(bi("系统 DEB 包 %1 卸载失败（可尝试在终端执行 sudo apt %2 %1）：%3",
+                                   "Failed to remove system DEB package %1 (you can run 'sudo apt %2 %1' in terminal): %3")
+                                    .arg(debPkg, aptVerb, detail));
+                }
+                removed.append(QStringLiteral("dpkg:%1").arg(debPkg));
+            } else if (regOverridden && !debManifestPath.isEmpty() && QFileInfo(debManifestPath).isFile() && !QFileInfo(debManifestPath).isSymLink()) {
+                if (!QFile::remove(debManifestPath))
+                    throw Error(bi("无法移除测试包清单 %1。", "Failed to remove sandbox package manifest %1.").arg(debManifestPath));
+                removed.append(debManifestPath);
+            } else {
+                missing.append(QStringLiteral("dpkg:%1").arg(debPkg));
+            }
+
+            // Clean up user Desktop shortcuts created via send-to-desktop for every app in this DEB package.
+            for (const auto &aVal : db.all("SELECT desktop_file FROM apps WHERE source_kind='deb' AND deb_package=?", {debPkg})) {
+                const QString df = value(aVal.toObject(), "desktop_file");
+                const QString base = QFileInfo(df).fileName();
+                if (!base.isEmpty() && base.endsWith(QStringLiteral(".desktop"))
+                        && !base.contains(QLatin1Char('/')) && !base.contains(QLatin1Char('\\'))) {
+                    const QString userShortcut = paths.desktop() + QLatin1Char('/') + base;
+                    if (QFileInfo::exists(userShortcut) || QFileInfo(userShortcut).isSymLink()) {
+                        if (QFile::remove(userShortcut))
+                            removed.append(userShortcut);
+                    }
+                }
+            }
+
+            // When purging, also remove user-owned $HOME containers (dpkg --purge does not touch $HOME)
+            // and sandbox system containers when running under an isolated test registry override.
+            if (option) {
+                report["purged"] = true;
+                if (debManifest.valid) {
+                    for (const auto &c : debManifest.containers) {
+                        QString homeBase;
+                        const QString cPath = resolveDebContainerPath(debManifest, c, &homeBase);
+                        const QString envHome = QDir::cleanPath(qEnvironmentVariable("HOME"));
+                        const QString qtHome = QDir::cleanPath(QDir::homePath());
+                        if (debManifest.releaseMode == QLatin1String("home") && !homeBase.isEmpty()
+                                && QDir::cleanPath(homeBase) != envHome && QDir::cleanPath(homeBase) != qtHome
+                                && !QFileInfo(homeBase).isSymLink() && QFileInfo(homeBase).isDir()) {
+                            if (QDir(homeBase).removeRecursively())
+                                removed.append(homeBase);
+                        } else if (regOverridden && !cPath.isEmpty() && !QFileInfo(cPath).isSymLink() && QFileInfo(cPath).isDir()) {
+                            if (QDir(cPath).removeRecursively())
+                                removed.append(cPath);
+                        }
+                    }
+                }
+            } else if (!prefix.isEmpty() && QFileInfo(prefix).isDir()) {
+                retained.append(QJsonObject{{"path", prefix}, {"reason", bi("保留 DEB 应用的容器数据", "Retained DEB application container data")}});
+            }
+
+            db.query("DELETE FROM apps WHERE source_kind='deb' AND deb_package=?", {debPkg});
+            db.query("DELETE FROM containers WHERE source_kind='deb' AND deb_package=?", {debPkg});
+        } catch (const Error &error) {
+            report["removed"] = removed;
+            report["missing"] = missing;
+            report["retained"] = retained;
+            report["error"] = QString::fromUtf8(error.what());
+            db.audit("app.uninstall", appId, report, "failed");
+            throw;
+        }
+        report["removed"] = removed;
+        report["missing"] = missing;
+        report["retained"] = retained;
+        db.audit("app.uninstall", appId, report);
+        return report;
+    }
 
     QJsonArray removed, missing, retained;
     QJsonObject report{{"appid",appId},{"purged",false}};

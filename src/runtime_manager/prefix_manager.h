@@ -38,6 +38,8 @@ QString userProfilePath(const QString &prefix, const QProcessEnvironment &env, c
 void applyRecipeWebView2Policy(const QString &prefix, const QString &entry,
                                const QProcessEnvironment &env, const QJsonObject &recipe);
 QString validatedWineOverlayDir(const Paths &paths, const QString &overrideDir);
+QString validatedAppWineRuntimeDir(const Paths &paths, const QJsonObject &appRecord);
+QString validatedContainerWineRuntimeDir(const QJsonObject &containerRecord);
 bool matchesApplicationWindows(const QString &entry, const QJsonObject &profile);
 void applyApplicationWindows(const QString &prefix, const QString &arch, const QJsonObject &profile);
 QString appShortcut(const Paths &paths, const QString &id, const QString &name,

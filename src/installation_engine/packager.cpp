@@ -1,7 +1,10 @@
 #include "packager.h"
+#include "deb_manifest.h"
 #include "lifecycle.h"
+#include "prefix_manager.h"
 #include "wineruntime.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -826,9 +829,17 @@ QJsonObject inspectPackageDeb(const Paths &paths, const QStringList &appIds)
         return QStringLiteral("amd64");
     };
 
+    QString defaultUpstreamVer;
+    QString defaultPkgRev;
+    splitDebianVersion(defaultVer, defaultUpstreamVer, defaultPkgRev);
+
     return QJsonObject{
         {"package", defaultPkg},
         {"version", defaultVer},
+        {"upstream_version", defaultUpstreamVer},
+        {"packaging_revision", defaultPkgRev},
+        {"yaml_schema_version", DebManifestSchemaVersion},
+        {"format", QStringLiteral("exeharbor-wine-deb")},
         {"publisher", defaultPub},
         {"maintainer_email", QStringLiteral("packager@exeharbor.local")},
         {"maintainer", formatDebianMaintainer(defaultPub)},
@@ -916,7 +927,12 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
         QString entry;
         QString installDir;
         QString entryRel;
+        QString installDirRel;
         QString desktopFile;
+        QString appType;
+        bool hasMainWindow = true;
+        QString sourceExeSha;
+        QString entrySha;
         qint64 containerId = 0;
         QString containerKey;
         QString prefix;
@@ -972,13 +988,24 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
         item.entry = entry;
         item.installDir = QDir::cleanPath(value(app, "install_dir"));
         item.entryRel = QDir(prefix).relativeFilePath(entry);
+        const QString rawInstallDirRel = item.installDir.startsWith(prefix + QStringLiteral("/drive_c"))
+            ? QDir(prefix).relativeFilePath(item.installDir)
+            : QFileInfo(item.entryRel).path();
+        item.installDirRel = (rawInstallDirRel.isEmpty() || rawInstallDirRel == QStringLiteral("."))
+            ? QStringLiteral("drive_c")
+            : rawInstallDirRel;
         item.desktopFile = value(app, "desktop_file");
+        item.appType = value(app, "app_type").isEmpty() ? QStringLiteral("gui") : value(app, "app_type");
+        item.hasMainWindow = !app.contains(QStringLiteral("has_main_window"))
+            || app.value(QStringLiteral("has_main_window")).toInt(1) != 0;
+        item.sourceExeSha = value(app, "exe_sha256");
+        item.entrySha = sha256(entry);
         item.containerId = cid;
         item.containerKey = cKey;
         item.prefix = prefix;
         item.winVersion = winVer;
         item.arch = cArch;
-        item.terminal = value(app, "app_type") == QStringLiteral("console");
+        item.terminal = item.appType == QStringLiteral("console");
 
         selected.append(item);
         selectedIdSet.insert(id);
@@ -1015,9 +1042,11 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
     makeDirectory(stageRoot + QStringLiteral("/usr/bin"));
     makeDirectory(stageRoot + QStringLiteral("/usr/share/applications"));
     makeDirectory(stageRoot + QStringLiteral("/usr/share/icons/hicolor/128x128/apps"));
+    makeDirectory(stageRoot + QString::fromLatin1(DefaultDebPackageRegistryDir));
 
     // 1. Copy each required container snapshot & prune non-selected sibling apps cleanly.
     QJsonArray prunedDirs;
+    QMap<qint64, QString> containerOrigUsers;
     for (auto it = containerPrefixes.constBegin(); it != containerPrefixes.constEnd(); ++it) {
         const qint64 cid = it.key();
         const QString srcPrefix = it.value();
@@ -1075,6 +1104,13 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
         for (const QString &u : usersDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
             QDir(usersDir.filePath(u + QStringLiteral("/Temp"))).removeRecursively();
             QDir(usersDir.filePath(u + QStringLiteral("/AppData/Local/Temp"))).removeRecursively();
+            if (!containerOrigUsers.contains(cid)
+                    && u.compare(QStringLiteral("Public"), Qt::CaseInsensitive) != 0
+                    && u.compare(QStringLiteral("Default"), Qt::CaseInsensitive) != 0
+                    && u.compare(QStringLiteral("All Users"), Qt::CaseInsensitive) != 0
+                    && safeComponent(u)) {
+                containerOrigUsers.insert(cid, u);
+            }
         }
     }
 
@@ -1084,15 +1120,72 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
         copyDirectoryFiltered(wineDir, dstWine, true);
     }
 
-    // 3. Create per-app launchers, icons, and .desktop files.
+    // 3. Create per-app launchers, icons, .desktop files, and upstream-compatible YAML manifest.
+    const QString registryYamlInstalled = QString::fromLatin1(DefaultDebPackageRegistryDir)
+        + QLatin1Char('/') + pkg + QStringLiteral(".yaml");
+    const QString manifestYamlInstalled = QStringLiteral("/") + optRel
+        + QLatin1Char('/') + QLatin1String(DebManifestFilename);
+
+    const auto runtimeStatusObj = wineRuntimeStatus(paths);
+    QString upstreamVer;
+    QString pkgRev;
+    splitDebianVersion(ver, upstreamVer, pkgRev);
+
+    DebPackageManifest yamlManifest;
+    yamlManifest.valid = true;
+    yamlManifest.schemaVersion = DebManifestSchemaVersion;
+    yamlManifest.format = QStringLiteral("exeharbor-wine-deb");
+    yamlManifest.generatorName = QStringLiteral("ExeHarbor");
+    yamlManifest.generatorVersion = QString::fromLatin1(EXEHARBOR_VERSION);
+    yamlManifest.packagerRevision = 1;
+    yamlManifest.builtAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+    yamlManifest.packageName = pkg;
+    yamlManifest.packageVersion = ver;
+    yamlManifest.upstreamVersion = upstreamVer;
+    yamlManifest.packagingRevision = pkgRev;
+    yamlManifest.architecture = arch;
+    yamlManifest.section = section;
+    yamlManifest.publisher = publisher.isEmpty() ? maintainer.section(QLatin1Char('<'), 0, 0).trimmed() : publisher;
+    yamlManifest.maintainer = maintainer;
+    yamlManifest.homepage = homepage;
+    yamlManifest.summary = summary;
+    yamlManifest.installRoot = QStringLiteral("/") + optRel;
+    yamlManifest.containerReleaseDir = releaseDirDisplay;
+    yamlManifest.releaseMode = releaseIsHomeBased ? QStringLiteral("home") : QStringLiteral("system");
+    yamlManifest.registryPath = registryYamlInstalled;
+    yamlManifest.runtimeKind = QStringLiteral("wine");
+    yamlManifest.runtimeBundled = includeWine;
+    yamlManifest.runtimeWineVersion = wineVer.isEmpty() ? value(runtimeStatusObj, "version") : wineVer;
+    yamlManifest.runtimeWinePath = includeWine ? (QStringLiteral("/") + optRel + QStringLiteral("/wine")) : QString();
+    yamlManifest.runtimeWow64 = runtimeStatusObj.value(QStringLiteral("wow64")).toBool(true);
+    yamlManifest.runtimeNativeArch = value(runtimeStatusObj, "native_arch").isEmpty()
+        ? QSysInfo::currentCpuArchitecture().trimmed().toLower()
+        : value(runtimeStatusObj, "native_arch");
+    yamlManifest.runtimeTranslationLayer = value(runtimeStatusObj.value(QStringLiteral("translation_layer")).toObject(), "backend");
+
+    for (auto it = containerPrefixes.constBegin(); it != containerPrefixes.constEnd(); ++it) {
+        const qint64 cid = it.key();
+        DebContainerSpec cspec;
+        cspec.key = containerKeys.value(cid);
+        cspec.winVersion = containerWinVersions.value(cid);
+        cspec.arch = containerArchs.value(cid);
+        cspec.wineVersion = yamlManifest.runtimeWineVersion;
+        cspec.templatePath = QStringLiteral("/") + optRel + QStringLiteral("/template/") + cspec.key;
+        cspec.origUser = containerOrigUsers.value(cid);
+        yamlManifest.containers.append(cspec);
+    }
+
     QJsonArray packagedEntries;
     QStringList manifestLines;
     manifestLines << QStringLiteral("Package: %1").arg(pkg)
                   << QStringLiteral("Version: %1").arg(ver)
+                  << QStringLiteral("Upstream-Version: %1").arg(upstreamVer)
                   << QStringLiteral("Maintainer: %1").arg(maintainer)
-                  << QStringLiteral("Bundled-Wine: %1").arg(includeWine ? wineVer : QStringLiteral("system"))
+                  << QStringLiteral("Bundled-Wine: %1").arg(includeWine ? yamlManifest.runtimeWineVersion : QStringLiteral("system"))
                   << QStringLiteral("Package-Install-Root: /%1").arg(optRel)
-                  << QStringLiteral("Container-Release-Dir: %1").arg(releaseDirDisplay);
+                  << QStringLiteral("Container-Release-Dir: %1").arg(releaseDirDisplay)
+                  << QStringLiteral("Manifest-YAML: %1").arg(manifestYamlInstalled)
+                  << QStringLiteral("Registry-YAML: %1").arg(registryYamlInstalled);
 
     for (const auto &app : selected) {
         const QString binName = (selected.size() == 1) ? pkg : (pkg + QLatin1Char('-') + app.slug);
@@ -1116,6 +1209,8 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
         QString origUser;
         if (relAfterDriveC.startsWith(QStringLiteral("users/"), Qt::CaseInsensitive))
             origUser = relAfterDriveC.section('/', 1, 1);
+        if (origUser.isEmpty())
+            origUser = containerOrigUsers.value(app.containerId);
 
         const QString multiUserFallback = releaseIsHomeBased
             ? QString()
@@ -1129,13 +1224,15 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
             "#!/usr/bin/env bash\n"
             "set -euo pipefail\n"
             "PKG=%1\n"
-            "CKEY=%2\n"
-            "APP_ROOT=%3\n"
-            "TEMPLATE=%4\n"
-            "WORK_REL=%5\n"
-            "ORIG_USER=%6\n"
-            "USER_DATA=%7\n")
+            "PKG_VER=%2\n"
+            "CKEY=%3\n"
+            "APP_ROOT=%4\n"
+            "TEMPLATE=%5\n"
+            "WORK_REL=%6\n"
+            "ORIG_USER=%7\n"
+            "USER_DATA=%8\n")
             .arg(shellSingleQuote(pkg),
+                 shellSingleQuote(ver),
                  shellSingleQuote(app.containerKey),
                  shellSingleQuote(QStringLiteral("/") + optRel),
                  shellSingleQuote(installedPrefixTemplate),
@@ -1157,7 +1254,7 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
             "    if [[ -n \"$ORIG_USER\" && \"$CUR_USER\" != \"$ORIG_USER\" && -d \"$TMP_DATA/drive_c/users/$ORIG_USER\" && ! -e \"$TMP_DATA/drive_c/users/$CUR_USER\" ]]; then\n"
             "        ln -sfn \"$ORIG_USER\" \"$TMP_DATA/drive_c/users/$CUR_USER\"\n"
             "    fi\n"
-            "    touch \"$TMP_DATA/.exeharbor-seeded\"\n"
+            "    printf '%s\\n' \"$PKG:$PKG_VER\" > \"$TMP_DATA/.exeharbor-seeded\"\n"
             "    rm -rf \"$USER_DATA\"\n"
             "    mv \"$TMP_DATA\" \"$USER_DATA\"\n"
             "fi\n"
@@ -1187,16 +1284,20 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
                 existingIcon = im.captured(1).trimmed();
         }
         const QString iconName = pkg + QLatin1Char('-') + app.slug;
-        const QString iconDst = stageRoot + QStringLiteral("/usr/share/icons/hicolor/128x128/apps/") + iconName + QStringLiteral(".png");
+        const QString iconInstalledPath = QStringLiteral("/usr/share/icons/hicolor/128x128/apps/") + iconName + QStringLiteral(".png");
+        const QString iconDst = stageRoot + iconInstalledPath;
         const QString installedIcon = extractIconFromExeOrExisting(existingIcon, iconDst);
         if (!installedIcon.isEmpty())
             QFile::setPermissions(iconDst, FilePerm);
         const QString desktopIcon = installedIcon.isEmpty() ? QStringLiteral("application-x-executable") : iconName;
 
         const auto peMeta = extractPeVersionInfo(app.entry);
+        const auto regMeta = extractWineRegistryMetadata(app.prefix, app.installDir, app.entry, app.name);
         QString cleanAppName = !peMeta.productName.isEmpty() ? peMeta.productName : app.name;
         cleanAppName.replace('\n', ' ').replace('\r', ' ');
-        const QString desktopContent = QStringLiteral(
+        const QString managedAppId = debManagedAppId(pkg, app.slug);
+        const QString desktopInstalledPath = QStringLiteral("/usr/share/applications/") + binName + QStringLiteral(".desktop");
+        QString desktopContent = QStringLiteral(
             "[Desktop Entry]\n"
             "Type=Application\n"
             "Name=%1\n"
@@ -1205,21 +1306,58 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
             "Icon=%3\n"
             "Terminal=%4\n"
             "StartupNotify=true\n"
-            "Categories=Utility;\n")
-            .arg(cleanAppName, binName, desktopIcon, app.terminal ? QStringLiteral("true") : QStringLiteral("false"));
-        const QString desktopPath = stageRoot + QStringLiteral("/usr/share/applications/") + binName + QStringLiteral(".desktop");
+            "Categories=Utility;\n"
+            "X-ExeHarbor-Package=%5\n"
+            "X-ExeHarbor-Version=%6\n"
+            "X-ExeHarbor-AppId=%7\n"
+            "X-ExeHarbor-Manifest=%8\n")
+            .arg(cleanAppName, binName, desktopIcon, app.terminal ? QStringLiteral("true") : QStringLiteral("false"),
+                 pkg, ver, managedAppId, registryYamlInstalled);
+        if (!yamlManifest.runtimeWineVersion.isEmpty())
+            desktopContent += QStringLiteral("X-ExeHarbor-Wine=%1\n").arg(yamlManifest.runtimeWineVersion);
+        const QString desktopPath = stageRoot + desktopInstalledPath;
         writeFile(desktopPath, desktopContent.toUtf8(), FilePerm);
+
+        DebAppSpec appSpec;
+        appSpec.appid = managedAppId;
+        appSpec.sourceAppid = app.appid;
+        appSpec.slug = app.slug;
+        appSpec.name = cleanAppName;
+        appSpec.appType = app.appType;
+        appSpec.hasMainWindow = app.hasMainWindow;
+        appSpec.containerKey = app.containerKey;
+        appSpec.entryRel = app.entryRel;
+        appSpec.installDirRel = app.installDirRel;
+        appSpec.launcher = QStringLiteral("/usr/bin/") + binName;
+        appSpec.wrapper = QStringLiteral("/") + wrapperRel;
+        appSpec.desktopFile = desktopInstalledPath;
+        appSpec.iconName = iconName;
+        appSpec.iconPath = installedIcon.isEmpty() ? QString() : iconInstalledPath;
+        appSpec.exeSha256 = app.entrySha;
+        appSpec.sourceExeSha256 = app.sourceExeSha;
+        appSpec.peProductName = peMeta.productName;
+        appSpec.peProductVersion = peMeta.productVersion;
+        appSpec.peFileVersion = peMeta.fileVersion;
+        appSpec.peCompanyName = peMeta.companyName;
+        appSpec.registryDisplayName = regMeta.displayName;
+        appSpec.registryDisplayVersion = regMeta.displayVersion;
+        appSpec.registryPublisher = regMeta.publisher;
+        yamlManifest.apps.append(appSpec);
 
         packagedEntries.append(QJsonObject{
             {"appid", app.appid},
+            {"managed_appid", managedAppId},
             {"name", cleanAppName},
-            {"launcher", QStringLiteral("/usr/bin/") + binName},
-            {"desktop", QStringLiteral("/usr/share/applications/") + binName + QStringLiteral(".desktop")},
+            {"launcher", appSpec.launcher},
+            {"desktop", desktopInstalledPath},
             {"container_key", app.containerKey},
         });
         manifestLines << QStringLiteral("App: %1 -> /usr/bin/%2 (%3)").arg(cleanAppName, binName, app.entryRel);
     }
 
+    const QByteArray yamlBytes = serializeDebPackageManifestYaml(yamlManifest).toUtf8();
+    writeFile(optAbs + QLatin1Char('/') + QLatin1String(DebManifestFilename), yamlBytes, FilePerm);
+    writeFile(stageRoot + registryYamlInstalled, yamlBytes, FilePerm);
     writeFile(optAbs + QStringLiteral("/install-manifest.txt"), (manifestLines.join('\n') + '\n').toUtf8(), FilePerm);
 
     // Ensure all packaged directories and files are world-readable/traversable for non-root target users.
@@ -1236,7 +1374,12 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
             << QStringLiteral("Architecture: %1").arg(arch)
             << QStringLiteral("Maintainer: %1").arg(maintainer)
             << QStringLiteral("Installed-Size: %1").arg(installedKb)
-            << QStringLiteral("Depends: bash, coreutils, desktop-file-utils");
+            << QStringLiteral("Depends: bash, coreutils, desktop-file-utils")
+            << QStringLiteral("X-ExeHarbor-Format: exeharbor-wine-deb/%1").arg(DebManifestSchemaVersion);
+    if (!yamlManifest.runtimeWineVersion.isEmpty()
+            && !yamlManifest.runtimeWineVersion.contains(QLatin1Char('\n'))
+            && !yamlManifest.runtimeWineVersion.contains(QLatin1Char('\r')))
+        control << QStringLiteral("X-ExeHarbor-Wine-Version: %1").arg(yamlManifest.runtimeWineVersion);
     if (!homepage.isEmpty())
         control << QStringLiteral("Homepage: %1").arg(homepage);
     control << QStringLiteral("Description: %1").arg(summary);
@@ -1288,7 +1431,7 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
             "                        break\n"
             "                    fi\n"
             "                done\n"
-            "                touch \"$dst.tmp/.exeharbor-seeded\"\n"
+            "                printf '%s\\n' %3 > \"$dst.tmp/.exeharbor-seeded\"\n"
             "                chown -R \"$OWNER_USER:$OWNER_GROUP\" \"$dst.tmp\"\n"
             "                rm -rf \"$dst\"\n"
             "                mv \"$dst.tmp\" \"$dst\"\n"
@@ -1296,7 +1439,7 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
             "        done\n"
             "    fi\n"
             "fi\n")
-            .arg(containersDirQuoted, templateDirQuoted);
+            .arg(containersDirQuoted, templateDirQuoted, shellSingleQuote(pkg + QLatin1Char(':') + ver));
         postrmScript += QStringLiteral(
             "if [ \"$1\" = \"purge\" ]; then\n"
             "    rm -rf %1\n"
@@ -1345,11 +1488,16 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
         {"installed_size_kb", double(installedKb)},
         {"package", pkg},
         {"version", ver},
+        {"upstream_version", upstreamVer},
+        {"packaging_revision", pkgRev},
         {"architecture", arch},
         {"maintainer", maintainer},
         {"include_wine", includeWine},
-        {"wine_version", wineVer},
+        {"wine_version", yamlManifest.runtimeWineVersion},
         {"container_release_dir", releaseDirDisplay},
+        {"manifest_yaml_path", manifestYamlInstalled},
+        {"registry_yaml_path", registryYamlInstalled},
+        {"yaml_schema_version", DebManifestSchemaVersion},
         {"apps", packagedEntries},
         {"pruned_dirs", prunedDirs},
     };

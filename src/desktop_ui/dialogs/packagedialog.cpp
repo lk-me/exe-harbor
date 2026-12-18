@@ -785,13 +785,15 @@ void PackageDebDialog::startBuild()
         const int prunedCount = res.value(QStringLiteral("pruned_dirs")).toArray().size();
         const QString relShown = jstr(res, "container_release_dir").isEmpty()
             ? releaseDir : jstr(res, "container_release_dir");
+        const QString regYaml = jstr(res, "registry_yaml_path");
         QMessageBox done(QMessageBox::Information, bi("DEB 打包完成", "DEB Package Built"),
-                         bi("已生成独立安装包：\n%1\n\n体积：%2 MB\nSHA-256：%3\n容器释放路径：%4\n已从容器快照裁剪无关应用目录：%5 个",
-                            "Standalone package generated:\n%1\n\nSize: %2 MB\nSHA-256: %3\nContainer release path: %4\nPruned sibling directories: %5")
+                         bi("已生成独立安装包：\n%1\n\n体积：%2 MB\nSHA-256：%3\n容器释放路径：%4\n版本清单 (YAML)：%5\n已从容器快照裁剪无关应用目录：%6 个\n\n提示：该 DEB 在系统安装后，ExeHarbor 将通过 YAML 清单自动识别并纳管其启动、关闭与卸载。",
+                            "Standalone package generated:\n%1\n\nSize: %2 MB\nSHA-256: %3\nContainer release path: %4\nVersion manifest (YAML): %5\nPruned sibling directories: %6\n\nTip: Once installed via dpkg/apt, ExeHarbor automatically discovers and manages this package using its YAML manifest.")
                              .arg(debPath)
                              .arg(mb, 0, 'f', 1)
                              .arg(jstr(res, "sha256"))
                              .arg(relShown)
+                             .arg(regYaml.isEmpty() ? QStringLiteral("exeharbor-app.yaml") : regYaml)
                              .arg(prunedCount),
                          QMessageBox::Ok, this);
         if (auto *okBtn = done.button(QMessageBox::Ok))

@@ -36,6 +36,9 @@ UninstallDialog::UninstallDialog(const QJsonObject &app, QWidget *parent)
     const bool canPurge = app.value(QStringLiteral("can_purge")).toBool();
     const bool hasComponents = app.value(QStringLiteral("container_has_components")).toBool();
     const QJsonArray siblings = app.value(QStringLiteral("container_siblings")).toArray();
+    const bool isDebApp = jval(app, "source_kind") == QLatin1String("deb");
+    const QString debPkg = jval(app, "deb_package");
+    const QString debVer = jval(app, "deb_version");
 
     setWindowTitle(bi("确认卸载 · %1", "Confirm Uninstall · %1").arg(name));
     setMinimumSize(460, 270);
@@ -62,8 +65,14 @@ UninstallDialog::UninstallDialog(const QJsonObject &app, QWidget *parent)
     auto *title = new QLabel(bi("卸载 %1？", "Uninstall %1?").arg(name), this);
     title->setStyleSheet(QStringLiteral("font-size: 16px; font-weight: 700; color: #1D1D1F;"));
     title->setWordWrap(true);
-    auto *sub = new QLabel(bi("将移除此应用的程序文件、桌面快捷方式与应用图标。",
-                              "This will remove the application files, desktop shortcut, and application icon."), this);
+    auto *sub = new QLabel(
+        isDebApp
+            ? bi("将通过系统包管理器卸载 DEB 包 %1（版本 %2）并移除对应的桌面快捷方式与记录。",
+                 "This will uninstall system DEB package %1 (version %2) via dpkg and remove its desktop shortcuts and records.")
+                  .arg(debPkg, debVer.isEmpty() ? QStringLiteral("—") : debVer)
+            : bi("将移除此应用的程序文件、桌面快捷方式与应用图标。",
+                 "This will remove the application files, desktop shortcut, and application icon."),
+        this);
     ExeHarborTheme::setRole(sub, "muted");
     sub->setWordWrap(true);
     titleCol->addWidget(title);
@@ -95,11 +104,14 @@ UninstallDialog::UninstallDialog(const QJsonObject &app, QWidget *parent)
     cardLayout->addWidget(whatIsContainer);
 
     purgeCheck = new QCheckBox(
-        envLabel.isEmpty()
-            ? bi("同时彻底删除所属 Wine 容器及其中的全部数据",
-                 "Also permanently delete its Wine container and all data inside")
-            : bi("同时彻底删除所属 Wine 容器（%1）及其中的全部数据",
-                 "Also permanently delete its Wine container (%1) and all data inside").arg(envLabel),
+        isDebApp
+            ? bi("同时彻底清除 DEB 容器数据与配置（dpkg --purge 并清理用户容器）",
+                 "Also purge DEB container data and configuration (dpkg --purge and clean user container)")
+            : (envLabel.isEmpty()
+                   ? bi("同时彻底删除所属 Wine 容器及其中的全部数据",
+                        "Also permanently delete its Wine container and all data inside")
+                   : bi("同时彻底删除所属 Wine 容器（%1）及其中的全部数据",
+                        "Also permanently delete its Wine container (%1) and all data inside").arg(envLabel)),
         card);
     purgeCheck->setEnabled(canPurge);
     purgeCheck->setChecked(false);
@@ -107,7 +119,27 @@ UninstallDialog::UninstallDialog(const QJsonObject &app, QWidget *parent)
 
     reason = new QLabel(card);
     reason->setWordWrap(true);
-    if (canPurge) {
+    if (isDebApp) {
+        if (!siblings.isEmpty()) {
+            QStringList names;
+            for (int i = 0; i < siblings.size() && i < 4; ++i)
+                names.append(siblings.at(i).toString());
+            QString listText = names.join(bi("、", ", "));
+            if (siblings.size() > 4)
+                listText += bi(" 等", ", etc.");
+            reason->setText(bi(
+                "系统 DEB 多应用包（%1）：卸载将移除整个 DEB 包（同时移除同包内另外 %2 个应用：%3）。不勾选则仅执行 dpkg --remove 保留容器数据；勾选后将执行 dpkg --purge 并彻底清除容器数据。",
+                "System DEB multi-app package (%1): uninstalling removes the whole DEB package (including %2 sibling app(s): %3). Leave unchecked for dpkg --remove (keep container data), or check for dpkg --purge.")
+                .arg(debPkg).arg(siblings.size()).arg(listText));
+            reason->setStyleSheet(QStringLiteral("font-size: 12px; color: #B86500;"));
+        } else {
+            reason->setText(bi(
+                "系统 DEB 纳管应用（%1 · %2）：不勾选则执行 dpkg --remove 保留容器数据；勾选后将执行 dpkg --purge 并彻底清理容器数据。",
+                "System DEB managed app (%1 · %2): leave unchecked for dpkg --remove (keep container data), or check for dpkg --purge to delete all container data.")
+                .arg(debPkg, debVer.isEmpty() ? QStringLiteral("—") : debVer));
+            reason->setStyleSheet(QStringLiteral("font-size: 12px; color: #1F8A3D;"));
+        }
+    } else if (canPurge) {
         reason->setText(bi(
             "可勾选：该容器目前仅包含这 1 个应用。勾选后可彻底删除整个容器目录以释放磁盘空间；不勾选则保留容器以便后续复用。",
             "Optional: this container currently holds only this application. Check to delete the entire prefix and reclaim disk space, or leave unchecked to keep it for reuse."));

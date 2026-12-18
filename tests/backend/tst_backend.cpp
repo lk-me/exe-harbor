@@ -1,6 +1,7 @@
 #include <QStandardPaths>
 #include "analysis.h"
 #include "attempts.h"
+#include "deb_manifest.h"
 #include "failuretaxonomy.h"
 #include "installpipeline.h"
 #include "migrations.h"
@@ -8638,6 +8639,365 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
                                            QStringLiteral("win10"), QStringLiteral("wine-11.16"), {}, &reason));
         QCOMPARE(reason, QStringLiteral("snapshot_unsafe_symlink"));
         QVERIFY(!QFileInfo::exists(temp.filePath(QStringLiteral("evil-out-2"))));
+    }
+
+    void debManifestYamlRoundTripAndSecurityValidation()
+    {
+        // 1. Debian version splitter
+        QString up, rev;
+        splitDebianVersion(QStringLiteral("3.4.5-1"), up, rev);
+        QCOMPARE(up, QStringLiteral("3.4.5"));
+        QCOMPARE(rev, QStringLiteral("1"));
+        splitDebianVersion(QStringLiteral("24.09"), up, rev);
+        QCOMPARE(up, QStringLiteral("24.09"));
+        QCOMPARE(rev, QStringLiteral("0"));
+        splitDebianVersion(QStringLiteral("1:8.7.5-2exeharbor1"), up, rev);
+        QCOMPARE(up, QStringLiteral("8.7.5"));
+        QCOMPARE(rev, QStringLiteral("2exeharbor1"));
+
+        // 2. Full YAML serialize -> parse round-trip with Unicode, colons, quotes, and multi-app entries
+        DebPackageManifest src;
+        src.valid = true;
+        src.schemaVersion = DebManifestSchemaVersion;
+        src.format = QStringLiteral("exeharbor-wine-deb");
+        src.generatorName = QStringLiteral("ExeHarbor");
+        src.generatorVersion = QStringLiteral("0.1.0");
+        src.packagerRevision = 1;
+        src.builtAt = QStringLiteral("2026-12-18T02:00:00Z");
+        src.packageName = QStringLiteral("acme-office-suite");
+        src.packageVersion = QStringLiteral("2024.16.0-1exeharbor1");
+        src.upstreamVersion = QStringLiteral("2024.16.0");
+        src.packagingRevision = QStringLiteral("1exeharbor1");
+        src.architecture = QStringLiteral("amd64");
+        src.section = QStringLiteral("editors");
+        src.publisher = QStringLiteral("Acme \"中文\" Corp: Ltd");
+        src.maintainer = QStringLiteral("Acme <rel@acme.example>");
+        src.homepage = QStringLiteral("https://acme.example/suite");
+        src.summary = QStringLiteral("Acme 套件: Word & Excel");
+        src.installRoot = QStringLiteral("/opt/exeharbor-apps/acme-office-suite");
+        src.containerReleaseDir = QStringLiteral("/opt/exeharbor-apps");
+        src.releaseMode = QStringLiteral("system");
+        src.registryPath = QStringLiteral("/usr/share/exeharbor/packages/acme-office-suite.yaml");
+        src.runtimeKind = QStringLiteral("wine");
+        src.runtimeBundled = true;
+        src.runtimeWineVersion = QStringLiteral("wine-11.16");
+        src.runtimeWinePath = QStringLiteral("/opt/exeharbor-apps/acme-office-suite/wine");
+        src.runtimeWow64 = true;
+        src.runtimeNativeArch = QStringLiteral("x86_64");
+        src.runtimeTranslationLayer = QStringLiteral("native_wow64");
+
+        DebContainerSpec c1;
+        c1.key = QStringLiteral("c1-win10-x64");
+        c1.winVersion = QStringLiteral("win10");
+        c1.arch = QStringLiteral("x64");
+        c1.wineVersion = QStringLiteral("wine-11.16");
+        c1.templatePath = QStringLiteral("/opt/exeharbor-apps/acme-office-suite/template/c1-win10-x64");
+        c1.origUser = QStringLiteral("loongson");
+        src.containers.append(c1);
+
+        DebAppSpec a1;
+        a1.appid = debManagedAppId(src.packageName, QStringLiteral("word"));
+        a1.sourceAppid = QStringLiteral("word-1");
+        a1.slug = QStringLiteral("word");
+        a1.name = QStringLiteral("文字处理 \"2024\": 专业版");
+        a1.appType = QStringLiteral("gui");
+        a1.hasMainWindow = true;
+        a1.containerKey = c1.key;
+        a1.entryRel = QStringLiteral("drive_c/Program Files/Acme/word.exe");
+        a1.installDirRel = QStringLiteral("drive_c/Program Files/Acme");
+        a1.launcher = QStringLiteral("/usr/bin/acme-office-suite-word");
+        a1.wrapper = QStringLiteral("/opt/exeharbor-apps/acme-office-suite/bin/acme-office-suite-word");
+        a1.desktopFile = QStringLiteral("/usr/share/applications/acme-office-suite-word.desktop");
+        a1.iconName = QStringLiteral("acme-office-suite-word");
+        a1.iconPath = QStringLiteral("/usr/share/icons/hicolor/128x128/apps/acme-office-suite-word.png");
+        a1.exeSha256 = QString(64, QLatin1Char('1'));
+        a1.peProductName = QStringLiteral("Acme Word");
+        a1.peProductVersion = QStringLiteral("16.0.17928");
+        a1.registryDisplayVersion = QStringLiteral("16.0.17928.20148");
+        src.apps.append(a1);
+
+        const QString yaml = serializeDebPackageManifestYaml(src);
+        QVERIFY(yaml.contains(QStringLiteral("schema_version: 1")));
+        QVERIFY(yaml.contains(QStringLiteral("format: \"exeharbor-wine-deb\"")));
+        QVERIFY(yaml.contains(QStringLiteral("upstream_version: \"2024.16.0\"")));
+        QVERIFY(yaml.contains(QStringLiteral("wine_version: \"wine-11.16\"")));
+
+        QString parseErr;
+        const auto parsed = parseDebPackageManifestYaml(yaml, QStringLiteral("/usr/share/exeharbor/packages/acme-office-suite.yaml"), &parseErr);
+        QVERIFY2(parsed.valid, qPrintable(parseErr));
+        QVERIFY(parseErr.isEmpty());
+        QCOMPARE(parsed.schemaVersion, 1);
+        QCOMPARE(parsed.packageName, src.packageName);
+        QCOMPARE(parsed.packageVersion, src.packageVersion);
+        QCOMPARE(parsed.upstreamVersion, src.upstreamVersion);
+        QCOMPARE(parsed.packagingRevision, src.packagingRevision);
+        QCOMPARE(parsed.publisher, src.publisher);
+        QCOMPARE(parsed.summary, src.summary);
+        QCOMPARE(parsed.runtimeBundled, true);
+        QCOMPARE(parsed.runtimeWineVersion, QStringLiteral("wine-11.16"));
+        QCOMPARE(parsed.runtimeWow64, true);
+        QCOMPARE(parsed.containers.size(), 1);
+        QCOMPARE(parsed.containers.first().origUser, QStringLiteral("loongson"));
+        QCOMPARE(parsed.apps.size(), 1);
+        QCOMPARE(parsed.apps.first().name, a1.name);
+        QCOMPARE(parsed.apps.first().peProductVersion, a1.peProductVersion);
+        QCOMPARE(parsed.apps.first().registryDisplayVersion, a1.registryDisplayVersion);
+
+        // 3. Security & malformed YAML rejection checks (errorOut must always be populated on failure)
+        auto expectInvalid = [&](const QString &mutated, const char *label) {
+            QString err = QStringLiteral("stale");
+            const auto bad = parseDebPackageManifestYaml(mutated, {}, &err);
+            QVERIFY2(!bad.valid, label);
+            QVERIFY2(!err.isEmpty(), label);
+        };
+        expectInvalid(QString(yaml).replace(QStringLiteral("schema_version: 1"), QStringLiteral("schema_version: 99")), "bad schema");
+        expectInvalid(QString(yaml).replace(QStringLiteral("exeharbor-wine-deb"), QStringLiteral("evil-format")), "bad format");
+        expectInvalid(QString(yaml).replace(QStringLiteral("/opt/exeharbor-apps/acme-office-suite"), QStringLiteral("/etc/acme-office-suite")), "etc install_root");
+        expectInvalid(QString(yaml).replace(QStringLiteral("wine_path: \"/opt/exeharbor-apps/acme-office-suite/wine\""), QStringLiteral("wine_path: \"/tmp/evil-wine\"")), "escaping wine_path");
+        expectInvalid(QString(yaml).replace(QStringLiteral("drive_c/Program Files/Acme/word.exe"), QStringLiteral("drive_c/../../etc/passwd")), "entry traversal");
+        expectInvalid(QString(yaml).replace(QStringLiteral("container_release_dir: \"/opt/exeharbor-apps\""), QStringLiteral("container_release_dir: \"/usr/local\"")), "forbidden release dir");
+        expectInvalid(QStringLiteral("schema_version: 1\n\tformat: \"exeharbor-wine-deb\"\n"), "tab indent");
+        expectInvalid(QStringLiteral("schema_version: 1\nformat: \"unterminated\n"), "unterminated quote");
+        expectInvalid(QString(yaml).replace(QStringLiteral("summary: \"Acme 套件: Word & Excel\""),
+                                            QStringLiteral("summary: \"Acme\\u0000Suite\"")), "nul unicode escape");
+        expectInvalid(QString(yaml).replace(QStringLiteral("summary: \"Acme 套件: Word & Excel\""),
+                                            QStringLiteral("summary: \"Acme\\u+041Suite\"")), "non-hex unicode escape");
+        {
+            DebPackageManifest dupC = src;
+            dupC.containers.append(c1);
+            expectInvalid(serializeDebPackageManifestYaml(dupC), "duplicate container key");
+        }
+
+        // 4. Trusted registry checks: reject symlink manifest & package.name filename mismatch
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString regDir = temp.filePath(QStringLiteral("registry"));
+        makeDirectory(regDir);
+        const QByteArray oldReg = qgetenv("EXE_MANAGER_PACKAGE_REGISTRY_DIR");
+        qputenv("EXE_MANAGER_PACKAGE_REGISTRY_DIR", regDir.toUtf8());
+        const auto restoreReg = makeScopeGuard([&] {
+            if (oldReg.isEmpty()) qunsetenv("EXE_MANAGER_PACKAGE_REGISTRY_DIR");
+            else qputenv("EXE_MANAGER_PACKAGE_REGISTRY_DIR", oldReg);
+        });
+
+        const QString mismatchFile = regDir + QStringLiteral("/other-name.yaml");
+        writeFile(mismatchFile, yaml.toUtf8());
+        QString loadErr;
+        QVERIFY(!loadDebPackageManifest(mismatchFile, true, &loadErr).valid);
+        QVERIFY(!loadErr.isEmpty());
+
+        const QString outsideYaml = temp.filePath(QStringLiteral("outside.yaml"));
+        writeFile(outsideYaml, yaml.toUtf8());
+        const QString symYaml = regDir + QStringLiteral("/acme-office-suite.yaml");
+        QVERIFY(QFile::link(outsideYaml, symYaml));
+        QVERIFY(!loadDebPackageManifest(symYaml, true, &loadErr).valid);
+        QVERIFY(!loadErr.isEmpty());
+    }
+
+    void packageDebYamlManifestAndExeHarborManagedLifecycle()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const Paths buildPaths = Paths::under(temp.filePath(QStringLiteral("builder-home")));
+        buildPaths.ensure();
+
+        // 1. Create a minimal installed app + fake Wine runtime in builder home
+        const QString prefix = buildPaths.root + QStringLiteral("/containers/shared-wow64/win10-x64");
+        const QString appDir = prefix + QStringLiteral("/drive_c/Program Files/NotePadDemo");
+        makeDirectory(appDir);
+        makeDirectory(prefix + QStringLiteral("/drive_c/users/loongson"));
+        makeDirectory(prefix + QStringLiteral("/dosdevices"));
+        const QString appExe = appDir + QStringLiteral("/notepaddemo.exe");
+        writeFile(appExe, minimalPe(1401));
+        writeFile(prefix + QStringLiteral("/system.reg"),
+                  "WINE REGISTRY Version 2\n\n"
+                  "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\NotePadDemo]\n"
+                  "\"DisplayName\"=\"NotePad Demo\"\n"
+                  "\"DisplayVersion\"=\"5.2.1\"\n"
+                  "\"Publisher\"=\"Demo Labs\"\n"
+                  "\"InstallLocation\"=\"C:\\\\Program Files\\\\NotePadDemo\"\n"
+                  "\"DisplayIcon\"=\"C:\\\\Program Files\\\\NotePadDemo\\\\notepaddemo.exe\"\n");
+        writeFile(prefix + QStringLiteral("/user.reg"), "WINE REGISTRY Version 2\n");
+        writeFile(prefix + QStringLiteral("/userdef.reg"), "WINE REGISTRY Version 2\n");
+
+        const QString fakeWine = temp.filePath(QStringLiteral("fake-wine"));
+        makeDirectory(fakeWine + QStringLiteral("/bin"));
+        makeDirectory(fakeWine + QStringLiteral("/lib/wine/x86_64-unix"));
+        makeDirectory(fakeWine + QStringLiteral("/lib/wine/x86_64-windows"));
+        makeDirectory(fakeWine + QStringLiteral("/lib/wine/i386-windows"));
+        const auto execPerm = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
+        writeFile(fakeWine + QStringLiteral("/bin/wine"),
+                  QByteArray("#!/bin/sh\n"
+                             "if [ \"$1\" = \"--version\" ]; then echo 'wine-11.16'; exit 0; fi\n"
+                             "printf '%s|%s\\n' \"$WINEPREFIX\" \"$*\" > \"$WINEPREFIX/.bundled-wine-ran\"\n"
+                             "exit 0\n"),
+                  execPerm);
+        writeFile(fakeWine + QStringLiteral("/bin/wineboot"), QByteArray("#!/bin/sh\nexit 0\n"), execPerm);
+        writeFile(fakeWine + QStringLiteral("/bin/wineserver"), QByteArray("#!/bin/sh\nexit 0\n"), execPerm);
+
+        {
+            Database db(buildPaths.database(), QStringLiteral(":/exeharbor/manager.sql"));
+            db.query("INSERT INTO containers(appid,win_version,arch,path,wine_version,status,created_at,reason) "
+                     "VALUES('shared-wow64','win10','x64',?,'wine-11.16','ready',1.0,'test')", {prefix});
+            const qint64 cid = jsonInt(db.one("SELECT id FROM containers LIMIT 1").value(QStringLiteral("id")));
+            db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,source_exe,app_type,has_main_window) "
+                     "VALUES('notepaddemo-1','NotePad Demo',?,?,?,?,'',1.0,'setup.exe','gui',1)",
+                     {sha256(appExe), cid, appDir, appExe});
+        }
+
+        const QByteArray oldRegEnv = qgetenv("EXE_MANAGER_PACKAGE_REGISTRY_DIR");
+        const QByteArray oldHomeEnv = qgetenv("HOME");
+        const QByteArray oldXdgDataEnv = qgetenv("XDG_DATA_HOME");
+        const auto restoreEnv = makeScopeGuard([&] {
+            saveWineRuntime(buildPaths, {});
+            loadWineRuntime(buildPaths);
+            if (oldRegEnv.isEmpty()) qunsetenv("EXE_MANAGER_PACKAGE_REGISTRY_DIR");
+            else qputenv("EXE_MANAGER_PACKAGE_REGISTRY_DIR", oldRegEnv);
+            if (oldHomeEnv.isEmpty()) qunsetenv("HOME");
+            else qputenv("HOME", oldHomeEnv);
+            if (oldXdgDataEnv.isEmpty()) qunsetenv("XDG_DATA_HOME");
+            else qputenv("XDG_DATA_HOME", oldXdgDataEnv);
+        });
+        saveWineRuntime(buildPaths, fakeWine);
+        loadWineRuntime(buildPaths);
+
+        // 2. Build real .deb package with $HOME release path so target-system install simulation runs completely unprivileged!
+        const QString outDir = temp.filePath(QStringLiteral("deb-out"));
+        const QJsonObject spec{
+            {"app_ids", QJsonArray{QStringLiteral("notepaddemo-1")}},
+            {"package", QStringLiteral("notepad-demo")},
+            {"version", QStringLiteral("5.2.1-1exeharbor1")},
+            {"publisher", QStringLiteral("Demo Labs")},
+            {"maintainer_email", QStringLiteral("pkg@demo.example")},
+            {"architecture", QStringLiteral("amd64")},
+            {"section", QStringLiteral("editors")},
+            {"summary", QStringLiteral("NotePad Demo Editor")},
+            {"description", QStringLiteral("Packaged with YAML metadata")},
+            {"include_wine", true},
+            {"container_release_dir", QStringLiteral("$HOME/.local/share/exeharbor-packaged")},
+            {"output_dir", outDir},
+        };
+        const auto built = buildPackageDeb(buildPaths, spec);
+        QCOMPARE(value(built, "status"), QStringLiteral("packaged"));
+        QCOMPARE(value(built, "upstream_version"), QStringLiteral("5.2.1"));
+        QCOMPARE(value(built, "packaging_revision"), QStringLiteral("1exeharbor1"));
+        QCOMPARE(value(built, "manifest_yaml_path"), QStringLiteral("/opt/exeharbor-apps/notepad-demo/exeharbor-app.yaml"));
+        QCOMPARE(value(built, "registry_yaml_path"), QStringLiteral("/usr/share/exeharbor/packages/notepad-demo.yaml"));
+
+        // 3. Extract .deb and verify upstream control headers, .desktop X-ExeHarbor-* keys, version-stamped scripts, & YAML!
+        const QString extracted = temp.filePath(QStringLiteral("deb-root"));
+        const QString ctrlDir = temp.filePath(QStringLiteral("deb-ctrl"));
+        QCOMPARE(command(QStringLiteral("dpkg-deb"), {QStringLiteral("-x"), value(built, "deb_path"), extracted}, 15000).exitCode, 0);
+        QCOMPARE(command(QStringLiteral("dpkg-deb"), {QStringLiteral("-e"), value(built, "deb_path"), ctrlDir}, 15000).exitCode, 0);
+
+        const QByteArray ctrlBytes = readFile(ctrlDir + QStringLiteral("/control"));
+        QVERIFY(ctrlBytes.contains("X-ExeHarbor-Format: exeharbor-wine-deb/1"));
+        QVERIFY(ctrlBytes.contains("X-ExeHarbor-Wine-Version: wine-11.16"));
+
+        const QByteArray desktopBytes = readFile(extracted + QStringLiteral("/usr/share/applications/notepad-demo.desktop"));
+        QVERIFY(desktopBytes.contains("X-ExeHarbor-Package=notepad-demo"));
+        QVERIFY(desktopBytes.contains("X-ExeHarbor-Version=5.2.1-1exeharbor1"));
+        QVERIFY(desktopBytes.contains("X-ExeHarbor-AppId=deb-notepad-demo-notepad-demo"));
+        QVERIFY(desktopBytes.contains("X-ExeHarbor-Manifest=/usr/share/exeharbor/packages/notepad-demo.yaml"));
+
+        const QString pkgYamlFile = extracted + QStringLiteral("/opt/exeharbor-apps/notepad-demo/exeharbor-app.yaml");
+        const QString regYamlFile = extracted + QStringLiteral("/usr/share/exeharbor/packages/notepad-demo.yaml");
+        QVERIFY(QFileInfo(pkgYamlFile).isFile());
+        QVERIFY(QFileInfo(regYamlFile).isFile());
+        QCOMPARE(readFile(pkgYamlFile), readFile(regYamlFile));
+
+        QString parseErr;
+        const auto rawManifest = loadDebPackageManifest(regYamlFile, false, &parseErr);
+        QVERIFY2(rawManifest.valid, qPrintable(parseErr));
+        QCOMPARE(rawManifest.packageName, QStringLiteral("notepad-demo"));
+        QCOMPARE(rawManifest.packageVersion, QStringLiteral("5.2.1-1exeharbor1"));
+        QCOMPARE(rawManifest.upstreamVersion, QStringLiteral("5.2.1"));
+        QCOMPARE(rawManifest.runtimeWineVersion, QStringLiteral("wine-11.16"));
+        QCOMPARE(rawManifest.runtimeBundled, true);
+        QCOMPARE(rawManifest.containers.first().origUser, QStringLiteral("loongson"));
+
+        // 4. Simulate installing that DEB on a brand-new machine with a fresh ExeHarbor database!
+        const QString targetHome = temp.filePath(QStringLiteral("target-user-home"));
+        const QString targetXdg = targetHome + QStringLiteral("/.local/share");
+        const QString sandboxRegDir = temp.filePath(QStringLiteral("sandbox-registry"));
+        makeDirectory(targetHome + QStringLiteral("/Desktop"));
+        makeDirectory(targetXdg);
+        makeDirectory(sandboxRegDir);
+        qputenv("HOME", targetHome.toUtf8());
+        qputenv("XDG_DATA_HOME", targetXdg.toUtf8());
+        qputenv("EXE_MANAGER_PACKAGE_REGISTRY_DIR", sandboxRegDir.toUtf8());
+
+        // Rewrite install_root / wine_path / template_path / icon_path in sandbox manifest to point to our extracted tree
+        QString sandboxYaml = QString::fromUtf8(readFile(regYamlFile));
+        sandboxYaml.replace(QStringLiteral("\"/opt/exeharbor-apps/notepad-demo"),
+                            QStringLiteral("\"") + extracted + QStringLiteral("/opt/exeharbor-apps/notepad-demo"));
+        sandboxYaml.replace(QStringLiteral("\"/usr/share/icons/"),
+                            QStringLiteral("\"") + extracted + QStringLiteral("/usr/share/icons/"));
+        const QString installedRegYaml = sandboxRegDir + QStringLiteral("/notepad-demo.yaml");
+        writeFile(installedRegYaml, sandboxYaml.toUtf8());
+
+        const Paths targetPaths = Paths::under(targetHome + QStringLiteral("/.local/share/exe-manager"));
+        targetPaths.ensure();
+        Lifecycle targetLifecycle(targetPaths);
+
+        // Auto-discovery into empty DB!
+        const auto listed = targetLifecycle.list(true);
+        QCOMPARE(listed.size(), 1);
+        const auto debApp = listed.first().toObject();
+        const QString managedId = value(debApp, "appid");
+        QCOMPARE(managedId, QStringLiteral("deb-notepad-demo-notepad-demo"));
+        QCOMPARE(value(debApp, "source_kind"), QStringLiteral("deb"));
+        QCOMPARE(value(debApp, "deb_package"), QStringLiteral("notepad-demo"));
+        QCOMPARE(value(debApp, "deb_version"), QStringLiteral("5.2.1-1exeharbor1"));
+        QCOMPARE(value(debApp, "deb_upstream_version"), QStringLiteral("5.2.1"));
+        QCOMPARE(value(debApp, "deb_wine_version"), QStringLiteral("wine-11.16"));
+        QCOMPARE(debApp.value(QStringLiteral("deb_bundled_wine")).toBool(), true);
+        QCOMPARE(debApp.value(QStringLiteral("entry_exists")).toBool(), true);
+        QCOMPARE(debApp.value(QStringLiteral("deb_container_seeded")).toBool(), false);
+        QCOMPARE(debApp.value(QStringLiteral("can_purge")).toBool(), true);
+        QCOMPARE(debApp.value(QStringLiteral("app_running")).toBool(), false);
+
+        // Security check: tampering containers.path in SQLite must be rejected by validatedPrefix!
+        {
+            QJsonObject tamperedContainer;
+            tamperedContainer["source_kind"] = QStringLiteral("deb");
+            tamperedContainer["appid"] = debContainerOwnerId(QStringLiteral("notepad-demo"), QStringLiteral("c1-win10-x64"));
+            tamperedContainer["win_version"] = QStringLiteral("win10");
+            tamperedContainer["arch"] = QStringLiteral("x64");
+            tamperedContainer["deb_manifest"] = installedRegYaml;
+            tamperedContainer["path"] = QStringLiteral("/etc/evil");
+            QVERIFY_EXCEPTION_THROWN(validatedPrefix(targetPaths, tamperedContainer), Error);
+        }
+
+        // Launch via ExeHarbor -> seeds container on demand with version stamp AND runs DEB's bundled Wine!
+        const auto runRes = targetLifecycle.manage(QStringLiteral("run"), managedId, true);
+        QCOMPARE(value(runRes, "appid"), managedId);
+        const QString seededPrefix = value(debApp, "container_path");
+        QCOMPARE(readDebContainerVersionStamp(seededPrefix), QStringLiteral("notepad-demo:5.2.1-1exeharbor1"));
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(seededPrefix + QStringLiteral("/.bundled-wine-ran")).isFile(), 5000);
+        const QByteArray ranEvidence = readFile(seededPrefix + QStringLiteral("/.bundled-wine-ran"));
+        QVERIFY(ranEvidence.contains(seededPrefix.toUtf8()));
+
+        // Re-list confirms container is seeded and version stamp matches!
+        const auto listedAfterRun = targetLifecycle.list(true);
+        QCOMPARE(listedAfterRun.size(), 1);
+        QCOMPARE(listedAfterRun.first().toObject().value(QStringLiteral("deb_container_seeded")).toBool(), true);
+        QCOMPARE(value(listedAfterRun.first().toObject(), "deb_container_version_stamp"),
+                 QStringLiteral("notepad-demo:5.2.1-1exeharbor1"));
+
+        // Uninstall with purge -> removes sandbox manifest, purges $HOME container, cleans DB rows!
+        const auto uninst = targetLifecycle.manage(QStringLiteral("uninstall"), managedId, true);
+        QCOMPARE(uninst.value(QStringLiteral("purged")).toBool(), true);
+        QCOMPARE(value(uninst, "deb_package"), QStringLiteral("notepad-demo"));
+        QVERIFY(!QFileInfo::exists(installedRegYaml));
+        QVERIFY(!QFileInfo::exists(seededPrefix));
+        QCOMPARE(targetLifecycle.list(true).size(), 0);
+
+        // External removal sync: re-create manifest -> list sees it -> remove manifest externally -> list auto-prunes!
+        writeFile(installedRegYaml, sandboxYaml.toUtf8());
+        QCOMPARE(targetLifecycle.list(true).size(), 1);
+        QVERIFY(QFile::remove(installedRegYaml));
+        QCOMPARE(targetLifecycle.list(true).size(), 0);
     }
 };
 

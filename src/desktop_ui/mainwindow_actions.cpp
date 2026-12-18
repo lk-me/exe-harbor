@@ -107,7 +107,31 @@ void MainWindow::refresh()
             else
                 name->setIcon(QIcon(QStringLiteral(":/exeharbor/exeharbor.png")));
             name->setData(Qt::UserRole, app);
-            name->setToolTip(id);
+            const bool isDebApp = value(app, "source_kind") == QLatin1String("deb");
+            const QString debPkg = value(app, "deb_package");
+            const QString debVer = value(app, "deb_version");
+            const QString debUpVer = value(app, "deb_upstream_version");
+            const QString debWine = value(app, "deb_wine_version");
+            const QString debManifest = value(app, "deb_manifest");
+            const QString debStamp = value(app, "deb_container_version_stamp");
+            if (isDebApp) {
+                QStringList tips;
+                tips << bi("来源：系统 DEB 包 (%1)", "Source: System DEB (%1)").arg(debPkg);
+                if (!debVer.isEmpty()) {
+                    tips << (!debUpVer.isEmpty() && debUpVer != debVer
+                                 ? bi("版本：%1（上游 %2）", "Version: %1 (upstream %2)").arg(debVer, debUpVer)
+                                 : bi("版本：%1", "Version: %1").arg(debVer));
+                }
+                if (!debWine.isEmpty())
+                    tips << bi("Wine 运行时：%1", "Wine Runtime: %1").arg(debWine);
+                if (!debStamp.isEmpty())
+                    tips << bi("已释放容器版本：%1", "Seeded Container: %1").arg(debStamp);
+                if (!debManifest.isEmpty())
+                    tips << bi("YAML 清单：%1", "YAML Manifest: %1").arg(debManifest);
+                name->setToolTip(tips.join(QLatin1Char('\n')));
+            } else {
+                name->setToolTip(id);
+            }
             table->setItem(row, 0, name);
 
             const QString version = value(app, "win_version");
@@ -123,9 +147,20 @@ void MainWindow::refresh()
             const bool serviceAutostart = isServiceApp && app.value(QStringLiteral("autostart_with_container")).toBool();
 
             QString containerText = version.isEmpty() ? QStringLiteral("—") : version + QLatin1Char('-') + value(app, "arch");
+            if (isDebApp) {
+                const QString debBadge = debVer.isEmpty()
+                    ? QStringLiteral("DEB")
+                    : QStringLiteral("DEB v%1").arg(debVer);
+                containerText = (containerText == QStringLiteral("—"))
+                    ? debBadge
+                    : (debBadge + QStringLiteral(" · ") + containerText);
+            }
             if (serviceAutostart)
                 containerText += bi(" · 自启动", " · Auto-start");
-            table->setItem(row, 1, new QTableWidgetItem(containerText));
+            auto *containerItem = new QTableWidgetItem(containerText);
+            if (isDebApp)
+                containerItem->setToolTip(name->toolTip());
+            table->setItem(row, 1, containerItem);
 
             QTableWidgetItem *stateItem = nullptr;
             if (isStopping) {

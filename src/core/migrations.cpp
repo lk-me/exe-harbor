@@ -118,6 +118,21 @@ void createWineSelfHealPatches(Database &db)
     ensureColumn(db, "apps", "wine_runtime_override", "TEXT NOT NULL DEFAULT ''");
 }
 
+void addDebManagedAppColumns(Database &db)
+{
+    ensureColumn(db, "containers", "source_kind", "TEXT NOT NULL DEFAULT 'local'");
+    ensureColumn(db, "containers", "deb_package", "TEXT NOT NULL DEFAULT ''");
+    ensureColumn(db, "containers", "deb_manifest", "TEXT NOT NULL DEFAULT ''");
+    ensureColumn(db, "apps", "source_kind", "TEXT NOT NULL DEFAULT 'local'");
+    ensureColumn(db, "apps", "deb_package", "TEXT NOT NULL DEFAULT ''");
+    ensureColumn(db, "apps", "deb_version", "TEXT NOT NULL DEFAULT ''");
+    ensureColumn(db, "apps", "deb_manifest", "TEXT NOT NULL DEFAULT ''");
+    ensureColumn(db, "apps", "deb_launcher", "TEXT NOT NULL DEFAULT ''");
+    ensureColumn(db, "apps", "deb_icon", "TEXT NOT NULL DEFAULT ''");
+    db.query("CREATE INDEX IF NOT EXISTS idx_apps_source_deb ON apps(source_kind, deb_package)");
+    db.query("CREATE INDEX IF NOT EXISTS idx_containers_source_deb ON containers(source_kind, deb_package)");
+}
+
 }
 
 const QVector<Migration> &managerMigrations()
@@ -134,6 +149,7 @@ const QVector<Migration> &managerMigrations()
             ensureColumn(db, "apps", "autostart_with_container", "INTEGER NOT NULL DEFAULT 0");
         }},
         {8, QStringLiteral("wine_self_heal_patches"), createWineSelfHealPatches},
+        {9, QStringLiteral("deb_managed_apps"), addDebManagedAppColumns},
     };
     return steps;
 }

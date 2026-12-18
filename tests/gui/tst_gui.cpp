@@ -345,6 +345,7 @@ private slots:
     void scrollableDialogsPreventClippingAndSupportMouseWheel();
     void singleLineInputsRejectNewlinesAndEnterKey();
     void apiKeyManagerSupportsMainstreamProvidersAndAiDialogHasNoDeleteButton();
+    void debManagedAppDisplaysVersionBadgeAndUninstallDialog();
 };
 
 void GuiTest::init()
@@ -2265,6 +2266,72 @@ void GuiTest::apiKeyManagerSupportsMainstreamProvidersAndAiDialogHasNoDeleteButt
 
     qunsetenv("EXEHARBOR_LANG");
     qunsetenv("EXEHARBOR_BACKEND");
+}
+
+void GuiTest::debManagedAppDisplaysVersionBadgeAndUninstallDialog()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString stateFile = tmp.filePath(QStringLiteral("state.json"));
+    const QString logFile = tmp.filePath(QStringLiteral("log.txt"));
+    const QString backend = writeMockBackend(tmp, stateFile, logFile, 0);
+    QVERIFY(!backend.isEmpty());
+    qputenv("EXEHARBOR_BACKEND", backend.toUtf8());
+
+    const QJsonObject debApp{
+        {QStringLiteral("appid"), QStringLiteral("deb-notepad-demo-notepad-demo")},
+        {QStringLiteral("name"), QStringLiteral("NotePad Demo")},
+        {QStringLiteral("source_kind"), QStringLiteral("deb")},
+        {QStringLiteral("deb_package"), QStringLiteral("notepad-demo")},
+        {QStringLiteral("deb_version"), QStringLiteral("5.2.1-1exeharbor1")},
+        {QStringLiteral("deb_upstream_version"), QStringLiteral("5.2.1")},
+        {QStringLiteral("deb_wine_version"), QStringLiteral("wine-11.16")},
+        {QStringLiteral("deb_manifest"), QStringLiteral("/usr/share/exeharbor/packages/notepad-demo.yaml")},
+        {QStringLiteral("deb_container_version_stamp"), QStringLiteral("notepad-demo:5.2.1-1exeharbor1")},
+        {QStringLiteral("win_version"), QStringLiteral("win10")},
+        {QStringLiteral("arch"), QStringLiteral("x64")},
+        {QStringLiteral("container_path"), QStringLiteral("/opt/exeharbor-apps/notepad-demo/containers/c1-win10-x64")},
+        {QStringLiteral("entry"), QStringLiteral("/opt/exeharbor-apps/notepad-demo/containers/c1-win10-x64/drive_c/Program Files/NotePadDemo/notepaddemo.exe")},
+        {QStringLiteral("install_dir"), QStringLiteral("/opt/exeharbor-apps/notepad-demo/containers/c1-win10-x64/drive_c/Program Files/NotePadDemo")},
+        {QStringLiteral("entry_exists"), true},
+        {QStringLiteral("app_running"), false},
+        {QStringLiteral("container_running"), false},
+        {QStringLiteral("can_purge"), true},
+        {QStringLiteral("app_type"), QStringLiteral("gui")},
+        {QStringLiteral("container_siblings"), QJsonArray{}},
+    };
+    writeAppsState(stateFile, QJsonArray{debApp});
+
+    ExeHarborGui::MainWindow win;
+    win.setSuppressDialogs(true);
+    win.show();
+    win.refresh();
+    QTRY_COMPARE_WITH_TIMEOUT(win.appTable()->rowCount(), 1, 4000);
+    QCOMPARE(win.appTable()->item(0, 0)->text(), QStringLiteral("NotePad Demo"));
+    QCOMPARE(win.appTable()->item(0, 1)->text(), QStringLiteral("DEB v5.2.1-1exeharbor1 · win10-x64"));
+    const QString tip = win.appTable()->item(0, 0)->toolTip();
+    QVERIFY(tip.contains(QStringLiteral("notepad-demo")));
+    QVERIFY(tip.contains(QStringLiteral("5.2.1")));
+    QVERIFY(tip.contains(QStringLiteral("wine-11.16")));
+    QVERIFY(tip.contains(QStringLiteral("/usr/share/exeharbor/packages/notepad-demo.yaml")));
+
+    // Single-app DEB UninstallDialog
+    {
+        UninstallDialog dlg(debApp);
+        QVERIFY(dlg.purgeCheckBox()->isEnabled());
+        QVERIFY(dlg.purgeCheckBox()->text().contains(QStringLiteral("dpkg --purge")));
+        QVERIFY(dlg.reasonLabel()->text().contains(QStringLiteral("notepad-demo")));
+    }
+
+    // Multi-app DEB UninstallDialog clearly explains whole-package removal
+    {
+        QJsonObject multiDeb = debApp;
+        multiDeb[QStringLiteral("container_siblings")] = QJsonArray{QStringLiteral("Excel Demo"), QStringLiteral("PPT Demo")};
+        UninstallDialog dlg(multiDeb);
+        QVERIFY(dlg.purgeCheckBox()->isEnabled());
+        QVERIFY(dlg.reasonLabel()->text().contains(QStringLiteral("Excel Demo")));
+        QVERIFY(dlg.reasonLabel()->text().contains(QStringLiteral("notepad-demo")));
+    }
 }
 
 int main(int argc, char **argv)

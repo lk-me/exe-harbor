@@ -204,6 +204,9 @@ CREATE TABLE IF NOT EXISTS containers (
   status TEXT NOT NULL DEFAULT 'creating',
   created_at REAL NOT NULL,
   reason TEXT,
+  source_kind TEXT NOT NULL DEFAULT 'local',
+  deb_package TEXT NOT NULL DEFAULT '',
+  deb_manifest TEXT NOT NULL DEFAULT '',
   UNIQUE(appid, win_version, arch)
 );
 
@@ -229,7 +232,14 @@ CREATE TABLE IF NOT EXISTS apps (
   source_exe TEXT,
   app_type TEXT,
   has_main_window INTEGER,
-  autostart_with_container INTEGER NOT NULL DEFAULT 0
+  autostart_with_container INTEGER NOT NULL DEFAULT 0,
+  wine_runtime_override TEXT NOT NULL DEFAULT '',
+  source_kind TEXT NOT NULL DEFAULT 'local',
+  deb_package TEXT NOT NULL DEFAULT '',
+  deb_version TEXT NOT NULL DEFAULT '',
+  deb_manifest TEXT NOT NULL DEFAULT '',
+  deb_launcher TEXT NOT NULL DEFAULT '',
+  deb_icon TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS audit (

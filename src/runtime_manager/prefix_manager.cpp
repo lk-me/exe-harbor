@@ -1,4 +1,5 @@
 #include "prefix_manager.h"
+#include "deb_manifest.h"
 #include "lifecycle.h"
 #include "loongarch_runtime.h"
 #include "readiness.h"
@@ -47,6 +48,8 @@ QString validatedPrefix(const Paths &paths, const QJsonObject &record)
 {
     if (record.isEmpty())
         throw Error(QStringLiteral("容器记录缺失。"));
+    if (value(record, "source_kind") == QLatin1String("deb"))
+        return validateDebContainerPrefix(record);
     const auto appid = value(record, "appid");
     const auto winVer = value(record, "win_version");
     const auto arch = value(record, "arch");
@@ -575,6 +578,28 @@ QString validatedWineOverlayDir(const Paths &paths, const QString &overrideDir)
     if (!QFileInfo(canonical + QStringLiteral("/bin/wine")).isFile())
         return QStringLiteral("");
     return canonical;
+}
+
+QString validatedAppWineRuntimeDir(const Paths &paths, const QJsonObject &appRecord)
+{
+    if (value(appRecord, "source_kind") == QLatin1String("deb"))
+        return validateDebWineRuntime(appRecord);
+    return validatedWineOverlayDir(paths, value(appRecord, "wine_runtime_override"));
+}
+
+QString validatedContainerWineRuntimeDir(const QJsonObject &containerRecord)
+{
+    if (value(containerRecord, "source_kind") != QLatin1String("deb"))
+        return {};
+    const auto manifest = loadDebPackageManifest(value(containerRecord, "deb_manifest").trimmed(), true);
+    if (!manifest.valid || !manifest.runtimeBundled)
+        return {};
+    const QString expectedWine = QDir::cleanPath(manifest.installRoot + QStringLiteral("/wine"));
+    const QFileInfo dirInfo(expectedWine);
+    const QFileInfo binInfo(expectedWine + QStringLiteral("/bin/wine"));
+    if (!dirInfo.isDir() || dirInfo.isSymLink() || !binInfo.isFile() || !binInfo.isExecutable())
+        return {};
+    return dirInfo.canonicalFilePath().isEmpty() ? expectedWine : dirInfo.canonicalFilePath();
 }
 
 

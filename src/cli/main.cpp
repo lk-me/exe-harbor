@@ -2,6 +2,7 @@
 #include "appdb.h"
 #include "appdbsync.h"
 #include "aiprofile.h"
+#include "deb_manifest.h"
 #include "attempts.h"
 #include "installpipeline.h"
 #include "lifecycle.h"
@@ -294,19 +295,49 @@ int dispatch(const QCommandLineParser &parser)
             const auto appIds = args.mid(1);
             if (appIds.isEmpty())
                 throw Error(bi("用法为 package-deb inspect <appid> [appid...]", "Usage: package-deb inspect <appid> [appid...]"),2);
+            Lifecycle(paths).syncDebManagedApps();
             print(inspectPackageDeb(paths, appIds), true);
             return 0;
         }
         if (target=="build") {
             if (!parser.isSet("spec-stdin"))
                 throw Error(bi("用法为 package-deb build --spec-stdin", "Usage: package-deb build --spec-stdin"),2);
+            Lifecycle(paths).syncDebManagedApps();
             const auto spec = parseJson(input(256*1024, false)).toObject();
             const auto result = buildPackageDeb(paths, spec);
             print(result, json, value(result, "deb_path"));
             return 0;
         }
-        throw Error(bi("用法为 package-deb inspect <appid...> 或 package-deb build --spec-stdin。",
-                       "Usage: package-deb inspect <appid...> or package-deb build --spec-stdin."),2);
+        if (target=="list" && args.size()==1) {
+            QJsonArray listOut;
+            for (const auto &m : discoverInstalledDebManifests()) {
+                QJsonObject obj = m.toJson();
+                QJsonArray deployed;
+                for (const auto &c : m.containers) {
+                    const QString cPath = resolveDebContainerPath(m, c);
+                    deployed.append(QJsonObject{
+                        {QStringLiteral("key"), c.key},
+                        {QStringLiteral("path"), cPath},
+                        {QStringLiteral("seeded"), !readDebContainerVersionStamp(cPath).isEmpty() || QFileInfo(cPath + QStringLiteral("/.exeharbor-seeded")).isFile()},
+                        {QStringLiteral("version_stamp"), readDebContainerVersionStamp(cPath)},
+                    });
+                }
+                obj.insert(QStringLiteral("deployed_containers"), deployed);
+                listOut.append(obj);
+            }
+            print(listOut, true);
+            return 0;
+        }
+        if (target=="inspect-yaml" && args.size()==2) {
+            QString err;
+            const auto manifest = loadDebPackageManifest(absolutePath(args[1]), false, &err);
+            if (!manifest.valid)
+                throw Error(bi("YAML 清单校验失败：%1", "YAML manifest validation failed: %1").arg(err), 1);
+            print(manifest.toJson(), true);
+            return 0;
+        }
+        throw Error(bi("用法为 package-deb inspect <appid...>、build --spec-stdin、list 或 inspect-yaml <manifest.yaml>。",
+                       "Usage: package-deb inspect <appid...>, build --spec-stdin, list, or inspect-yaml <manifest.yaml>."),2);
     }
 
     if (operation=="export-task") {

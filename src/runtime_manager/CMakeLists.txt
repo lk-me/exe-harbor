@@ -1,4 +1,6 @@
 add_library(exeharbor_runtime_manager OBJECT
+    deb_manifest.cpp
+    deb_manifest.h
     loongarch_runtime.cpp
     loongarch_runtime.h
     wineruntime.cpp
