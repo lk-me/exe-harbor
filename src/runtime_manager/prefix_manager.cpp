@@ -258,7 +258,7 @@ bool isBwrapUserFolderSymlink(const QString &driveC, const QFileInfo &info)
     return underDir(envHome) || underDir(qtHome);
 }
 
-void copyDirectoryTreeMergeNoSymlinks(const QString &srcDir, const QString &dstDir)
+void moveDirectoryTreeMergeNoSymlinks(const QString &srcDir, const QString &dstDir)
 {
     if (!QFileInfo(srcDir).isDir() || QFileInfo(srcDir).isSymLink())
         return;
@@ -272,11 +272,14 @@ void copyDirectoryTreeMergeNoSymlinks(const QString &srcDir, const QString &dstD
         if (dstInfo.isSymLink())
             continue;
         if (entry.isDir()) {
-            copyDirectoryTreeMergeNoSymlinks(entry.absoluteFilePath(), dstPath);
+            moveDirectoryTreeMergeNoSymlinks(entry.absoluteFilePath(), dstPath);
         } else if (entry.isFile()) {
             if (dstInfo.exists())
                 QFile::remove(dstPath);
-            QFile::copy(entry.absoluteFilePath(), dstPath);
+            if (!QFile::rename(entry.absoluteFilePath(), dstPath)) {
+                if (QFile::copy(entry.absoluteFilePath(), dstPath))
+                    QFile::remove(entry.absoluteFilePath());
+            }
         }
     }
 }
@@ -372,7 +375,7 @@ bool promotePreinstallSnapshot(const QString &snapshotPath, const QString &targe
     }
 
     makeDirectory(QFileInfo(targetPrefix).absolutePath());
-    const auto copied = command("cp", {"-a", "--reflink=auto", "--", snapshotPath, targetPrefix}, 180000);
+    const auto copied = command("cp", {"-a", "--reflink=auto", "--", snapshotPath, targetPrefix}, 300000);
     if (copied.exitCode != 0 || !healthy(targetPrefix)) {
         if (!QFileInfo(targetPrefix).isSymLink())
             QDir(targetPrefix).removeRecursively();
@@ -397,7 +400,9 @@ bool promotePreinstallSnapshot(const QString &snapshotPath, const QString &targe
             QFile::remove(roamingTemplates.absoluteFilePath());
         if (safeComponent(hostUser) && snapUser.compare(hostUser, Qt::CaseInsensitive) != 0) {
             const QString hostUserDir = targetDriveC + QStringLiteral("/users/") + hostUser;
-            copyDirectoryTreeMergeNoSymlinks(snapUserDir, hostUserDir);
+            moveDirectoryTreeMergeNoSymlinks(snapUserDir, hostUserDir);
+            if (!QFileInfo(snapUserDir).isSymLink() && QFileInfo(snapUserDir).isDir())
+                QDir(snapUserDir).removeRecursively();
             rewriteRegistryProfileUser(targetPrefix + QStringLiteral("/user.reg"), snapUser, hostUser);
             rewriteRegistryProfileUser(targetPrefix + QStringLiteral("/system.reg"), snapUser, hostUser);
         }

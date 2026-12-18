@@ -217,19 +217,26 @@ QSet<QString> changedShortcutTargets(const QString &prefix,const QJsonObject &pl
         return {};
     static const QRegularExpression desktopLink(QStringLiteral("^drive_c/users/[^/]+/desktop/(?:[^/]+/){0,3}[^/]+\\.lnk$"),
                                                  QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression topMenuLink(
+        QStringLiteral("^drive_c/(?:users/[^/]+/appdata/roaming|programdata)/microsoft/windows/start menu/programs/[^/]+\\.lnk$"),
+        QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression menuLink(
         QStringLiteral("^drive_c/(?:users/[^/]+/appdata/roaming|programdata)/microsoft/windows/start menu/programs/(?!startup/).+\\.lnk$"),
         QRegularExpression::CaseInsensitiveOption);
-    QStringList desktop,menu;
+    QStringList desktop, topMenu, menu;
     for (auto file=files.cbegin();file!=files.cend();++file) {
         if (previous->value(file.key())==file.value())
             continue;
         if (desktopLink.match(file.key()).hasMatch())
             desktop.append(windowsEntry(prefix,prefix+'/'+file.key()));
-        else if (menuLink.match(file.key()).hasMatch())
-            menu.append(windowsEntry(prefix,prefix+'/'+file.key()));
+        else if (menuLink.match(file.key()).hasMatch()) {
+            const auto winPath = windowsEntry(prefix,prefix+'/'+file.key());
+            menu.append(winPath);
+            if (topMenuLink.match(file.key()).hasMatch())
+                topMenu.append(winPath);
+        }
     }
-    const auto &links=desktop.isEmpty()?menu:desktop;
+    const auto &links = !desktop.isEmpty() ? desktop : (!topMenu.isEmpty() ? topMenu : menu);
     if (links.isEmpty() || links.size()>16)
         return {};
     const auto arch=archFor(plan);
@@ -368,15 +375,23 @@ QStringList entryCandidates(const QString &prefix,const QJsonObject &plan,const 
                 || isConsoleExecutable(fullPath));
         const bool testOrToolHelper = stem.contains("testapp") || stem.endsWith("test")
             || relative.contains("/pkg/tool/") || relative.contains("/tools/");
+        const bool backgroundDaemonHelper = !servicesFirst
+            && (stem.endsWith(QStringLiteral("svr")) || stem.endsWith(QStringLiteral("srv"))
+                || stem.endsWith(QStringLiteral("svc")) || stem.endsWith(QStringLiteral("service"))
+                || stem.endsWith(QStringLiteral("daemon")) || stem.contains(QStringLiteral("crashdump"))
+                || stem.contains(QStringLiteral("pluginhost")))
+            && (normalizedTarget.isEmpty() || !normalizedTarget.contains(normalizedStem));
         const bool primaryBinDir = relative.contains("/bin/") && !relative.contains("/pkg/tool/");
         const int score = 32*priority + (suiteCommands.contains(relative)?3:0) + (stem == target ? 8 : stem.contains(target) ? 5 : 0)
             + (productStem.size()>=4 && normalizedTarget.contains(productStem)?4:0)
+            + (!normalizedTarget.isEmpty() && productStem.size()>=3 && normalizedTarget.startsWith(productStem)?6:0)
             + (productStem.size()>=4 && folder==productStem?2:0)
             + (folder.size()>=4 && normalizedTarget.contains(folder)?3:0)
             + (relative.contains("program files") || relative.contains("/appdata/local/")?2:0)
             + (primaryBinDir ? 6 : 0)
             + (primaryBinDir && !normalizedTarget.isEmpty() && normalizedTarget.startsWith(stem) && stem.size() >= 2 ? 12 : 0)
             - (testOrToolHelper ? 18 : 0)
+            - (backgroundDaemonHelper ? 20 : 0)
             - (consoleHelper ? 24 : 0);
         const auto candidate=qMakePair(score,fullPath);
         if (priority>1 && !consoleHelper) desktopRanked.append(candidate);

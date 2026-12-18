@@ -442,7 +442,9 @@
     "isolated_trial_timeout": {
       "category": "timeout",
       "owner": "unresolved",
-      "retryable": true
+      "retryable": true,
+      "message": "隔离试装超时，安装包体积较大或运行环境初始化较慢。",
+      "message_en": "The isolated trial timed out while preparing or running the installer."
     },
     "launch_error_log": {
       "category": "startup",

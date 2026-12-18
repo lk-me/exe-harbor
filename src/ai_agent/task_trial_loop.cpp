@@ -347,8 +347,12 @@ QJsonObject TaskSession::verifyTrial(const QString &file,const QString &sha,QJso
             logAttempt(trialAttempt,"cancelled",QStringLiteral("user_cancelled"));
             throw;
         } catch (const Error &error) {
-            evidence={{"status","failed"},{"reason","sandbox_unavailable"},{"failure_stage","sandbox"},
-                      {"detail",QString::fromUtf8(error.what()).left(800)}};
+            const QString detail = QString::fromUtf8(error.what()).left(800);
+            const bool timedOut = detail.contains(QStringLiteral("isolated_trial_timeout"));
+            evidence={{"status","failed"},
+                      {"reason", timedOut ? QStringLiteral("isolated_trial_timeout") : QStringLiteral("sandbox_unavailable")},
+                      {"failure_stage","sandbox"},
+                      {"detail", detail}};
         }
         reuseNextSnapshot=false;
         if (evidence["snapshot_saved"]==true)
@@ -720,7 +724,7 @@ QJsonObject TaskSession::verifyTrial(const QString &file,const QString &sha,QJso
             }
             plan["recipe"]=nextRecipe;
         } else if (action=="retry_timeout") {
-            extension=reason=="installer_timeout"?TrialExtension::Installer:TrialExtension::Startup;
+            extension=(reason=="installer_timeout" || reason=="isolated_trial_timeout")?TrialExtension::Installer:TrialExtension::Startup;
         } else if (action=="open_interactive") {
             throw interactiveHandoff(plan,window,reason,appliedRepairs);
         } else {

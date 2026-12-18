@@ -9695,6 +9695,92 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
             QCOMPARE(yamlArgs, (QSet<QString>{QStringLiteral("/wps"), QStringLiteral("/et"), QStringLiteral("/wpp")}));
         }
     }
+
+    void isolatedTrialTimeoutAndProfileMigration()
+    {
+        // 1. isolated_trial_timeout must offer retry_timeout once instead of immediately stopping as sandbox_unavailable.
+        TrialActionInput input;
+        input.reason = QStringLiteral("isolated_trial_timeout");
+        input.plan = QJsonObject{{"kind", QStringLiteral("installer")}, {"installer", QStringLiteral("nsis")},
+                                 {"win_version", QStringLiteral("win7")}, {"arch", QStringLiteral("x86")},
+                                 {"framework", QStringLiteral("Win32/C++")}};
+        input.evidence = QJsonObject{{"status", QStringLiteral("failed")}, {"reason", QStringLiteral("isolated_trial_timeout")},
+                                     {"failure_stage", QStringLiteral("sandbox")}};
+        input.canReinstall = true;
+        input.canAttemptMore = true;
+        input.extensionUsed = false;
+
+        const auto firstDecision = selectTrialActions(input);
+        const QStringList firstActions = strings(firstDecision.actions);
+        QVERIFY2(firstActions.contains(QStringLiteral("retry_timeout")),
+                 qPrintable(firstActions.join(QLatin1Char(','))));
+        QVERIFY(!firstDecision.earlyStop);
+
+        input.extensionUsed = true;
+        const auto secondDecision = selectTrialActions(input);
+        QVERIFY(!strings(secondDecision.actions).contains(QStringLiteral("retry_timeout")));
+
+        const QString msg = trialFailureMessage(QStringLiteral("isolated_trial_timeout"));
+        QVERIFY(!msg.isEmpty());
+
+        // 2. promotePreinstallSnapshot moves sandbox user profile files into host user without leaving duplicate snapUser dir.
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString hostUser = qEnvironmentVariable("USER").trimmed();
+        if (!hostUser.isEmpty() && hostUser.compare(QStringLiteral("harbor"), Qt::CaseInsensitive) != 0) {
+            const QString installerSha = QString(64, QLatin1Char('b'));
+            const QString rawPrefix = temp.filePath(QStringLiteral("raw-wps-prefix"));
+            const QString appDir = rawPrefix + QStringLiteral("/drive_c/users/harbor/AppData/Local/kingsoft/WPS Office/12.1/office6");
+            makeDirectory(appDir);
+            writeFile(appDir + QStringLiteral("/wps.exe"), minimalPe(2048));
+            writeFile(rawPrefix + QStringLiteral("/system.reg"), "WINE REGISTRY Version 2\n");
+            writeFile(rawPrefix + QStringLiteral("/user.reg"),
+                      "WINE REGISTRY Version 2\n"
+                      "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\App Paths\\\\wps.exe]\n"
+                      "@=\"C:\\\\users\\\\harbor\\\\AppData\\\\Local\\\\kingsoft\\\\WPS Office\\\\12.1\\\\office6\\\\wps.exe\"\n");
+            writeFile(rawPrefix + QStringLiteral("/userdef.reg"), "WINE REGISTRY Version 2\n");
+
+            const QString snapPath = temp.filePath(QStringLiteral("snap/prefix"));
+            QVERIFY(savePrefixSnapshot(
+                rawPrefix, snapPath, installerSha, {}, {}, {},
+                {{QStringLiteral("user"), QStringLiteral("harbor")},
+                 {QStringLiteral("win_version"), QStringLiteral("win7")},
+                 {QStringLiteral("wine_version"), QStringLiteral("wine-11.16")},
+                 {QStringLiteral("verbs"), QJsonArray{}}}));
+
+            QString promoteErr;
+            const QString targetPrefix = temp.filePath(QStringLiteral("promoted/prefix"));
+            QVERIFY2(promotePreinstallSnapshot(snapPath, targetPrefix, installerSha, QStringLiteral("x86"),
+                                               QStringLiteral("win7"), QStringLiteral("wine-11.16"), {}, &promoteErr),
+                     qPrintable(promoteErr));
+            const QString migratedExe = targetPrefix + QStringLiteral("/drive_c/users/") + hostUser
+                + QStringLiteral("/AppData/Local/kingsoft/WPS Office/12.1/office6/wps.exe");
+            QVERIFY2(QFileInfo(migratedExe).isFile(), qPrintable(migratedExe));
+            QVERIFY(!QFileInfo::exists(targetPrefix + QStringLiteral("/drive_c/users/harbor")));
+            const QString userReg = QString::fromUtf8(readFile(targetPrefix + QStringLiteral("/user.reg")));
+            QVERIFY2(userReg.contains(QStringLiteral("\\\\users\\\\%1\\\\").arg(hostUser)), qPrintable(userReg));
+            QVERIFY(!userReg.contains(QStringLiteral("\\\\users\\\\harbor\\\\"), Qt::CaseInsensitive));
+        }
+
+        // 3. entryCandidates must rank real GUI app (wps.exe) ahead of background service daemon (wpscloudsvr.exe).
+        {
+            const QString pfx = temp.filePath(QStringLiteral("wps-rank-prefix"));
+            const QString svrExe = pfx + QStringLiteral("/drive_c/Program Files (x86)/Kingsoft/office6/wpscloudsvr.exe");
+            const QString guiExe = pfx + QStringLiteral("/drive_c/users/tester/AppData/Local/kingsoft/WPS Office/12.1.0.30321/office6/wps.exe");
+            makeDirectory(QFileInfo(svrExe).absolutePath());
+            makeDirectory(QFileInfo(guiExe).absolutePath());
+            writeFile(svrExe, minimalPe(2048));
+            writeFile(guiExe, minimalPe(2048));
+            const QJsonObject plan{
+                {"name", QStringLiteral("WPS_Setup_30321")},
+                {"installer", QStringLiteral("nsis")},
+                {"arch", QStringLiteral("x86")},
+            };
+            const auto ranked = entryCandidates(pfx, plan, nullptr, false);
+            QVERIFY(!ranked.isEmpty());
+            QCOMPARE(QFileInfo(ranked.first()).fileName().toLower(), QStringLiteral("wps.exe"));
+        }
+    }
 };
 
 QTEST_GUILESS_MAIN(BackendTest)

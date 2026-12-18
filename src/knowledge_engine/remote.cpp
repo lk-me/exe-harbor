@@ -462,12 +462,13 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
             diskWorkDir.reset();
         }
     }
+    const bool isOfficeC2r = value(request, "installer") == QLatin1String("office-c2r");
     const bool largeInstaller = QFileInfo(path).size() > 100LL * 1024 * 1024;
-    const QString cpuLimit = (webview || classicFramework || dotnet) ? QStringLiteral("--cpu=300")
-        : (!verbs.isEmpty() || largeInstaller || !extraWineDebug.isEmpty()) ? QStringLiteral("--cpu=180")
-        : QStringLiteral("--cpu=60");
-    const QString fsizeLimit = webview ? QStringLiteral("--fsize=1073741824")
-        : largeInstaller ? QStringLiteral("--fsize=536870912")
+    const QString cpuLimit = isOfficeC2r ? QStringLiteral("--cpu=1200")
+        : (webview || classicFramework || dotnet || largeInstaller) ? QStringLiteral("--cpu=360")
+        : (!verbs.isEmpty() || !extraWineDebug.isEmpty()) ? QStringLiteral("--cpu=240")
+        : QStringLiteral("--cpu=120");
+    const QString fsizeLimit = (webview || isOfficeC2r || largeInstaller) ? QStringLiteral("--fsize=1073741824")
         : QStringLiteral("--fsize=268435456");
     QStringList args{cpuLimit,fsizeLimit,
         "--nofile="+QString::number(qulonglong(descriptors)),"--",
@@ -627,9 +628,11 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
         args << window << compact(jsonArray(verbs));
     if (extension!=TrialExtension::None)
         args << (extension==TrialExtension::Installer ? QStringLiteral("installer") : QStringLiteral("startup"));
-    const int trialTimeout=extension!=TrialExtension::None?180000:window.isEmpty()?95000:120000;
+    const int trialTimeout=extension!=TrialExtension::None?300000:window.isEmpty()?120000:180000;
+    const int largeBudget=isOfficeC2r?960000:largeInstaller?180000:0;
+    const int snapshotBudget=!snapshotDir.isEmpty()?60000:0;
     const int verbBudget=!verbs.isEmpty()?(TrialRuntimeRecoverySeconds-TrialRuntimeSeconds)*1000:0;
-    const auto result=command("prlimit",args,trialTimeout+(kind=="msi"?30000:0)+verbBudget
+    const auto result=command("prlimit",args,trialTimeout+largeBudget+snapshotBudget+(kind=="msi"?30000:0)+verbBudget
                               +(dotnet?TrialRuntimeRecoverySeconds*1000+15000:0)
                               +((classicFramework || webview)?TrialFrameworkRecoverySeconds*1000:0));
     if (result.exitCode!=0) {
@@ -1183,7 +1186,9 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
     if (std::any_of(verbs.begin(),verbs.end(),[&](const auto &verb) { return !allowed.contains(verb); }))
         throw Error(QStringLiteral("试装依赖不在支持的运行库范围内。"));
     const bool isOfficeC2r = value(analysis, "installer") == QLatin1String("office-c2r");
-    const int installerSeconds = isOfficeC2r ? 900 : (extension==TrialExtension::Installer?90:50);
+    const bool isLargeInstaller = QFileInfo(installer).size() > 100LL * 1024 * 1024;
+    const int installerSeconds = isOfficeC2r ? 900
+        : (extension==TrialExtension::Installer ? (isLargeInstaller ? 180 : 90) : (isLargeInstaller ? 120 : 50));
     const int startupMilliseconds = isOfficeC2r ? 45000 : (extension==TrialExtension::Startup?30000:18000);
     const bool runtimeRecovery=!verbs.isEmpty();
     const int runtimeSeconds=(verbs.contains("dotnet48") || verbs.contains("dotnet40") || verbs.contains(WebView2Runtime))?TrialFrameworkRecoverySeconds:

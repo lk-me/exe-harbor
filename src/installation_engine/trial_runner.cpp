@@ -250,8 +250,32 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
             if (!entry.isEmpty())
                 applyDependencies(*db,paths,prefix,plan,custom,"trial",limits.runtimeSeconds,entry);
         }
+        if (installedNow && expectedWindow != DetectService) {
+            const auto waitFlush = command(wineTool("wineserver", prefix), {QStringLiteral("-w")}, 8000, env);
+            if (waitFlush.timedOut) {
+                bool activeInstallerChild = false;
+                for (const auto &proc : runningProcessesInPrefix(prefix)) {
+                    const QString &name = proc.exeNameLower;
+                    if (name == QLatin1String("msiexec.exe") || name.contains(QStringLiteral("setup"))
+                            || name.contains(QStringLiteral("install")) || name.contains(QStringLiteral("unins"))
+                            || name.contains(QStringLiteral("extract")) || name.contains(QStringLiteral("update"))) {
+                        activeInstallerChild = true;
+                        break;
+                    }
+                }
+                if (activeInstallerChild) {
+                    command(wineTool("wineserver", prefix), {QStringLiteral("-w")}, 22000, env);
+                } else {
+                    // Resident post-install autostart/cloud daemons hold wineserver open indefinitely;
+                    // terminate cleanly so registry hives flush before snapshotting and startup probing.
+                    command(wineTool("wineserver", prefix), {QStringLiteral("-k")}, 10000, env);
+                    command(wineTool("wineserver", prefix), {QStringLiteral("-w")}, 10000, env);
+                }
+            }
+        }
         if (installedNow && !limits.snapshotPath.isEmpty() && (limits.reuseSnapshot || !healthy(limits.snapshotPath))) {
-            command(wineTool("wineserver",prefix),{"-w"},30000,env);
+            if (expectedWindow == DetectService)
+                command(wineTool("wineserver",prefix),{"-w"},30000,env);
             const QJsonObject snapMeta{
                 {QStringLiteral("user"), env.value(QStringLiteral("USER"))},
                 {QStringLiteral("win_version"), value(plan, "win_version")},
@@ -374,9 +398,16 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
                     attempts.append(QJsonObject{{"entry",relative},{"reason",observation["reason"]},
                         {"window_observed",observation["window_observed"]},{"mode",observation["mode"]}});
                     if (observation["window_observed"]==true || consoleProof(observation) || backgroundProof(observation)) {
-                        captureEntryMetadata(observation, entry, entrySha);
+                        const QString resolvedEntry = value(observation, "resolved_window_entry");
+                        observation.remove("resolved_window_entry");
+                        const QString effectiveEntry = (!resolvedEntry.isEmpty() && QFileInfo(resolvedEntry).isFile()
+                                                        && containedPath(resolvedEntry, prefix + QStringLiteral("/drive_c")))
+                            ? resolvedEntry : entry;
+                        const QString effectiveSha = effectiveEntry == entry ? entrySha : sha256(effectiveEntry);
+                        captureEntryMetadata(observation, effectiveEntry, effectiveSha);
                         break;
                     }
+                    observation.remove("resolved_window_entry");
                     const auto reason=value(observation,"reason");
                     if (!detectsWindow(expectedWindow) || (reason!="window_timeout" && reason!="application_exited"
                             && reason!="information_window_only" && reason!="service_evidence_missing"))

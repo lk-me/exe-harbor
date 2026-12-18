@@ -513,7 +513,7 @@
       "priority": 40,
       "when": {
         "all": [
-          { "field": "reason", "in": ["window_timeout", "installer_timeout"] },
+          { "field": "reason", "in": ["window_timeout", "installer_timeout", "isolated_trial_timeout"] },
           { "field": "extension_used", "falsy": true },
           { "field": "can_reinstall", "truthy": true }
         ]

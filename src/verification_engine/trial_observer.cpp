@@ -24,6 +24,108 @@
 
 namespace ExeHarbor {
 
+namespace {
+
+QString resolveDriveCCaseInsensitive(const QString &prefix, const QString &relPath)
+{
+    if (prefix.isEmpty() || relPath.isEmpty())
+        return {};
+    const QFileInfo driveInfo(prefix + QStringLiteral("/drive_c"));
+    if (!driveInfo.isDir() || driveInfo.isSymLink())
+        return {};
+    const QString driveC = driveInfo.canonicalFilePath();
+    if (driveC.isEmpty())
+        return {};
+    QString current = driveC;
+    const QStringList parts = QDir::cleanPath(relPath).split(QLatin1Char('/'), QString::SkipEmptyParts);
+    if (parts.isEmpty())
+        return {};
+    for (const QString &part : parts) {
+        if (part == QLatin1String(".") || part == QLatin1String("..") || part.contains(QChar(0)))
+            return {};
+        const QDir dir(current);
+        QFileInfo fi(dir.filePath(part));
+        if (!fi.exists()) {
+            bool found = false;
+            for (const QFileInfo &cand : dir.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System)) {
+                if (cand.fileName().compare(part, Qt::CaseInsensitive) == 0) {
+                    fi = cand;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found)
+                return {};
+        }
+        if (fi.isSymLink())
+            return {};
+        const QString canon = fi.canonicalFilePath();
+        if (canon.isEmpty() || !containedPath(canon, driveC, true))
+            return {};
+        current = canon;
+    }
+    const QFileInfo finalInfo(current);
+    return finalInfo.isFile() && !finalInfo.isSymLink() ? current : QString{};
+}
+
+bool isExcludedDelegatedChildExe(const QString &baseLower)
+{
+    if (baseLower.isEmpty() || !baseLower.endsWith(QStringLiteral(".exe")))
+        return true;
+    if (isWineInfrastructureExe(baseLower) || bundledHelperEntry(baseLower, {}) || installerMaintenanceEntry(baseLower, {}))
+        return true;
+    static const QStringList noisyTokens{
+        QStringLiteral("crash"), QStringLiteral("dump"), QStringLiteral("cloudsvr"),
+        QStringLiteral("updater"), QStringLiteral("update"), QStringLiteral("helper"),
+        QStringLiteral("service"), QStringLiteral("daemon"), QStringLiteral("pluginhost"),
+        QStringLiteral("cef"), QStringLiteral("webview"), QStringLiteral("report"),
+        QStringLiteral("feedback"), QStringLiteral("notifier"), QStringLiteral("tray"),
+        QStringLiteral("uninstall"), QStringLiteral("setup"), QStringLiteral("install"),
+    };
+    for (const QString &tok : noisyTokens) {
+        if (baseLower.contains(tok))
+            return true;
+    }
+    return false;
+}
+
+QStringList findDelegatedChildGuiEntries(const QString &prefix, const QString &entry)
+{
+    const QString entryCanon = QFileInfo(entry).canonicalFilePath();
+    const QString entryDir = QFileInfo(entryCanon.isEmpty() ? entry : entryCanon).canonicalPath();
+    if (entryDir.isEmpty())
+        return {};
+    const QString driveC = QFileInfo(prefix + QStringLiteral("/drive_c")).canonicalFilePath();
+    if (driveC.isEmpty() || !containedPath(entryDir, driveC, true) || entryDir == driveC)
+        return {};
+    const QString relDirLower = QDir(driveC).relativeFilePath(entryDir).toLower();
+    if (relDirLower.isEmpty() || relDirLower == QLatin1String("program files")
+            || relDirLower == QLatin1String("program files (x86)")
+            || relDirLower == QLatin1String("windows")
+            || relDirLower.endsWith(QStringLiteral("/appdata/local"))
+            || relDirLower.endsWith(QStringLiteral("/appdata/roaming")))
+        return {};
+
+    QStringList candidates;
+    QSet<QString> seen;
+    for (const auto &proc : runningProcessesInPrefix(prefix)) {
+        if (proc.driveCRelLower.isEmpty() || isExcludedDelegatedChildExe(proc.exeNameLower))
+            continue;
+        const QString resolved = resolveDriveCCaseInsensitive(prefix, proc.driveCRelLower);
+        if (resolved.isEmpty() || resolved == entryCanon || seen.contains(resolved))
+            continue;
+        if (!containedPath(resolved, entryDir, true))
+            continue;
+        if (isConsoleExecutable(resolved))
+            continue;
+        seen.insert(resolved);
+        candidates.append(resolved);
+    }
+    return candidates;
+}
+
+} // namespace
+
 void verifyMsiStartupServices(QJsonObject &readiness,const QString &entry,const QString &prefix,const QJsonObject &plan,
                               const QMap<QString,QString> &before)
 {
@@ -389,14 +491,26 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
     ReadinessActions actions{installerSha,{},{}};
     QByteArray startup;
     QJsonObject failure;
+    QString probeEntry = entry;
     while (wait.elapsed()<deadline && !observed) {
         taskCancellationPoint();
         if (automatic) {
             startup=launchLog();
-            failure=launchFailure(startup,entry,prefix);
+            failure=launchFailure(startup,probeEntry,prefix);
             if (!failure.isEmpty())
                 break;
-            readiness=inspectReadiness(entry,arch,env,&actions);
+            readiness=inspectReadiness(probeEntry,arch,env,&actions);
+            if (probeEntry == entry && readiness["windows"].toArray().isEmpty()
+                    && (application.state() == QProcess::NotRunning || wait.elapsed() >= 1500)) {
+                for (const QString &childEntry : findDelegatedChildGuiEntries(prefix, entry)) {
+                    const auto childReadiness = inspectReadiness(childEntry, arch, env, &actions);
+                    if (!childReadiness["windows"].toArray().isEmpty()) {
+                        probeEntry = childEntry;
+                        readiness = childReadiness;
+                        break;
+                    }
+                }
+            }
             observation.observe(readiness,wait.elapsed());
             observed=(title!=DetectLogin || readiness["mode"]=="login") && observation.stable(readiness,wait.elapsed());
             const auto reason=value(readiness,"reason");
@@ -404,7 +518,7 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
                     || reason=="first_run_vault_creation" || reason=="first_run_input_required")
                 break;
         } else {
-            observed=visibleApplicationWindow(entry,title,env,false,&titles);
+            observed=visibleApplicationWindow(probeEntry,title,env,false,&titles);
         }
         if (!observed && (application.state()==QProcess::NotRunning || application.waitForFinished(200)))
             QThread::msleep(200);
@@ -413,7 +527,7 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
     const int exitCode=application.exitCode();
     if (automatic) {
         startup=launchLog();
-        failure=launchFailure(startup,entry,prefix);
+        failure=launchFailure(startup,probeEntry,prefix);
         refineDirectWriteFailure(failure,errors,traceDirectWrite);
         if (managed && traceMono && failure.value("reason")=="managed_field_missing"
                 && errors.seek(0) && wineMonoLoadedForEntry(errors.read(128*1024),entry))
@@ -435,6 +549,8 @@ QJsonObject observeTrialWindow(const QString &entry,const QString &title,const Q
     }
     if (automatic) {
         readiness["window_observed"]=observed && failure.isEmpty();
+        if (observed && failure.isEmpty() && probeEntry != entry)
+            readiness["resolved_window_entry"] = probeEntry;
         if (!failure.isEmpty()) {
             for (auto it=failure.constBegin();it!=failure.constEnd();++it)
                 readiness.insert(it.key(),it.value());
@@ -781,8 +897,19 @@ QJsonObject verifyDetectedWindow(const Paths &paths,const QString &entry,const Q
     QJsonObject evidence;
     WindowObservation observation;
     ReadinessActions actions{packageSha,{},{}};
+    QString probeEntry = entry;
     while (wait.elapsed()<timeoutMs) {
-        evidence=inspectReadiness(entry,arch,env,&actions);
+        evidence=inspectReadiness(probeEntry,arch,env,&actions);
+        if (probeEntry == entry && evidence["windows"].toArray().isEmpty() && wait.elapsed() >= 1500) {
+            for (const QString &childEntry : findDelegatedChildGuiEntries(prefix, entry)) {
+                const auto childEvidence = inspectReadiness(childEntry, arch, env, &actions);
+                if (!childEvidence["windows"].toArray().isEmpty()) {
+                    probeEntry = childEntry;
+                    evidence = childEvidence;
+                    break;
+                }
+            }
+        }
         observation.observe(evidence,wait.elapsed());
         const auto output=startupLogSample(log);
         auto failure=launchFailure(output,entry,prefix);
