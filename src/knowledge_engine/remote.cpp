@@ -46,6 +46,15 @@ QString bubblewrapExecutable()
     if (QFileInfo(bundled).isExecutable())
         return bundled;
 #endif
+    const QString appDir = QCoreApplication::applicationDirPath();
+    if (!appDir.isEmpty()) {
+        for (const QString &rel : {QStringLiteral("../lib/exeharbor/bwrap"),
+                                   QStringLiteral("../../../lib/exeharbor/bwrap")}) {
+            const QString candidate = QDir::cleanPath(appDir + QLatin1Char('/') + rel);
+            if (QFileInfo(candidate).isExecutable())
+                return candidate;
+        }
+    }
     return QStandardPaths::findExecutable("bwrap");
 }
 

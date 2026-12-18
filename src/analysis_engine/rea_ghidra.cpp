@@ -1,6 +1,7 @@
 #include "analysis_internal.h"
 #include "network.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QRegularExpression>
@@ -24,6 +25,15 @@ QString bundledAnalysisDirectory()
     if (QFileInfo(directory+ReaRelativePath).isExecutable())
         return directory;
 #endif
+    const QString appDir = QCoreApplication::applicationDirPath();
+    if (!appDir.isEmpty()) {
+        for (const QString &rel : {QStringLiteral("../lib/exeharbor/analysis-runtime"),
+                                   QStringLiteral("../../../lib/exeharbor/analysis-runtime")}) {
+            const QString candidate = QDir::cleanPath(appDir + QLatin1Char('/') + rel);
+            if (QFileInfo(candidate + ReaRelativePath).isExecutable())
+                return candidate;
+        }
+    }
     return {};
 }
 
