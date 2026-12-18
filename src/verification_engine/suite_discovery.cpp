@@ -1187,7 +1187,7 @@ QList<DiscoveredSuiteApp> discoverInstalledSuiteApps(const QString &prefix,
         const QString targetAnchor = productRootAnchorLower(targetRelLower);
         const bool sameProductTree = primaryAnchor.isEmpty()
             || (!targetAnchor.isEmpty() && targetAnchor == primaryAnchor);
-        if (!alreadyHasShortcut && !sameProductTree && reg.source != QLatin1String("registry_uninstall"))
+        if (!alreadyHasShortcut && !sameProductTree)
             continue;
 
         int pts = 20;
@@ -1196,7 +1196,7 @@ QList<DiscoveredSuiteApp> discoverInstalledSuiteApps(const QString &prefix,
         else if (reg.source == QLatin1String("registry_clients"))
             pts = 30;
         else if (reg.source == QLatin1String("registry_uninstall"))
-            pts = 35;
+            pts = 20; // DisplayIcon is corroborating metadata, never standalone proof of a second suite app
         else if (reg.source == QLatin1String("registry_app_paths"))
             pts = sameProductTree ? 40 : 25;
         else if (reg.source == QLatin1String("registry_classes_app"))
@@ -1253,11 +1253,58 @@ QList<DiscoveredSuiteApp> discoverInstalledSuiteApps(const QString &prefix,
         return a.displayName.compare(b.displayName, Qt::CaseInsensitive) < 0;
     });
 
+    const auto normalizeProductBaseName = [](QString name) -> QString {
+        static const QRegularExpression trailingMeta(
+            QStringLiteral(R"(\s*(?:\(\s*(?:v?\d+\.\d+(?:\.\d+)*|(?:32|64)-?bit|x(?:86|64))\s*\)|v?\d+\.\d+(?:\.\d+)+)\s*$)"),
+            QRegularExpression::CaseInsensitiveOption);
+        static const QRegularExpression nonAlnum(QStringLiteral(R"([^\p{L}\p{N}]+)"));
+        QString prev;
+        while (name != prev) {
+            prev = name;
+            name.remove(trailingMeta);
+            name = name.trimmed();
+        }
+        name = name.toCaseFolded();
+        name.remove(nonAlnum);
+        return name;
+    };
+
+    struct EmittedKey {
+        QString normName;
+        QString dirLower;
+        QString anchor;
+    };
+    QList<EmittedKey> emitted;
+
     const int cap = std::max(1, options.maxApps);
     QSet<QString> usedSlugs;
     for (const auto &agg : accepted) {
         if (results.size() >= cap)
             break;
+        const QString normName = normalizeProductBaseName(agg.displayName);
+        const QString relLower = agg.entryRel.toLower();
+        const QString dirLower = QFileInfo(relLower).path().toLower();
+        const QString anchor = productRootAnchorLower(relLower);
+        if (!agg.isPrimary && !normName.isEmpty()
+                && (agg.launchArgs.isEmpty() || shortcutArgVariantsByExe.value(relLower) < 2)) {
+            bool duplicateOfExisting = false;
+            for (const auto &ex : emitted) {
+                if (ex.normName != normName)
+                    continue;
+                const bool sameTree = (!anchor.isEmpty() && anchor == ex.anchor)
+                    || dirLower == ex.dirLower
+                    || ex.dirLower.startsWith(dirLower + QLatin1Char('/'))
+                    || dirLower.startsWith(ex.dirLower + QLatin1Char('/'));
+                if (sameTree) {
+                    duplicateOfExisting = true;
+                    break;
+                }
+            }
+            if (duplicateOfExisting)
+                continue;
+        }
+        emitted.append({normName, dirLower, anchor});
+
         QString baseSlug = slugifySuiteSuffix(agg.displayName, agg.entry);
         if (!agg.launchArgs.isEmpty() && usedSlugs.contains(baseSlug)) {
             const QString argSlug = slugifySuiteSuffix(agg.launchArgs, QString());

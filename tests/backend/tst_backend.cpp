@@ -9780,6 +9780,59 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
             QVERIFY(!ranked.isEmpty());
             QCOMPARE(QFileInfo(ranked.first()).fileName().toLower(), QStringLiteral("wps.exe"));
         }
+
+        // 4. Suite discovery must not spawn a duplicate companion from Uninstall DisplayIcon or an ancestor stub launcher
+        //    carrying the same product name with a version suffix (e.g. "WPS Office (12.1.0.30321)" -> ksolaunch.exe
+        //    beside primary "WPS Office" -> 12.1.0.30321/office6/wps.exe).
+        {
+            const QString pfx = temp.filePath(QStringLiteral("suite-dedup-launcher"));
+            const QString rootDir = pfx + QStringLiteral("/drive_c/users/loongson/AppData/Local/kingsoft/WPS Office");
+            const QString innerDir = rootDir + QStringLiteral("/12.1.0.30321/office6");
+            const QString startMenu = pfx + QStringLiteral("/drive_c/users/loongson/AppData/Roaming/Microsoft/Windows/Start Menu/Programs");
+            makeDirectory(innerDir);
+            makeDirectory(startMenu);
+            const QString launcherExe = rootDir + QStringLiteral("/ksolaunch.exe");
+            const QString mainExe = innerDir + QStringLiteral("/wps.exe");
+            writeFile(launcherExe, minimalPe(1600));
+            writeFile(mainExe, minimalPe(2048));
+            writeFile(pfx + QStringLiteral("/system.reg"), "WINE REGISTRY Version 2\n");
+            writeFile(pfx + QStringLiteral("/user.reg"),
+                      "WINE REGISTRY Version 2\n"
+                      "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\Kingsoft Office]\n"
+                      "\"DisplayName\"=\"WPS Office (12.1.0.30321)\"\n"
+                      "\"DisplayIcon\"=\"C:\\\\users\\\\loongson\\\\AppData\\\\Local\\\\Kingsoft\\\\WPS Office\\\\ksolaunch.exe\"\n\n"
+                      "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\App Paths\\\\wps.exe]\n"
+                      "@=\"C:\\\\users\\\\loongson\\\\AppData\\\\Local\\\\kingsoft\\\\WPS Office\\\\12.1.0.30321\\\\office6\\\\wps.exe\"\n");
+
+            SuiteDiscoveryOptions opts;
+            opts.primaryEntry = mainExe;
+            opts.primaryName = QStringLiteral("WPS Office");
+            auto found = discoverInstalledSuiteApps(pfx, opts);
+            QCOMPARE(found.size(), 1);
+            QCOMPARE(QFileInfo(found.first().entry).fileName().toLower(), QStringLiteral("wps.exe"));
+
+            // Even if a single Start Menu shortcut also points to the outer stub launcher with the same base name,
+            // it must still collapse to the single primary app.
+            QByteArray lnk(76, '\0');
+            lnk[0] = 0x4C;
+            const QByteArray clsid = QByteArray::fromHex("0114020000000000c000000000000046");
+            lnk.replace(4, 16, clsid);
+            lnk[20] = 0x02; // HasLinkInfo
+            const QByteArray localPath = QByteArray("C:\\users\\loongson\\AppData\\Local\\kingsoft\\WPS Office\\ksolaunch.exe") + '\0';
+            QByteArray li(28, '\0');
+            const quint32 liSize = 28 + quint32(localPath.size());
+            li[0] = char(liSize & 0xFF); li[1] = char((liSize >> 8) & 0xFF);
+            li[4] = 28; // HeaderSize
+            li[8] = 1;  // VolumeIDAndLocalBasePath
+            li[16] = 28; // LocalBasePathOffset
+            li += localPath;
+            lnk += li;
+            writeFile(startMenu + QStringLiteral("/WPS Office.lnk"), lnk);
+
+            found = discoverInstalledSuiteApps(pfx, opts);
+            QCOMPARE(found.size(), 1);
+            QCOMPARE(QFileInfo(found.first().entry).fileName().toLower(), QStringLiteral("wps.exe"));
+        }
     }
 };
 
