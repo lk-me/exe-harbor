@@ -150,6 +150,9 @@ const QVector<Migration> &managerMigrations()
         }},
         {8, QStringLiteral("wine_self_heal_patches"), createWineSelfHealPatches},
         {9, QStringLiteral("deb_managed_apps"), addDebManagedAppColumns},
+        {10, QStringLiteral("app_launch_args"), [](Database &db) {
+            ensureColumn(db, "apps", "launch_args", "TEXT NOT NULL DEFAULT ''");
+        }},
     };
     return steps;
 }

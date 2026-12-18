@@ -56,6 +56,8 @@ add_library(exeharbor_verification_engine OBJECT
     log_diagnosis.cpp
     registry_records.cpp
     registry_records.h
+    suite_discovery.cpp
+    suite_discovery.h
     trial_observer.cpp
     trial_observer.h
     browserreadiness.cpp

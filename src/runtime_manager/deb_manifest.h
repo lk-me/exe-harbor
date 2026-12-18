@@ -28,6 +28,7 @@ struct DebAppSpec {
     QString containerKey;
     QString entryRel;
     QString installDirRel;
+    QString launchArgs = QStringLiteral("");
     QString launcher;
     QString wrapper;
     QString desktopFile;

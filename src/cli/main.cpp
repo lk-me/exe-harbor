@@ -135,13 +135,13 @@ void setupParser(QCommandLineParser &parser)
     parser.addPositionalArgument("command", "analyze, prepare, inspect-dependencies, install, list, run, stop-app, send-to-desktop, set-autostart, uninstall, processes, terminate, stop, "
         "open, key, mime, gui, audit, export-logs, setup-analysis, doctor, analysis-provider, serve-analysis, "
         "remote-artifact, publish-fingerprint, ai-profile, wine-runtime, translation-layer, wine-self-heal, task-stream, export-task, export-data, import-data, "
-        "import-appdb, export-appdb, appdb-match, appdb-bind, appdb-sync, appdb-classify, appdb-status, repair-shortcuts, package-deb, "
+        "import-appdb, export-appdb, appdb-match, appdb-bind, appdb-sync, appdb-classify, appdb-status, repair-shortcuts, package-deb, inspect-suite, "
         "export-evidence, replay, replay-gate, report-attempts, install-tasks");
     parser.addPositionalArgument("arguments",bi("命令的文件、应用 ID 或其他位置参数。", "File path, app ID, or positional command arguments."),"[arguments...]");
     const QStringList switches{"json","no-rea","offer-remote","force-retry","no-deps","local-dependencies-stdin","retry-offline-stdin",
         "no-run-installer","interactive","force-installer","auto-wizard","accept-installer-license","require-login","preinstall","no-launch","status","exact","purge","all",
         "overwrite","for-trial","app","verify-window","console","spec-stdin","stdin","resume-latest",
-        "no-ratchet","allow-action-changes","include-synthesized"};
+        "no-ratchet","allow-action-changes","include-synthesized","register"};
     for (const auto &name : switches)
         parser.addOption(QCommandLineOption(name,name));
     parser.addOption(QCommandLineOption(QStringList{"y","yes"},bi("确认执行命令", "Confirm command execution")));
@@ -338,6 +338,12 @@ int dispatch(const QCommandLineParser &parser)
         }
         throw Error(bi("用法为 package-deb inspect <appid...>、build --spec-stdin、list 或 inspect-yaml <manifest.yaml>。",
                        "Usage: package-deb inspect <appid...>, build --spec-stdin, list, or inspect-yaml <manifest.yaml>."),2);
+    }
+
+    if (operation=="inspect-suite") {
+        require(1);
+        print(Lifecycle(paths).inspectSuite(target, parser.isSet("register")), true);
+        return 0;
     }
 
     if (operation=="export-task") {

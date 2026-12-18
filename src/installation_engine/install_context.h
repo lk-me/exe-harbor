@@ -108,6 +108,7 @@ struct Lifecycle::InstallContext {
     QJsonObject dependencyResult;
     QJsonObject installerState;
     QStringList beforeInstallRecords;
+    QSet<QString> beforeInstallRegistryKeys;
     QMap<QString,QString> beforeInstallRegistry;
     QMap<QString,QString> beforeInstallFiles;
     std::unique_ptr<QTemporaryDir> rollback;

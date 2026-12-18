@@ -9,6 +9,7 @@
 #include "packager.h"
 #include "registry_records.h"
 #include "replay.h"
+#include "suite_discovery.h"
 #include "aiprofile.h"
 #include "appdb.h"
 #include "appdbsync.h"
@@ -9304,6 +9305,395 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
         const QByteArray excelDesktop = readFile(extracted + QStringLiteral("/usr/share/applications/office-reparse-suite-microsoft-excel-2024.desktop"));
         QVERIFY(wordDesktop.contains("Name=Microsoft Word 2024\n"));
         QVERIFY(excelDesktop.contains("Name=Microsoft Excel 2024\n"));
+    }
+
+    void genericMultiAppSuiteDiscoveryAndLaunchArgsLifecycle()
+    {
+        auto makeLnk = [](const QString &localBase,
+                          const QString &relPath = {},
+                          const QString &args = {},
+                          const QString &envTarget = {}) -> QByteArray {
+            auto append16 = [](QByteArray &b, quint16 v) {
+                b.append(char(v & 0xff));
+                b.append(char((v >> 8) & 0xff));
+            };
+            auto append32 = [](QByteArray &b, quint32 v) {
+                b.append(char(v & 0xff));
+                b.append(char((v >> 8) & 0xff));
+                b.append(char((v >> 16) & 0xff));
+                b.append(char((v >> 24) & 0xff));
+            };
+            auto appendUtf16Counted = [&](QByteArray &b, const QString &s) {
+                append16(b, quint16(s.size()));
+                for (const QChar ch : s)
+                    append16(b, ch.unicode());
+            };
+            auto toUtf16Z = [](const QString &s) {
+                QByteArray out;
+                for (const QChar ch : s) {
+                    out.append(char(ch.unicode() & 0xff));
+                    out.append(char((ch.unicode() >> 8) & 0xff));
+                }
+                out.append('\0');
+                out.append('\0');
+                return out;
+            };
+
+            quint32 flags = 0x80u; // IsUnicode
+            if (!localBase.isEmpty()) flags |= 0x02u; // HasLinkInfo
+            if (!relPath.isEmpty()) flags |= 0x08u;   // HasRelativePath
+            if (!args.isEmpty()) flags |= 0x20u;      // HasArguments
+
+            QByteArray blob(76, '\0');
+            blob[0] = 0x4c; // HeaderSize = 76
+            static const unsigned char clsid[16] = {
+                0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46
+            };
+            std::memcpy(blob.data() + 4, clsid, 16);
+            blob[20] = char(flags & 0xff);
+            blob[21] = char((flags >> 8) & 0xff);
+            blob[22] = char((flags >> 16) & 0xff);
+            blob[23] = char((flags >> 24) & 0xff);
+
+            if (!localBase.isEmpty()) {
+                const QByteArray ansiBytes = localBase.toUtf8() + '\0';
+                const QByteArray utf16Bytes = toUtf16Z(localBase);
+                const quint32 hdrSize = 0x24u;
+                const quint32 ansiOff = hdrSize;
+                const quint32 utf16Off = ansiOff + quint32(ansiBytes.size());
+                const quint32 liSize = utf16Off + quint32(utf16Bytes.size());
+                QByteArray li;
+                append32(li, liSize);
+                append32(li, hdrSize);
+                append32(li, 0x01u); // VolumeIDAndLocalBasePath
+                append32(li, 0u);    // VolumeIDOffset
+                append32(li, ansiOff);
+                append32(li, 0u);    // CommonNetworkRelativeLinkOffset
+                append32(li, 0u);    // CommonPathSuffixOffset
+                append32(li, utf16Off);
+                append32(li, 0u);    // CommonPathSuffixOffsetUnicode
+                li.append(ansiBytes);
+                li.append(utf16Bytes);
+                blob.append(li);
+            }
+            if (!relPath.isEmpty())
+                appendUtf16Counted(blob, relPath);
+            if (!args.isEmpty())
+                appendUtf16Counted(blob, args);
+            if (!envTarget.isEmpty()) {
+                QByteArray blk;
+                append32(blk, 788u);
+                append32(blk, 0xA0000001u);
+                QByteArray ansiBuf(260, '\0');
+                const QByteArray a = envTarget.toLatin1();
+                std::memcpy(ansiBuf.data(), a.constData(), std::min(a.size(), 259));
+                QByteArray uniBuf(520, '\0');
+                const QByteArray u = toUtf16Z(envTarget);
+                std::memcpy(uniBuf.data(), u.constData(), std::min(u.size(), 518));
+                blk.append(ansiBuf);
+                blk.append(uniBuf);
+                blob.append(blk);
+            }
+            append32(blob, 0u); // Terminal ExtraData block
+            return blob;
+        };
+
+        // 1. MS-SHLLINK (.lnk) parser unit tests: valid Unicode, RelativePath, EnvBlock + malformed boundary checks
+        {
+            QString err = QStringLiteral("stale");
+            const auto okUni = parseWindowsLnkBytes(
+                makeLnk(QStringLiteral(R"(C:\Program Files\Acme Suite\文字处理.exe)"), {}, QStringLiteral("--writer")),
+                {}, QStringLiteral("loongson"), &err);
+            QVERIFY2(okUni.valid, qPrintable(err));
+            QVERIFY(err.isEmpty());
+            QCOMPARE(okUni.targetPath, QStringLiteral(R"(C:\Program Files\Acme Suite\文字处理.exe)"));
+            QCOMPARE(okUni.arguments, QStringLiteral("--writer"));
+
+            const auto okRel = parseWindowsLnkBytes(
+                makeLnk({}, QStringLiteral(R"(..\..\Program Files\Suite\calc.exe)")),
+                QStringLiteral(R"(C:\users\loongson\Desktop)"), QStringLiteral("loongson"), &err);
+            QVERIFY2(okRel.valid, qPrintable(err));
+            QCOMPARE(okRel.targetPath, QStringLiteral(R"(C:\users\Program Files\Suite\calc.exe)"));
+
+            const auto okEnv = parseWindowsLnkBytes(
+                makeLnk({}, {}, QStringLiteral("/et"), QStringLiteral(R"(%LOCALAPPDATA%\Kingsoft\ksolaunch.exe)")),
+                {}, QStringLiteral("loongson"), &err);
+            QVERIFY2(okEnv.valid, qPrintable(err));
+            QCOMPARE(okEnv.targetPath, QStringLiteral(R"(C:\users\loongson\AppData\Local\Kingsoft\ksolaunch.exe)"));
+            QCOMPARE(okEnv.arguments, QStringLiteral("/et"));
+
+            auto expectBadLnk = [](const QByteArray &bad, const char *label) {
+                QString e;
+                const auto r = parseWindowsLnkBytes(bad, {}, {}, &e);
+                QVERIFY2(!r.valid, label);
+                QVERIFY2(!e.isEmpty(), label);
+            };
+            expectBadLnk(QByteArray(), "empty lnk");
+            expectBadLnk(QByteArray(40, '\0'), "short lnk");
+            QByteArray badClsid = makeLnk(QStringLiteral(R"(C:\a.exe)"));
+            badClsid[4] = char(0xff);
+            expectBadLnk(badClsid, "bad clsid");
+            QByteArray badLi = makeLnk(QStringLiteral(R"(C:\a.exe)"));
+            badLi[76] = char(0xff);
+            badLi[77] = char(0x7f); // LinkInfo size >> blob size
+            expectBadLnk(badLi, "LinkInfo overflow");
+            QByteArray truncStr = makeLnk(QStringLiteral(R"(C:\a.exe)"), {}, QStringLiteral("--writer"));
+            truncStr.chop(6);
+            expectBadLnk(truncStr, "truncated StringData");
+        }
+
+        // 2. Generic distinct-.exe suite (Start Menu + Registry App Paths + RegisteredApplications + Noise Filtering)
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        {
+            const QString prefix = temp.filePath(QStringLiteral("suite-distinct"));
+            const QString suiteDir = prefix + QStringLiteral("/drive_c/Program Files/OpenSuite/program");
+            const QString startMenu = prefix + QStringLiteral("/drive_c/ProgramData/Microsoft/Windows/Start Menu/Programs/OpenSuite");
+            const QString toolsMenu = startMenu + QStringLiteral("/OpenSuite 工具");
+            makeDirectory(suiteDir);
+            makeDirectory(startMenu);
+            makeDirectory(toolsMenu);
+            makeDirectory(prefix + QStringLiteral("/drive_c/users/loongson/Desktop"));
+
+            const QString writerExe = suiteDir + QStringLiteral("/swriter.exe");
+            const QString calcExe = suiteDir + QStringLiteral("/scalc.exe");
+            const QString impressExe = suiteDir + QStringLiteral("/simpress.exe");
+            const QString uninstExe = suiteDir + QStringLiteral("/unins000.exe");
+            const QString setlangExe = suiteDir + QStringLiteral("/setlang.exe");
+            const QString helperExe = suiteDir + QStringLiteral("/sdxhelper.exe");
+            for (const QString &p : {writerExe, calcExe, impressExe, uninstExe, setlangExe, helperExe})
+                writeFile(p, minimalPe(1601));
+
+            writeFile(startMenu + QStringLiteral("/OpenSuite Writer.lnk"),
+                      makeLnk(QStringLiteral(R"(C:\Program Files\OpenSuite\program\swriter.exe)")));
+            writeFile(startMenu + QStringLiteral("/OpenSuite Calc.lnk"),
+                      makeLnk(QStringLiteral(R"(C:\Program Files\OpenSuite\program\scalc.exe)")));
+            // Noise shortcuts that MUST be filtered out!
+            writeFile(startMenu + QStringLiteral("/Uninstall OpenSuite.lnk"),
+                      makeLnk(QStringLiteral(R"(C:\Program Files\OpenSuite\program\unins000.exe)")));
+            writeFile(startMenu + QStringLiteral("/OpenSuite (Safe Mode).lnk"),
+                      makeLnk(QStringLiteral(R"(C:\Program Files\OpenSuite\program\swriter.exe)"), {}, QStringLiteral("--safe-mode")));
+            writeFile(toolsMenu + QStringLiteral("/语言首选项.lnk"),
+                      makeLnk(QStringLiteral(R"(C:\Program Files\OpenSuite\program\setlang.exe)")));
+
+            // Impress has NO .lnk shortcut, ONLY Registry App Paths + RegisteredApplications + Clients!
+            writeFile(prefix + QStringLiteral("/system.reg"),
+                      "WINE REGISTRY Version 2\n\n"
+                      "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\App Paths\\\\simpress.exe]\n"
+                      "@=\"C:\\\\Program Files\\\\OpenSuite\\\\program\\\\simpress.exe\"\n\n"
+                      "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\App Paths\\\\sdxhelper.exe]\n"
+                      "@=\"C:\\\\Program Files\\\\OpenSuite\\\\program\\\\sdxhelper.exe\"\n\n"
+                      "[Software\\\\RegisteredApplications]\n"
+                      "\"OpenSuite.Impress\"=\"Software\\\\Clients\\\\Presentation\\\\OpenSuite Impress\\\\Capabilities\"\n\n"
+                      "[Software\\\\Clients\\\\Presentation\\\\OpenSuite Impress]\n"
+                      "@=\"OpenSuite Impress\"\n\n"
+                      "[Software\\\\Clients\\\\Presentation\\\\OpenSuite Impress\\\\shell\\\\open\\\\command]\n"
+                      "@=\"\\\"C:\\\\Program Files\\\\OpenSuite\\\\program\\\\simpress.exe\\\" \\\"%1\\\"\"\n\n"
+                      "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\HiddenComp]\n"
+                      "\"DisplayName\"=\"Hidden Component\"\n"
+                      "\"DisplayIcon\"=\"C:\\\\Program Files\\\\OpenSuite\\\\program\\\\sdxhelper.exe\"\n"
+                      "\"SystemComponent\"=dword:00000001\n");
+
+            SuiteDiscoveryOptions opts;
+            opts.primaryEntry = writerExe;
+            opts.primaryName = QStringLiteral("OpenSuite Writer");
+            const auto found = discoverInstalledSuiteApps(prefix, opts);
+            QCOMPARE(found.size(), 3);
+            QStringList names;
+            for (const auto &a : found)
+                names.append(a.displayName);
+            QVERIFY(names.contains(QStringLiteral("OpenSuite Writer")));
+            QVERIFY(names.contains(QStringLiteral("OpenSuite Calc")));
+            QVERIFY(names.contains(QStringLiteral("OpenSuite Impress")));
+            // Verify Impress came strictly from registry signals
+            bool sawImpressReg = false;
+            for (const auto &a : found) {
+                if (a.displayName == QStringLiteral("OpenSuite Impress")) {
+                    sawImpressReg = a.sources.contains(QStringLiteral("registry_app_paths"))
+                        && a.sources.contains(QStringLiteral("registry_registered_app"));
+                }
+            }
+            QVERIFY(sawImpressReg);
+        }
+
+        // 3. Normal single-app installer with ONE flagged shortcut -> MUST NOT produce duplicate companion apps!
+        {
+            const QString prefix = temp.filePath(QStringLiteral("single-app"));
+            const QString appDir = prefix + QStringLiteral("/drive_c/Program Files/SingleApp");
+            const QString desk = prefix + QStringLiteral("/drive_c/users/loongson/Desktop");
+            makeDirectory(appDir);
+            makeDirectory(desk);
+            const QString appExe = appDir + QStringLiteral("/singleapp.exe");
+            writeFile(appExe, minimalPe(1602));
+            writeFile(desk + QStringLiteral("/SingleApp.lnk"),
+                      makeLnk(QStringLiteral(R"(C:\Program Files\SingleApp\singleapp.exe)"), {}, QStringLiteral("--enable-features=Demo")));
+            writeFile(desk + QStringLiteral("/SingleApp Private.lnk"),
+                      makeLnk(QStringLiteral(R"(C:\Program Files\SingleApp\singleapp.exe)"), {}, QStringLiteral("--incognito")));
+
+            SuiteDiscoveryOptions opts;
+            opts.primaryEntry = appExe;
+            opts.primaryName = QStringLiteral("SingleApp");
+            const auto found = discoverInstalledSuiteApps(prefix, opts);
+            QCOMPARE(found.size(), 1);
+            QVERIFY(found.first().isPrimary);
+        }
+
+        // 4. Shared container ownership isolation: installing Suite B must NOT steal pre-existing App A!
+        {
+            const QString prefix = temp.filePath(QStringLiteral("shared-isolation"));
+            const QString dirA = prefix + QStringLiteral("/drive_c/Program Files/AlphaApp");
+            const QString dirB = prefix + QStringLiteral("/drive_c/Program Files/BetaSuite");
+            const QString desk = prefix + QStringLiteral("/drive_c/users/loongson/Desktop");
+            makeDirectory(dirA);
+            makeDirectory(dirB);
+            makeDirectory(desk);
+            const QString exeA = dirA + QStringLiteral("/alpha.exe");
+            writeFile(exeA, minimalPe(1603));
+            writeFile(desk + QStringLiteral("/Alpha.lnk"),
+                      makeLnk(QStringLiteral(R"(C:\Program Files\AlphaApp\alpha.exe)")));
+            writeFile(prefix + QStringLiteral("/system.reg"),
+                      "WINE REGISTRY Version 2\n\n"
+                      "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\App Paths\\\\alpha.exe]\n"
+                      "@=\"C:\\\\Program Files\\\\AlphaApp\\\\alpha.exe\"\n");
+
+            const auto beforeFiles = snapshot(prefix);
+            const auto beforeRegKeys = snapshotRegistryLaunchKeys(prefix);
+
+            // Now Suite B installs BetaOne + BetaTwo into the SAME shared container
+            const QString exeB1 = dirB + QStringLiteral("/beta1.exe");
+            const QString exeB2 = dirB + QStringLiteral("/beta2.exe");
+            writeFile(exeB1, minimalPe(1604));
+            writeFile(exeB2, minimalPe(1605));
+            writeFile(desk + QStringLiteral("/Beta One.lnk"),
+                      makeLnk(QStringLiteral(R"(C:\Program Files\BetaSuite\beta1.exe)")));
+            writeFile(desk + QStringLiteral("/Beta Two.lnk"),
+                      makeLnk(QStringLiteral(R"(C:\Program Files\BetaSuite\beta2.exe)")));
+
+            SuiteDiscoveryOptions opts;
+            opts.primaryEntry = exeB1;
+            opts.primaryName = QStringLiteral("Beta One");
+            opts.beforeFiles = &beforeFiles;
+            opts.beforeRegistryKeys = &beforeRegKeys;
+            opts.prefixExistedBeforeInstall = true;
+            opts.existingDbEntriesLower.insert(QStringLiteral("drive_c/program files/alphaapp/alpha.exe|"));
+            opts.existingDbEntriesLower.insert(QStringLiteral("drive_c/program files/alphaapp/alpha.exe"));
+
+            const auto found = discoverInstalledSuiteApps(prefix, opts);
+            QCOMPARE(found.size(), 2);
+            for (const auto &a : found) {
+                QVERIFY(!a.entryRel.contains(QStringLiteral("alpha.exe"), Qt::CaseInsensitive));
+            }
+        }
+
+        // 5. Same-exe dispatcher suite (WPS-like ksolaunch.exe /wps, /et, /wpp) + inspectSuite(--register) + run + DEB packaging + YAML!
+        {
+            const Paths paths = Paths::under(temp.filePath(QStringLiteral("wps-home")));
+            paths.ensure();
+
+            const QString fakeWine = temp.filePath(QStringLiteral("wps-fake-wine"));
+            const QString wineLog = temp.filePath(QStringLiteral("wps-wine.log"));
+            makeDirectory(fakeWine + QStringLiteral("/bin"));
+            makeDirectory(fakeWine + QStringLiteral("/lib/wine/x86_64-unix"));
+            makeDirectory(fakeWine + QStringLiteral("/lib/wine/x86_64-windows"));
+            makeDirectory(fakeWine + QStringLiteral("/lib/wine/i386-windows"));
+            const auto execPerm = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
+            writeFile(fakeWine + QStringLiteral("/bin/wine"),
+                      QStringLiteral("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo wine-11.16; exit 0; fi\n"
+                                     "printf '%s\\n' \"$*\" >> '%1'\nexit 0\n").arg(wineLog).toUtf8(), execPerm);
+            writeFile(fakeWine + QStringLiteral("/bin/wineboot"), QByteArray("#!/bin/sh\nexit 0\n"), execPerm);
+            writeFile(fakeWine + QStringLiteral("/bin/wineserver"), QByteArray("#!/bin/sh\nexit 0\n"), execPerm);
+            const auto restoreRuntime = makeScopeGuard([&] {
+                saveWineRuntime(paths, {});
+                loadWineRuntime(paths);
+            });
+            saveWineRuntime(paths, fakeWine);
+            loadWineRuntime(paths);
+
+            const QString prefix = paths.root + QStringLiteral("/containers/wps-suite/win10-x64");
+            const QString ksoDir = prefix + QStringLiteral("/drive_c/users/loongson/AppData/Local/Kingsoft/WPS Office/ksolaunch");
+            const QString desk = prefix + QStringLiteral("/drive_c/users/loongson/Desktop");
+            makeDirectory(ksoDir);
+            makeDirectory(desk);
+            makeDirectory(prefix + QStringLiteral("/dosdevices"));
+            const QString ksoExe = ksoDir + QStringLiteral("/ksolaunch.exe");
+            writeFile(ksoExe, minimalPe(1606));
+            writeFile(prefix + QStringLiteral("/system.reg"), "WINE REGISTRY Version 2\n");
+            writeFile(prefix + QStringLiteral("/user.reg"), "WINE REGISTRY Version 2\n");
+
+            writeFile(desk + QStringLiteral("/WPS 文字.lnk"),
+                      makeLnk({}, {}, QStringLiteral("/wps"), QStringLiteral(R"(%LOCALAPPDATA%\Kingsoft\WPS Office\ksolaunch\ksolaunch.exe)")));
+            writeFile(desk + QStringLiteral("/WPS 表格.lnk"),
+                      makeLnk({}, {}, QStringLiteral("/et"), QStringLiteral(R"(%LOCALAPPDATA%\Kingsoft\WPS Office\ksolaunch\ksolaunch.exe)")));
+            writeFile(desk + QStringLiteral("/WPS 演示.lnk"),
+                      makeLnk({}, {}, QStringLiteral("/wpp"), QStringLiteral(R"(%LOCALAPPDATA%\Kingsoft\WPS Office\ksolaunch\ksolaunch.exe)")));
+
+            {
+                Database db(paths.database(), QStringLiteral(":/exeharbor/manager.sql"));
+                QVERIFY(schemaVersion(db) >= 10);
+                db.query("INSERT INTO containers(appid,win_version,arch,path,wine_version,status,created_at,reason) "
+                         "VALUES('wps-suite','win10','x64',?,'wine-11.16','ready',1.0,'test')", {prefix});
+                const qint64 cid = jsonInt(db.one("SELECT id FROM containers LIMIT 1").value(QStringLiteral("id")));
+                db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,source_exe,app_type,has_main_window,launch_args) "
+                         "VALUES('wps-main','WPS 文字',?,?,?,?,'',1.0,'wps_setup.exe','gui',1,'/wps')",
+                         {sha256(ksoExe), cid, ksoDir, ksoExe});
+            }
+
+            Lifecycle lc(paths);
+            const QJsonObject suiteReport = lc.inspectSuite(QStringLiteral("wps-main"), true);
+            QCOMPARE(suiteReport["multi_app"].toBool(), true);
+            QCOMPARE(suiteReport["discovered_count"].toInt(), 3);
+            const auto regArr = suiteReport["registered_apps"].toArray();
+            QCOMPARE(regArr.size(), 2);
+
+            QString etAppId;
+            QStringList allAppIds{QStringLiteral("wps-main")};
+            for (const auto &v : regArr) {
+                const auto o = v.toObject();
+                allAppIds.append(value(o, "appid"));
+                if (value(o, "launch_args") == QLatin1String("/et"))
+                    etAppId = value(o, "appid");
+            }
+            QVERIFY(!etAppId.isEmpty());
+
+            // Launching the companion app passes its exact launch_args ("/et") to Wine!
+            QFile::remove(wineLog);
+            lc.manage(QStringLiteral("run"), etAppId, true);
+            QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(wineLog).isFile() && readFile(wineLog).contains("/et"), 4000);
+
+            // Packaging the 3 dispatcher apps into 1 .deb preserves per-app launch_args in wrapper script & YAML manifest!
+            const QString outDir = temp.filePath(QStringLiteral("wps-deb-out"));
+            const QJsonObject debSpec{
+                {"app_ids", jsonArray(allAppIds)},
+                {"package", QStringLiteral("wps-dispatcher-suite")},
+                {"version", QStringLiteral("12.1.0-1")},
+                {"publisher", QStringLiteral("Kingsoft")},
+                {"architecture", QStringLiteral("amd64")},
+                {"section", QStringLiteral("editors")},
+                {"summary", QStringLiteral("WPS Dispatcher Suite")},
+                {"description", QStringLiteral("Multi-app dispatcher suite")},
+                {"include_wine", false},
+                {"output_dir", outDir},
+            };
+            const auto built = buildPackageDeb(paths, debSpec);
+            QCOMPARE(value(built, "status"), QStringLiteral("packaged"));
+
+            const QString extDir = temp.filePath(QStringLiteral("wps-deb-ext"));
+            QCOMPARE(command(QStringLiteral("dpkg-deb"), {QStringLiteral("-x"), value(built, "deb_path"), extDir}, 15000).exitCode, 0);
+            const QString regYaml = extDir + QStringLiteral("/usr/share/exeharbor/packages/wps-dispatcher-suite.yaml");
+            QString yamlErr;
+            const auto manifest = loadDebPackageManifest(regYaml, false, &yamlErr);
+            QVERIFY2(manifest.valid, qPrintable(yamlErr));
+            QCOMPARE(manifest.apps.size(), 3);
+            QSet<QString> yamlArgs;
+            for (const auto &a : manifest.apps) {
+                yamlArgs.insert(a.launchArgs);
+                const QString wrapperFile = extDir + a.wrapper;
+                const QByteArray script = readFile(wrapperFile);
+                QVERIFY2(script.contains(QStringLiteral("'%1'").arg(a.launchArgs).toUtf8()), qPrintable(wrapperFile));
+            }
+            QCOMPARE(yamlArgs, (QSet<QString>{QStringLiteral("/wps"), QStringLiteral("/et"), QStringLiteral("/wpp")}));
+        }
     }
 };
 

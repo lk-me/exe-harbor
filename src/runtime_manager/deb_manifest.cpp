@@ -405,6 +405,7 @@ QJsonObject DebPackageManifest::toJson() const
             {QStringLiteral("container_key"), a.containerKey},
             {QStringLiteral("entry_rel"), a.entryRel},
             {QStringLiteral("install_dir_rel"), a.installDirRel},
+            {QStringLiteral("launch_args"), a.launchArgs},
             {QStringLiteral("launcher"), a.launcher},
             {QStringLiteral("wrapper"), a.wrapper},
             {QStringLiteral("desktop_file"), a.desktopFile},
@@ -570,6 +571,7 @@ QString serializeDebPackageManifestYaml(const DebPackageManifest &m)
                   << QStringLiteral("    container_key: %1").arg(yamlQuote(a.containerKey))
                   << QStringLiteral("    entry_rel: %1").arg(yamlQuote(a.entryRel))
                   << QStringLiteral("    install_dir_rel: %1").arg(yamlQuote(a.installDirRel))
+                  << QStringLiteral("    launch_args: %1").arg(yamlQuote(a.launchArgs))
                   << QStringLiteral("    launcher: %1").arg(yamlQuote(a.launcher))
                   << QStringLiteral("    wrapper: %1").arg(yamlQuote(a.wrapper))
                   << QStringLiteral("    desktop_file: %1").arg(yamlQuote(a.desktopFile))
@@ -746,6 +748,7 @@ DebPackageManifest parseDebPackageManifestYaml(const QString &yamlText,
                 else if (k == QLatin1String("container_key")) a.containerKey = decoded;
                 else if (k == QLatin1String("entry_rel")) a.entryRel = decoded;
                 else if (k == QLatin1String("install_dir_rel")) a.installDirRel = decoded;
+                else if (k == QLatin1String("launch_args")) a.launchArgs = decoded;
                 else if (k == QLatin1String("launcher")) a.launcher = decoded;
                 else if (k == QLatin1String("wrapper")) a.wrapper = decoded;
                 else if (k == QLatin1String("desktop_file")) a.desktopFile = decoded;

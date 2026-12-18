@@ -57,6 +57,7 @@ public:
     QJsonObject install(const QString &source, const InstallOptions &options);
     QJsonArray list(bool status);
     int syncDebManagedApps();
+    QJsonObject inspectSuite(const QString &appid, bool registerMissing = false);
     QJsonObject verifyLaunch(const QString &appid,bool requireLogin=false,bool serviceOnly=false,bool presentBrowser=false);
     int runConsole(const QString &appid, const QStringList &arguments);
     QJsonObject installedProof(const QString &appid,bool requireLogin);

@@ -10,6 +10,7 @@
 #include "recipe.h"
 #include "registry_records.h"
 #include "remote.h"
+#include "suite_discovery.h"
 #include "trial_observer.h"
 #include "wineruntime.h"
 #include "wineselfheal.h"
@@ -365,6 +366,8 @@ void Lifecycle::stageFormal(InstallContext &ctx)
         ctx.beforeInstallRecords = installationRecords(prefix);
         ctx.beforeInstallRegistry = registry(prefix);
     }
+    if (existed && !ctx.promotedFromSnapshot)
+        ctx.beforeInstallRegistryKeys = snapshotRegistryLaunchKeys(prefix);
     if (ctx.promotedFromSnapshot) {
         installerState["installer_execution"] = "promoted_from_preinstall";
         if (skipFormalVerify && appType == "component") {
@@ -1139,35 +1142,70 @@ QJsonObject Lifecycle::stageRegister(InstallContext &ctx)
              "app_type=excluded.app_type,has_main_window=excluded.has_main_window,wine_runtime_override=excluded.wine_runtime_override",
              {appid, name, hash, ctx.containerId, installDirectory, entry, desktop, now(), path, appType, hasMainWindow ? 1 : 0, validOverride});
     QJsonArray suiteApps;
-    if (installer == QLatin1String("office-c2r") && ctx.containerId > 0) {
-        const auto c2r = plan["office_c2r"].toObject();
-        const QString productHint = !value(c2r, "product_id").isEmpty() ? value(c2r, "product_id") : name;
-        const auto suite = findInstalledOfficeSuiteApps(prefix, value(c2r, "edition"), productHint);
-        const QString primaryCanon = entry.isEmpty() ? QString{} : QFileInfo(entry).canonicalFilePath();
-        for (const auto &app : suite) {
-            const QString appCanon = QFileInfo(app.entry).canonicalFilePath();
-            if (!primaryCanon.isEmpty() && appCanon.compare(primaryCanon, Qt::CaseInsensitive) == 0)
+    if (!ctx.serviceOnly && !ctx.componentOnly && ctx.containerId > 0) {
+        SuiteDiscoveryOptions discOpts;
+        discOpts.primaryEntry = entry;
+        discOpts.primaryName = name;
+        discOpts.installerKind = installer;
+        discOpts.plan = plan;
+        discOpts.beforeFiles = ctx.beforeInstallFiles.isEmpty() ? nullptr : &ctx.beforeInstallFiles;
+        discOpts.beforeRegistryKeys = (ctx.existed && !ctx.promotedFromSnapshot) ? &ctx.beforeInstallRegistryKeys : nullptr;
+        discOpts.prefixExistedBeforeInstall = ctx.existed && !ctx.promotedFromSnapshot;
+        const QDir pfxDir(prefix);
+        for (const auto &rowVal : db.all("SELECT entry, launch_args FROM apps WHERE container_id=? AND appid<>?",
+                                         {ctx.containerId, appid})) {
+            const auto row = rowVal.toObject();
+            const QString exEntry = QDir::cleanPath(value(row, "entry"));
+            const QString exRel = pfxDir.relativeFilePath(exEntry).toLower();
+            const QString exArgs = value(row, "launch_args").trimmed().toLower();
+            if (exRel.startsWith(QStringLiteral("drive_c/"))) {
+                discOpts.existingDbEntriesLower.insert(exRel + QLatin1Char('|') + exArgs);
+                if (exArgs.isEmpty())
+                    discOpts.existingDbEntriesLower.insert(exRel);
+            }
+        }
+
+        const auto discovered = discoverInstalledSuiteApps(prefix, discOpts);
+        QSet<QString> usedIds{appid};
+        for (const auto &comp : discovered) {
+            if (comp.isPrimary)
                 continue;
-            const QString companionId = appid + QLatin1Char('-') + app.suffix;
+            QString companionId = appid + QLatin1Char('-') + comp.slug;
+            int dupN = 2;
+            while (usedIds.contains(companionId) || !db.one("SELECT 1 FROM apps WHERE appid=? LIMIT 1", {companionId}).isEmpty())
+                companionId = QStringLiteral("%1-%2-%3").arg(appid, comp.slug).arg(dupN++);
             if (!safeComponent(companionId))
                 continue;
+            usedIds.insert(companionId);
+
+            const bool compConsole = (comp.appType == QLatin1String("console"));
             QString companionDesktop;
             try {
-                companionDesktop = appShortcut(paths, companionId, app.displayName, app.entry, false);
+                companionDesktop = appShortcut(paths, companionId, comp.displayName, comp.entry, compConsole);
             } catch (const Error &) {}
-            const QString companionSha = QFileInfo(app.entry).isFile() ? sha256(app.entry) : QString{};
-            const QString companionDir = QFileInfo(app.entry).absolutePath();
-            db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,source_exe,app_type,has_main_window,wine_runtime_override) "
-                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(appid) DO UPDATE SET name=excluded.name,exe_sha256=excluded.exe_sha256,"
-                     "container_id=excluded.container_id,install_dir=excluded.install_dir,entry=excluded.entry,"
-                     "desktop_file=excluded.desktop_file,installed_at=excluded.installed_at,source_exe=excluded.source_exe,"
-                     "app_type=excluded.app_type,has_main_window=excluded.has_main_window,wine_runtime_override=excluded.wine_runtime_override",
-                     {companionId, app.displayName, companionSha, ctx.containerId, companionDir, app.entry, companionDesktop,
-                      now(), path, QStringLiteral("gui"), 1, validOverride});
-            db.audit("app.install", companionId, {{"entry", app.entry}, {"desktop", companionDesktop}, {"container", prefix},
-                                                  {"suite_primary", appid}, {"app_type", QStringLiteral("gui")}, {"has_main_window", true}});
-            suiteApps.append(QJsonObject{{"appid", companionId}, {"name", app.displayName},
-                                         {"entry", app.entry}, {"desktop_file", companionDesktop}});
+            const QString companionArgs = comp.launchArgs.isEmpty() ? QStringLiteral("") : comp.launchArgs;
+            const QString companionSha = QFileInfo(comp.entry).isFile() ? sha256(comp.entry) : QString{};
+            const QString companionDir = QFileInfo(comp.entry).absolutePath();
+            db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,"
+                     "source_exe,app_type,has_main_window,wine_runtime_override,launch_args) "
+                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(appid) DO UPDATE SET name=excluded.name,"
+                     "exe_sha256=excluded.exe_sha256,container_id=excluded.container_id,install_dir=excluded.install_dir,"
+                     "entry=excluded.entry,desktop_file=excluded.desktop_file,installed_at=excluded.installed_at,"
+                     "source_exe=excluded.source_exe,app_type=excluded.app_type,has_main_window=excluded.has_main_window,"
+                     "wine_runtime_override=excluded.wine_runtime_override,launch_args=excluded.launch_args",
+                     {companionId, comp.displayName, companionSha, ctx.containerId, companionDir, comp.entry,
+                      companionDesktop, now(), path, comp.appType, comp.hasMainWindow ? 1 : 0, validOverride,
+                      companionArgs});
+            db.audit("app.install", companionId, {{"entry", comp.entry}, {"launch_args", comp.launchArgs},
+                                                  {"desktop", companionDesktop}, {"container", prefix},
+                                                  {"suite_primary", appid}, {"app_type", comp.appType},
+                                                  {"has_main_window", comp.hasMainWindow},
+                                                  {"discovery_sources", QJsonArray::fromStringList(comp.sources)},
+                                                  {"discovery_score", comp.score}});
+            suiteApps.append(QJsonObject{{"appid", companionId}, {"name", comp.displayName},
+                                         {"entry", comp.entry}, {"launch_args", comp.launchArgs},
+                                         {"desktop_file", companionDesktop},
+                                         {"sources", QJsonArray::fromStringList(comp.sources)}});
         }
     }
     db.audit("app.install", appid, {{"entry", entry}, {"desktop", desktop}, {"container", prefix}, {"hit", info["hit"]},
@@ -1244,8 +1282,10 @@ QJsonObject Lifecycle::stageRegister(InstallContext &ctx)
         result["resumed_from"] = ctx.resumedFromStage;
     if (!entry.isEmpty() && QFileInfo(entry).isFile())
         result["entry_sha256"] = sha256(entry);
-    if (!suiteApps.isEmpty())
+    if (!suiteApps.isEmpty()) {
+        result["multi_app"] = true;
         result["suite_apps"] = suiteApps;
+    }
     if (ctx.promotedFromSnapshot)
         result["promoted_from_preinstall"] = true;
     if (requiresWindow) {

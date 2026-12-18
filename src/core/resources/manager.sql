@@ -239,7 +239,8 @@ CREATE TABLE IF NOT EXISTS apps (
   deb_version TEXT NOT NULL DEFAULT '',
   deb_manifest TEXT NOT NULL DEFAULT '',
   deb_launcher TEXT NOT NULL DEFAULT '',
-  deb_icon TEXT NOT NULL DEFAULT ''
+  deb_icon TEXT NOT NULL DEFAULT '',
+  launch_args TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS audit (

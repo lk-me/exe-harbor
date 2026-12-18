@@ -1399,6 +1399,7 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
         QString prefix;
         QString winVersion;
         QString arch;
+        QString launchArgs;
         bool terminal = false;
     };
 
@@ -1466,6 +1467,7 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
         item.prefix = prefix;
         item.winVersion = winVer;
         item.arch = cArch;
+        item.launchArgs = value(app, "launch_args").trimmed();
         item.terminal = item.appType == QStringLiteral("console");
 
         selected.append(item);
@@ -1709,6 +1711,13 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
                  shellSingleQuote(workRel),
                  shellSingleQuote(origUser),
                  releaseDirBashExpr);
+        QString quotedFixedArgs;
+        if (!app.launchArgs.isEmpty()) {
+            for (const QString &tok : splitCommandLine(app.launchArgs)) {
+                if (!tok.isEmpty())
+                    quotedFixedArgs += QLatin1Char(' ') + shellSingleQuote(tok);
+            }
+        }
         const QString scriptTail = QStringLiteral(
             "%1"
             "if [[ ! -f \"$USER_DATA/.exeharbor-seeded\" ]]; then\n"
@@ -1732,11 +1741,12 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
             "export WINEDEBUG=\"${WINEDEBUG:--all}\"\n"
             "%2"
             "cd \"$USER_DATA/drive_c/$WORK_REL\"\n"
-            "exec %3 %4 \"$@\"\n")
+            "exec %3 %4%5 \"$@\"\n")
             .arg(multiUserFallback,
                  winePathPrefix,
                  shellSingleQuote(wineBinExpr),
-                 shellSingleQuote(winEntry));
+                 shellSingleQuote(winEntry),
+                 quotedFixedArgs);
         const QString script = scriptHead + scriptTail;
         writeFile(wrapperAbs, script.toUtf8(), ExecPerm);
         QFile::link(QStringLiteral("/") + wrapperRel, stageRoot + QStringLiteral("/usr/bin/") + binName);
@@ -1800,6 +1810,7 @@ QJsonObject buildPackageDeb(const Paths &paths, const QJsonObject &spec)
         appSpec.containerKey = app.containerKey;
         appSpec.entryRel = app.entryRel;
         appSpec.installDirRel = app.installDirRel;
+        appSpec.launchArgs = app.launchArgs;
         appSpec.launcher = QStringLiteral("/usr/bin/") + binName;
         appSpec.wrapper = QStringLiteral("/") + wrapperRel;
         appSpec.desktopFile = desktopInstalledPath;

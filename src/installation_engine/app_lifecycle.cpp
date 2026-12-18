@@ -10,6 +10,7 @@
 #include "recipe.h"
 #include "registry_records.h"
 #include "remote.h"
+#include "suite_discovery.h"
 #include "trial_observer.h"
 #include "wineruntime.h"
 
@@ -146,10 +147,14 @@ QJsonObject Lifecycle::verifyLaunch(const QString &appid,bool requireLogin,bool 
         }
         if (evidence.isEmpty()) {
             const auto last=db.one("SELECT result FROM audit WHERE action='app.launch_verify' AND target=? ORDER BY id DESC LIMIT 1",{appid});
+            const QString appLaunchArgsStr = value(app, "launch_args").trimmed();
+            QJsonObject appRecipe;
+            if (!appLaunchArgsStr.isEmpty())
+                appRecipe["launch_args"] = jsonArray(splitCommandLine(appLaunchArgsStr));
             // A failed launch can leave a dependency dialog owned by the application's process.
             try {
                 evidence=verifyDetectedWindow(paths,entry,prefix,arch,login?QStringLiteral("login"):QString{},last["result"]!="failed",
-                                              {},value(app,"exe_sha256"));
+                                              {},value(app,"exe_sha256"),appRecipe);
             } catch (const Error &blankErr) {
                 if (blankErr.evidence.value("reason") != "blank_window")
                     throw;
@@ -164,12 +169,15 @@ QJsonObject Lifecycle::verifyLaunch(const QString &appid,bool requireLogin,bool 
                     }},
                     {"renderer", "gdi"}
                 };
+                QStringList softArgs = appLaunchArgsStr.isEmpty() ? QStringList{} : splitCommandLine(appLaunchArgsStr);
                 const QDir appDir(QFileInfo(entry).absolutePath());
                 if (QFileInfo::exists(appDir.filePath("chrome_elf.dll"))
                         || QFileInfo::exists(appDir.filePath("libcef.dll"))
                         || QFileInfo::exists(appDir.filePath("resources/app.asar"))) {
-                    softRecipe["launch_args"] = QJsonArray{"--disable-gpu", "--disable-gpu-compositing", "--no-sandbox"};
+                    softArgs << QStringLiteral("--disable-gpu") << QStringLiteral("--disable-gpu-compositing") << QStringLiteral("--no-sandbox");
                 }
+                if (!softArgs.isEmpty())
+                    softRecipe["launch_args"] = jsonArray(softArgs);
                 evidence = verifyDetectedWindow(paths, entry, prefix, arch, login?QStringLiteral("login"):QString{},
                                                 false, {}, value(app, "exe_sha256"), softRecipe, 30000);
                 evidence["auto_software_recipe"] = softRecipe;
@@ -264,7 +272,10 @@ int Lifecycle::runConsole(const QString &appid,const QStringList &arguments)
                 }
             }
         }
-        process.start(wineTool("wine",prefix),entryArguments(prefix,entry,arguments));
+        const QString extraLaunchArgsStr = value(app, "launch_args").trimmed();
+        QStringList effectiveArgs = extraLaunchArgsStr.isEmpty() ? QStringList{} : splitCommandLine(extraLaunchArgsStr);
+        effectiveArgs.append(arguments);
+        process.start(wineTool("wine",prefix),entryArguments(prefix,entry,effectiveArgs));
         if (!process.waitForStarted(5000))
             throw Error(QStringLiteral("无法启动命令行程序。%1").arg(process.errorString()));
         db.audit("app.launch",entry,{{"mode","console"}});
@@ -370,19 +381,20 @@ int Lifecycle::syncDebManagedApps()
             try {
                 db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,"
                          "source_exe,app_type,has_main_window,wine_runtime_override,source_kind,deb_package,deb_version,"
-                         "deb_manifest,deb_launcher,deb_icon) "
-                         "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                         "deb_manifest,deb_launcher,deb_icon,launch_args) "
+                         "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
                          "ON CONFLICT(appid) DO UPDATE SET "
                          "name=excluded.name,exe_sha256=excluded.exe_sha256,container_id=excluded.container_id,"
                          "install_dir=excluded.install_dir,entry=excluded.entry,desktop_file=excluded.desktop_file,"
                          "source_exe=excluded.source_exe,app_type=excluded.app_type,has_main_window=excluded.has_main_window,"
                          "wine_runtime_override=excluded.wine_runtime_override,source_kind='deb',"
                          "deb_package=excluded.deb_package,deb_version=excluded.deb_version,"
-                         "deb_manifest=excluded.deb_manifest,deb_launcher=excluded.deb_launcher,deb_icon=excluded.deb_icon",
+                         "deb_manifest=excluded.deb_manifest,deb_launcher=excluded.deb_launcher,deb_icon=excluded.deb_icon,"
+                         "launch_args=excluded.launch_args",
                          {a.appid, a.name, sha, cid, installDir, entry, a.desktopFile, now(),
                           m.manifestPath, a.appType, a.hasMainWindow ? 1 : 0, wineOverride,
                           QStringLiteral("deb"), m.packageName, m.packageVersion, m.manifestPath,
-                          a.launcher, a.iconPath});
+                          a.launcher, a.iconPath, a.launchArgs.isEmpty() ? QStringLiteral("") : a.launchArgs});
                 activeAppIds.insert(a.appid);
                 ++synced;
             } catch (const Error &) {}
@@ -408,6 +420,90 @@ int Lifecycle::syncDebManagedApps()
     } catch (const Error &) {}
 
     return synced;
+}
+
+QJsonObject Lifecycle::inspectSuite(const QString &appid, bool registerMissing)
+{
+    syncDebManagedApps();
+    const auto app = findApp(db, appid, true);
+    if (app.isEmpty())
+        throw Error(bi("找不到指定应用：%1", "Application not found: %1").arg(appid));
+    const auto container = db.one("SELECT * FROM containers WHERE id=?", {field(app, "container_id")});
+    if (container.isEmpty())
+        throw Error(bi("应用 %1 缺少关联容器。", "Application %1 is missing its container.").arg(appid));
+    const QString prefix = validatedPrefix(paths, container);
+    const QString primaryEntry = relocateDriveSubpath(prefix, value(app, "entry"));
+    const QString primaryArgs = value(app, "launch_args").trimmed();
+    const qint64 cid = identifier(container);
+
+    SuiteDiscoveryOptions discOpts;
+    discOpts.primaryEntry = primaryEntry;
+    discOpts.primaryName = value(app, "name");
+    discOpts.primaryLaunchArgs = primaryArgs;
+    discOpts.prefixExistedBeforeInstall = false;
+
+    const QDir pfxDir(prefix);
+    QSet<QString> alreadyRegisteredKeys;
+    const QString primaryKey = pfxDir.relativeFilePath(QDir::cleanPath(primaryEntry)).toLower()
+        + QLatin1Char('|') + primaryArgs.toLower();
+    alreadyRegisteredKeys.insert(primaryKey);
+    for (const auto &rowVal : db.all("SELECT appid, entry, launch_args FROM apps WHERE container_id=? AND appid<>?",
+                                     {cid, value(app, "appid")})) {
+        const auto row = rowVal.toObject();
+        const QString rEntry = relocateDriveSubpath(prefix, value(row, "entry"));
+        const QString rRel = pfxDir.relativeFilePath(QDir::cleanPath(rEntry)).toLower();
+        const QString rArgs = value(row, "launch_args").trimmed().toLower();
+        alreadyRegisteredKeys.insert(rRel + QLatin1Char('|') + rArgs);
+    }
+
+    const auto discovered = discoverInstalledSuiteApps(prefix, discOpts);
+    QJsonArray newlyRegistered;
+    if (registerMissing && value(app, "source_kind") != QLatin1String("deb")) {
+        const QString baseId = value(app, "appid");
+        const QString srcExe = value(app, "source_exe");
+        const QString runtimeOv = value(app, "wine_runtime_override");
+        QSet<QString> usedIds{baseId};
+        for (const auto &comp : discovered) {
+            if (comp.isPrimary)
+                continue;
+            const QString key = comp.entryRel.toLower() + QLatin1Char('|') + comp.launchArgs.trimmed().toLower();
+            if (alreadyRegisteredKeys.contains(key))
+                continue;
+            QString compId = baseId + QLatin1Char('-') + comp.slug;
+            int n = 2;
+            while (usedIds.contains(compId) || !db.one("SELECT 1 FROM apps WHERE appid=? LIMIT 1", {compId}).isEmpty())
+                compId = QStringLiteral("%1-%2-%3").arg(baseId, comp.slug).arg(n++);
+            if (!safeComponent(compId))
+                continue;
+            usedIds.insert(compId);
+            QString compDesktop;
+            try {
+                compDesktop = appShortcut(paths, compId, comp.displayName, comp.entry, comp.appType == QLatin1String("console"));
+            } catch (const Error &) {}
+            const QString compSha = QFileInfo(comp.entry).isFile() ? sha256(comp.entry) : QString{};
+            const QString compDir = QFileInfo(comp.entry).absolutePath();
+            db.query("INSERT INTO apps(appid,name,exe_sha256,container_id,install_dir,entry,desktop_file,installed_at,"
+                     "source_exe,app_type,has_main_window,wine_runtime_override,launch_args) "
+                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                     {compId, comp.displayName, compSha, cid, compDir, comp.entry, compDesktop, now(),
+                      srcExe, comp.appType, comp.hasMainWindow ? 1 : 0, runtimeOv,
+                      comp.launchArgs.isEmpty() ? QStringLiteral("") : comp.launchArgs});
+            alreadyRegisteredKeys.insert(key);
+            newlyRegistered.append(QJsonObject{{"appid", compId}, {"name", comp.displayName},
+                                               {"entry", comp.entry}, {"launch_args", comp.launchArgs},
+                                               {"desktop_file", compDesktop},
+                                               {"sources", QJsonArray::fromStringList(comp.sources)}});
+        }
+    }
+
+    return QJsonObject{
+        {QStringLiteral("appid"), value(app, "appid")},
+        {QStringLiteral("container_path"), prefix},
+        {QStringLiteral("multi_app"), discovered.size() > 1},
+        {QStringLiteral("discovered_count"), discovered.size()},
+        {QStringLiteral("apps"), discoveredSuiteAppsToJson(discovered)},
+        {QStringLiteral("registered_apps"), newlyRegistered},
+    };
 }
 
 QJsonArray Lifecycle::list(bool status)
@@ -514,13 +610,14 @@ QJsonArray Lifecycle::list(bool status)
             QJsonArray siblings;
             QSet<QString> peerEntryRels;
             QSet<QString> peerDirRels;
+            const QString myEntryRel = driveCRelativeLower(prefix, healedEntry);
             for (const auto &ca : containerApps) {
                 const auto obj = ca.toObject();
                 if (value(obj, "appid") != value(app, "appid")) {
                     siblings.append(value(obj, "name"));
                     const QString peerEntry = relocateDriveSubpath(prefix, value(obj, "entry"));
                     const QString peerRel = driveCRelativeLower(prefix, peerEntry);
-                    if (!peerRel.isEmpty())
+                    if (!peerRel.isEmpty() && peerRel != myEntryRel)
                         peerEntryRels.insert(peerRel);
                     const QString peerDir = specificAppDirRelLower(prefix, relocateDriveSubpath(prefix, value(obj, "install_dir")));
                     if (!peerDir.isEmpty())
@@ -717,17 +814,19 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
         QSet<QString> peerEntryRels;
         QSet<QString> peerDirRels;
         QSet<QString> peerExeBases;
+        const QString myEntryRel = driveCRelativeLower(prefix, entry);
+        const QString myExeBase = QFileInfo(entry).fileName().toLower();
         for (const auto &peerItem : peers) {
             const auto po = peerItem.toObject();
             const QString peerEntry = relocateDriveSubpath(prefix, value(po, "entry"));
             const QString peerRel = driveCRelativeLower(prefix, peerEntry);
-            if (!peerRel.isEmpty())
+            if (!peerRel.isEmpty() && peerRel != myEntryRel)
                 peerEntryRels.insert(peerRel);
             const QString peerDir = specificAppDirRelLower(prefix, relocateDriveSubpath(prefix, value(po, "install_dir")));
             if (!peerDir.isEmpty())
                 peerDirRels.insert(peerDir);
             const QString peerBase = QFileInfo(peerEntry).fileName().toLower();
-            if (!peerBase.isEmpty())
+            if (!peerBase.isEmpty() && peerBase != myExeBase)
                 peerExeBases.insert(peerBase);
         }
         const auto initialPids = matchingAppPidsInPrefix(runningProcessesInPrefix(prefix), prefix, entry, installDir,
@@ -867,7 +966,9 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
                     if (!backgroundProof(current) || current["registration"]!="service" || current["service"]!=proof["service"])
                         throw Error(bi("已安装的 Windows 服务未通过启动验证。", "Installed Windows service failed startup verification."));
                 } else {
-                    detached(paths,wineTool("wine",prefix),entryArguments(prefix,program),"launch.log",launchEnv,QFileInfo(program).absolutePath());
+                    const QString extraArgsStr = value(app, "launch_args").trimmed();
+                    const QStringList extraArgs = extraArgsStr.isEmpty() ? QStringList{} : splitCommandLine(extraArgsStr);
+                    detached(paths,wineTool("wine",prefix),entryArguments(prefix,program,extraArgs),"launch.log",launchEnv,QFileInfo(program).absolutePath());
                 }
             } catch (const Error &error) {
                 db.audit("app.launch",program,{{"error",QString::fromUtf8(error.what())}},"failed");
@@ -1074,10 +1175,11 @@ QJsonObject Lifecycle::manage(const QString &operation, const QString &key, bool
             else {
                 const QList<PrefixProcess> activeProcs = runningProcessesInPrefix(prefix);
                 QSet<QString> peerEntryRels;
+                const QString myEntryRel = driveCRelativeLower(prefix, entry);
                 for (const auto &peerItem : peers) {
                     const QString peerEntry = relocateDriveSubpath(prefix, value(peerItem.toObject(), "entry"));
                     const QString peerRel = driveCRelativeLower(prefix, peerEntry);
-                    if (!peerRel.isEmpty())
+                    if (!peerRel.isEmpty() && peerRel != myEntryRel)
                         peerEntryRels.insert(peerRel);
                 }
                 if (isAppRunningInPrefix(activeProcs, prefix, entry, installDir, peerEntryRels))
