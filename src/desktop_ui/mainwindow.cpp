@@ -606,8 +606,19 @@ QString MainWindow::extractDroppedInstaller(const QMimeData *mime)
         if (!url.isLocalFile())
             continue;
         const QString local = url.toLocalFile();
-        const QString suffix = QFileInfo(local).suffix().toLower();
-        if ((suffix == QStringLiteral("exe") || suffix == QStringLiteral("msi")) && QFileInfo(local).isFile())
+        const QString lowerName = QFileInfo(local).fileName().toLower();
+        const bool supported = lowerName.endsWith(QStringLiteral(".exe"))
+            || lowerName.endsWith(QStringLiteral(".msi"))
+            || lowerName.endsWith(QStringLiteral(".tar.xz"))
+            || lowerName.endsWith(QStringLiteral(".txz"))
+            || lowerName.endsWith(QStringLiteral(".tar.gz"))
+            || lowerName.endsWith(QStringLiteral(".tgz"))
+            || lowerName.endsWith(QStringLiteral(".tar.bz2"))
+            || lowerName.endsWith(QStringLiteral(".tbz2"))
+            || lowerName.endsWith(QStringLiteral(".tar"))
+            || lowerName.endsWith(QStringLiteral(".zip"))
+            || lowerName.endsWith(QStringLiteral(".7z"));
+        if (supported && QFileInfo(local).isFile())
             return local;
     }
     return {};
@@ -618,8 +629,8 @@ void MainWindow::chooseInstallerFile()
     const QString lastDir = QSettings().value(QStringLiteral("paths/last_installer_dir"),
                                               QStandardPaths::writableLocation(QStandardPaths::DownloadLocation)).toString();
     const QString file = QFileDialog::getOpenFileName(this, bi("选择安装文件", "Select Installer File"), lastDir,
-        bi("Windows 程序 (*.exe *.msi *.EXE *.MSI);;所有文件 (*)",
-           "Windows Installers (*.exe *.msi *.EXE *.MSI);;All Files (*)"));
+        bi("Windows 程序或绿色压缩包 (*.exe *.msi *.tar.xz *.tar.gz *.tgz *.tar.bz2 *.zip *.7z *.EXE *.MSI);;所有文件 (*)",
+           "Windows Installers or Portable Archives (*.exe *.msi *.tar.xz *.tar.gz *.tgz *.tar.bz2 *.zip *.7z *.EXE *.MSI);;All Files (*)"));
     if (!file.isEmpty()) {
         QSettings().setValue(QStringLiteral("paths/last_installer_dir"), QFileInfo(file).absolutePath());
         installFile(file);

@@ -14,6 +14,8 @@ struct Analysis {
 };
 
 Analysis analyze(const Paths &paths, const QString &path, bool enriched = true, bool useModel = true);
+bool isSupportedPackageArchive(const QString &path);
+QString resolveArchivePackageSource(const Paths &paths, const QString &inputPath, QString *archiveLabel = nullptr);
 bool isInstallBuilderInstaller(const QString &path);
 bool isSevenZipInstaller(const QString &path);
 bool isSquirrelSetup(const QString &path);

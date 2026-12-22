@@ -210,6 +210,11 @@ QJsonObject spec(const QJsonObject &request,bool allowPortable=false)
             throw Error("invalid_trial",400);
         ++expected;
     }
+    if (allowPortable && request.contains("portable_bundle")) {
+        if (!request["portable_bundle"].isBool())
+            throw Error("invalid_trial",400);
+        ++expected;
+    }
     if (request.size()!=expected)
         throw Error("invalid_trial",400);
     hashValue(request,"sha256");
@@ -421,7 +426,15 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
     }
     const auto host=QCoreApplication::applicationFilePath();
     const auto name=QFileInfo(path).fileName();
-    const auto target="/input/"+(!window.isEmpty() && safeFilename(name) ? name : "setup."+kind);
+    const bool portableBundle = request["portable_bundle"].toBool();
+    const QString bundleSourceDir = portableBundle ? QFileInfo(path).canonicalPath() : QString{};
+    if (portableBundle && (bundleSourceDir.isEmpty() || !QFileInfo(bundleSourceDir).isDir() || QFileInfo(bundleSourceDir).isSymLink()))
+        throw Error("portable_bundle_dir_invalid");
+    if (portableBundle && !safeFilename(name))
+        throw Error("portable_bundle_filename_invalid");
+    const auto target = portableBundle
+        ? (QStringLiteral("/input/bundle/") + name)
+        : ("/input/" + (!window.isEmpty() && safeFilename(name) ? name : "setup." + kind));
     // Apply the task limit after Bubblewrap enters the sandbox user namespace.
     // Applying it to Bubblewrap itself also counts threads in the host desktop session.
     const QString processLimit=window.isEmpty()?QStringLiteral("--nproc=384"):QStringLiteral("--nproc=1024");
@@ -462,8 +475,19 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
             diskWorkDir.reset();
         }
     }
+    qint64 bundleBytes = 0;
+    if (portableBundle) {
+        QDirIterator bit(bundleSourceDir, QDir::Files | QDir::Hidden | QDir::NoSymLinks, QDirIterator::Subdirectories);
+        int count = 0;
+        while (bit.hasNext()) {
+            bit.next();
+            bundleBytes += bit.fileInfo().size();
+            if (++count > 50000 || bundleBytes > 4LL * 1024 * 1024 * 1024)
+                throw Error("portable_bundle_too_large");
+        }
+    }
     const bool isOfficeC2r = value(request, "installer") == QLatin1String("office-c2r");
-    const bool largeInstaller = QFileInfo(path).size() > 100LL * 1024 * 1024;
+    const bool largeInstaller = QFileInfo(path).size() > 100LL * 1024 * 1024 || bundleBytes > 100LL * 1024 * 1024;
     const QString cpuLimit = isOfficeC2r ? QStringLiteral("--cpu=1200")
         : (webview || classicFramework || dotnet || largeInstaller) ? QStringLiteral("--cpu=360")
         : (!verbs.isEmpty() || !extraWineDebug.isEmpty()) ? QStringLiteral("--cpu=240")
@@ -486,7 +510,8 @@ QJsonObject sandbox(const QString &path, const QString &kind, const QJsonObject 
     }
     args << QStringList{
         "--chdir","/work","--ro-bind",host,"/opt/exe-manager","--ro-bind",xvfb,"/opt/harbor-xvfb",
-        "--ro-bind",path,target,"--setenv","PATH","/usr/bin:/bin","--setenv","HOME","/work/home",
+        "--ro-bind", portableBundle ? bundleSourceDir : path, portableBundle ? QStringLiteral("/input/bundle") : target,
+        "--setenv","PATH","/usr/bin:/bin","--setenv","HOME","/work/home",
         "--setenv","USER","harbor","--setenv","LOGNAME","harbor",
         "--setenv","XDG_RUNTIME_DIR","/work/run","--setenv","LANG","C.UTF-8",
         "--setenv","WINEDLLOVERRIDES","winemenubuilder.exe="};
@@ -1135,6 +1160,8 @@ QJsonObject runLocalModelTrial(const QString &file, const QJsonObject &plan, con
         request["reuse_snapshot"]=true;
     if (acceptInstallerLicense)
         request["accept_installer_license"]=true;
+    if (plan["portable_bundle"].toBool())
+        request["portable_bundle"]=true;
     try {
         const QString effectiveOverlay = !wineOverlayDir.isEmpty()
             ? wineOverlayDir

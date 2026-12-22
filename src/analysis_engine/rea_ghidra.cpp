@@ -122,21 +122,39 @@ void enrich(const Paths &paths, const QString &path, Analysis &result, bool useM
     const QString rea = findRea(paths);
     if (!rea.isEmpty()) {
         const auto env = reaCommandEnvironment(paths,rea);
-        QStringList arguments = splitCommandLine(qEnvironmentVariable(
-            "EXE_MANAGER_REA_ARGS", QStringLiteral("analyze {file} --json")));
-        for (auto &argument : arguments)
-            argument.replace("{file}", path);
-        const auto report = reaResult(rea, arguments, 600000, env);
-        if (!report.isEmpty()) {
-            const auto facts = structureFacts(report.value("normalized_result").toObject());
-            if (!facts.isEmpty()) {
-                plan.insert("backend", "rea+rules");
-                evidence.append("rea:structure");
-                plan.insert("structure_facts", facts);
-                if (facts.value("packed").toBool())
-                    addHint(plan, "packed",
-                            QStringLiteral("REA 结构特征疑似加壳：") + facts.value("packed_reason").toString(),
-                            "structure");
+        qint64 executableCodeBytes = 0;
+        const auto secRaw = value(result.binary, "sections_json");
+        if (!secRaw.isEmpty()) {
+            try {
+                for (const auto &v : parseJson(secRaw.toUtf8()).toArray()) {
+                    const auto sec = v.toObject();
+                    const QString sname = value(sec, "name").toLower();
+                    const quint32 ch = quint32(sec.value("characteristics").toDouble());
+                    if ((ch & 0x20000000u) != 0 || sname == QLatin1String(".text") || sname == QLatin1String("code"))
+                        executableCodeBytes += qint64(sec.value("raw_size").toDouble());
+                }
+            } catch (const Error &) {}
+        }
+        constexpr qint64 MaxGhidraCodeBytes = 8LL * 1024 * 1024;
+        if (executableCodeBytes > MaxGhidraCodeBytes) {
+            evidence.append("rea:structure-skipped-large-code");
+        } else {
+            QStringList arguments = splitCommandLine(qEnvironmentVariable(
+                "EXE_MANAGER_REA_ARGS", QStringLiteral("analyze {file} --json")));
+            for (auto &argument : arguments)
+                argument.replace("{file}", path);
+            const auto report = reaResult(rea, arguments, 120000, env);
+            if (!report.isEmpty()) {
+                const auto facts = structureFacts(report.value("normalized_result").toObject());
+                if (!facts.isEmpty()) {
+                    plan.insert("backend", "rea+rules");
+                    evidence.append("rea:structure");
+                    plan.insert("structure_facts", facts);
+                    if (facts.value("packed").toBool())
+                        addHint(plan, "packed",
+                                QStringLiteral("REA 结构特征疑似加壳：") + facts.value("packed_reason").toString(),
+                                "structure");
+                }
             }
         }
         QStringList delayed;

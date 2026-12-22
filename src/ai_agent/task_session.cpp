@@ -44,7 +44,7 @@ int TaskSession::run()
         const auto path=value(payload,"file");
         if (!QFileInfo(path).isAbsolute() || !QFileInfo(path).isFile())
             throw Error(bi("请选择本机已有的安装文件。", "Please choose an existing local installer file."),1,{{"reason","source_missing"}});
-        const auto file=absolutePath(path);
+        const auto file=resolveArchivePackageSource(paths, absolutePath(path));
         const auto requested=payload["model"].toObject();
         const auto configuration=resolveAiModel(paths,requested);
         const auto retryReporter = [this](int attempt, int delayMs, const QString &reason) {

@@ -8,6 +8,7 @@
 
 #include <QCryptographicHash>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
@@ -322,6 +323,58 @@ void verifiedCopy(const QString &source, const QString &target, const QString &h
     }
     if (QString::fromLatin1(digest.result().toHex()) != hash || !output.commit())
         throw Error(QStringLiteral("制品复制或 SHA-256 校验失败。"));
+}
+
+void stagePortableExecutable(const QString &source, const QString &target, const QString &hash, bool copyBundleDir)
+{
+    if (!copyBundleDir) {
+        verifiedCopy(source, target, hash);
+        return;
+    }
+    const QFileInfo srcInfo(source);
+    const QString srcRoot = srcInfo.canonicalPath();
+    if (srcRoot.isEmpty() || !QFileInfo(srcRoot).isDir() || QFileInfo(srcRoot).isSymLink())
+        throw Error(QStringLiteral("绿色应用目录无效。"));
+    const QString dstRoot = QFileInfo(target).absolutePath();
+    makeDirectory(dstRoot);
+    const QString dstRootCanon = QFileInfo(dstRoot).canonicalFilePath();
+    if (dstRootCanon.isEmpty())
+        throw Error(QStringLiteral("无法准备绿色应用目标目录。"));
+
+    constexpr int MaxBundleFiles = 50000;
+    constexpr qint64 MaxBundleBytes = 4LL * 1024 * 1024 * 1024;
+    int copiedFiles = 0;
+    qint64 copiedBytes = 0;
+
+    QDirIterator it(srcRoot, QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot | QDir::NoSymLinks,
+                    QDirIterator::Subdirectories);
+    const QDir srcDir(srcRoot);
+    while (it.hasNext()) {
+        it.next();
+        const QFileInfo fi = it.fileInfo();
+        if (fi.isSymLink() || !fi.isFile())
+            continue;
+        const QString canonFile = fi.canonicalFilePath();
+        if (canonFile.isEmpty() || !containedPath(canonFile, srcRoot, true))
+            continue;
+        const QString rel = srcDir.relativeFilePath(canonFile);
+        if (rel.isEmpty() || rel.startsWith(QLatin1Char('/')) || rel.split(QLatin1Char('/')).contains(QStringLiteral("..")))
+            continue;
+        ++copiedFiles;
+        copiedBytes += fi.size();
+        if (copiedFiles > MaxBundleFiles || copiedBytes > MaxBundleBytes)
+            throw Error(QStringLiteral("绿色应用目录超出安全大小或文件数上限。"));
+        const QString dstFile = QDir::cleanPath(dstRootCanon + QLatin1Char('/') + rel);
+        if (!containedPath(dstFile, dstRootCanon, true))
+            continue;
+        makeDirectory(QFileInfo(dstFile).absolutePath());
+        if (QFileInfo::exists(dstFile))
+            QFile::remove(dstFile);
+        if (!QFile::copy(canonFile, dstFile))
+            throw Error(QStringLiteral("无法复制绿色应用文件：%1").arg(rel));
+    }
+    if (!QFileInfo(target).isFile() || QFileInfo(target).isSymLink() || sha256(target) != hash)
+        throw Error(QStringLiteral("绿色应用目录复制后入口 SHA-256 校验失败。"));
 }
 
 QString cachedDependency(const Paths &paths, const QJsonObject &dep)

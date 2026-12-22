@@ -161,7 +161,7 @@ QJsonObject performTrial(const Paths &paths, const QString &file, const QJsonObj
         const auto entries = custom.isEmpty() ? QMap<QString,QString>{} : snapshot(prefix);
         trialPhase="installer_failed";
         if (portable) {
-            verifiedCopy(file,copied,value(plan,"sha256"));
+            stagePortableExecutable(file, copied, value(plan, "sha256"), plan["portable_bundle"].toBool());
             execution.exitCode=0;
             result["installer_execution"]="not_applicable";
         } else {

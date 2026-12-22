@@ -688,10 +688,11 @@ int dispatch(const QCommandLineParser &parser)
     Lifecycle lifecycle(paths);
     if (operation=="prepare") {
         require(1);
+        const QString resolvedTarget = resolveArchivePackageSource(paths, target);
         PrepareOptions options{parser.isSet("offer-remote"),parser.value("remote-url"),parser.value("expected-sha"),0,false,false,parser.isSet("no-rea"),parser.isSet("force-retry")};
         if (!options.remoteUrl.isEmpty() && (options.expectedSha.isEmpty() || options.offerRemote))
             throw Error(QStringLiteral("远程分析须指定已确认的 SHA-256。"),2);
-        const auto result=lifecycle.prepare(target,options);
+        const auto result=lifecycle.prepare(resolvedTarget,options);
         QString message;
         if (value(result,"hit")=="installed")
             message=QStringLiteral("已安装 %1 (%2)").arg(value(result,"name"),value(result,"appid"));
@@ -706,6 +707,7 @@ int dispatch(const QCommandLineParser &parser)
         print(result,json,message);
     } else if (operation=="install") {
         require(1);
+        const QString resolvedTarget = resolveArchivePackageSource(paths, target);
         InstallOptions options;
         options.reviewed.expectedSha=parser.value("expected-sha");
         options.reviewed.reviewedPlan=planId(parser);
@@ -757,7 +759,7 @@ int dispatch(const QCommandLineParser &parser)
             options.custom=content.toArray();
         }
         if (!parser.isSet("yes")) {
-            const auto preview=lifecycle.prepare(target,options.reviewed);
+            const auto preview=lifecycle.prepare(resolvedTarget,options.reviewed);
             if (value(preview,"hit")!="installed" && json) {
                 const auto plan=preview["plan"].toObject();
                 print(QJsonObject{{"status","approval_required"},{"plan",plan},{"plan_hash",digest(plan)}},true);
@@ -770,7 +772,7 @@ int dispatch(const QCommandLineParser &parser)
             options.reviewed.expectedSha=value(preview,"sha256");
             options.reviewed.reviewedPlan=preview["plan_id"].toVariant().toLongLong();
         }
-        const auto result=lifecycle.install(target,options);
+        const auto result=lifecycle.install(resolvedTarget,options);
         print(result,json,result["component_verified"]==true?QStringLiteral("已验证组件 ")+value(result["readiness"].toObject(),"product_name")
               :QStringLiteral("完成。")+value(result,"entry"));
     } else if (operation=="list") {

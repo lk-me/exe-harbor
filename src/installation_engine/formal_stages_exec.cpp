@@ -380,11 +380,11 @@ void Lifecycle::stageFormal(InstallContext &ctx)
         entry = resolveKnownEntry(prefix, arch, portable, strictFormalVerify, options.verifiedWindow, ctx.trial, plan, detected, notes);
         if ((entry.isEmpty() || !QFileInfo(entry).isFile()) && portable) {
             entry = portableDestination(prefix, plan, path, shared || requiresWindow);
-            verifiedCopy(path, entry, hash);
+            stagePortableExecutable(path, entry, hash, plan["portable_bundle"].toBool());
         }
     } else if (portable) {
         entry = portableDestination(prefix, plan, path, shared || requiresWindow);
-        verifiedCopy(path, entry, hash);
+        stagePortableExecutable(path, entry, hash, plan["portable_bundle"].toBool());
     } else if (options.runInstaller) {
         const bool compareInstallFiles = !existed || shared || options.forceInstaller || !custom.isEmpty();
         if (compareInstallFiles) ctx.beforeInstallFiles = snapshot(prefix);

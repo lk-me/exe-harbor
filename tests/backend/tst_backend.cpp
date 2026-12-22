@@ -1,5 +1,6 @@
 #include <QStandardPaths>
 #include "analysis.h"
+#include "dependency_installer.h"
 #include "attempts.h"
 #include "deb_manifest.h"
 #include "failuretaxonomy.h"
@@ -9833,6 +9834,75 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
             QCOMPARE(found.size(), 1);
             QCOMPARE(QFileInfo(found.first().entry).fileName().toLower(), QStringLiteral("wps.exe"));
         }
+    }
+
+    void portableBundleAndArchiveExtraction()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const Paths paths = Paths::under(temp.filePath(QStringLiteral("state")));
+        paths.ensure();
+
+        QVERIFY(isSupportedPackageArchive(QStringLiteral("/tmp/Photoshop.tar.xz")));
+        QVERIFY(isSupportedPackageArchive(QStringLiteral("/tmp/app.ZIP")));
+        QVERIFY(!isSupportedPackageArchive(QStringLiteral("/tmp/setup.exe")));
+
+        // 1. Multi-file portable directory with imported sibling DLL -> portable_bundle=true
+        const QString bundleDir = temp.filePath(QStringLiteral("MyStudio"));
+        const QString resDir = bundleDir + QStringLiteral("/Resources");
+        makeDirectory(resDir);
+        const QString mainExe = bundleDir + QStringLiteral("/MyStudio.exe");
+        const QByteArray peBytes = peWithImports(4401, {"siblinglib.dll", "kernel32.dll"}, {});
+        writeFile(mainExe, peBytes);
+        writeFile(bundleDir + QStringLiteral("/siblinglib.dll"), minimalPe(4402, 0x014c, true));
+        writeFile(resDir + QStringLiteral("/palette.dat"), "palette-bytes");
+        writeFile(bundleDir + QStringLiteral("/unins000.exe"), minimalPe(4403));
+        const QString nestedDir = bundleDir + QStringLiteral("/Required");
+        makeDirectory(nestedDir);
+        writeFile(nestedDir + QStringLiteral("/Droplet Template.exe"), minimalPe(4404));
+
+        const auto bundlePlan = analyze(paths, mainExe, false, false).plan;
+        QCOMPARE(value(bundlePlan, "kind"), QStringLiteral("executable"));
+        QCOMPARE(bundlePlan["portable_bundle"].toBool(), true);
+        QCOMPARE(bundlePlan["portable_bundle_sibling_dlls"].toInt(), 1);
+        QVERIFY(bundlePlan["portable_bundle_files"].toInt() >= 4);
+
+        // 2. Single-file portable exe without imported sibling DLL -> portable_bundle is NOT set
+        const QString singleDir = temp.filePath(QStringLiteral("SingleTool"));
+        makeDirectory(singleDir);
+        const QString singleExe = singleDir + QStringLiteral("/SingleTool.exe");
+        writeFile(singleExe, peWithImports(4405, {"kernel32.dll"}, {}));
+        const auto singlePlan = analyze(paths, singleExe, false, false).plan;
+        QCOMPARE(value(singlePlan, "kind"), QStringLiteral("executable"));
+        QVERIFY(!singlePlan["portable_bundle"].toBool());
+
+        // 3. stagePortableExecutable copies full bundle, skips escaping symlinks, and verifies SHA-256
+        QVERIFY(QFile::link(QStringLiteral("/etc/passwd"), bundleDir + QStringLiteral("/escape.link")));
+        const QString stagedDir = temp.filePath(QStringLiteral("staged/MyStudio"));
+        const QString stagedExe = stagedDir + QStringLiteral("/MyStudio.exe");
+        stagePortableExecutable(mainExe, stagedExe, sha256(mainExe), true);
+        QVERIFY(QFileInfo(stagedExe).isFile());
+        QVERIFY(QFileInfo(stagedDir + QStringLiteral("/siblinglib.dll")).isFile());
+        QVERIFY(QFileInfo(stagedDir + QStringLiteral("/Resources/palette.dat")).isFile());
+        QVERIFY(!QFileInfo::exists(stagedDir + QStringLiteral("/escape.link")));
+        QFile::remove(bundleDir + QStringLiteral("/escape.link"));
+
+        // 4. resolveArchivePackageSource extracts .tar.xz, selects MyStudio.exe (ignoring unins000.exe / nested exe), and caches!
+        const QString archivePath = temp.filePath(QStringLiteral("MyStudio.tar.xz"));
+        const auto tarRes = command(QStringLiteral("tar"),
+                                    {QStringLiteral("-cJf"), archivePath, QStringLiteral("-C"), temp.path(), QStringLiteral("MyStudio")},
+                                    30000);
+        QCOMPARE(tarRes.exitCode, 0);
+        QString arcLabel;
+        const QString resolved1 = resolveArchivePackageSource(paths, archivePath, &arcLabel);
+        QCOMPARE(arcLabel, QStringLiteral("MyStudio.tar.xz"));
+        QCOMPARE(QFileInfo(resolved1).fileName(), QStringLiteral("MyStudio.exe"));
+        QCOMPARE(sha256(resolved1), sha256(mainExe));
+        const auto resolvedPlan = analyze(paths, resolved1, false, false).plan;
+        QCOMPARE(resolvedPlan["portable_bundle"].toBool(), true);
+        // Second call hits cache and returns identical path
+        const QString resolved2 = resolveArchivePackageSource(paths, archivePath);
+        QCOMPARE(resolved2, resolved1);
     }
 };
 

@@ -5,6 +5,7 @@
 #include "wineruntime.h"
 
 #include <QDir>
+#include <QDirIterator>
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QSet>
@@ -225,9 +226,9 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
     if (slug.isEmpty())
         slug = "app";
 
-    auto archive = QHash<QString,QString>{{"zip","zip"},{"7z","7z"},{"rar","rar"},{"gz","gz"},{"tar","tar"}}.value(suffix);
+    auto archive = QHash<QString,QString>{{"zip","zip"},{"7z","7z"},{"rar","rar"},{"gz","gz"},{"tgz","gz"},{"tar","tar"},{"xz","xz"},{"txz","xz"},{"bz2","bzip2"},{"tbz2","bzip2"}}.value(suffix);
     for (const auto &magic : QList<QPair<QByteArray,QString>>{{"504b0304","zip"},{"377abcaf271c","7z"},
-            {"526172211a07","rar"},{"1f8b","gzip"}}) {
+            {"526172211a07","rar"},{"1f8b","gzip"},{"fd377a585a00","xz"},{"425a68","bzip2"}}) {
         const auto bytes = QByteArray::fromHex(magic.first);
         if (image.slice(0, bytes.size()) == bytes)
             archive = magic.second;
@@ -621,6 +622,71 @@ Analysis analyze(const Paths &paths, const QString &source, bool enriched, bool 
     }
     if (installer=="portable-python-sfx")
         plan["portable_distribution"]=portableDistribution;
+    if (pe && kind == QLatin1String("executable") && (installer == QLatin1String("none") || installer == QLatin1String("pyinstaller"))) {
+        const QString parentCanon = QFileInfo(path).canonicalPath();
+        auto isGenericRoot = [](const QString &dir) -> bool {
+            if (dir.isEmpty() || dir == QLatin1String("/") || dir == QLatin1String("/tmp")
+                    || dir == QLatin1String("/var/tmp") || dir == QLatin1String("/input"))
+                return true;
+            QSet<QString> roots;
+            auto addRoot = [&](const QString &p) {
+                const QString c = QFileInfo(p).canonicalFilePath();
+                if (!c.isEmpty()) roots.insert(c);
+            };
+            const QString home = QDir::homePath();
+            addRoot(home);
+            addRoot(qEnvironmentVariable("HOME"));
+            for (auto loc : {QStandardPaths::DesktopLocation, QStandardPaths::DownloadLocation,
+                             QStandardPaths::DocumentsLocation, QStandardPaths::TempLocation,
+                             QStandardPaths::HomeLocation})
+                addRoot(QStandardPaths::writableLocation(loc));
+            for (const auto *sub : {"Desktop", "Downloads", "Documents", "桌面", "下载", "文档"})
+                addRoot(home + QLatin1Char('/') + QString::fromUtf8(sub));
+            return roots.contains(dir);
+        };
+        if (!parentCanon.isEmpty() && !QFileInfo(parentCanon).isSymLink() && !isGenericRoot(parentCanon)) {
+            QSet<QString> siblingDlls;
+            for (const QFileInfo &fi : QDir(parentCanon).entryInfoList(QDir::Files | QDir::Hidden | QDir::NoSymLinks)) {
+                if (!fi.isSymLink() && fi.fileName().endsWith(QStringLiteral(".dll"), Qt::CaseInsensitive))
+                    siblingDlls.insert(fi.fileName().toLower());
+            }
+            int matchedSiblingDlls = 0;
+            if (!siblingDlls.isEmpty()) {
+                QSet<QString> seen;
+                for (const QString &dll : libraries + delayedLibraries) {
+                    const QString low = dll.toLower();
+                    if (!seen.contains(low) && siblingDlls.contains(low)) {
+                        seen.insert(low);
+                        ++matchedSiblingDlls;
+                    }
+                }
+            }
+            if (matchedSiblingDlls > 0) {
+                constexpr int MaxBundleFiles = 50000;
+                constexpr qint64 MaxBundleBytes = 4LL * 1024 * 1024 * 1024;
+                int fileCount = 0;
+                qint64 totalBytes = 0;
+                bool withinLimits = true;
+                QDirIterator bit(parentCanon, QDir::Files | QDir::Hidden | QDir::NoSymLinks, QDirIterator::Subdirectories);
+                while (bit.hasNext()) {
+                    bit.next();
+                    totalBytes += bit.fileInfo().size();
+                    if (++fileCount > MaxBundleFiles || totalBytes > MaxBundleBytes) {
+                        withinLimits = false;
+                        break;
+                    }
+                }
+                if (withinLimits && fileCount > 1) {
+                    plan["portable_bundle"] = true;
+                    plan["portable_bundle_bytes"] = double(totalBytes);
+                    plan["portable_bundle_files"] = fileCount;
+                    plan["portable_bundle_sibling_dlls"] = matchedSiblingDlls;
+                    evidence.append(QStringLiteral("portable:bundle-dir=%1dlls,%2files").arg(matchedSiblingDlls).arg(fileCount));
+                    plan["evidence"] = evidence;
+                }
+            }
+        }
+    }
     const auto applicationWindows=installerApplicationWindows(hash);
     if (!applicationWindows.isEmpty())
         plan["application_windows"]=applicationWindows;
@@ -726,6 +792,192 @@ QJsonObject inspectDependency(const QString &source, qint64 maximum)
     }
     return {{"path",path},{"name",name},{"kind",kind},{"sha256",sha256(path)},{"size",double(image.size())},
             {"arch",arch},{"args",jsonArray(args)},{"interactive",kind != "dll" && args.isEmpty()}};
+}
+
+bool isSupportedPackageArchive(const QString &path)
+{
+    const QString lower = QFileInfo(path).fileName().toLower();
+    for (const auto *ext : {".tar.xz", ".txz", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar", ".zip", ".7z"}) {
+        if (lower.endsWith(QLatin1String(ext)))
+            return true;
+    }
+    return false;
+}
+
+QString resolveArchivePackageSource(const Paths &paths, const QString &inputPath, QString *archiveLabel)
+{
+    if (archiveLabel)
+        archiveLabel->clear();
+    if (!isSupportedPackageArchive(inputPath))
+        return inputPath;
+    const QString absArchive = absolutePath(inputPath);
+    const QFileInfo arcInfo(absArchive);
+    if (!arcInfo.isFile())
+        throw Error(bi("找不到指定的压缩包文件：%1", "Archive file not found: %1").arg(absArchive));
+
+    const QString arcHash = sha256(absArchive);
+    const QString baseCache = paths.cache + QStringLiteral("/extracted-archives");
+    makeDirectory(baseCache);
+    const QString cacheDir = baseCache + QLatin1Char('/') + arcHash.left(16);
+    const QString markerPath = cacheDir + QStringLiteral("/.exeharbor-archive-sha256");
+
+    FileLock lock(baseCache + QLatin1Char('/') + arcHash.left(16) + QStringLiteral(".lock"));
+    const bool cacheReady = QFileInfo(cacheDir).isDir() && !QFileInfo(cacheDir).isSymLink()
+        && QFileInfo(markerPath).isFile()
+        && QString::fromUtf8(readFile(markerPath, 128)).trimmed() == arcHash;
+
+    if (!cacheReady) {
+        QTemporaryDir stage(baseCache + QStringLiteral("/stage-XXXXXX"));
+        if (!stage.isValid())
+            throw Error(bi("无法创建压缩包解压临时目录。", "Failed to create temporary archive extraction directory."));
+        const QString lower = arcInfo.fileName().toLower();
+        CommandResult ext;
+        if (lower.endsWith(QStringLiteral(".tar.xz")) || lower.endsWith(QStringLiteral(".txz"))
+                || lower.endsWith(QStringLiteral(".tar.gz")) || lower.endsWith(QStringLiteral(".tgz"))
+                || lower.endsWith(QStringLiteral(".tar.bz2")) || lower.endsWith(QStringLiteral(".tbz2"))
+                || lower.endsWith(QStringLiteral(".tar"))) {
+            ext = command(QStringLiteral("tar"),
+                          {QStringLiteral("--no-same-owner"), QStringLiteral("--no-same-permissions"),
+                           QStringLiteral("-xf"), absArchive, QStringLiteral("-C"), stage.path()},
+                          300000);
+        } else {
+            const QString sevenZip = QStandardPaths::findExecutable(QStringLiteral("7z"));
+            if (!sevenZip.isEmpty()) {
+                ext = command(sevenZip,
+                              {QStringLiteral("x"), QStringLiteral("-y"), QStringLiteral("-spd"),
+                               QStringLiteral("-o") + stage.path(), QStringLiteral("--"), absArchive},
+                              300000);
+            } else if (lower.endsWith(QStringLiteral(".zip"))) {
+                ext = command(QStringLiteral("unzip"),
+                              {QStringLiteral("-q"), QStringLiteral("-o"), absArchive, QStringLiteral("-d"), stage.path()},
+                              300000);
+            } else {
+                throw Error(bi("解压 %1 需要安装 7z 工具。", "Extracting %1 requires the 7z utility.").arg(arcInfo.fileName()));
+            }
+        }
+        if (ext.timedOut || ext.exitCode != 0)
+            throw Error(bi("解压压缩包失败：%1", "Failed to extract archive: %1").arg(arcInfo.fileName()));
+
+        const QString stageCanon = QFileInfo(stage.path()).canonicalFilePath();
+        constexpr int MaxArchiveFiles = 50000;
+        constexpr qint64 MaxArchiveBytes = 4LL * 1024 * 1024 * 1024;
+        int fileCount = 0;
+        qint64 totalBytes = 0;
+        QDirIterator it(stageCanon, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System,
+                        QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            it.next();
+            const QFileInfo fi = it.fileInfo();
+            if (fi.isSymLink()) {
+                const QString targetCanon = fi.canonicalFilePath();
+                if (targetCanon.isEmpty() || !containedPath(targetCanon, stageCanon, true))
+                    throw Error(bi("压缩包包含指向目录外部的符号链接，已拒绝解压。",
+                                   "Archive contains a symlink escaping the extraction directory and was rejected."));
+                continue;
+            }
+            if (fi.isFile()) {
+                totalBytes += fi.size();
+                if (++fileCount > MaxArchiveFiles || totalBytes > MaxArchiveBytes)
+                    throw Error(bi("压缩包解压后体积或文件数超出安全上限。",
+                                   "Extracted archive exceeds safe file count or size limits."));
+            }
+        }
+        if (QFileInfo::exists(cacheDir) && !QFileInfo(cacheDir).isSymLink())
+            QDir(cacheDir).removeRecursively();
+        if (!QDir().rename(stage.path(), cacheDir))
+            throw Error(bi("无法提交解压后的压缩包缓存目录。", "Failed to commit extracted archive cache directory."));
+        stage.setAutoRemove(false);
+        writeFile(markerPath, arcHash.toUtf8() + '\n');
+    }
+
+    // Derive archive base stem (e.g. Photoshop.tar.xz -> photoshop)
+    QString archiveStem = arcInfo.fileName();
+    for (const auto *ext : {".tar.xz", ".txz", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar", ".zip", ".7z"}) {
+        if (archiveStem.endsWith(QLatin1String(ext), Qt::CaseInsensitive)) {
+            archiveStem.chop(int(std::strlen(ext)));
+            break;
+        }
+    }
+    static const QRegularExpression nonAlnum(QStringLiteral("[^\\p{L}\\p{N}]+"));
+    const QString normArcStem = archiveStem.toLower().remove(nonAlnum);
+
+    auto isNoisyArchiveExe = [](const QString &baseLower) -> bool {
+        static const QStringList noisy{
+            QStringLiteral("unins"), QStringLiteral("uninstall"), QStringLiteral("crash"),
+            QStringLiteral("logtransport"), QStringLiteral("sniffer"), QStringLiteral("vcredist"),
+            QStringLiteral("vc_redist"), QStringLiteral("dxsetup"), QStringLiteral("helper"),
+            QStringLiteral("updater"), QStringLiteral("droplet"), QStringLiteral("pluginhost"),
+            QStringLiteral("cloudsvr"), QStringLiteral("report"), QStringLiteral("feedback"),
+        };
+        for (const QString &tok : noisy)
+            if (baseLower.contains(tok))
+                return true;
+        return baseLower.endsWith(QStringLiteral("svr.exe"))
+            || baseLower.endsWith(QStringLiteral("srv.exe"))
+            || baseLower.endsWith(QStringLiteral("svc.exe"))
+            || baseLower.endsWith(QStringLiteral("service.exe"))
+            || baseLower.endsWith(QStringLiteral("daemon.exe"));
+    };
+
+    const QString cacheCanon = QFileInfo(cacheDir).canonicalFilePath();
+    const QDir rootDir(cacheCanon);
+    QList<QPair<int, QString>> candidates;
+    QDirIterator walk(cacheCanon, QDir::Files | QDir::NoSymLinks, QDirIterator::Subdirectories);
+    while (walk.hasNext()) {
+        walk.next();
+        const QFileInfo fi = walk.fileInfo();
+        const QString suf = fi.suffix().toLower();
+        if (suf != QLatin1String("exe") && suf != QLatin1String("msi"))
+            continue;
+        const QString baseLower = fi.fileName().toLower();
+        if (suf == QLatin1String("exe") && isNoisyArchiveExe(baseLower))
+            continue;
+        const QString rel = rootDir.relativeFilePath(fi.canonicalFilePath());
+        const int depth = rel.count(QLatin1Char('/'));
+        const QString stemNorm = fi.completeBaseName().toLower().remove(nonAlnum);
+
+        int score = 0;
+        if (depth <= 1) score += 35;
+        else if (depth == 2) score += 15;
+        if (!normArcStem.isEmpty() && !stemNorm.isEmpty()) {
+            if (stemNorm == normArcStem) score += 50;
+            else if (normArcStem.startsWith(stemNorm) || stemNorm.startsWith(normArcStem)) score += 30;
+            else if (normArcStem.contains(stemNorm) || stemNorm.contains(normArcStem)) score += 15;
+        }
+        if (depth <= 1 && (suf == QLatin1String("msi") || baseLower == QLatin1String("setup.exe")
+                           || baseLower == QLatin1String("install.exe") || baseLower.contains(QStringLiteral("setup"))))
+            score += 35;
+        if (suf == QLatin1String("exe")) {
+            if (!isConsoleExecutable(fi.canonicalFilePath()))
+                score += 20;
+            else
+                score -= 20;
+            const QStringList imps = executableImportLibraries(fi.canonicalFilePath());
+            QSet<QString> sibDlls;
+            for (const QFileInfo &sfi : QDir(fi.canonicalPath()).entryInfoList(QDir::Files | QDir::NoSymLinks))
+                if (sfi.fileName().endsWith(QStringLiteral(".dll"), Qt::CaseInsensitive))
+                    sibDlls.insert(sfi.fileName().toLower());
+            for (const QString &imp : imps) {
+                if (sibDlls.contains(imp.toLower())) {
+                    score += 20;
+                    break;
+                }
+            }
+        }
+        if (fi.size() >= 1024 * 1024)
+            score += 5;
+        candidates.append(qMakePair(score, fi.canonicalFilePath()));
+    }
+    if (candidates.isEmpty())
+        throw Error(bi("压缩包「%1」内未找到可安装的 Windows 程序（.exe / .msi）。",
+                       "No installable Windows executable (.exe / .msi) was found inside archive '%1'.").arg(arcInfo.fileName()));
+    std::stable_sort(candidates.begin(), candidates.end(), [](const auto &a, const auto &b) {
+        if (a.first != b.first) return a.first > b.first;
+        return a.second.size() < b.second.size();
+    });
+    if (archiveLabel)
+        *archiveLabel = arcInfo.fileName();
+    return candidates.first().second;
 }
 
 } // namespace ExeHarbor
