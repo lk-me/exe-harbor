@@ -587,6 +587,13 @@ void Lifecycle::stagePlan(InstallContext &ctx)
     if (ctx.resumed && installStageOrder(ctx.resumeFrom) > installStageOrder(InstallStage::Plan)
             && ctx.loadedCheckpoint.state.contains(QStringLiteral("verbs"))) {
         ctx.verbs = strings(ctx.loadedCheckpoint.state.value(QStringLiteral("verbs")).toArray());
+    } else if (options.dependencies && options.verifiedWindow.contains(QStringLiteral("runtime_verbs"))
+            && options.verifiedWindow.value(QStringLiteral("runtime_verbs")).isArray()) {
+        const auto allowed = allowedRuntimes();
+        for (const QString &v : strings(options.verifiedWindow.value(QStringLiteral("runtime_verbs")).toArray())) {
+            if (allowed.contains(v) && !ctx.verbs.contains(v))
+                ctx.verbs.append(v);
+        }
     } else {
         ctx.verbs = options.dependencies && (options.reviewed.modelOperated || value(provider(paths), "provider") != "offline")
             ? runtimeVerbs(ctx.plan) : ctx.repairs;

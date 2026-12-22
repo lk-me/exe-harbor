@@ -9903,6 +9903,28 @@ touch "$WINEPREFIX/.exeharbor-fonts-seeded-v3"
         // Second call hits cache and returns identical path
         const QString resolved2 = resolveArchivePackageSource(paths, archivePath);
         QCOMPARE(resolved2, resolved1);
+
+        // 5. offlineAvailableRuntimeVerbs filters out uncached winetricks verbs while keeping cached & non-winetricks verbs
+        const QString fakeCache = temp.filePath(QStringLiteral("wt-cache"));
+        makeDirectory(fakeCache + QStringLiteral("/vcrun2022"));
+        writeFile(fakeCache + QStringLiteral("/vcrun2022/vc_redist.x86.exe"), "stub");
+        const QByteArray oldCache = qgetenv("EXEHARBOR_RUNTIME_CACHE");
+        qputenv("EXEHARBOR_RUNTIME_CACHE", fakeCache.toUtf8());
+        struct CacheGuard {
+            QByteArray old;
+            ~CacheGuard() { if (old.isEmpty()) qunsetenv("EXEHARBOR_RUNTIME_CACHE"); else qputenv("EXEHARBOR_RUNTIME_CACHE", old); }
+        } cacheGuard{oldCache};
+        const QJsonObject verbPlan{
+            {"dependencies", QJsonArray{
+                QJsonObject{{"name", QStringLiteral("vcrun2010")}, {"source", QStringLiteral("winetricks")}},
+                QJsonObject{{"name", QStringLiteral("vcrun2022")}, {"source", QStringLiteral("winetricks")}},
+                QJsonObject{{"name", QStringLiteral("wine-mono")}, {"source", QStringLiteral("wine-addon")}},
+            }}
+        };
+        const QStringList offlineVerbs = offlineAvailableRuntimeVerbs(verbPlan);
+        QVERIFY(!offlineVerbs.contains(QStringLiteral("vcrun2010")));
+        QVERIFY(offlineVerbs.contains(QStringLiteral("vcrun2022")));
+        QVERIFY(offlineVerbs.contains(QStringLiteral("wine-mono")));
     }
 };
 

@@ -47,6 +47,7 @@ QJsonObject detectRequiredFonts(const QString &path, const QString &installer = 
 bool referencesDirectWrite(const QString &path);
 QString runtimeCacheSubdirectory(const QString &verb);
 QStringList runtimeVerbs(const QJsonObject &plan);
+QStringList offlineAvailableRuntimeVerbs(const QJsonObject &plan);
 void addRuntimeRepairs(QJsonObject &plan, const QStringList &verbs);
 QJsonObject cabinetTool(const QString &sha256);
 QJsonObject reviewedVisualWizard(const QString &sha256);

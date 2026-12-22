@@ -262,6 +262,30 @@ QStringList runtimeVerbs(const QJsonObject &plan)
     return results;
 }
 
+QStringList offlineAvailableRuntimeVerbs(const QJsonObject &plan)
+{
+    QStringList results;
+    const QString cache = winetricksCache();
+    for (const QString &verb : runtimeVerbs(plan)) {
+        if (verb == QLatin1String("wine-mono")
+                || offlineRuntimeCatalog().contains(verb)
+                || verb == PowerShellRuntime
+                || verb == DeveloperMode
+                || verb == LocalPackagesFolder) {
+            results.append(verb);
+            continue;
+        }
+        if (cache.isEmpty())
+            continue;
+        const QFileInfo folder(cache + QLatin1Char('/') + runtimeCacheSubdirectory(verb));
+        if (!folder.isSymLink() && folder.isDir()
+                && !QDir(folder.filePath()).entryList(QDir::Files | QDir::Readable | QDir::NoSymLinks).isEmpty()) {
+            results.append(verb);
+        }
+    }
+    return results;
+}
+
 void addRuntimeRepairs(QJsonObject &plan, const QStringList &verbs)
 {
     if (verbs.isEmpty())

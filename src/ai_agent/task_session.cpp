@@ -259,6 +259,8 @@ int TaskSession::run()
             installation.verifiedWindow["window"]=evidence["window"];
         if (evidence["window_observed"]==true)
             installation.verifiedWindow["window_observed"]=true;
+        if (evidence.contains("runtime_verbs") && evidence["runtime_verbs"].isArray())
+            installation.verifiedWindow["runtime_verbs"]=evidence["runtime_verbs"];
         if (!value(evidence,"icon_png_base64").isEmpty())
             installation.verifiedWindow["icon_png_base64"]=evidence["icon_png_base64"];
         if (evidence.contains("installer_payload"))

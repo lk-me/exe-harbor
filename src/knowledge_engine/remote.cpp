@@ -1166,7 +1166,7 @@ QJsonObject runLocalModelTrial(const QString &file, const QJsonObject &plan, con
         const QString effectiveOverlay = !wineOverlayDir.isEmpty()
             ? wineOverlayDir
             : qEnvironmentVariable("EXEHARBOR_WINE_OVERLAY").trimmed();
-        return sandbox(file,suffix,spec(request,true),xvfb,expectedWindow,runtimeVerbs(plan),extension,snapshotDir,
+        return sandbox(file,suffix,spec(request,true),xvfb,expectedWindow,offlineAvailableRuntimeVerbs(plan),extension,snapshotDir,
                        effectiveOverlay,extraWineDebug);
     } catch (const Error &error) {
         throw Error(QStringLiteral("无法运行隔离试装。%1").arg(QString::fromUtf8(error.what())));
@@ -1283,7 +1283,7 @@ QJsonObject runTrialWorker(const QString &installer, const QJsonObject &requeste
                                "startup_services",
                                "declared_entry_scan","products","architecture_exclusions","verified_product_count","verified_registry_files","framework_sdk","msbuild_tools",
                                "fault_module","fault_module_kind","fault_symbol","fault_offset","fixme_stubs","known_wine_bug","failure_owner",
-                               "recipe","snapshot_saved","snapshot_reused",
+                               "recipe","runtime_verbs","snapshot_saved","snapshot_reused",
                                "nsis_crc_mismatch","pe_checksum_mismatch","electron_observed","qt_observed","webview2_process_observed",
                                "installer_log_evidence"})
             if (outcome.contains(key))
